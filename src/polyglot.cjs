@@ -902,6 +902,9 @@ async function augment(directory, input, pythonOptions = {}) {
 
   const workspace = await workspaces(root, files, graph, table, add, hash);
   graph.coverage.workspacePackages = workspace.size;
+  if (workspace.size) {
+    graph.coverage.workspacePackageRoots = [...workspace.values()].map(({ name, directory }) => ({ name, directory }));
+  }
   graph.coverage.httpMatches = await connectClients(root, graph, workspace, endpoints, add);
   graph.coverage.parseFailures.sort();
   graph.sourceHash = hash.digest("hex");

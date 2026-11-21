@@ -214,6 +214,31 @@ test("the first segment of a target path can identify an unresolved bare TypeScr
     status("unchecked", { reason: "incomplete evidence", evidence: ["a/main.ts:1: unresolved 'lib/missing'"] }));
 });
 
+test("unresolved bare workspace subpaths are gaps only for the matching package", async t => {
+  const graph = await graphFrom(t, {
+    "package.json": '{"workspaces":["packages/*"]}',
+    "packages/app/package.json": '{"name":"app"}',
+    "packages/app/main.ts": 'void import("@cct/ui/missing");\nvoid import("store/missing");\nvoid import("@cct/ui-kit/missing");',
+    "packages/ui/package.json": '{"name":"@cct/ui"}',
+    "packages/ui/src/main.ts": "",
+    "packages/state/package.json": '{"name":"store"}',
+    "packages/state/main.ts": "",
+    "packages/other/package.json": '{"name":"@cct/other"}',
+    "packages/other/main.ts": "",
+  });
+  for (const op of ["depends_on", "not_depends_on"]) {
+    assert.deepEqual(checkClaim(graph, structural(op, "packages/app/", "packages/ui/src/")),
+      status("unchecked", { reason: "incomplete evidence", evidence: [
+        "packages/app/main.ts:1: unresolved '@cct/ui/missing'",
+      ] }));
+    assert.deepEqual(checkClaim(graph, structural(op, "packages/app/", "packages/state/main.ts")),
+      status("unchecked", { reason: "incomplete evidence", evidence: [
+        "packages/app/main.ts:2: unresolved 'store/missing'",
+      ] }));
+  }
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "packages/app/", "packages/other/")), status("holds"));
+});
+
 test("intent CLI reports all four statuses from an unversioned repo and rejects invalid claims files", async t => {
   const root = await makeRepo(t, { "a.py": "def run(): pass\n" });
   const claimsFile = path.join(root, "claims.json");

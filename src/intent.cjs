@@ -36,7 +36,7 @@ function expand(graph, operand) {
   return symbol ? [symbol.file] : null;
 }
 
-function coverageGaps(coverage, sourceFiles, targetFiles) {
+function coverageGaps(coverage, sourceFiles, targetFiles, targetIds) {
   const gaps = [];
   if (coverage.unresolvedImportSitesTruncated) gaps.push("coverage detail truncated");
   const sources = new Set(sourceFiles);
@@ -46,11 +46,19 @@ function coverageGaps(coverage, sourceFiles, targetFiles) {
   const pythonRoots = new Set(targetFiles.map(file => file.replace(/^src\//, "").split("/", 1)[0]));
   const jsPrefixes = new Set(coverage.pathAliasPrefixes);
   for (const file of targetFiles) jsPrefixes.add(file.split("/", 1)[0]);
+  const workspaceNames = new Set((coverage.workspacePackageRoots ?? [])
+    .filter(({ directory }) => targetIds.has(COMPONENT_PREFIX + directory)).map(({ name }) => name));
   for (const { file, line, specifier, level } of coverage.unresolvedImportSites ?? []) {
     if (!sources.has(file)) continue;
-    const couldNameTarget = /\.py$/i.test(file)
-      ? level > 0 || pythonRoots.has(specifier.split(".", 1)[0])
-      : /^(?:[./#]|[@~]\/)/.test(specifier) || jsPrefixes.has(specifier.split("/", 1)[0]);
+    let couldNameTarget;
+    if (/\.py$/i.test(file)) {
+      couldNameTarget = level > 0 || pythonRoots.has(specifier.split(".", 1)[0]);
+    } else {
+      const segments = specifier.split("/", 2);
+      const packageName = specifier.startsWith("@") ? segments.join("/") : segments[0];
+      couldNameTarget = /^(?:[./#]|[@~]\/)/.test(specifier) || jsPrefixes.has(segments[0]) ||
+        workspaceNames.has(packageName);
+    }
     if (couldNameTarget) gaps.push(`${file}:${line}: unresolved '${specifier}'`);
   }
   return gaps;
@@ -136,7 +144,7 @@ function checkClaim(graph, claim) {
     const evidence = `${edge.source.slice(FILE_PREFIX.length)}:${edge.line} -> ${edge.target.replace(/^file:/, "")}`;
     return status(positive ? "holds" : "contradicted", null, [evidence]);
   }
-  const gaps = coverageGaps(graph.coverage ?? {}, sourceFiles, targetFiles);
+  const gaps = coverageGaps(graph.coverage ?? {}, sourceFiles, targetFiles, targets);
   if (gaps.length) return status("unchecked", "incomplete evidence", gaps);
   return status(positive ? "contradicted" : "holds");
 }
