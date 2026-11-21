@@ -13,8 +13,44 @@ function print(value) {
   process.stdout.write(JSON.stringify(value, null, 2) + '\n');
 }
 
+async function runTurn([action, directory, ...options]) {
+  const { beginTurn, endTurn, recordTouched } = require('../src/turns.cjs');
+  const actions = new Map([['begin', beginTurn], ['end', endTurn], ['touch', recordTouched]]);
+  if (!actions.has(action) || !directory || directory.startsWith('--')) {
+    throw new Error('Use turn begin|end|touch <folder> --session <session> [--index <index>] [--path <file>].');
+  }
+  const flags = new Map();
+  for (let index = 0; index < options.length; index += 2) {
+    const [flag, value] = options.slice(index, index + 2);
+    if (!['--session', '--index', '--path'].includes(flag) || !value || flags.has(flag)) {
+      throw new Error('Unexpected turn option: ' + flag);
+    }
+    flags.set(flag, value);
+  }
+  const index = flags.get('--index');
+  if (index !== undefined && !/^\d+$/.test(index)) throw new Error('Pass a non-negative turn index.');
+  if (flags.has('--path') !== (action === 'touch')) throw new Error('Pass --path for turn touch only.');
+  const result = await actions.get(action)(directory, flags.get('--session'),
+    index === undefined ? undefined : Number(index), flags.get('--path'));
+  if (action === 'end') {
+    const { hashes, intent, ...changeSet } = result;
+    print(changeSet);
+  } else print(result);
+}
+
 async function main(args) {
   const [command, ...options] = args;
+  if (command === 'turn' || command === 'serve') {
+    // Analysis of local Git objects must not trigger a partial-clone fetch.
+    Object.assign(process.env, { GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '', GIT_TERMINAL_PROMPT: '0' });
+  }
+  if (command === 'turn') return runTurn(options);
+  if (command === 'serve') {
+    if (options.length !== 1 || options[0].startsWith('--')) throw new Error('Use serve <folder>.');
+    const root = await fs.realpath(options[0]);
+    if (!(await fs.stat(root)).isDirectory()) throw new Error('Select a repository directory.');
+    return require('../src/mcp.cjs').serve(root);
+  }
   const directory = options[0]?.startsWith('--') ? undefined : options.shift();
   if (!command || ['--help', '-h'].includes(command)) {
     process.stdout.write('architecture-assessment snapshot [folder] [--base ref] [--python path] [--codeboarding analysis.json | --revision sha [--parent sha]]\n' +
@@ -22,7 +58,9 @@ async function main(args) {
       'architecture-assessment review [folder] [--base ref] [--format markdown|json] [--python path]\n' +
       'architecture-assessment render <analysis.json> --output-dir <parent-folder> [--format md|html|mdx|rst] [--executable path]\n' +
       'architecture-assessment upstream [folder] [--executable path] [--local-model model] [--depth-cap n]\n' +
-      'architecture-assessment focus <folder> <draft.json> [--base ref] [--python path] [--codeboarding analysis.json | --revision sha [--parent sha]]\n');
+      'architecture-assessment focus <folder> <draft.json> [--base ref] [--python path] [--codeboarding analysis.json | --revision sha [--parent sha]]\n' +
+      'architecture-assessment turn begin|end|touch <folder> --session <session> [--index <index>] [--path <file>]\n' +
+      'architecture-assessment serve <folder>\n');
     return;
   }
   if (!['snapshot', 'focus', 'upstream', 'review', 'render', 'intent'].includes(command)) {

@@ -483,4 +483,4 @@ async function checkAnchoredClaims(root, graph, claims, options) {
   return statuses;
 }
 
-module.exports = { expand, checkClaim, checkAll, checkAnchoredClaims };
+module.exports = { qualifiedName, expand, checkClaim, checkAll, checkAnchoredClaims };

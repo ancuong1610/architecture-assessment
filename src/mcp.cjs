@@ -1,0 +1,471 @@
+'use strict';
+
+const readline = require('node:readline');
+const { snapshot, git, localFile, readJson, validateFocus, VIEW } = require('./snapshot.cjs');
+const { qualifiedName } = require('./intent.cjs');
+const { writeFocusDraft } = require('./visual-focus.cjs');
+const { readTurns, latestTurn, readIntent, carryPending, LOCAL_GIT, SELECTION } = require('./turns.cjs');
+
+const LIMIT = 200;
+const DETAIL_LIMIT = 12;
+const LEVELS = ['system', 'component', 'file', 'symbol'];
+const SYMBOLS = new Set(['function', 'class', 'method']);
+
+const string = (description, maxLength = 1024) => ({ type: 'string', minLength: 1, maxLength, description });
+const choice = (description, values) => ({ type: 'string', enum: values, description });
+const nodeId = { type: 'string', minLength: 1, description: 'An exact node ID from the snapshot.' };
+const session = { ...string('The recorded session ID.', 100), pattern: '^[a-zA-Z0-9_-]+$' };
+const index = { type: 'integer', minimum: 0, description: 'The turn index within the session.' };
+const level = choice('Architecture level.', LEVELS);
+const note = string('A short note to display with the highlighted nodes.', 500);
+
+function tool(description, properties, run, required = []) {
+  return { description, inputSchema: { type: 'object', properties, required, additionalProperties: false }, run };
+}
+
+const TOOLS = new Map(Object.entries({
+  get_overview: tool('List architecture elements and their relations at a level, optionally inside a node.',
+    { level, id: nodeId }, getOverview),
+  get_element: tool('Inspect an element, its facts, relations, evidence, and available Git attribution.',
+    { id: nodeId }, getElement, ['id']),
+  get_dependencies: tool('List outgoing dependencies and incoming dependents of an element.',
+    { id: nodeId }, getDependencies, ['id']),
+  get_changes: tool('Read the latest completed turn, a session or turn, or changes since a recorded Git commit.',
+    { session, index, sinceCommit: string('A local Git commit or revision. Cannot be combined with session or index.', 256) }, getChanges),
+  get_intent: tool('Read checked claims, including unlinked claims. Optionally filter or read a completed turn.',
+    { element: nodeId, document: string('Workspace-relative source document path.'),
+      status: choice('Claim status.', ['pending', 'unchecked', 'not built', 'holds', 'contradicted']),
+      time: choice('Whether the claim describes current or forward intent.', ['current', 'forward']), session, index }, getIntent),
+  get_view_state: tool('Read the published focus and the current shared developer selection when available.',
+    {}, getViewState),
+  focus_view: tool('Focus the architecture view on an element and optionally set its level, perspective and type.',
+    { id: nodeId, level, perspective: string('The requested perspective.', 80), type: string('The requested view type.', 80), note },
+    focusView, ['id']),
+  highlight: tool('Highlight up to 40 elements in the architecture view with an optional note.',
+    { nodes: { type: 'array', minItems: 1, maxItems: 40, items: nodeId }, note }, highlight, ['nodes'])
+}));
+
+class ToolError extends Error {
+  constructor(message, details = {}) {
+    super(message);
+    this.details = details;
+  }
+}
+
+function object(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function valid(value, schema) {
+  if (schema.type === 'integer') return Number.isSafeInteger(value) && value >= schema.minimum;
+  if (schema.type === 'array') {
+    return Array.isArray(value) && value.length >= schema.minItems && value.length <= schema.maxItems &&
+      value.every(item => valid(item, schema.items));
+  }
+  if (typeof value !== 'string' || !value.trim()) return false;
+  if (schema.enum) return schema.enum.includes(value);
+  return (schema.maxLength === undefined || [...value].length <= schema.maxLength) &&
+    (!schema.pattern || new RegExp(schema.pattern).test(value));
+}
+
+function validateArguments(args, schema) {
+  if (!object(args)) throw new ToolError('Tool arguments must be an object.');
+  for (const name of schema.required) {
+    if (!Object.hasOwn(args, name)) throw new ToolError('Missing required argument: ' + name);
+  }
+  for (const [name, value] of Object.entries(args)) {
+    if (!Object.hasOwn(schema.properties, name) || !valid(value, schema.properties[name])) {
+      throw new ToolError('Invalid argument: ' + name);
+    }
+  }
+  return args;
+}
+
+function bigrams(value) {
+  const sample = value.length > 1024 ? value.slice(0, 512) + value.slice(-512) : value;
+  const text = ' ' + sample.toLowerCase() + ' ';
+  const pairs = new Set();
+  for (let index = 1; index < text.length; index++) pairs.add(text.slice(index - 1, index + 1));
+  return pairs;
+}
+
+function suggestions(id, graph) {
+  const search = bigrams(id);
+  return graph.nodes.map(node => {
+    const pairs = bigrams(node.id);
+    let shared = 0;
+    for (const pair of pairs) if (search.has(pair)) shared++;
+    return { id: node.id, score: shared * 2 / (search.size + pairs.size) };
+  }).sort((left, right) => right.score - left.score || left.id.localeCompare(right.id)).slice(0, 5).map(entry => entry.id);
+}
+
+function requireNode(context, id) {
+  const node = context.nodes.get(id);
+  if (!node) {
+    throw new ToolError('Unknown architecture node ID: ' + id, { unknownId: id, suggestions: suggestions(id, context.graph) });
+  }
+  return node;
+}
+
+function ancestors(context, node) {
+  const result = [];
+  const seen = new Set();
+  while (node && !seen.has(node.id)) {
+    result.push(node.id);
+    seen.add(node.id);
+    node = context.nodes.get(node.parent);
+  }
+  return result;
+}
+
+function atLevel(node, selectedLevel, scope) {
+  if (selectedLevel === 'system') return node.parent === scope;
+  if (selectedLevel === 'symbol') return SYMBOLS.has(node.kind);
+  if (selectedLevel === 'component' && node.kind === 'file' && node.parent === scope) return true;
+  return node.kind === selectedLevel;
+}
+
+function overviewRelations(context, selected) {
+  const groups = new Map();
+  const projected = new Map();
+  function project(id) {
+    if (!projected.has(id)) {
+      projected.set(id, ancestors(context, context.nodes.get(id)).find(parent => selected.has(parent)));
+    }
+    return projected.get(id);
+  }
+  for (const edge of context.graph.edges) {
+    const source = project(edge.source);
+    const target = project(edge.target);
+    if (!source || !target || source === target) continue;
+    const key = JSON.stringify([source, target, edge.kind]);
+    if (!groups.has(key)) groups.set(key, { source, target, kind: edge.kind, count: 0, evidence: [] });
+    const relation = groups.get(key);
+    relation.count++;
+    if (edge.file && relation.evidence.length < DETAIL_LIMIT) relation.evidence.push({ file: edge.file, line: edge.line });
+  }
+  return [...groups.values()];
+}
+
+function getOverview(context, { level: selectedLevel = 'system', id }) {
+  const scope = id === undefined ? undefined : requireNode(context, id).id;
+  const all = context.graph.nodes.filter(node => node.id !== scope && atLevel(node, selectedLevel, scope) &&
+    (scope === undefined || ancestors(context, node).includes(scope)));
+  const nodes = all.slice(0, LIMIT);
+  const relations = overviewRelations(context, new Set(nodes.map(node => node.id)));
+  const available = LIMIT - nodes.length;
+  return { project: context.graph.project, overview: context.graph.overview, level: selectedLevel, scope,
+    nodes, relations: relations.slice(0, available), truncated: all.length > LIMIT || relations.length > available };
+}
+
+function compactEdge({ source, target, kind, file, line, callSites }) {
+  return { source, target, kind, file, line, callSites: callSites?.slice(0, DETAIL_LIMIT) };
+}
+
+function connections(context, node) {
+  const members = node.kind === 'component'
+    ? new Set(context.graph.nodes.filter(candidate => ancestors(context, candidate).includes(node.id)).map(candidate => candidate.id))
+    : new Set([node.id]);
+  const dependencies = [];
+  const dependents = [];
+  for (const edge of context.graph.edges) {
+    if (members.has(edge.source) && !members.has(edge.target)) dependencies.push(compactEdge(edge));
+    if (members.has(edge.target) && !members.has(edge.source)) dependents.push(compactEdge(edge));
+  }
+  return { dependencies, dependents };
+}
+
+async function getElement(context, { id }) {
+  const element = requireNode(context, id);
+  const facts = context.graph.nodes.filter(node => node.parent === id);
+  const { dependencies, dependents } = connections(context, element);
+  const relations = [...dependencies, ...dependents];
+  const evidence = element.file ? [{ file: element.file, line: element.line, endLine: element.endLine }] :
+    element.overview?.source ? [element.overview.source] : [];
+  let attribution;
+  let history;
+  if (element.file) {
+    const turns = await readTurns(context.root);
+    const recent = turns.filter(turn => Object.hasOwn(turn.attribution, element.file))
+      .sort((left, right) => right.endedAt - left.endedAt)[0];
+    attribution = recent?.attribution[element.file] ??
+      turns.find(turn => Object.hasOwn(turn.baselineAttribution ?? {}, element.file))?.baselineAttribution[element.file];
+    const output = await git(context.root, ['log', '-1', '--no-show-signature', '--format=%H%x00%an%x00%aI',
+      '--', element.file], LOCAL_GIT).catch(() => '');
+    if (output) {
+      const [revision, author, date] = output.trimEnd().split('\0');
+      history = { revision, author, date };
+    }
+    if (!turns.length) attribution = { source: 'unknown', author: history?.author ?? null };
+  }
+  const visibleFacts = facts.slice(0, LIMIT - 1);
+  const available = LIMIT - 1 - visibleFacts.length;
+  return { element, facts: visibleFacts, relations: relations.slice(0, available), evidence,
+    attribution, history, truncated: facts.length > visibleFacts.length || relations.length > available };
+}
+
+function getDependencies(context, { id }) {
+  const { dependencies, dependents } = connections(context, requireNode(context, id));
+  const outgoing = dependencies.slice(0, LIMIT - Math.min(dependents.length, LIMIT / 2));
+  const incoming = dependents.slice(0, LIMIT - outgoing.length);
+  return { id, dependencies: outgoing, dependents: incoming,
+    truncated: dependencies.length > outgoing.length || dependents.length > incoming.length };
+}
+
+async function changesSince(root, turns, sinceCommit) {
+  const commit = (await git(root, ['rev-parse', '--verify', '--end-of-options', sinceCommit + '^{commit}'], LOCAL_GIT)
+    .catch(() => '')).trim();
+  if (!commit) throw new ToolError('Unknown local Git commit: ' + sinceCommit);
+  const ancestry = new Map();
+  async function atOrAfter(revision) {
+    if (revision === commit) return true;
+    if (!revision) return false;
+    if (!ancestry.has(revision)) {
+      ancestry.set(revision, await git(root, ['merge-base', '--is-ancestor', commit, revision], LOCAL_GIT).then(() => true, error => {
+        if (error.code === 1) return false;
+        throw error;
+      }));
+    }
+    return ancestry.get(revision);
+  }
+  if (turns[0]?.startRevision && turns[0].startRevision !== commit && await atOrAfter(turns[0].startRevision)) {
+    return { turns: [], commit, note: 'The requested commit predates recorded snapshots.' };
+  }
+  const snapshots = turns.flatMap(turn => [
+    { at: turn.startedAt, revision: turn.startRevision, phase: 'start', turn },
+    { at: turn.endedAt, revision: turn.revision, phase: 'end', turn }
+  ]).sort((left, right) => left.at - right.at);
+  for (const entry of snapshots) {
+    if (!await atOrAfter(entry.revision)) continue;
+    return { turns: turns.filter(turn => turn.startedAt >= entry.at && (entry.phase === 'start' || turn !== entry.turn)),
+      commit, anchor: { session: entry.turn.session, index: entry.turn.index, phase: entry.phase, revision: entry.revision } };
+  }
+  return { turns: [], commit, note: 'No recorded snapshot is at or after the requested commit.' };
+}
+
+function trimStatus(status) {
+  if (!status) return status;
+  return { ...status, evidence: status.evidence?.slice(0, DETAIL_LIMIT).map(item => item.slice(0, 1000)) };
+}
+
+function summarizeChanges(turns) {
+  let remaining = LIMIT;
+  let remainingPaths = LIMIT;
+  let truncated = turns.length > LIMIT;
+  const take = values => {
+    const result = values.slice(0, remaining);
+    remaining -= result.length;
+    truncated ||= values.length > result.length;
+    return result;
+  };
+  const summaries = turns.slice(-LIMIT).reverse().map(turn => {
+    const { added, removed, changed, addedEdges, removedEdges, statusChanges, touchedPaths, attribution,
+      session, index, fingerprint, startFingerprint, startRevision, revision } = turn;
+    const paths = [...new Set([...touchedPaths, ...Object.keys(attribution)])];
+    const emitted = new Set(paths.slice(0, remainingPaths));
+    remainingPaths -= emitted.size;
+    truncated ||= paths.length > emitted.size;
+    return { session, index, fingerprint, startFingerprint, startRevision, revision,
+      added: take(added), removed: take(removed), changed: take(changed),
+      addedEdges: take(addedEdges).map(compactEdge), removedEdges: take(removedEdges).map(compactEdge),
+      statusChanges: take(statusChanges).map(status => ({ ...status, before: trimStatus(status.before), after: trimStatus(status.after) })),
+      touchedPaths: touchedPaths.filter(file => emitted.has(file)),
+      attribution: Object.fromEntries(Object.entries(attribution).filter(([file]) => emitted.has(file)))
+    };
+  });
+  return { turns: summaries.reverse(), truncated };
+}
+
+async function getChanges(context, { session, index, sinceCommit }) {
+  if (index !== undefined && session === undefined) throw new ToolError('A turn index requires a session.');
+  if (sinceCommit !== undefined && session !== undefined) throw new ToolError('Choose either a commit or a session.');
+  const turns = await readTurns(context.root);
+  if (sinceCommit !== undefined) {
+    const { turns: selected, ...origin } = await changesSince(context.root, turns, sinceCommit);
+    return { ...origin, ...summarizeChanges(selected) };
+  }
+  const latest = latestTurn(turns);
+  const selected = session === undefined ? (latest ? [latest] : []) :
+    turns.filter(turn => turn.session === session && (index === undefined || turn.index === index));
+  return { ...summarizeChanges(selected), note: selected.length ? undefined : 'No matching completed turns.' };
+}
+
+function claimFilterForElement(context, node) {
+  const aliases = new Set();
+  const files = new Set();
+  const directories = new Set();
+  const componentDirectory = node.kind === 'component' ? node.id.slice('component:'.length) + '/' : null;
+  const descendants = node.kind === 'component'
+    ? context.graph.nodes.filter(candidate => ancestors(context, candidate).includes(node.id)) : [node];
+  for (const candidate of descendants) {
+    aliases.add(candidate.id);
+    if (!candidate.file) continue;
+    if (candidate.kind === 'file') files.add(candidate.file);
+    if (SYMBOLS.has(candidate.kind)) aliases.add(candidate.file + '#' + qualifiedName(candidate));
+    for (let slash = candidate.file.indexOf('/'); slash !== -1; slash = candidate.file.indexOf('/', slash + 1)) {
+      directories.add(candidate.file.slice(0, slash + 1));
+    }
+  }
+  function matches(operand) {
+    if (typeof operand !== 'string') return false;
+    if (aliases.has(operand) || files.has(operand) || directories.has(operand) ||
+        (componentDirectory && operand.startsWith(componentDirectory))) return true;
+    for (let hash = operand.lastIndexOf('#'); hash > 0; hash = operand.lastIndexOf('#', hash - 1)) {
+      if (files.has(operand.slice(0, hash))) return true;
+    }
+    return false;
+  }
+  return claim => {
+    if (Array.isArray(claim.elements) && claim.elements.some(matches)) return true;
+    const predicate = claim.predicate;
+    if (!Array.isArray(predicate?.args)) return false;
+    if (predicate.op === 'defines' && predicate.args.length === 2) {
+      return matches(predicate.args[0]) || matches(predicate.args.join('#'));
+    }
+    return predicate.args.some(matches);
+  };
+}
+
+async function getIntent(context, { element, document, status, time, session, index }) {
+  if (index !== undefined && session === undefined) throw new ToolError('A turn index requires a session.');
+  const turns = await readTurns(context.root);
+  let intent;
+  let snapshotFingerprint = context.graph.fingerprint;
+  if (session === undefined) intent = carryPending(await readIntent(context.root, context.graph), latestTurn(turns)?.intent);
+  else {
+    const turn = latestTurn(turns.filter(turn => turn.session === session && (index === undefined || turn.index === index)));
+    if (!turn) return { claims: [], note: 'No matching completed turn.' };
+    intent = turn.intent;
+    snapshotFingerprint = turn.fingerprint;
+  }
+  const matchesElement = element === undefined ? () => true : claimFilterForElement(context, requireNode(context, element));
+  const statuses = new Map(intent.statuses.map(item => [item.claimId, item]));
+  const matches = intent.claims.filter(claim => {
+    const checked = statuses.get(claim.id);
+    return (document === undefined || claim.doc === document) &&
+      (status === undefined || checked.value === status) && (time === undefined || checked.time === time) &&
+      matchesElement(claim);
+  });
+  const claims = matches.slice(0, LIMIT).map(claim => {
+    const checked = trimStatus(statuses.get(claim.id));
+    return { id: claim.id, text: String(claim.text ?? claim.quote ?? '').slice(0, 2500), document: claim.doc,
+      kind: claim.kind, predicate: claim.predicate && { op: claim.predicate.op, args: Array.isArray(claim.predicate.args)
+        ? claim.predicate.args.slice(0, DETAIL_LIMIT).map(arg => String(arg).slice(0, 1024)) : undefined },
+      lines: checked.lines, unanchored: checked.unanchored, status: checked.value, reason: checked.reason,
+      stale: checked.stale ?? null, staleReason: checked.staleReason, staleEvidence: checked.staleEvidence,
+      evidence: checked.evidence, time: checked.time, scope: claim.scope, hints: checked.hints };
+  });
+  return { claims, snapshotFingerprint, truncated: matches.length > LIMIT,
+    note: intent.available ? undefined : 'No claims file at .architecture-assessment/claims.json.' };
+}
+
+async function viewDocument(context, file) {
+  const target = await localFile(context.root, file);
+  if (!target) return undefined;
+  const report = await readJson(target, 128 * 1024).catch(() => undefined);
+  if (report?.fingerprint === context.graph.fingerprint) return report;
+}
+
+async function getViewState(context) {
+  const [selection, report] = await Promise.all([viewDocument(context, SELECTION), viewDocument(context, VIEW)]);
+  let focus;
+  try {
+    if (report) focus = validateFocus(report, context.graph);
+  } catch {
+    // Ignore a malformed or stale focus draft in the same way as the snapshot loader.
+  }
+  const draft = focus ? report : undefined;
+  const selected = selection?.nodes ?? selection?.selection;
+  const nodes = Array.isArray(selected) ? selected.flatMap(entry => {
+    const node = context.nodes.get(typeof entry === 'string' ? entry : entry?.id);
+    return node ? [{ id: node.id, label: node.label, file: node.file, line: node.line }] : [];
+  }) : [];
+  const notes = Array.isArray(draft?.notes) ? draft.notes.filter(item => typeof item === 'string')
+    .slice(0, DETAIL_LIMIT).map(item => item.slice(0, 500)) : [];
+  const setting = value => typeof value === 'string' ? value.slice(0, 80) : null;
+  return { level: setting(draft?.level ?? selection?.level), perspective: setting(draft?.perspective ?? selection?.perspective),
+    type: setting(draft?.type ?? selection?.type), selection: nodes.slice(0, LIMIT), focus: focus ?? null,
+    highlights: draft?.action === 'highlight' ? focus.nodes : [], notes,
+    truncated: nodes.length > LIMIT, note: selection ? undefined : 'No developer selection is published for this snapshot.' };
+}
+
+async function publishView(context, { nodes, note, title, ...view }) {
+  const ids = [...new Set(nodes)];
+  for (const id of ids) requireNode(context, id);
+  return writeFocusDraft(context.root, context.graph,
+    { version: 1, fingerprint: context.graph.fingerprint, title, summary: note, nodes: ids },
+    { ...view, notes: note === undefined ? [] : [note] });
+}
+
+async function focusView(context, { id, note, ...view }) {
+  return publishView(context, { ...view, nodes: [id], note, title: 'Architecture focus', action: 'focus' });
+}
+
+async function highlight(context, { nodes, note }) {
+  const view = await getViewState(context);
+  return publishView(context, { level: view.level, perspective: view.perspective, type: view.type,
+    nodes, note, title: 'Architecture highlights', action: 'highlight' });
+}
+
+function toolResult(payload, isError = false) {
+  return { content: [{ type: 'text', text: JSON.stringify(payload) }], isError };
+}
+
+async function callTool(root, { name, arguments: args }) {
+  let fingerprint = null;
+  try {
+    const graph = await snapshot(root, { loadFocus: false });
+    fingerprint = graph.fingerprint;
+    const entry = TOOLS.get(name);
+    if (!entry) throw new ToolError('Unknown tool: ' + name);
+    const context = { root, graph, nodes: new Map(graph.nodes.map(node => [node.id, node])) };
+    const result = await entry.run(context, validateArguments(args === undefined ? {} : args, entry.inputSchema));
+    return toolResult({ ...result, fingerprint });
+  } catch (error) {
+    return toolResult({ fingerprint, error: error.message, ...error.details }, true);
+  }
+}
+
+function rpcError(id, code, message) {
+  return { jsonrpc: '2.0', id, error: { code, message } };
+}
+
+async function dispatch(root, line) {
+  let request;
+  try {
+    request = JSON.parse(line);
+  } catch {
+    return rpcError(null, -32700, 'Parse error');
+  }
+  if (!object(request) || request.jsonrpc !== '2.0' || typeof request.method !== 'string') {
+    return rpcError(null, -32600, 'Invalid Request');
+  }
+  if (!Object.hasOwn(request, 'id')) return undefined;
+  const { id, method, params } = request;
+  if (id !== null && typeof id !== 'string' && !Number.isFinite(id)) return rpcError(null, -32600, 'Invalid Request');
+  let result;
+  if (method === 'initialize') {
+    result = { protocolVersion: '2025-06-18', capabilities: { tools: {} },
+      serverInfo: { name: 'architecture-assessment', version: require('../package.json').version } };
+  } else if (method === 'tools/list') {
+    result = { tools: [...TOOLS].map(([name, { description, inputSchema }]) => ({ name, description, inputSchema })) };
+  } else if (method === 'tools/call') {
+    if (!object(params) || typeof params.name !== 'string') return rpcError(id, -32602, 'Invalid params');
+    result = await callTool(root, params);
+  } else {
+    return rpcError(id, -32601, 'Method not found');
+  }
+  return { jsonrpc: '2.0', id, result };
+}
+
+async function serve(root, input = process.stdin, output = process.stdout) {
+  const reader = readline.createInterface({ input, crlfDelay: Infinity });
+  for await (const line of reader) {
+    const response = await dispatch(root, line);
+    if (response) await new Promise((resolve, reject) => {
+      output.write(JSON.stringify(response) + '\n', error => error ? reject(error) : resolve());
+    });
+  }
+}
+
+module.exports = { serve };

@@ -1,0 +1,220 @@
+const assert = require('node:assert/strict');
+const { execFileSync, spawn } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const readline = require('node:readline/promises');
+const { once } = require('node:events');
+const test = require('node:test');
+const { snapshot, validateFocus, VIEW } = require('../src/snapshot.cjs');
+const { beginTurn, endTurn, recordTouched } = require('../src/turns.cjs');
+
+function fixture(t) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'assessment-mcp-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const write = (name, text) => {
+    fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
+    fs.writeFileSync(path.join(root, name), text);
+  };
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', ...args],
+    { cwd: root, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  write('README.md', '# Service\n\nThe fixture evaluates import relationships and claim anchoring.\n');
+  git('add', '.');
+  git('commit', '-qm', 'before installation');
+  const beforeInstallation = git('rev-parse', 'HEAD');
+  write('api/main.ts', "import { store } from '../db/store';\nexport const run = () => store();\n");
+  write('db/store.ts', 'export function store() { return 1; }\n');
+  write('design.md', '# Design\n\nThe API uses the store.\n');
+  write('.architecture-assessment/claims.json', JSON.stringify({ claims: [
+    { id: 'imports', doc: 'design.md', quote: 'The API uses the store.', kind: 'structural', time: 'current',
+      predicate: { op: 'depends_on', args: ['api/main.ts', 'db/store.ts'] } },
+    { id: 'unlinked', doc: 'design.md', quote: 'A future idea.', kind: 'descriptive', time: 'forward' }
+  ] }));
+  git('add', '.');
+  git('commit', '-qm', 'fixture');
+  return { root, write, git, beforeInstallation };
+}
+
+function client(t, root) {
+  const child = spawn(process.execPath, [path.join(__dirname, '..', 'bin', 'assessment.cjs'), 'serve', root],
+    { stdio: ['pipe', 'pipe', 'pipe'] });
+  const lines = readline.createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const closed = once(child, 'close');
+  let stderr = '';
+  child.stderr.on('data', chunk => stderr += chunk);
+  child.stdin.on('error', () => {});
+  t.after(() => child.kill());
+  let nextId = 0;
+  const send = message => child.stdin.write(JSON.stringify(message) + '\n');
+  async function read() {
+    const reply = await lines.next();
+    assert.ok(!reply.done, stderr || 'Server closed without replying');
+    return JSON.parse(reply.value);
+  }
+  async function request(method, params) {
+    const id = ++nextId;
+    send({ jsonrpc: '2.0', id, method, params });
+    const response = await read();
+    assert.equal(response.id, id);
+    assert.equal(response.jsonrpc, '2.0');
+    return response;
+  }
+  async function call(name, args = {}, isError = false) {
+    const { result } = await request('tools/call', { name, arguments: args });
+    assert.equal(result.isError, isError);
+    assert.equal(result.content.length, 1);
+    assert.equal(result.content[0].type, 'text');
+    const data = JSON.parse(result.content[0].text);
+    assert.match(data.fingerprint, /^[a-f0-9]{64}$/);
+    return data;
+  }
+  async function close() {
+    child.stdin.end();
+    assert.deepEqual(await closed, [0, null], stderr);
+    assert.equal((await lines.next()).done, true, 'Unexpected extra stdout');
+    assert.equal(stderr, '');
+  }
+  return { child, send, read, request, call, close };
+}
+
+test('serve exchanges MCP messages with a real client and runs all eight tools', { timeout: 30000 }, async t => {
+  const { root, write, git, beforeInstallation } = fixture(t);
+  const revision = git('rev-parse', 'HEAD');
+  await beginTurn(root, 'mcp', 0);
+  write('db/store.ts', 'export function store() { return 2; }\n');
+  await recordTouched(root, 'mcp', 0, 'db/store.ts');
+  const turn = await endTurn(root, 'mcp', 0);
+  const graph = await snapshot(root);
+  write('.architecture-assessment/selection.json', JSON.stringify({
+    fingerprint: graph.fingerprint, nodes: [{ id: 'file:api/main.ts', label: 'main.ts' }],
+    level: 'file', perspective: 'architecture', type: 'graph'
+  }));
+
+  const server = client(t, root);
+  const initialized = await server.request('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
+  assert.equal(initialized.result.protocolVersion, '2025-06-18');
+  assert.deepEqual(initialized.result.capabilities, { tools: {} });
+  assert.equal(typeof initialized.result.serverInfo.version, 'string');
+  server.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  const { result: list } = await server.request('tools/list');
+  assert.deepEqual(list.tools.map(tool => tool.name), [
+    'get_overview', 'get_element', 'get_dependencies', 'get_changes', 'get_intent', 'get_view_state', 'focus_view', 'highlight'
+  ]);
+  assert.ok(list.tools.every(tool => tool.description && tool.inputSchema.type === 'object'));
+
+  const overview = await server.call('get_overview');
+  assert.equal(overview.fingerprint, graph.fingerprint);
+  assert.ok(overview.nodes.some(node => node.id === 'component:api'));
+  assert.ok(overview.relations.some(edge => edge.source === 'component:api' && edge.target === 'component:db'));
+
+  const element = await server.call('get_element', { id: 'file:api/main.ts' });
+  assert.equal(element.element.id, 'file:api/main.ts');
+  assert.ok(element.relations.some(edge => edge.target === 'file:db/store.ts'));
+  assert.equal(element.evidence[0].file, 'api/main.ts');
+  assert.equal(element.attribution.author, 'Fixture');
+
+  const dependencies = await server.call('get_dependencies', { id: 'file:api/main.ts' });
+  assert.ok(dependencies.dependencies.some(edge => edge.target === 'file:db/store.ts'));
+  assert.deepEqual(dependencies.dependents, []);
+
+  const changes = await server.call('get_changes', { session: 'mcp', index: 0 });
+  assert.equal(changes.turns[0].fingerprint, turn.fingerprint);
+  assert.ok(changes.turns[0].changed.some(node => node.id === 'file:db/store.ts'));
+  assert.equal((await server.call('get_changes', { sinceCommit: revision })).turns.length, 1);
+  assert.deepEqual((await server.call('get_changes', { sinceCommit: beforeInstallation })).turns, []);
+
+  const intent = await server.call('get_intent', { element: 'component:api', document: 'design.md', status: 'holds', time: 'current' });
+  assert.deepEqual(intent.claims.map(claim => claim.id), ['imports']);
+  assert.deepEqual(intent.claims[0].lines, [3, 3]);
+  assert.equal(intent.claims[0].status, 'holds');
+  assert.equal((await server.call('get_intent', { time: 'forward' })).claims[0].id, 'unlinked');
+  const cliIntent = JSON.parse(execFileSync(process.execPath, [
+    path.join(__dirname, '..', 'bin', 'assessment.cjs'), 'intent', root, '--claims', path.join(root, '.architecture-assessment/claims.json')
+  ], { encoding: 'utf8' }));
+  assert.deepEqual((await server.call('get_intent')).claims.map(({ id, status }) => [id, status]),
+    cliIntent.statuses.map(({ claimId, value }) => [claimId, value]));
+
+  const view = await server.call('get_view_state');
+  assert.equal(view.level, 'file');
+  assert.equal(view.selection[0].id, 'file:api/main.ts');
+  await server.call('focus_view', { id: 'file:api/main.ts', level: 'file', perspective: 'intent', type: 'graph', note: 'Inspect the import.' });
+  const draft = JSON.parse(fs.readFileSync(path.join(root, VIEW), 'utf8'));
+  assert.deepEqual(validateFocus(draft, graph).nodes, ['file:api/main.ts']);
+  assert.deepEqual(draft.notes, ['Inspect the import.']);
+  assert.deepEqual((await snapshot(root)).focus.nodes, ['file:api/main.ts']);
+  assert.equal((await server.call('get_view_state')).perspective, 'intent');
+
+  await server.call('highlight', { nodes: ['file:api/main.ts', 'file:db/store.ts'], note: 'Follow both files.' });
+  assert.deepEqual((await snapshot(root)).focus.nodes, ['file:api/main.ts', 'file:db/store.ts']);
+  assert.deepEqual((await server.call('get_view_state')).highlights, ['file:api/main.ts', 'file:db/store.ts']);
+  const missing = await server.call('focus_view', { id: 'file:api/mian.ts' }, true);
+  assert.ok(missing.suggestions.includes('file:api/main.ts'));
+  assert.ok(missing.suggestions.length <= 5);
+  assert.deepEqual((await snapshot(root)).focus.nodes, ['file:api/main.ts', 'file:db/store.ts']);
+
+  fs.rmSync(path.join(root, '.architecture-assessment/claims.json'));
+  const empty = await server.call('get_intent');
+  assert.deepEqual(empty.claims, []);
+  assert.match(empty.note, /claims.json/);
+  assert.equal((await server.call('get_intent', { session: 'mcp', index: 0 })).claims.length, 2);
+  assert.equal((await server.request('not/a/method')).error.code, -32601);
+  server.child.stdin.write('{broken\n');
+  assert.equal((await server.read()).error.code, -32700);
+  await server.close();
+});
+
+test('MCP reports the latest completed turn and keeps edited claims pending until refreshed', { timeout: 30000 }, async t => {
+  const { root, write } = fixture(t);
+  await beginTurn(root, 'first', 0);
+  await beginTurn(root, 'second', 0);
+  await endTurn(root, 'second', 0);
+  write('design.md', '# Design\n\nThe architecture document changed.\n');
+  await endTurn(root, 'first', 0);
+  const server = client(t, root);
+  assert.equal((await server.call('get_changes')).turns[0].session, 'first');
+  assert.equal((await server.call('get_intent', { status: 'pending' })).claims.length, 2);
+  await beginTurn(root, 'first', 1);
+  assert.deepEqual((await endTurn(root, 'first', 1)).statusChanges, []);
+  assert.equal((await server.call('get_intent', { status: 'pending' })).claims.length, 2);
+  const claimsFile = path.join(root, '.architecture-assessment/claims.json');
+  write('.architecture-assessment/claims.json', fs.readFileSync(claimsFile));
+  assert.deepEqual((await server.call('get_intent', { status: 'pending' })).claims, []);
+  write('.architecture-assessment/claims.json', JSON.stringify({ claims: [{
+    id: 'imports', doc: 'design.md', quote: 'The architecture document changed.', kind: 'descriptive'
+  }] }));
+  assert.deepEqual((await server.call('get_intent')).claims.map(({ id, status }) => [id, status]),
+    [['imports', 'unchecked']]);
+  await server.close();
+});
+
+test('MCP accepts long symbol IDs and intent filters for filenames with hash and percent characters', { timeout: 30000 }, async t => {
+  const { root, write } = fixture(t);
+  const directory = '文'.repeat(65) + '/' + '図'.repeat(65);
+  write(directory + '/code.ts', 'export function search() {}\n');
+  write('file#%ZZ.ts', 'export function value() {}\n');
+  write('.architecture-assessment/claims.json', JSON.stringify({ claims: [{
+    id: 'file', kind: 'structural', predicate: { op: 'exists', args: ['file#%ZZ.ts'] }
+  }] }));
+  const server = client(t, root);
+  const overview = await server.call('get_overview', { level: 'symbol' });
+  const id = overview.nodes.find(node => node.label === 'search').id;
+  assert.ok(id.length > 1024);
+  assert.equal((await server.call('get_element', { id })).element.id, id);
+  await server.call('focus_view', { id });
+  assert.deepEqual((await snapshot(root)).focus.nodes, [id]);
+  assert.deepEqual((await server.call('get_intent', { element: 'file:file#%ZZ.ts' })).claims.map(claim => claim.id), ['file']);
+  await server.close();
+});
+
+test('MCP bounds graph output and validates its advertised tool inputs', { timeout: 30000 }, async t => {
+  const { root, write } = fixture(t);
+  write('many.ts', Array.from({ length: 210 }, (_, index) => `export function item${index}() {}\n`).join(''));
+  const server = client(t, root);
+  const result = await server.call('get_overview', { level: 'symbol' });
+  assert.equal(result.nodes.length, 200);
+  assert.equal(result.truncated, true);
+  assert.match((await server.call('highlight', { nodes: ['file:many.ts'], note: 42 }, true)).error, /note/);
+  assert.equal((await server.request('tools/call', {})).error.code, -32602);
+  await server.close();
+});

@@ -12,23 +12,28 @@ function historyFingerprint(graph) {
 }
 
 async function publishFocus(root, graph, draft) {
+  const report = await readJson(path.resolve(draft), FOCUS_LIMIT);
+  return writeFocusDraft(root, graph, report);
+}
+
+async function writeFocusDraft(root, graph, report, metadata = {}) {
   const targetPath = graph.history ? HISTORY_VIEW : VIEW;
   const fingerprint = graph.history ? historyFingerprint(graph) : graph.fingerprint;
   const revision = graph.history?.head ?? graph.revision;
   const binding = graph.history ? { baseline: graph.history.base } : {};
-  const report = await readJson(path.resolve(draft), FOCUS_LIMIT);
   if (graph.history && report?.fingerprint !== fingerprint) {
     throw new Error('Use the fingerprint from the selected historical snapshot.');
   }
   const focus = validateFocus(report, { ...graph, fingerprint });
+  const contents = JSON.stringify({ ...metadata, version: 1, revision, fingerprint, ...binding, ...focus }, null, 2) + '\n';
+  if (Buffer.byteLength(contents) > FOCUS_LIMIT) throw new Error('The published focus view exceeds the 128 KiB loader limit.');
   const target = path.join(root, targetPath);
   const parent = path.dirname(target);
   await fs.mkdir(parent).catch(error => { if (error.code !== 'EEXIST') throw error; });
   if (await fs.realpath(parent) !== parent) throw new Error('The focus folder must be inside the workspace and cannot be a symlink.');
   const temporary = path.join(parent, '.view-' + randomUUID() + '.tmp');
   try {
-    await fs.writeFile(temporary, JSON.stringify({ version: 1, revision, fingerprint, ...binding, ...focus }, null, 2) + '\n',
-      { mode: 0o600, flag: 'wx' });
+    await fs.writeFile(temporary, contents, { mode: 0o600, flag: 'wx' });
     await fs.rename(temporary, target);
   } finally {
     await fs.unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; });
@@ -45,4 +50,4 @@ async function historyFocus(root, graph) {
   return validateFocus(report, { ...graph, fingerprint });
 }
 
-module.exports = { HISTORY_VIEW, historyFingerprint, publishFocus, historyFocus };
+module.exports = { HISTORY_VIEW, historyFingerprint, publishFocus, historyFocus, writeFocusDraft };
