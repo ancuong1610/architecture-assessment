@@ -3,7 +3,7 @@
 const fs = require("node:fs/promises");
 const { posix } = require("node:path");
 const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = require("node:fs").constants;
-const { localFile } = require("./snapshot.cjs");
+const { git, localFile, localPath } = require("./snapshot.cjs");
 
 const ARITY = new Map([["exists", 1], ["defines", 2], ["depends_on", 2], ["not_depends_on", 2]]);
 const SYMBOL_KINDS = new Set(["function", "class", "method"]);
@@ -265,13 +265,14 @@ async function claimDocument(root, doc) {
     const parts = [];
     const lineStarts = [];
     let offset = 0;
-    plainMarkdownLines(await handle.readFile("utf8")).forEach((text, index) => {
+    const markdown = await handle.readFile("utf8");
+    plainMarkdownLines(markdown).forEach((text, index) => {
       if (!text) return;
       parts.push(text);
       lineStarts.push({ offset, line: index + 1 });
       offset += text.length + 1;
     });
-    return { text: parts.join(" "), lineStarts };
+    return { text: parts.join(" "), lineStarts, markdown };
   } catch {
     return null;
   } finally {
@@ -291,10 +292,171 @@ async function nameOccursInFile(root, [file, qualified]) {
     .test(bytes.toString("utf8"));
 }
 
+function markdownSections(markdown) {
+  const lines = markdown.split(/\r?\n/);
+  if (lines.at(-1) === "") lines.pop();
+  const headings = [];
+  let fence;
+  let comment = false;
+  let paragraph;
+  for (const [index, line] of lines.entries()) {
+    const delimiter = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (delimiter && delimiter[1][0] === fence[0] && delimiter[1].length >= fence.length && !delimiter[2].trim()) {
+        fence = undefined;
+      }
+      continue;
+    }
+    if (comment || /^ {0,3}<!--/.test(line)) {
+      comment = !line.includes("-->");
+      paragraph = undefined;
+      continue;
+    }
+    if (delimiter && (delimiter[1][0] === "~" || !delimiter[2].includes("`"))) {
+      fence = delimiter[1];
+      paragraph = undefined;
+      continue;
+    }
+    const heading = /^ {0,3}(#{1,6})(?:[ \t]|$)/.exec(line);
+    const underline = /^ {0,3}(=+|-+)[ \t]*$/.exec(line);
+    if (heading) {
+      headings.push({ start: index + 1, level: heading[1].length });
+      paragraph = undefined;
+    } else if (underline) {
+      if (paragraph !== undefined) headings.push({ start: paragraph, level: underline[1][0] === "=" ? 1 : 2 });
+      paragraph = undefined;
+    } else if (/^ {0,3}\S/.test(line) && !/^\s*(?:[><]|\d+[.)]\s|[*+-](?:\s|$)|(?:[*_-]\s*){3,}$)/.test(line)) {
+      paragraph ??= index + 1;
+    } else {
+      paragraph = undefined;
+    }
+  }
+  return { headings, lineCount: lines.length };
+}
+
+function sectionRange(document, line) {
+  document.sections ??= markdownSections(document.markdown);
+  const { headings, lineCount } = document.sections;
+  const at = headings.findLastIndex(heading => heading.start <= line);
+  if (at < 0) return { start: 1, end: lineCount };
+  const { start, level } = headings[at];
+  const next = headings.find((heading, index) => index > at && heading.level <= level);
+  return { start, end: next ? next.start - 1 : lineCount };
+}
+
+function newestBlamedLine(porcelain, uncommitted) {
+  const times = new Map();
+  let commit;
+  let latest;
+  for (const line of porcelain.split("\n")) {
+    const header = /^([a-f0-9]{40}|[a-f0-9]{64}) \d+ \d+(?: \d+)?$/.exec(line);
+    if (header) commit = header[1];
+    else if (commit && line.startsWith("committer-time ")) times.set(commit, Number(line.slice(15)));
+    else if (commit && line.startsWith("\t")) {
+      const revision = /^0+$/.test(commit) ? uncommitted : { commit, time: times.get(commit) };
+      if (!Number.isFinite(revision.time)) return null;
+      if (!latest || revision.time > latest.time) latest = revision;
+      commit = undefined;
+    }
+  }
+  return latest;
+}
+
+async function elementFiles(root, kind, operands, files) {
+  if (kind === "structural") {
+    return [...new Set(operands.flatMap(operand => inventoryPaths(operand, files)))].filter(localPath).sort();
+  }
+  const paths = new Set();
+  for (const operand of operands) {
+    if (typeof operand !== "string") continue;
+    const directory = operand.endsWith("/");
+    const file = directory ? operand.slice(0, -1) : operand;
+    if (!localPath(file)) continue;
+    if (!directory && (files.includes(file) || await localFile(root, file))) paths.add(file);
+    else for (const entry of inventoryPaths(file + "/", files)) paths.add(entry);
+  }
+  return [...paths].filter(localPath).sort();
+}
+
+function stalenessCheck(root, options) {
+  const uncommitted = { commit: null, time: Math.floor(Date.now() / 1000) };
+  const gitOptions = { env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", GIT_TERMINAL_PROMPT: "0" } };
+  const runGit = args => git(root, args, gitOptions);
+  const tracked = new Map();
+  const sections = new Map();
+  const elements = new Map();
+  let workTree;
+  let inventory = options?.repositoryFiles;
+
+  async function sectionRevision(doc, start, end) {
+    try {
+      const blame = await runGit(["-c", "blame.ignoreRevsFile=", "blame", "--porcelain", "--no-textconv",
+        "-L", start + "," + end, "--", doc]);
+      return newestBlamedLine(blame, uncommitted);
+    } catch {
+      // A staged new document has no lines in HEAD. This includes an unborn branch.
+      const head = await runGit(["rev-parse", "--verify", "--quiet", "HEAD"]).catch(error => {
+        if (error.code === 1) return "";
+        throw error;
+      });
+      if (!head || !(await runGit(["ls-tree", "-z", "HEAD", "--", doc]))) return uncommitted;
+      return null;
+    }
+  }
+
+  async function elementRevision(file) {
+    const changes = await runGit(["status", "--porcelain=v1", "-z", "--untracked-files=all",
+      "--no-renames", "--ignore-submodules=all", "--", file]);
+    if (changes) return { path: file, ...uncommitted };
+    const log = (await runGit(["log", "-1", "--no-show-signature", "--format=%H %ct", "--", file])).trim();
+    if (!log) return { path: file, ...uncommitted };
+    const [commit, time] = log.split(" ");
+    return { path: file, commit, time: Number(time) };
+  }
+
+  return async (claim, status, document, line) => {
+    const { doc, kind, predicate } = claim;
+    let operands;
+    if (kind === "descriptive" && Array.isArray(claim.elements)) operands = claim.elements;
+    if (kind === "structural" && status.reason !== "no predicate") {
+      operands = predicate.op === "defines" ? predicate.args.slice(0, 1) : predicate.args;
+    }
+    if (!operands) return {};
+    workTree ??= await runGit(["rev-parse", "--is-inside-work-tree"]).then(value => value.trim() === "true", () => false);
+    if (!workTree) return { staleReason: "outside a Git work tree" };
+
+    try {
+      if (!tracked.has(doc)) tracked.set(doc, Boolean(await runGit(["ls-files", "--cached", "-z", "--", doc])));
+      if (!tracked.get(doc)) return { staleReason: "document is untracked" };
+    } catch {
+      return { staleReason: "document tracking unavailable" };
+    }
+    if (line === undefined) return {};
+    const { start, end } = sectionRange(document, line);
+    const key = [doc, start, end].join("\0");
+    if (!sections.has(key)) sections.set(key, await sectionRevision(doc, start, end).catch(() => null));
+    const revision = sections.get(key);
+    if (!revision) return { staleReason: "section revision unavailable" };
+
+    inventory ??= await require("./analyze.cjs").repositoryFiles(root);
+    let newest;
+    for (const file of await elementFiles(root, kind, operands, inventory)) {
+      if (!elements.has(file)) elements.set(file, await elementRevision(file).catch(() => null));
+      const element = elements.get(file);
+      if (!element || !Number.isFinite(element.time)) return { staleReason: "element revision unavailable" };
+      if (element.time > revision.time && (!newest || element.time > newest.time)) newest = element;
+    }
+    if (!newest) return { stale: false };
+    return { stale: true, staleEvidence: { section: { doc, start, end, ...revision }, element: newest } };
+  };
+}
+
 async function checkAnchoredClaims(root, graph, claims, options) {
   const statuses = checkAll(graph, claims, options);
   const documents = new Map();
-  for (const [index, { doc, quote, predicate }] of claims.entries()) {
+  const checkStaleness = stalenessCheck(root, options);
+  for (const [index, claim] of claims.entries()) {
+    const { doc, quote, predicate } = claim;
     const status = statuses[index];
     // Only the repository-backed check can consult names that are absent from the graph.
     if (status.value === "contradicted" && predicate.op === "defines" &&
@@ -305,7 +467,7 @@ async function checkAnchoredClaims(root, graph, claims, options) {
     }
     if (doc === undefined) continue;
     const text = typeof quote === "string" ? plainMarkdownLines(quote).filter(Boolean).join(" ") : "";
-    if (text && !documents.has(doc)) documents.set(doc, await claimDocument(root, doc));
+    if (!documents.has(doc)) documents.set(doc, await claimDocument(root, doc));
     const document = documents.get(doc);
     const offset = text && document ? document.text.indexOf(text) : -1;
     if (offset < 0) {
@@ -316,6 +478,7 @@ async function checkAnchoredClaims(root, graph, claims, options) {
       status.anchor = { line };
       status.lines = [line, line];
     }
+    if (document) Object.assign(status, await checkStaleness(claim, status, document, status.anchor?.line));
   }
   return statuses;
 }

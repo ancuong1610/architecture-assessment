@@ -8,7 +8,7 @@ const path = require("node:path");
 const { test } = require("node:test");
 const { expand, checkClaim, checkAll } = require("../src/intent.cjs");
 const { repositoryFiles } = require("../src/analyze.cjs");
-const { snapshot } = require("../src/snapshot.cjs");
+const { git, snapshot } = require("../src/snapshot.cjs");
 
 async function makeRepo(t, files) {
   const root = await mkdtemp(path.join(os.tmpdir(), "architecture-intent-"));
@@ -708,9 +708,209 @@ test("intent CLI replaces a stale line range with the first line of a Markdown q
   const claim = { ...structural("exists", "a.ts"), doc: "docs/architecture.md", lines: [80, 81],
     quote: "The `worker_pool` dispatches   jobs." };
   const { statuses, summary } = await runIntent(t, root, [claim]);
-  assert.deepEqual(statuses, [{ ...status("holds"), lines: [3, 3], anchor: { line: 3 } }]);
+  assert.deepEqual(statuses, [{ ...status("holds"), lines: [3, 3], anchor: { line: 3 },
+    staleReason: "outside a Git work tree" }]);
   assert.deepEqual(summary, { holds: 1 });
 });
+
+const DOCUMENT_DATE = "2024-01-02T12:00:00Z";
+const LATER_DATE = "2024-01-03T12:00:00Z";
+const seconds = date => Date.parse(date) / 1000;
+
+async function commitFixture(root, date, authorDate = date) {
+  await git(root, ["add", "--", "."]);
+  await git(root, [
+    "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false",
+    "commit", "--quiet", "-m", "fixture",
+  ], { env: { ...process.env, GIT_AUTHOR_DATE: authorDate, GIT_COMMITTER_DATE: date } });
+  return (await git(root, ["rev-parse", "HEAD"])).trim();
+}
+
+function anchoredClaim(claim) {
+  return { ...claim, doc: "doc.md", quote: "The worker dispatches jobs.", lines: [90, 91] };
+}
+
+test("Task 7.1–3 uses the anchored section, ignores an unrelated edit, and picks the newest inventory file", async t => {
+  const root = await makeRepo(t, {
+    "doc.md": "# Architecture\n## Worker\nThe worker dispatches jobs.\n\n### Details\nMore information.\n\n## Unrelated\nOld text.\n",
+    "src/worker.ts": "export class Worker {}\n",
+    "src/nested/schema.json": "{}\n",
+    "other.ts": "export {};\n",
+  });
+  await git(root, ["init", "--quiet"]);
+  await commitFixture(root, DOCUMENT_DATE);
+  const sectionDate = "2024-01-02T18:00:00Z";
+  const docFile = path.join(root, "doc.md");
+  const document = "# Architecture\n## Worker\nThe worker dispatches jobs.\n\n### Details\nUpdated information.\n\n## Unrelated\nOld text.\n";
+  await writeFile(docFile, document);
+  const docCommit = await commitFixture(root, sectionDate, "2024-01-20T12:00:00Z");
+  await writeFile(path.join(root, "src/worker.ts"), "export class Worker { dispatch() {} }\n");
+  await commitFixture(root, "2024-01-03T01:00:00Z");
+  await writeFile(path.join(root, "src/nested/schema.json"), '{"worker": true}\n');
+  const elementCommit = await commitFixture(root, LATER_DATE);
+  await writeFile(docFile, document.replace("Old text.", "New text."));
+  await commitFixture(root, "2024-01-04T12:00:00Z");
+  const { statuses: [result] } = await runIntent(t, root, [anchoredClaim(structural("depends_on", "other.ts", "src/"))]);
+  assert.deepEqual(result, {
+    ...status("contradicted"), lines: [3, 3], anchor: { line: 3 }, stale: true,
+    staleEvidence: {
+      section: { doc: "doc.md", start: 2, end: 7, commit: docCommit, time: seconds(sectionDate) },
+      element: { path: "src/nested/schema.json", commit: elementCommit, time: seconds(LATER_DATE) },
+    },
+  });
+});
+
+test("Task 7.1–3 treats a newer or equally old section as fresh and uses the whole document before a heading", async t => {
+  const root = await makeRepo(t, { "src/worker.ts": "export class Worker {}\n" });
+  await git(root, ["init", "--quiet"]);
+  await commitFixture(root, DOCUMENT_DATE);
+  await writeFile(path.join(root, "doc.md"), "The worker dispatches jobs.\n\n# Details\nOther text.\n");
+  await writeFile(path.join(root, "src/same.ts"), "export {};\n");
+  await commitFixture(root, LATER_DATE);
+  const { statuses } = await runIntent(t, root, ["src/worker.ts", "src/same.ts"].map(file =>
+    anchoredClaim(structural("exists", file))));
+  assert.deepEqual(statuses, statuses.map(() =>
+    ({ ...status("holds"), lines: [1, 1], anchor: { line: 1 }, stale: false })));
+});
+
+test("Task 7.1 recognizes Setext headings and ignores heading-looking lines in fenced code and comments", async t => {
+  const root = await makeRepo(t, {
+    "doc.md": "Title\n=====\n\nWorker\n------\nThe worker dispatches jobs.\n\n```sh\n# comment\n```\n\n<!--\n# hidden\n-->\n## Unrelated\nOther text.\n",
+    "src/worker.ts": "export class Worker {}\n",
+  });
+  await git(root, ["init", "--quiet"]);
+  const docCommit = await commitFixture(root, DOCUMENT_DATE);
+  await writeFile(path.join(root, "src/worker.ts"), "export class Worker { run() {} }\n");
+  await commitFixture(root, LATER_DATE);
+  const { statuses: [result] } = await runIntent(t, root, [anchoredClaim(structural("exists", "src/worker.ts"))]);
+  assert.deepEqual(result.staleEvidence?.section, {
+    doc: "doc.md", start: 4, end: 14, commit: docCommit, time: seconds(DOCUMENT_DATE),
+  });
+});
+
+test("Task 7.2–3 treats staged, unstaged, and new element files as changed now", async t => {
+  const root = await makeRepo(t, {
+    "doc.md": "The worker dispatches jobs.\nFurther details.\n",
+    "src/staged.ts": "export class Worker {}\n",
+    "src/unstaged.ts": "export {};\n",
+  });
+  await git(root, ["init", "--quiet"]);
+  const docCommit = await commitFixture(root, DOCUMENT_DATE);
+  await writeFile(path.join(root, "src/staged.ts"), "export class Worker { dispatch() {} }\n");
+  await git(root, ["add", "--", "src/staged.ts"]);
+  await writeFile(path.join(root, "src/unstaged.ts"), "export const fresh = true;\n");
+  await writeFile(path.join(root, "src/new.ts"), "export {};\n");
+  const paths = ["src/staged.ts", "src/unstaged.ts", "src/new.ts"];
+  const before = Math.floor(Date.now() / 1000);
+  const { statuses } = await runIntent(t, root, [
+    anchoredClaim(structural("exists", paths[0] + "#Worker")),
+    ...paths.slice(1).map(file => anchoredClaim(structural("exists", file))),
+  ]);
+  const after = Math.floor(Date.now() / 1000);
+  for (const [index, result] of statuses.entries()) {
+    assert.equal(result.value, "holds");
+    assert.equal(result.stale, true);
+    assert.deepEqual(result.staleEvidence.section, {
+      doc: "doc.md", start: 1, end: 2, commit: docCommit, time: seconds(DOCUMENT_DATE),
+    });
+    const { path: file, commit, time } = result.staleEvidence.element;
+    assert.equal(file, paths[index]);
+    assert.equal(commit, null);
+    assert.ok(time >= before && time <= after);
+  }
+});
+
+test("Task 7.1–3 treats an uncommitted section line as changed now", async t => {
+  const root = await makeRepo(t, { "doc.md": "# Worker\nThe worker dispatches jobs.\n", "worker.ts": "export {};\n" });
+  await git(root, ["init", "--quiet"]);
+  await commitFixture(root, DOCUMENT_DATE);
+  await writeFile(path.join(root, "worker.ts"), "export const changed = true;\n");
+  await commitFixture(root, LATER_DATE);
+  await writeFile(path.join(root, "doc.md"), "# Worker\nThe worker dispatches jobs.\nUpdated description.\n");
+  await git(root, ["add", "--", "doc.md"]);
+  const { statuses: [result] } = await runIntent(t, root, [anchoredClaim(structural("exists", "worker.ts"))]);
+  assert.deepEqual(result, { ...status("holds"), lines: [2, 2], anchor: { line: 2 }, stale: false });
+});
+
+test("Task 7.3 omits staleness for an untracked document", async t => {
+  const root = await makeRepo(t, { "worker.ts": "export {};\n" });
+  await git(root, ["init", "--quiet"]);
+  await commitFixture(root, DOCUMENT_DATE);
+  await writeFile(path.join(root, "doc.md"), "The worker dispatches jobs.\n");
+  const claim = anchoredClaim(structural("exists", "worker.ts"));
+  const { statuses } = await runIntent(t, root, [claim, { ...claim, quote: "An absent quote." }]);
+  assert.deepEqual(statuses, [
+    { ...status("holds"), lines: [1, 1], anchor: { line: 1 }, staleReason: "document is untracked" },
+    { ...status("holds"), anchor: null, unanchored: true, staleReason: "document is untracked" },
+  ]);
+});
+
+test("Task 7.3 gives the non-Git reason for an existing document with an absent quote", async t => {
+  const root = await makeRepo(t, { "doc.md": "# Worker\nDifferent text.\n", "worker.ts": "export {};\n" });
+  const claim = anchoredClaim(structural("exists", "worker.ts"));
+  const { statuses: [result] } = await runIntent(t, root, [claim]);
+  assert.deepEqual(result, { ...status("holds"), anchor: null, unanchored: true, staleReason: "outside a Git work tree" });
+});
+
+test("Task 7.1–3 treats a staged new document as changed now before and after the first commit", async t => {
+  const root = await makeRepo(t, {
+    "doc.md": "# Worker\nThe worker dispatches jobs.\n",
+    "worker.ts": "export {};\n",
+  });
+  await git(root, ["init", "--quiet"]);
+  await git(root, ["add", "--", "doc.md"]);
+  const claim = anchoredClaim(structural("exists", "worker.ts"));
+  const expected = { ...status("holds"), lines: [2, 2], anchor: { line: 2 }, stale: false };
+  const initial = await runIntent(t, root, [claim]);
+  await git(root, ["rm", "--cached", "--quiet", "--", "doc.md"]);
+  await rm(path.join(root, "doc.md"));
+  await commitFixture(root, DOCUMENT_DATE);
+  await writeFile(path.join(root, "doc.md"), "# Worker\nThe worker dispatches jobs.\n");
+  await git(root, ["add", "--", "doc.md"]);
+  const afterFirstCommit = await runIntent(t, root, [claim]);
+  assert.deepEqual([initial.statuses[0], afterFirstCommit.statuses[0]], [expected, expected]);
+});
+
+test("Task 7.4 adds only staleness to descriptive claims with element paths", async t => {
+  const root = await makeRepo(t, {
+    "doc.md": "# Worker\nThe worker dispatches jobs.\n",
+    "src/worker.ts": "export {};\n",
+  });
+  await git(root, ["init", "--quiet"]);
+  await commitFixture(root, DOCUMENT_DATE);
+  await writeFile(path.join(root, "src/worker.ts"), "export const changed = true;\n");
+  await commitFixture(root, LATER_DATE);
+  const descriptive = { id: "claim", kind: "descriptive" };
+  const claims = [descriptive, { ...descriptive, elements: ["missing.ts", "src"] },
+    { ...descriptive, elements: ["missing.ts"] }];
+  const { statuses } = await runIntent(t, root, claims.map(anchoredClaim));
+  const base = { ...status("unchecked", { reason: "not structural" }), lines: [2, 2], anchor: { line: 2 } };
+  assert.deepEqual(statuses[0], base);
+  assert.equal(statuses[1].staleEvidence?.element.path, "src/worker.ts");
+  const { staleEvidence, ...withFlag } = statuses[1];
+  assert.deepEqual(withFlag, { ...base, stale: true });
+  assert.deepEqual(statuses[2], { ...base, stale: false });
+});
+
+for (const [name, suffix, code] of [
+  ["JSDoc import tag", "js", specifier => `/** @import {X} from '${specifier}' */\nlet x;`],
+  ["relative module augmentation", "ts", specifier => `export {};\ndeclare module '${specifier}' { interface X {} }`],
+  ["relative triple-slash types directive", "ts", specifier => `/// <reference types="${specifier}" />\nexport {};`],
+]) {
+  test(`Task 7.5 ${name} contributes resolved edges and unresolved sites`, async t => {
+    const resolved = `src/a/resolved.${suffix}`;
+    const unresolved = `src/a/unresolved.${suffix}`;
+    const target = "src/b.d.ts";
+    const graph = await graphFrom(t, {
+      [resolved]: code("../b"), [unresolved]: code("../missing"), [target]: "export interface X {}",
+    });
+    const line = name === "relative module augmentation" ? 2 : 1;
+    assert.deepEqual([resolved, unresolved].map(file => checkClaim(graph, structural("not_depends_on", file, target))), [
+      status("contradicted", { evidence: [`${resolved}:${line} -> ${target}`] }),
+      status("unchecked", { reason: "incomplete evidence", evidence: [`${unresolved}:${line}: unresolved '../missing'`] }),
+    ]);
+  });
+}
 
 test("intent CLI marks absent quotes and missing docs unanchored without replacing the verdict reason", async t => {
   const root = await makeRepo(t, { "doc.md": "This is a different sentence." });

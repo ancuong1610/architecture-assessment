@@ -218,12 +218,17 @@ function createProgram(root, files, warnings) {
     },
   };
   const resolutionCache = ts.createModuleResolutionCache(root, (name) => name, options);
+  const typeResolutionCache = ts.createTypeReferenceDirectiveResolutionCache(root, (name) => name, options);
   return {
     program: ts.createProgram([...sourcePaths], options, compilerHost),
     pathAliasPrefixes: [...pathAliasPrefixes].sort(),
     resolveModule(specifier, referrer) {
       return ts.resolveModuleName(specifier, referrer, options, compilerHost, resolutionCache)
         .resolvedModule?.resolvedFileName;
+    },
+    resolveTypeReference(specifier, referrer) {
+      return ts.resolveTypeReferenceDirective(specifier, referrer, options, compilerHost, undefined, typeResolutionCache)
+        .resolvedTypeReferenceDirective?.resolvedFileName;
     },
   };
 }
@@ -290,9 +295,16 @@ function requireResolution(callee, checker) {
   }
 }
 
+function isRelativeModuleSpecifier(name) {
+  return /^\.{1,2}(?:[\\/]|$)/.test(name);
+}
+
 function moduleImport(node, checker) {
-  if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+  if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || ts.isJSDocImportTag(node)) &&
       node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) return { specifier: node.moduleSpecifier };
+  if (ts.isModuleDeclaration(node) && ts.isStringLiteral(node.name) && isRelativeModuleSpecifier(node.name.text)) {
+    return { specifier: node.name };
+  }
   if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference) &&
       node.moduleReference.expression) {
     return { specifier: node.moduleReference.expression };
@@ -390,7 +402,7 @@ async function analyze(inputRoot) {
     return result;
   }
 
-  const { program, resolveModule, pathAliasPrefixes } = createProgram(root, files, warnings);
+  const { program, resolveModule, resolveTypeReference, pathAliasPrefixes } = createProgram(root, files, warnings);
   if (pathAliasPrefixes.length) coverage.pathAliasPrefixes = pathAliasPrefixes;
   const checker = program.getTypeChecker();
   const usedIds = new Set();
@@ -475,6 +487,11 @@ async function analyze(inputRoot) {
     for (const { fileName, pos } of source.referencedFiles) {
       const line = source.getLineAndCharacterOfPosition(pos).line + 1;
       recordImport(path.resolve(path.dirname(source.fileName), fileName), relativeSpecifier(fileName), line);
+    }
+    for (const { fileName, pos } of source.typeReferenceDirectives) {
+      if (!isRelativeModuleSpecifier(fileName)) continue;
+      const line = source.getLineAndCharacterOfPosition(pos).line + 1;
+      recordImport(resolveTypeReference(fileName, source.fileName), fileName, line);
     }
     const visit = (node, owner) => {
       owner = declarations.get(node) ?? owner;
