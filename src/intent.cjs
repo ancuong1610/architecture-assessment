@@ -1,5 +1,9 @@
 "use strict";
 
+const fs = require("node:fs/promises");
+const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = require("node:fs").constants;
+const { localFile } = require("./snapshot.cjs");
+
 const ARITY = new Map([["exists", 1], ["defines", 2], ["depends_on", 2], ["not_depends_on", 2]]);
 const SYMBOL_KINDS = new Set(["function", "class", "method"]);
 const CODE_FILE = /\.(?:py|[cm]?[jt]s|[jt]sx)$/i;
@@ -89,4 +93,61 @@ function checkAll(graph, claims) {
   return claims.map(claim => checkClaim(graph, claim));
 }
 
-module.exports = { expand, checkClaim, checkAll };
+function plainMarkdownLines(text) {
+  return text
+    .replace(/\[([^\[\]]+)\](\((?:[^()]|\([^()]*\))*\)|\[[^\[\]]*\])/g,
+      (_, label, destination) => label + destination.replace(/[^\r\n]/g, ""))
+    .replace(/(?<!\*)(\*{1,3})(?=\S)([^*]*?[^*\s])\1(?!\*)/g, "$2")
+    .replace(/(?<![\p{L}\p{N}_])(_{1,3})(?=\S)([^\r\n]*?\S)\1(?![\p{L}\p{N}_])/gu, "$2")
+    .replace(/`+/g, "")
+    .split(/\r\n?|\n/)
+    .map(line => line.trim().replace(/\s+/g, " "));
+}
+
+async function claimDocument(root, doc) {
+  let handle;
+  try {
+    const file = await localFile(root, doc);
+    if (!file) return null;
+    handle = await fs.open(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    if (!(await handle.stat()).isFile()) return null;
+    const parts = [];
+    const lineStarts = [];
+    let offset = 0;
+    plainMarkdownLines(await handle.readFile("utf8")).forEach((text, index) => {
+      if (!text) return;
+      parts.push(text);
+      lineStarts.push({ offset, line: index + 1 });
+      offset += text.length + 1;
+    });
+    return { text: parts.join(" "), lineStarts };
+  } catch {
+    return null;
+  } finally {
+    await handle?.close();
+  }
+}
+
+async function checkAnchoredClaims(root, graph, claims) {
+  const statuses = checkAll(graph, claims);
+  const documents = new Map();
+  for (const [index, { doc, quote }] of claims.entries()) {
+    if (doc === undefined) continue;
+    const status = statuses[index];
+    const text = typeof quote === "string" ? plainMarkdownLines(quote).filter(Boolean).join(" ") : "";
+    if (text && !documents.has(doc)) documents.set(doc, await claimDocument(root, doc));
+    const document = documents.get(doc);
+    const offset = text && document ? document.text.indexOf(text) : -1;
+    if (offset < 0) {
+      status.anchor = null;
+      status.unanchored = true;
+    } else {
+      const { line } = document.lineStarts.findLast(start => start.offset <= offset);
+      status.anchor = { line };
+      status.lines = [line, line];
+    }
+  }
+  return statuses;
+}
+
+module.exports = { expand, checkClaim, checkAll, checkAnchoredClaims };

@@ -7,7 +7,7 @@ const { historyFingerprint, publishFocus } = require('../src/visual-focus.cjs');
 const { runUpstream } = require('../src/upstream.cjs');
 const { renderBoardingDocs } = require('../src/boarding-docs.cjs');
 const { reviewMarkdown } = require('../src/slice-review.cjs');
-const { checkAll } = require('../src/intent.cjs');
+const { checkAnchoredClaims } = require('../src/intent.cjs');
 
 function print(value) {
   process.stdout.write(JSON.stringify(value, null, 2) + '\n');
@@ -100,7 +100,7 @@ async function main(args) {
   const graph = revision ? await historyFrame(root, revision, parent ?? base, parent ? 'parent' : undefined, { python }) :
     await snapshot(root, { base, importFile, python, includeReview: command === 'review', loadFocus: command === 'snapshot' });
   if (command === 'intent') {
-    const statuses = checkAll(graph, claims);
+    const statuses = await checkAnchoredClaims(root, graph, claims);
     const summary = {};
     for (const { value } of statuses) summary[value] = (summary[value] ?? 0) + 1;
     print({ statuses, summary });

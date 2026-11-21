@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
-const { mkdtemp, mkdir, rm, writeFile } = require("node:fs/promises");
+const { mkdtemp, mkdir, rm, symlink, writeFile } = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
@@ -224,4 +224,43 @@ test("intent CLI reports all four statuses from an unversioned repo and rejects 
     assert.equal(failure.stdout, "");
     assert.match(failure.stderr, /Invalid claims file/);
   }
+});
+
+async function runIntent(t, root, claims) {
+  const directory = await makeRepo(t, { "claims.json": JSON.stringify({ claims }) });
+  const args = [path.join(__dirname, "../bin/assessment.cjs"), "intent", root, "--claims", path.join(directory, "claims.json")];
+  const result = spawnSync(process.execPath, args, { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
+}
+
+test("intent CLI replaces a stale line range with the first line of a Markdown quote", async t => {
+  const root = await makeRepo(t, {
+    "a.ts": "",
+    "docs/architecture.md": "# Architecture\r\n\r\nThe [**`worker_pool`**](api.md#pool)\r\n  _dispatches_\t jobs.\r\nThe worker_pool dispatches jobs.\r\n",
+  });
+  const claim = { ...structural("exists", "a.ts"), doc: "docs/architecture.md", lines: [80, 81],
+    quote: "The `worker_pool` dispatches   jobs." };
+  const { statuses, summary } = await runIntent(t, root, [claim]);
+  assert.deepEqual(statuses, [{ ...status("holds"), lines: [3, 3], anchor: { line: 3 } }]);
+  assert.deepEqual(summary, { holds: 1 });
+});
+
+test("intent CLI marks absent quotes and missing docs unanchored without replacing the verdict reason", async t => {
+  const root = await makeRepo(t, { "doc.md": "This is a different sentence." });
+  const claim = { id: "claim", kind: "descriptive", lines: [1, 1], quote: "The requested sentence." };
+  const { statuses } = await runIntent(t, root, [{ ...claim, doc: "doc.md" }, { ...claim, doc: "missing.md" }]);
+  const expected = { ...status("unchecked", { reason: "not structural" }), anchor: null, unanchored: true };
+  assert.deepEqual(statuses, [expected, expected]);
+});
+
+test("intent CLI cannot anchor a quote to a path or symlink outside the repository", async t => {
+  const root = await makeRepo(t, { "a.ts": "" });
+  const outside = await makeRepo(t, { "doc.md": "A sentence outside the repo." });
+  const outsideDoc = path.join(outside, "doc.md");
+  await symlink(outside, path.join(root, "linked"));
+  const claim = { ...structural("exists", "a.ts"), quote: "A sentence outside the repo." };
+  const claims = [outsideDoc, path.relative(root, outsideDoc), "linked/doc.md"].map(doc => ({ ...claim, doc }));
+  const { statuses } = await runIntent(t, root, claims);
+  assert.deepEqual(statuses, claims.map(() => ({ ...status("holds"), anchor: null, unanchored: true })));
 });
