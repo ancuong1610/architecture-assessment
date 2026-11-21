@@ -56,6 +56,15 @@ function unanalyzedSources(operand, repositoryFiles, analyzedFiles) {
     .sort().map(file => `${file}: not analyzed`);
 }
 
+function symlinkSourceGaps(operand, symlinks, analyzedFiles) {
+  const directory = operand.endsWith("/");
+  const file = analyzedFiles?.[0] ?? operand;
+  return symlinks.filter(link => directory
+    ? link.startsWith(operand) || operand.startsWith(link + "/")
+    : file === link || file.startsWith(link + "/") || (!analyzedFiles && file.startsWith(link + "#")))
+    .map(link => `${link}: symlink not analyzed`);
+}
+
 function coverageGaps(coverage, sourceFiles, targetFiles, targetComponents, packageImports) {
   const gaps = [];
   if (coverage.truncated) gaps.push("analysis truncated");
@@ -66,6 +75,7 @@ function coverageGaps(coverage, sourceFiles, targetFiles, targetComponents, pack
   }
   const pythonRoots = new Set(targetFiles.flatMap(file => file.split("/").slice(0, -1)));
   const targetExtensions = new Set(targetFiles.map(file => posix.extname(file).toLowerCase()));
+  const targetDirectories = new Set(targetFiles.map(file => posix.dirname(file)));
   const jsPrefixes = new Set(coverage.pathAliasPrefixes);
   for (const file of targetFiles) jsPrefixes.add(file.split("/", 1)[0]);
   const workspaceRoots = new Map((coverage.workspacePackageRoots ?? [])
@@ -74,7 +84,7 @@ function coverageGaps(coverage, sourceFiles, targetFiles, targetComponents, pack
   const packageSites = new Set(packageImports.map(({ source, line, target }) =>
     `${source.slice(FILE_PREFIX.length)}:${line}: imports package ${target.slice(COMPONENT_PREFIX.length)}`));
   gaps.push(...packageSites);
-  for (const { file, line, specifier, level } of coverage.unresolvedImportSites ?? []) {
+  for (const { file, line, specifier, level, targetPath } of coverage.unresolvedImportSites ?? []) {
     if (!sources.has(file)) continue;
     let couldNameTarget;
     if (specifier === "<dynamic>") {
@@ -82,6 +92,9 @@ function coverageGaps(coverage, sourceFiles, targetFiles, targetComponents, pack
     } else if (/\.py$/i.test(file)) {
       couldNameTarget = level > 0 || pythonRoots.has(specifier.split(".", 1)[0]);
     } else {
+      // A relative file URL has a fixed directory unless a symlink redirects the path.
+      if (targetPath !== undefined && !targetDirectories.has(posix.dirname(targetPath)) &&
+          !coverage.symlinks?.some(link => targetPath === link || targetPath.startsWith(link + "/"))) continue;
       if (specifier.startsWith("./") || specifier.startsWith("../")) {
         const extension = posix.extname(specifier.split(/[?#]/, 1)[0]).toLowerCase();
         if (extension && !CODE_FILE.test(extension) && !targetExtensions.has(extension)) continue;
@@ -90,7 +103,7 @@ function coverageGaps(coverage, sourceFiles, targetFiles, targetComponents, pack
       const packageName = specifier.startsWith("@") ? segments.join("/") : segments[0];
       const directory = workspaceRoots.get(packageName);
       if (directory !== undefined && packageSites.has(`${file}:${line}: imports package ${directory}`)) continue;
-      couldNameTarget = /^(?:[./#]|[@~]\/)/.test(specifier) || jsPrefixes.has(segments[0]) ||
+      couldNameTarget = targetPath !== undefined || /^(?:[./#]|[@~]\/)/.test(specifier) || jsPrefixes.has(segments[0]) ||
         directory !== undefined;
     }
     if (couldNameTarget) gaps.push(`${file}:${line}: unresolved '${specifier}'`);
@@ -177,17 +190,19 @@ function checkClaim(graph, claim, { repositoryFiles } = {}) {
     return expand(graph, operand, files);
   });
   const missing = operands.filter((_, index) => expansions[index] === null);
-  if (op !== "exists" && missing.length && repositoryFiles) {
-    const unanalyzed = missing.some(operand =>
+  const coverage = graph.coverage ?? {};
+  const symlinkGaps = op === "depends_on" || op === "not_depends_on"
+    ? symlinkSourceGaps(args[0], coverage.symlinks ?? [], expansions[0]) : [];
+  if (op !== "exists" && missing.length) {
+    const unanalyzed = repositoryFiles && missing.some(operand =>
       inventoryPaths(operand, repositoryFiles).some(file => !files.includes(file)));
-    if (unanalyzed) {
-      const gaps = op === "defines" ? [] : unanalyzedSources(args[0], repositoryFiles, expansions[0]);
+    if (unanalyzed || (expansions[0] === null && symlinkGaps.length)) {
+      const gaps = op === "defines" ? [] : [...unanalyzedSources(args[0], repositoryFiles, expansions[0]), ...symlinkGaps];
       return status("unchecked", "not analyzed", gaps);
     }
   }
   if (missing.length) return status("not built", null, missing);
   if (op === "exists") return status("holds");
-  const coverage = graph.coverage ?? {};
   if (op === "defines") {
     const [file, name] = args;
     const defined = graph.nodes.some(node => node.file === file && SYMBOL_KINDS.has(node.kind) &&
@@ -220,7 +235,7 @@ function checkClaim(graph, claim, { repositoryFiles } = {}) {
     return status(op === "depends_on" ? "holds" : "contradicted", null, [evidence]);
   }
   const gaps = coverageGaps(coverage, sourceFiles, targetFiles, targetComponents, packageImports);
-  gaps.push(...unanalyzedSources(args[0], repositoryFiles, sourceFiles));
+  gaps.push(...unanalyzedSources(args[0], repositoryFiles, sourceFiles), ...symlinkGaps);
   if (gaps.length) return status("unchecked", "incomplete evidence", gaps);
   return status(op === "depends_on" ? "contradicted" : "holds");
 }

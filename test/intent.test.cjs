@@ -574,6 +574,94 @@ test("Task 5.7 invalid Python flag, environment and setting stop interpreter dis
   ]);
 });
 
+test("Task 6.1 TypeScript import types contribute resolved edges and unresolved sites", async t => {
+  const graph = await graphFrom(t, {
+    "src/a/resolved.ts": "type T = import('../b').X;\n",
+    "src/a/unresolved.ts": "type T = import('../missing').X;\n",
+    "src/a/dynamic.ts": "type T = import(P).X;\n",
+    "src/b.ts": "export type X = number;\n",
+  });
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "src/a/resolved.ts", "src/b.ts")),
+    status("contradicted", { evidence: ["src/a/resolved.ts:1 -> src/b.ts"] }));
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "src/a/unresolved.ts", "src/b.ts")),
+    status("unchecked", { reason: "incomplete evidence", evidence: ["src/a/unresolved.ts:1: unresolved '../missing'"] }));
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "src/a/dynamic.ts", "src/b.ts")),
+    status("unchecked", { reason: "incomplete evidence", evidence: ["src/a/dynamic.ts:1: unresolved '<dynamic>'"] }));
+});
+
+for (const git of [false, true]) {
+  test(`Task 6.2 skipped symlink files and directories are coverage gaps in ${git ? "Git" : "walk"} inventory`, async t => {
+    const root = await makeRepo(t, { "src/a/ok.ts": "", "src/b.ts": "", "elsewhere/source.ts": "" });
+    const outside = await makeRepo(t, { "x.ts": "import '../b';" });
+    if (git) {
+      const result = spawnSync("git", ["init", "--quiet"], { cwd: root, encoding: "utf8" });
+      assert.equal(result.status, 0, result.stderr);
+    }
+    await symlink("../../elsewhere/source.ts", path.join(root, "src/a/linked.ts"), "file");
+    await symlink(outside, path.join(root, "src/a/linked-dir"), "dir");
+    await symlink("missing", path.join(root, "src/a/broken"), "file");
+    const { statuses } = await runIntent(t, root, [
+      structural("not_depends_on", "src/a/", "src/b.ts"),
+      structural("depends_on", "src/a/", "src/b.ts"),
+      structural("not_depends_on", "src/a/linked-dir/", "src/b.ts"),
+      structural("not_depends_on", "src/a/linked.ts", "src/b.ts"),
+      structural("not_depends_on", "src/a/ok.ts", "src/b.ts"),
+      structural("exists", "src/a/linked-dir/x.ts"),
+    ]);
+    const gaps = ["src/a/broken", "src/a/linked-dir", "src/a/linked.ts"].map(file => `${file}: symlink not analyzed`);
+    assert.deepEqual(statuses, [
+      status("unchecked", { reason: "incomplete evidence", evidence: gaps }),
+      status("unchecked", { reason: "incomplete evidence", evidence: gaps }),
+      status("unchecked", { reason: "not analyzed", evidence: [gaps[1]] }),
+      status("unchecked", { reason: "not analyzed", evidence: [gaps[2]] }),
+      status("holds"),
+      status("not built", { evidence: ["src/a/linked-dir/x.ts"] }),
+    ]);
+  });
+}
+
+for (const [name, code, target, missing] of [
+  ["reference path", specifier => `/// <reference path="${specifier}" />`, "../b.js", "missing.js"],
+  ["require.resolve", specifier => `require.resolve('${specifier}');`, "../b", "../missing"],
+  ["jest.mock", specifier => `jest.mock('${specifier}');`, "../b", "../missing"],
+  ["vi.mock", specifier => `vi.mock('${specifier}');`, "../b", "../missing"],
+  ["new URL", specifier => `new URL('${specifier}', import.meta.url);`, "b.js", "missing.js"],
+  ["JSDoc import type", specifier => `/** @type {import('${specifier}').X} */\nlet x;`, "../b", "../missing"],
+]) {
+  test(`Task 6.3 ${name} contributes resolved edges and unresolved sites`, async t => {
+    const targetFile = name === "new URL" ? "src/a/b.js" : "src/b.js";
+    const graph = await graphFrom(t, {
+      "src/a/resolved.js": code(target),
+      "src/a/unresolved.js": code(missing),
+      [targetFile]: "export class X {}",
+      "unrelated/other.js": "",
+    });
+    assert.deepEqual(checkClaim(graph, structural("not_depends_on", "src/a/resolved.js", targetFile)),
+      status("contradicted", { evidence: [`src/a/resolved.js:1 -> ${targetFile}`] }));
+    const relativeMissing = missing.startsWith(".") ? missing : "./" + missing;
+    assert.deepEqual(checkClaim(graph, structural("not_depends_on", "src/a/unresolved.js", targetFile)),
+      status("unchecked", { reason: "incomplete evidence", evidence: [`src/a/unresolved.js:1: unresolved '${relativeMissing}'`] }));
+    if (name === "new URL") {
+      assert.deepEqual(checkClaim(graph, structural("not_depends_on", "src/a/unresolved.js", "unrelated/other.js")),
+        status("holds"));
+    }
+  });
+}
+
+test("Task 6.4 intent operands are case-sensitive", async t => {
+  const root = await makeRepo(t, { "src/A/x.ts": "import '../b';", "src/b.ts": "export class X {}" });
+  const { statuses } = await runIntent(t, root, [
+    structural("not_depends_on", "src/a/", "src/b.ts"),
+    structural("exists", "SRC/b.ts"),
+    structural("exists", "src/b.ts#x"),
+  ]);
+  assert.deepEqual(statuses.map(({ value, evidence }) => ({ value, evidence })), [
+    { value: "not built", evidence: ["src/a/"] },
+    { value: "not built", evidence: ["SRC/b.ts"] },
+    { value: "not built", evidence: ["src/b.ts#x"] },
+  ]);
+});
+
 test("intent CLI walks an unversioned repository using the analyzer exclusions", async t => {
   const root = await makeRepo(t, {
     "deployment/Dockerfile": "FROM scratch\n",

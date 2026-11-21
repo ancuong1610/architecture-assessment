@@ -5,6 +5,7 @@ const path = require("node:path");
 const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
 const { createHash } = require("node:crypto");
+const { fileURLToPath, pathToFileURL } = require("node:url");
 const ts = require("typescript");
 
 const git = promisify(execFile);
@@ -36,7 +37,31 @@ function regularFile(absolute) {
   }
 }
 
-async function inventory(root, warnings) {
+function gitSymlinks(root, paths) {
+  const directories = new Map([[root, undefined]]);
+  function findLink(absolute) {
+    const directory = path.dirname(absolute);
+    if (!directories.has(directory)) directories.set(directory, findLink(directory));
+    const ancestor = directories.get(directory);
+    if (ancestor) return ancestor;
+    if (fs.lstatSync(absolute, { throwIfNoEntry: false })?.isSymbolicLink()) return relativeTo(root, absolute);
+  }
+
+  const symlinks = new Set();
+  for (const file of paths) {
+    const absolute = path.resolve(root, file);
+    if (relativeTo(root, absolute) !== file) continue;
+    try {
+      const link = findLink(absolute);
+      if (link) symlinks.add(link);
+    } catch {
+      // Git can list paths that are missing or inaccessible in the working tree.
+    }
+  }
+  return [...symlinks].sort();
+}
+
+async function inventory(root, warnings, { includeSymlinks = false } = {}) {
   try {
     const { stdout } = await git("git", ["-c", "core.fsmonitor=false", "ls-files", "-z",
       "--cached", "--others", "--exclude-standard", "--deduplicate", "--", "."], {
@@ -46,16 +71,19 @@ async function inventory(root, warnings) {
       env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
     });
     const rows = stdout.split("\0").filter(Boolean);
-    return { paths: rows.slice(0, MAX_INVENTORY_ENTRIES), truncated: rows.length > MAX_INVENTORY_ENTRIES };
+    const paths = rows.slice(0, MAX_INVENTORY_ENTRIES);
+    const symlinks = includeSymlinks ? gitSymlinks(root, paths) : [];
+    return { paths, symlinks, truncated: rows.length > MAX_INVENTORY_ENTRIES };
   } catch {
     warnings.push("Git inventory unavailable. Directory scan respects built-in exclusions and may include .gitignore matches.");
   }
 
   const paths = [];
+  const symlinks = [];
   const pending = [root];
   let visited = 0;
   while (pending.length) {
-    if (visited >= MAX_INVENTORY_ENTRIES) return { paths, truncated: true };
+    if (visited >= MAX_INVENTORY_ENTRIES) return { paths, symlinks, truncated: true };
     const directory = pending.pop();
     let entries;
     try {
@@ -67,13 +95,14 @@ async function inventory(root, warnings) {
       continue;
     }
     for (const entry of entries) {
-      if (++visited > MAX_INVENTORY_ENTRIES) return { paths, truncated: true };
+      if (++visited > MAX_INVENTORY_ENTRIES) return { paths, symlinks, truncated: true };
       const absolute = path.join(directory, entry.name);
       if (entry.isDirectory() && !EXCLUDED_DIRS.has(entry.name)) pending.push(absolute);
       else if (entry.isFile()) paths.push(relativeTo(root, absolute));
+      else if (includeSymlinks && entry.isSymbolicLink()) symlinks.push(relativeTo(root, absolute));
     }
   }
-  return { paths, truncated: false };
+  return { paths, symlinks, truncated: false };
 }
 
 async function repositoryFiles(root) {
@@ -237,6 +266,11 @@ function declarationName(node, source) {
   return undefined;
 }
 
+function isImportMetaUrl(node) {
+  return node && ts.isPropertyAccessExpression(node) && node.name.text === "url" &&
+    ts.isMetaProperty(node.expression) && node.expression.keywordToken === ts.SyntaxKind.ImportKeyword;
+}
+
 function requireResolution(callee, checker) {
   if (!ts.isIdentifier(callee) || callee.text !== "require") return;
   const declarations = checker.getSymbolAtLocation(callee)?.declarations ?? [];
@@ -252,10 +286,7 @@ function requireResolution(callee, checker) {
       return ts.isStringLiteral(moduleSpecifier) && /^(?:node:)?module$/.test(moduleSpecifier.text);
     });
     if (!createRequire) continue;
-    const base = declaration.initializer.arguments[0];
-    const local = base && ts.isPropertyAccessExpression(base) && base.name.text === "url" &&
-      ts.isMetaProperty(base.expression) && base.expression.keywordToken === ts.SyntaxKind.ImportKeyword;
-    return local ? "local" : "unknown";
+    return isImportMetaUrl(declaration.initializer.arguments[0]) ? "local" : "unknown";
   }
 }
 
@@ -266,11 +297,23 @@ function moduleImport(node, checker) {
       node.moduleReference.expression) {
     return { specifier: node.moduleReference.expression };
   }
+  if (ts.isImportTypeNode(node)) {
+    return { specifier: ts.isLiteralTypeNode(node.argument) ? node.argument.literal : node.argument };
+  }
   if (ts.isCallExpression(node) && node.arguments.length) {
     const callee = node.expression;
-    if (callee.kind === ts.SyntaxKind.ImportKeyword) return { specifier: node.arguments[0] };
-    const resolution = requireResolution(callee, checker);
-    if (resolution) return { specifier: node.arguments[0], unknownBase: resolution === "unknown" };
+    const [specifier] = node.arguments;
+    if (callee.kind === ts.SyntaxKind.ImportKeyword) return { specifier };
+    const resolveCall = ts.isPropertyAccessExpression(callee) && callee.name.text === "resolve";
+    const resolution = requireResolution(resolveCall ? callee.expression : callee, checker);
+    if (resolution) return { specifier, unknownBase: resolution === "unknown" || (resolveCall && node.arguments.length > 1) };
+    if (ts.isPropertyAccessExpression(callee) && callee.name.text === "mock" &&
+        ts.isIdentifier(callee.expression) && ["jest", "vi"].includes(callee.expression.text) &&
+        ts.isStringLiteralLike(specifier)) return { specifier };
+  }
+  if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "URL" &&
+      node.arguments?.length === 2 && isImportMetaUrl(node.arguments[1])) {
+    return { specifier: node.arguments[0], url: true };
   }
   return undefined;
 }
@@ -279,10 +322,24 @@ function lineOf(source, node) {
   return source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
 }
 
-function recordUnresolvedImport(coverage, file, line, specifier, level = 0) {
+function resolveFileUrl(specifier, referrer) {
+  try {
+    return fileURLToPath(new URL(specifier, pathToFileURL(referrer)));
+  } catch {
+    return undefined;
+  }
+}
+
+function relativeSpecifier(specifier) {
+  return /^(?:[./]|[a-z][a-z\d+.-]*:)/i.test(specifier) ? specifier : "./" + specifier;
+}
+
+function recordUnresolvedImport(coverage, file, line, specifier, level = 0, targetPath) {
   coverage.unresolvedImports++;
   if (coverage.unresolvedImportSites.length < MAX_UNRESOLVED_IMPORT_SITES) {
-    coverage.unresolvedImportSites.push({ file, line, specifier, level });
+    const site = { file, line, specifier, level };
+    if (targetPath !== undefined) site.targetPath = targetPath;
+    coverage.unresolvedImportSites.push(site);
   } else {
     coverage.unresolvedImportSitesTruncated = true;
   }
@@ -292,12 +349,13 @@ async function analyze(inputRoot) {
   const root = fs.realpathSync.native(path.resolve(inputRoot));
   if (!fs.statSync(root).isDirectory()) throw new Error("Select a repository directory.");
   const warnings = [];
-  const discovered = await inventory(root, warnings);
+  const discovered = await inventory(root, warnings, { includeSymlinks: true });
   const coverage = {
     filesAnalyzed: 0, filesSkipped: 0, unresolvedImports: 0, unresolvedCalls: 0,
     unresolvedImportSites: [], parseFailures: [],
     truncated: discovered.truncated, languages: [],
   };
+  if (discovered.symlinks.length) coverage.symlinks = discovered.symlinks.sort();
   const files = new Map();
   const sourceHash = createHash("sha256");
   let totalBytes = 0;
@@ -409,18 +467,27 @@ async function analyze(inputRoot) {
   for (const source of sources) {
     const file = relativeTo(root, source.fileName);
     const fileId = fileNodes.get(source.fileName);
+    const recordImport = (resolved, specifier, line, targetPath) => {
+      const target = fileNodes.get(resolved);
+      if (target) addEdge(fileId, target, "import", file, line);
+      else recordUnresolvedImport(coverage, file, line, specifier, 0, targetPath);
+    };
+    for (const { fileName, pos } of source.referencedFiles) {
+      const line = source.getLineAndCharacterOfPosition(pos).line + 1;
+      recordImport(path.resolve(path.dirname(source.fileName), fileName), relativeSpecifier(fileName), line);
+    }
     const visit = (node, owner) => {
       owner = declarations.get(node) ?? owner;
       const imported = moduleImport(node, checker);
       if (imported) {
-        const { specifier, unknownBase } = imported;
+        const { specifier, unknownBase, url } = imported;
         const line = lineOf(source, specifier);
         if (!unknownBase && ts.isStringLiteral(specifier)) {
-          const resolved = checker.getSymbolAtLocation(specifier)?.declarations
-            ?.find(ts.isSourceFile)?.fileName ?? resolveModule(specifier.text, source.fileName);
-          const target = resolved && fileNodes.get(resolved);
-          if (target) addEdge(fileId, target, "import", file, line);
-          else recordUnresolvedImport(coverage, file, line, specifier.text);
+          const resolved = url ? resolveFileUrl(specifier.text, source.fileName) :
+            checker.getSymbolAtLocation(specifier)?.declarations
+              ?.find(ts.isSourceFile)?.fileName ?? resolveModule(specifier.text, source.fileName);
+          const targetPath = url && resolved ? relativeTo(root, resolved) ?? undefined : undefined;
+          recordImport(resolved, url ? relativeSpecifier(specifier.text) : specifier.text, line, targetPath);
         } else {
           recordUnresolvedImport(coverage, file, line, "<dynamic>");
         }
@@ -436,6 +503,7 @@ async function analyze(inputRoot) {
         if (target) addEdge(owner, target, "call", file, lineOf(source, node));
         else coverage.unresolvedCalls++;
       }
+      for (const doc of node.jsDoc ?? []) visit(doc, owner);
       ts.forEachChild(node, (child) => visit(child, owner));
     };
     ts.forEachChild(source, (node) => visit(node, fileId));
