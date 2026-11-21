@@ -22,8 +22,7 @@ function filePaths(graph) {
     .map(node => node.file ?? node.id.slice(FILE_PREFIX.length));
 }
 
-function expand(graph, operand) {
-  const files = filePaths(graph);
+function expand(graph, operand, files = filePaths(graph)) {
   if (operand.endsWith("/")) {
     const matches = files.filter(file => file.startsWith(operand)).sort();
     return matches.length ? matches : null;
@@ -100,7 +99,7 @@ function movedHints(graph, { op, args }, missing) {
   return [...locations].sort().slice(0, 3).map(location => `possibly moved to ${location}`);
 }
 
-function checkClaim(graph, claim) {
+function checkClaim(graph, claim, { repositoryFiles } = {}) {
   const status = (value, reason = null, evidence = []) => {
     const result = { claimId: claim.id, value, reason, time: claim.time ?? "current", evidence };
     if (value === "holds" && claim.scope === "part") result.reason = "location only; behaviour unchecked";
@@ -119,7 +118,8 @@ function checkClaim(graph, claim) {
 
   // The second argument to defines is a qualified name, so only the file must exist.
   const operands = op === "defines" ? args.slice(0, 1) : args;
-  const expansions = operands.map(operand => expand(graph, operand));
+  const files = op === "exists" ? repositoryFiles : undefined;
+  const expansions = operands.map(operand => expand(graph, operand, files));
   const missing = operands.filter((_, index) => expansions[index] === null);
   if (missing.length) return status("not built", null, missing);
   if (op === "exists") return status("holds");
@@ -149,8 +149,8 @@ function checkClaim(graph, claim) {
   return status(positive ? "contradicted" : "holds");
 }
 
-function checkAll(graph, claims) {
-  return claims.map(claim => checkClaim(graph, claim));
+function checkAll(graph, claims, options) {
+  return claims.map(claim => checkClaim(graph, claim, options));
 }
 
 function plainMarkdownLines(text) {
@@ -188,8 +188,8 @@ async function claimDocument(root, doc) {
   }
 }
 
-async function checkAnchoredClaims(root, graph, claims) {
-  const statuses = checkAll(graph, claims);
+async function checkAnchoredClaims(root, graph, claims, options) {
+  const statuses = checkAll(graph, claims, options);
   const documents = new Map();
   for (const [index, { doc, quote }] of claims.entries()) {
     if (doc === undefined) continue;

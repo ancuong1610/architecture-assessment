@@ -76,6 +76,14 @@ async function inventory(root, warnings) {
   return { paths, truncated: false };
 }
 
+async function repositoryFiles(root) {
+  const { paths } = await inventory(root, []);
+  return [...new Set(paths)].filter(file => {
+    const absolute = path.resolve(root, file);
+    return relativeTo(root, absolute) === file && regularFile(absolute);
+  });
+}
+
 function readBounded(absolute) {
   const stat = regularFile(absolute);
   if (stat && stat.size <= MAX_FILE_BYTES) {
@@ -414,4 +422,4 @@ async function analyze(inputRoot) {
   return result;
 }
 
-module.exports = { analyze, recordUnresolvedImport };
+module.exports = { analyze, recordUnresolvedImport, repositoryFiles };

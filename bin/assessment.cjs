@@ -100,7 +100,8 @@ async function main(args) {
   const graph = revision ? await historyFrame(root, revision, parent ?? base, parent ? 'parent' : undefined, { python }) :
     await snapshot(root, { base, importFile, python, includeReview: command === 'review', loadFocus: command === 'snapshot' });
   if (command === 'intent') {
-    const statuses = await checkAnchoredClaims(root, graph, claims);
+    const repositoryFiles = await require('../src/analyze.cjs').repositoryFiles(root);
+    const statuses = await checkAnchoredClaims(root, graph, claims, { repositoryFiles });
     const summary = {};
     for (const { value } of statuses) summary[value] = (summary[value] ?? 0) + 1;
     print({ statuses, summary });

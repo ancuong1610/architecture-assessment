@@ -279,6 +279,55 @@ async function runIntent(t, root, claims) {
   return JSON.parse(result.stdout);
 }
 
+test("intent CLI uses the Git inventory for existence claims only", async t => {
+  const root = await makeRepo(t, {
+    ".gitignore": "backend/Dockerfile\nignored/\n",
+    "backend/Dockerfile": "FROM scratch\n",
+    "docs/deploy.md": "Deploy the service.",
+    "ignored/notes.txt": "Ignore this file.",
+    "deleted.txt": "Remove this file.",
+  });
+  for (const args of [["init", "--quiet"], ["add", "-f", "--", "backend/Dockerfile", "deleted.txt"]]) {
+    const result = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+  }
+  await rm(path.join(root, "deleted.txt"));
+  const { statuses } = await runIntent(t, root, [
+    structural("exists", "backend/Dockerfile"),
+    structural("exists", "docs/"),
+    structural("exists", "ignored/"),
+    structural("exists", "deleted.txt"),
+    structural("defines", "backend/Dockerfile", "FROM"),
+    structural("depends_on", "backend/", "docs/"),
+  ]);
+  assert.deepEqual(statuses, [
+    status("holds"),
+    status("holds"),
+    status("not built", { evidence: ["ignored/"] }),
+    status("not built", { evidence: ["deleted.txt"] }),
+    status("not built", { evidence: ["backend/Dockerfile"] }),
+    status("not built", { evidence: ["backend/", "docs/"] }),
+  ]);
+});
+
+test("intent CLI walks an unversioned repository using the analyzer exclusions", async t => {
+  const root = await makeRepo(t, {
+    "deployment/Dockerfile": "FROM scratch\n",
+    "node_modules/demo/README.md": "Installed dependency.",
+    "vendor/demo/README.md": "Vendored dependency.",
+  });
+  const { statuses } = await runIntent(t, root, [
+    structural("exists", "deployment/"),
+    structural("exists", "node_modules/demo/README.md"),
+    structural("exists", "vendor/"),
+  ]);
+  assert.deepEqual(statuses, [
+    status("holds"),
+    status("not built", { evidence: ["node_modules/demo/README.md"] }),
+    status("not built", { evidence: ["vendor/"] }),
+  ]);
+});
+
 test("intent CLI replaces a stale line range with the first line of a Markdown quote", async t => {
   const root = await makeRepo(t, {
     "a.ts": "",
