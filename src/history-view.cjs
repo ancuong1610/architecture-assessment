@@ -26,9 +26,9 @@ function historyPage(webview, extensionUri, vscode) {
 </html>`;
 }
 
-function analyzeFrame(root, head, base, mode) {
+function analyzeFrame(root, head, base, mode, pythonOptions) {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(path.join(__dirname, 'history-worker.cjs'), { workerData: { root, head, base, mode } });
+    const worker = new Worker(path.join(__dirname, 'history-worker.cjs'), { workerData: { root, head, base, mode, pythonOptions } });
     worker.once('message', ({ result, error }) => error ? reject(new Error(error)) : resolve(result));
     worker.once('error', reject);
     worker.once('exit', () => reject(new Error('The history worker closed before returning a frame.')));
@@ -105,9 +105,10 @@ function openHistoryPanel(vscode, context, root, historyDocument) {
         const request = pending;
         pending = undefined;
         try {
-          const key = JSON.stringify([request.head, request.base, request.mode]);
+          const pythonExecutable = vscode.workspace.getConfiguration('architectureAssessment').get('pythonExecutable');
+          const key = JSON.stringify([request.head, request.base, request.mode, pythonExecutable]);
           const cached = frames.get(key);
-          const raw = cached ?? await analyzeFrame(root, request.head, request.base, request.mode);
+          const raw = cached ?? await analyzeFrame(root, request.head, request.base, request.mode, { pythonExecutable });
           if (request.version !== version || disposed) continue;
           frames.delete(key);
           frames.set(key, raw);

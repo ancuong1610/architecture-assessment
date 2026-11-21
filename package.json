@@ -37,6 +37,12 @@
           "scope": "machine",
           "description": "Command or absolute executable path for the Codex CLI used by Ask Codex."
         },
+        "architectureAssessment.pythonExecutable": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Path to the Python interpreter used for static source analysis. Leave empty to discover Python on PATH."
+        },
         "architectureAssessment.codeboardingExecutable": {
           "type": "string",
           "default": "codeboarding",

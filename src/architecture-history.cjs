@@ -261,7 +261,7 @@ function graphIsPartial(graph) {
   return graph.coverage.truncated || graph.coverage.incomplete || graph.coverage.filesSkipped > 0;
 }
 
-async function historyFrame(directory, head, base, mode) {
+async function historyFrame(directory, head, base, mode, pythonOptions) {
   const root = await fs.realpath(directory);
   const [top, commit] = await Promise.all([
     localGit(root, ['rev-parse', '--show-toplevel']).then(line => line.replace(/\r?\n$/, '')),
@@ -277,7 +277,7 @@ async function historyFrame(directory, head, base, mode) {
   const baseExists = prior === null || aggregate || await resolveCommit(root, prior).then(() => true, () => false);
   const comparison = !baseExists ? 'unavailable' : aggregate ? 'branch' :
     parentIndex === 1 ? 'first-parent' : parentIndex ? 'merge-parent' : 'root';
-  const historical = sha => historicalGraph(root, sha, GIT_OPTIONS);
+  const historical = sha => historicalGraph(root, sha, GIT_OPTIONS, pythonOptions);
   const currentGraph = historical(commit.sha);
   const [graph, previous, files, tree] = await Promise.all([
     currentGraph,

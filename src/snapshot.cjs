@@ -116,11 +116,11 @@ async function git(root, args, { input, ...options } = {}) {
   return result.stdout;
 }
 
-async function sourceGraph(root) {
-  return require('./polyglot.cjs').augment(root, await require('./analyze.cjs').analyze(root));
+async function sourceGraph(root, pythonOptions) {
+  return require('./polyglot.cjs').augment(root, await require('./analyze.cjs').analyze(root), pythonOptions);
 }
 
-async function historicalGraph(root, commit, gitOptions) {
+async function historicalGraph(root, commit, gitOptions, pythonOptions) {
   const top = (await git(root, ['rev-parse', '--show-toplevel'], gitOptions)).replace(/\r?\n$/, '');
   const prefix = path.relative(top, root).split(path.sep).join('/');
   if (prefix && !localPath(prefix)) throw new Error('Invalid Git workspace path.');
@@ -180,7 +180,7 @@ async function historicalGraph(root, commit, gitOptions) {
         await fs.writeFile(outputFile, blobs.get(oid), { flag: 'wx', mode: 0o600 });
       }
     }
-    return await sourceGraph(temp);
+    return await sourceGraph(temp, { ...pythonOptions, workspaceRoot: top });
   } finally {
     await fs.rm(temp, { recursive: true, force: true });
   }
@@ -288,12 +288,14 @@ function validateFocus(report, graph) {
   return { title: report.title, summary: report.summary, nodes };
 }
 
-async function snapshot(directory, { base, importFile, analysisDocument, loadFocus = true, compareArchitecture = false, fileCoverage = false, includeReview = false } = {}) {
+async function snapshot(directory, { base, importFile, analysisDocument, loadFocus = true, compareArchitecture = false,
+  fileCoverage = false, includeReview = false, python, pythonExecutable } = {}) {
   const root = await fs.realpath(directory);
+  const pythonOptions = { python, pythonExecutable };
   const imported = analysisDocument ?? (importFile ? await readJson(importFile) : undefined);
   const result = imported
     ? require('./codeboarding.cjs').importCodeBoarding(imported, path.basename(root))
-    : await sourceGraph(root);
+    : await sourceGraph(root, pythonOptions);
   result.origin ??= 'Local static analysis';
   if (analysisDocument) result.origin = 'CodeBoarding provider analysis';
   result.warnings ??= [];
@@ -310,7 +312,7 @@ async function snapshot(directory, { base, importFile, analysisDocument, loadFoc
       if (/(?:^|\0)S /.test(index)) {
         result.warnings.push('Architecture comparison fell back to path-level changes because some tracked files are excluded from the working tree.');
       } else {
-        const baseline = await historicalGraph(root, result.changes.commit);
+        const baseline = await historicalGraph(root, result.changes.commit, undefined, pythonOptions);
         if ([baseline.coverage, result.coverage].some(coverage => coverage.truncated || coverage.incomplete)) {
           result.warnings.push('Architecture comparison fell back to path-level changes because source analysis was incomplete.');
         } else {

@@ -14,14 +14,15 @@ function print(value) {
 }
 
 async function main(args) {
-  const [command, directory, ...options] = args;
+  const [command, ...options] = args;
+  const directory = options[0]?.startsWith('--') ? undefined : options.shift();
   if (!command || ['--help', '-h'].includes(command)) {
-    process.stdout.write('architecture-assessment snapshot [folder] [--base ref] [--codeboarding analysis.json | --revision sha [--parent sha]]\n' +
-      'architecture-assessment intent <folder> --claims <file.json>\n' +
-      'architecture-assessment review [folder] [--base ref] [--format markdown|json]\n' +
+    process.stdout.write('architecture-assessment snapshot [folder] [--base ref] [--python path] [--codeboarding analysis.json | --revision sha [--parent sha]]\n' +
+      'architecture-assessment intent <folder> --claims <file.json> [--python path]\n' +
+      'architecture-assessment review [folder] [--base ref] [--format markdown|json] [--python path]\n' +
       'architecture-assessment render <analysis.json> --output-dir <parent-folder> [--format md|html|mdx|rst] [--executable path]\n' +
       'architecture-assessment upstream [folder] [--executable path] [--local-model model] [--depth-cap n]\n' +
-      'architecture-assessment focus <folder> <draft.json> [--base ref] [--codeboarding analysis.json | --revision sha [--parent sha]]\n');
+      'architecture-assessment focus <folder> <draft.json> [--base ref] [--python path] [--codeboarding analysis.json | --revision sha [--parent sha]]\n');
     return;
   }
   if (!['snapshot', 'focus', 'upstream', 'review', 'render', 'intent'].includes(command)) {
@@ -37,6 +38,7 @@ async function main(args) {
   let depthCap;
   let outputDirectory;
   let claimsFile;
+  let python;
   let format = command === 'render' ? 'md' : 'markdown';
   const draft = command === 'focus' ? options.shift() : undefined;
   if (command === 'focus' && !draft) throw new Error('Pass a focus draft JSON file.');
@@ -49,6 +51,7 @@ async function main(args) {
     else if (flag === '--format' && ['md', 'html', 'mdx', 'rst'].includes(value) && command === 'render') format = value;
     else if (flag === '--output-dir' && value && command === 'render') outputDirectory = value;
     else if (flag === '--claims' && value && command === 'intent') claimsFile = value;
+    else if (flag === '--python' && value && ['snapshot', 'intent', 'review', 'focus'].includes(command)) python = value;
     else if (flag === '--codeboarding' && value && ['snapshot', 'focus'].includes(command)) importFile = path.resolve(value);
     else if (flag === '--executable' && value && ['upstream', 'render'].includes(command)) executable = value;
     else if (flag === '--local-model' && value && command === 'upstream') localModel = value;
@@ -94,8 +97,8 @@ async function main(args) {
   }
   if (revision && importFile) throw new Error('Choose a Git revision or an imported CodeBoarding analysis.');
   if (parent && (!revision || base)) throw new Error('Use --parent with --revision and without --base.');
-  const graph = revision ? await historyFrame(root, revision, parent ?? base, parent ? 'parent' : undefined) :
-    await snapshot(root, { base, importFile, includeReview: command === 'review', loadFocus: command === 'snapshot' });
+  const graph = revision ? await historyFrame(root, revision, parent ?? base, parent ? 'parent' : undefined, { python }) :
+    await snapshot(root, { base, importFile, python, includeReview: command === 'review', loadFocus: command === 'snapshot' });
   if (command === 'intent') {
     const statuses = checkAll(graph, claims);
     const summary = {};

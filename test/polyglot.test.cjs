@@ -1,13 +1,16 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { execFileSync } = require("node:child_process");
+const { execFileSync, spawnSync } = require("node:child_process");
 const { access, chmod, mkdtemp, mkdir, rm, symlink, writeFile } = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 const { analyze } = require("../src/analyze.cjs");
 const { augment } = require("../src/polyglot.cjs");
+
+const cli = path.join(__dirname, "../bin/assessment.cjs");
+const snapshotModule = path.join(__dirname, "../src/snapshot.cjs");
 
 async function fixture(t, files) {
   const root = await mkdtemp(path.join(os.tmpdir(), "architecture-polyglot-"));
@@ -19,6 +22,61 @@ async function fixture(t, files) {
   }
   return root;
 }
+
+async function stubPython(directory, name, version) {
+  await mkdir(directory, { recursive: true });
+  const executable = path.join(directory, name);
+  await writeFile(executable, `#!/bin/sh
+case "$*" in
+  *--version*) printf 'Python ${version}\\n' ;;
+  *) /bin/cat >/dev/null; printf '[]\\n' ;;
+esac
+`, { mode: 0o700 });
+  return executable;
+}
+
+function runSnapshot(command, env, cwd) {
+  const result = spawnSync(process.execPath, command, { encoding: "utf8", env, cwd });
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
+}
+
+test("the Python CLI flag wins over the environment and reports the interpreter version", async t => {
+  const root = await fixture(t, { "a.py": "" });
+  const tools = await fixture(t, {});
+  const cliPython = await stubPython(tools, "flag-python", "3.12.16");
+  const envPython = await stubPython(tools, "env-python", "3.13.4");
+  const env = { ...process.env, ARCHITECTURE_ASSESSMENT_PYTHON: envPython };
+  assert.equal(runSnapshot([cli, "snapshot", root, "--python", cliPython], env).coverage.pythonVersion, "3.12.16");
+  assert.equal(runSnapshot([cli, "snapshot", "--python", cliPython], env, root).coverage.pythonVersion, "3.12.16");
+  assert.equal(runSnapshot([cli, "snapshot", root], env).coverage.pythonVersion, "3.13.4");
+});
+
+test("Python warns that newer syntax may fail under an interpreter older than 3.10", async t => {
+  const root = await fixture(t, { "a.py": "" });
+  const tools = await fixture(t, {});
+  const oldPython = await stubPython(tools, "old-python", "3.9.21");
+  const graph = runSnapshot([cli, "snapshot", root], { ...process.env, ARCHITECTURE_ASSESSMENT_PYTHON: oldPython });
+  assert.equal(graph.coverage.pythonVersion, "3.9.21");
+  assert.ok(graph.warnings.some(warning => /3\.9\.21.*newer syntax may fail to parse/i.test(warning)));
+});
+
+test("Python uses the setting after the environment and searches PATH by version outside the repo", async t => {
+  const root = await fixture(t, { "a.py": "" });
+  const tools = await fixture(t, {});
+  const setting = await stubPython(tools, "setting-python", "3.11.9");
+  const envPython = await stubPython(tools, "env-python", "3.12.16");
+  const inRepo = await stubPython(root, "python3.14", "3.14.1");
+  await stubPython(path.join(tools, "first"), "python3", "3.10.7");
+  await stubPython(path.join(tools, "second"), "python3.13", "3.13.4");
+  const fromSetting = ["-e", `require(${JSON.stringify(snapshotModule)}).snapshot(process.argv[1], {
+    pythonExecutable: process.argv[2]
+  }).then(graph => console.log(JSON.stringify(graph)))`, root, setting];
+  const env = { ...process.env, PATH: [root, path.join(tools, "first"), path.join(tools, "second")].join(path.delimiter) };
+  assert.equal(runSnapshot(fromSetting, { ...env, ARCHITECTURE_ASSESSMENT_PYTHON: envPython }).coverage.pythonVersion, "3.12.16");
+  assert.equal(runSnapshot(fromSetting, { ...env, ARCHITECTURE_ASSESSMENT_PYTHON: "" }).coverage.pythonVersion, "3.11.9");
+  assert.equal(runSnapshot([cli, "snapshot", root], { ...env, ARCHITECTURE_ASSESSMENT_PYTHON: inRepo }).coverage.pythonVersion, "3.13.4");
+});
 
 test("maps npm workspace packages and links a typed HTTP request to its FastAPI handler and mount", async (t) => {
   const root = await fixture(t, {

@@ -1,7 +1,7 @@
 "use strict";
 
 const fs = require("node:fs/promises");
-const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = require("node:fs").constants;
+const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK, X_OK } = require("node:fs").constants;
 const path = require("node:path");
 const os = require("node:os");
 const { execFile } = require("node:child_process");
@@ -191,20 +191,41 @@ function validFile(file) {
     file.split("/").every(part => part !== "." && part !== ".." && part && !excluded.has(part.toLowerCase()));
 }
 
-async function interpreter(root) {
-  const executable = process.platform === "win32" ? "python3.exe" : "python3";
-  for (const directory of (process.env.PATH || "").split(path.delimiter)) {
-    if (!path.isAbsolute(directory)) continue;
+async function interpreter(root, { python, pythonExecutable, workspaceRoot = root }) {
+  const outside = (directory, file) => {
+    const relative = path.relative(directory, file);
+    return relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative);
+  };
+  const usable = async candidate => {
     try {
-      const location = await fs.realpath(path.join(directory, executable));
-      const relative = path.relative(root, location);
-      if (!relative.startsWith(".." + path.sep) && relative !== ".." && !path.isAbsolute(relative)) continue;
-      if ((await fs.stat(location)).isFile()) return location;
+      const location = await fs.realpath(candidate);
+      if (!outside(root, location) || !outside(workspaceRoot, location) || !(await fs.stat(location)).isFile()) return;
+      await fs.access(location, X_OK);
+      return location;
     } catch {
-      // Check the next PATH directory.
+      return undefined;
+    }
+  };
+  for (const configured of [python, process.env.ARCHITECTURE_ASSESSMENT_PYTHON, pythonExecutable]) {
+    if (!configured) continue;
+    const location = await usable(path.resolve(configured));
+    if (location) return location;
+  }
+  const directories = (process.env.PATH || "").split(path.delimiter).filter(directory => path.isAbsolute(directory));
+  const suffix = process.platform === "win32" ? ".exe" : "";
+  for (const name of ["python3.14", "python3.13", "python3.12", "python3.11", "python3.10", "python3"]) {
+    for (const directory of directories) {
+      const location = await usable(path.join(directory, name + suffix));
+      if (location) return location;
     }
   }
-  return undefined;
+}
+
+async function pythonVersion(binary) {
+  const { stdout, stderr } = await exec(binary, ["-I", "-S", "--version"], {
+    cwd: os.tmpdir(), maxBuffer: 16 * 1024, timeout: 3000, windowsHide: true,
+  });
+  return /^Python\s+(\d+\.\d+(?:\.\d+)?\S*)/m.exec(stdout + "\n" + stderr)?.[1];
 }
 
 async function filesIn(root) {
@@ -795,7 +816,7 @@ async function connectClients(root, graph, workspace, endpoints, add) {
   return matches;
 }
 
-async function augment(directory, input) {
+async function augment(directory, input, pythonOptions = {}) {
   const root = await fs.realpath(directory);
   const graph = { ...input, nodes: input.nodes.map(node => ({ ...node })), edges: [...input.edges],
     warnings: [...input.warnings], coverage: { ...input.coverage, languages: [...input.coverage.languages],
@@ -831,10 +852,20 @@ async function augment(directory, input) {
   }
   let endpoints = [];
   if (sources.length) {
-    const binary = await interpreter(root);
+    const binary = await interpreter(root, pythonOptions);
     let facts;
     try {
-      if (binary) facts = await pythonFacts(binary, sources);
+      if (binary) {
+        const version = await pythonVersion(binary).catch(() => undefined);
+        if (version) {
+          graph.coverage.pythonVersion = version;
+          const [major, minor] = version.split(".").map(Number);
+          if (major < 3 || (major === 3 && minor < 10)) {
+            graph.warnings.push(`Python ${version} is older than 3.10. Newer syntax may fail to parse.`);
+          }
+        }
+        facts = await pythonFacts(binary, sources);
+      }
     } catch {
       graph.warnings.push("Python source analysis did not finish. The JavaScript and TypeScript map is still available.");
     }

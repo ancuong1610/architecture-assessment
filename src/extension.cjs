@@ -266,8 +266,9 @@ async function openPanel(context, mode, selectedFolder, initialBase) {
     active?.terminate();
     reviewReady = false;
     update('loading');
+    const pythonExecutable = vscode.workspace.getConfiguration('architectureAssessment').get('pythonExecutable');
     const worker = new Worker(path.join(__dirname, 'worker.cjs'), { workerData: {
-      root, options: { base, importFile, analysisDocument, fileCoverage: !!bridge,
+      root, options: { base, importFile, analysisDocument, pythonExecutable, fileCoverage: !!bridge,
         compareArchitecture: !!bridge && !!base && base !== 'HEAD', includeReview: mode === 'review' }
     } });
     active = worker;
