@@ -277,3 +277,16 @@ components, 131 files in its artifact index, and no symbol edges. The
 extension imported the result successfully. The local analyzer supplied
 the HTTP source links used in the newcomer exercise. These results describe
 one configuration, repository revision, and machine.
+
+## Intent grounding and simulated participants (21 November 2026)
+
+The hand-written `requirements.json` mapping in this brief is the main curation cost named under threats above. Design 0.3 of the thesis (`/Users/cuong/Documents/Master Thesis/docs/2026-11-15-shared-architecture-view-design.md`, section 5a) replaces it as the main intent source: statements are extracted from the project's existing Markdown, linked to graph elements, and checked against the snapshot without an LLM where a predicate expresses them. The deterministic half is implemented here as `src/intent.cjs` and the `intent` command (`node bin/assessment.cjs intent <repo> --claims <file.json> [--python PATH]`). It reports `holds`, `contradicted`, `not built` or `unchecked` per statement, with evidence, source anchoring, predicate scope and moved hints, and never reports `holds` without full import coverage. The analyzer now also reports unresolved import sites, parse failures and the Python version it used.
+
+The participant study planned above is run, for the thesis, with simulated participants: LLM agents with a fresh context and a tool budget take the participant's place, the answer key is written from code and Git before any run, and a model from another provider grades the sheets blind. Each result is reported as a proxy; the human study remains future work.
+
+Two pilots ran on 21 November 2026 (data and protocols in `/Users/cuong/Documents/Master Thesis/evaluation/`):
+
+- **CodeBoarding `b5341f2`.** Its `docs/architecture.md` is wrong on 9 of 20 checkable locations. The check matched an independent annotator on 32 of 33 structural statements with no false holds. Budgeted Haiku newcomers scored 3.69 of 5 with the repository alone and 4.57 with the intent report.
+- **A3SE `cc44f24`.** Structural statements all hold; the stale statements are plans already carried out. After fixes found by this pilot the check matched the annotator on 30 of 31, with no false holds. Newcomers scored 5 of 5 in both conditions.
+
+Read together, the evidence layer helps where documents and code have diverged and adds little where they agree. The pilots also show that the tool's own evidence errors (a wrong line number, a hint into a test folder) are repeated by newcomers, so evidence precision is part of the assessment view's correctness.
