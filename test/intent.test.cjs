@@ -172,6 +172,28 @@ test("caps mixed-language import detail and keeps edge and existence verdicts av
   assert.deepEqual(checkClaim(graph, structural("exists", "app.ts")), status("holds"));
 });
 
+test("unresolved custom TypeScript aliases block negative claims while React does not", async t => {
+  const graph = await graphFrom(t, {
+    "tsconfig.json": '{"extends":"./tsconfig.base.json","compilerOptions":{"paths":{"unused/*":["./unused/*"]}}}',
+    "tsconfig.base.json": '{"compilerOptions":{"paths":{"@app/*":["./src/*"]}}}',
+    "src/a/x.ts": 'import "@app/lib/y";\n',
+    "src/a/react.ts": 'import "react";\n',
+    "src/lib/index.ts": "",
+  });
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "src/a/", "src/lib/")),
+    status("unchecked", { reason: "incomplete evidence", evidence: ["src/a/x.ts:1: unresolved '@app/lib/y'"] }));
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "src/a/react.ts", "src/lib/")), status("holds"));
+});
+
+test("the first segment of a target path can identify an unresolved bare TypeScript import", async t => {
+  const graph = await graphFrom(t, {
+    "a/main.ts": 'import "lib/missing";\nimport "@scope/pkg";\n',
+    "lib/index.ts": "",
+  });
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "a/", "lib/")),
+    status("unchecked", { reason: "incomplete evidence", evidence: ["a/main.ts:1: unresolved 'lib/missing'"] }));
+});
+
 test("intent CLI reports all four statuses from an unversioned repo and rejects invalid claims files", async t => {
   const root = await makeRepo(t, { "a.py": "def run(): pass\n" });
   const claimsFile = path.join(root, "claims.json");

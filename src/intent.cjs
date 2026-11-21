@@ -34,12 +34,14 @@ function coverageGaps(coverage, sourceFiles, targetFiles) {
   for (const file of coverage.parseFailures ?? []) {
     if (sources.has(file) && CODE_FILE.test(file)) gaps.push(`${file}: parse errors`);
   }
-  const targetRoots = new Set(targetFiles.map(file => file.replace(/^src\//, "").split("/", 1)[0]));
+  const pythonRoots = new Set(targetFiles.map(file => file.replace(/^src\//, "").split("/", 1)[0]));
+  const jsPrefixes = new Set(coverage.pathAliasPrefixes);
+  for (const file of targetFiles) jsPrefixes.add(file.split("/", 1)[0]);
   for (const { file, line, specifier, level } of coverage.unresolvedImportSites ?? []) {
     if (!sources.has(file)) continue;
     const couldNameTarget = /\.py$/i.test(file)
-      ? level > 0 || targetRoots.has(specifier.split(".", 1)[0])
-      : /^(?:[./#]|[@~]\/)/.test(specifier);
+      ? level > 0 || pythonRoots.has(specifier.split(".", 1)[0])
+      : /^(?:[./#]|[@~]\/)/.test(specifier) || jsPrefixes.has(specifier.split("/", 1)[0]);
     if (couldNameTarget) gaps.push(`${file}:${line}: unresolved '${specifier}'`);
   }
   return gaps;

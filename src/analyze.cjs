@@ -161,6 +161,16 @@ function createProgram(root, files, warnings) {
     getDirectories: () => [],
   };
   const options = compilerSettings(root, hostConstraints, warnings);
+  // Keep aliases from every loaded tsconfig, including inherited paths later overridden by the root.
+  const pathAliasPrefixes = new Set();
+  for (const [name, contents] of safePaths) {
+    if (contents === undefined || !/^tsconfig.*\.json$/i.test(path.basename(name))) continue;
+    const { config } = ts.parseConfigFileTextToJson(name, contents);
+    for (const key of Object.keys(config?.compilerOptions?.paths ?? {})) {
+      const prefix = key.split(/[/*]/, 1)[0];
+      if (prefix) pathAliasPrefixes.add(prefix);
+    }
+  }
   const compilerHost = {
     ...ts.createCompilerHost(options),
     ...hostConstraints,
@@ -173,6 +183,7 @@ function createProgram(root, files, warnings) {
   const resolutionCache = ts.createModuleResolutionCache(root, (name) => name, options);
   return {
     program: ts.createProgram([...sourcePaths], options, compilerHost),
+    pathAliasPrefixes: [...pathAliasPrefixes].sort(),
     resolveModule(specifier, referrer) {
       return ts.resolveModuleName(specifier, referrer, options, compilerHost, resolutionCache)
         .resolvedModule?.resolvedFileName;
@@ -294,7 +305,8 @@ async function analyze(inputRoot) {
     return result;
   }
 
-  const { program, resolveModule } = createProgram(root, files, warnings);
+  const { program, resolveModule, pathAliasPrefixes } = createProgram(root, files, warnings);
+  if (pathAliasPrefixes.length) coverage.pathAliasPrefixes = pathAliasPrefixes;
   const checker = program.getTypeChecker();
   const usedIds = new Set();
   const fileNodes = new Map();
