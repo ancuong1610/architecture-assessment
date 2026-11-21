@@ -60,6 +60,7 @@ ${exportComparison ? `
   <span>Export comparison · Matches component IDs and directed endpoint pairs. Source and Git actions are unavailable.</span>
   <div id="assessment-status" role="status"></div>
   <details id="assessment-diff" hidden><summary>Show export changes</summary><div id="assessment-diff-content"></div></details>` : `
+  <button type="button" id="assessment-map">Open workspace map</button>
   <button type="button" id="assessment-guide">Project guide and evidence</button>
   <button type="button" id="assessment-review">Review changes</button>
   <button type="button" id="assessment-prs">Pull requests</button>
@@ -101,6 +102,7 @@ window.addEventListener('message', event => {
     }
   }
 });` : `
+document.getElementById('assessment-map').addEventListener('click', () => window.vscode.postMessage({type:'open-workspace-map'}));
 document.getElementById('assessment-guide').addEventListener('click', () => window.vscode.postMessage({type:'open-project-guide'}));
 document.getElementById('assessment-review').addEventListener('click', () => window.vscode.postMessage({type:'open-review'}));
 document.getElementById('assessment-prs').addEventListener('click', () => window.vscode.postMessage({type:'open-pull-requests'}));
@@ -171,6 +173,9 @@ function renderBridge(panel, vscode, actions) {
       }
       case 'open-project-guide':
         await actions.openGuide?.();
+        break;
+      case 'open-workspace-map':
+        await actions.openMap?.();
         break;
       case 'open-review':
         await actions.openReview?.();

@@ -1,0 +1,113 @@
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const { existsSync, readFileSync } = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const { selectionPayload, turnOverlay, intentLabel, groupIntentClaims } = require('../src/map-state.cjs');
+
+test('selection uses current snapshot nodes and source anchors, with at most 50 unique IDs', () => {
+  const graph = { fingerprint: 'current', nodes: [
+    { id: 'root', label: 'Root' },
+    ...Array.from({ length: 55 }, (_, index) => ({
+      id: String(index), label: 'Node ' + index, file: 'src/main.js', line: index + 1, kind: 'function'
+    }))
+  ] };
+  const ids = ['unknown', 'root', 'root', ...graph.nodes.slice(1).map(node => node.id)];
+  const payload = selectionPayload(graph, ids);
+  assert.equal(payload.fingerprint, 'current');
+  assert.equal(payload.nodes.length, 50);
+  assert.deepEqual(payload.nodes[0], { id: 'root', label: 'Root', file: undefined, line: undefined });
+  assert.deepEqual(payload.nodes[1], { id: '0', label: 'Node 0', file: 'src/main.js', line: 1 });
+  assert.equal(payload.nodes.at(-1).id, '48');
+  assert.deepEqual(selectionPayload(graph, []).nodes, []);
+});
+
+test('turn overlay classifies added, changed and removed nodes with file and component attribution', () => {
+  const node = (id, file, parent) => ({ id, label: id, file, parent });
+  const added = node('added', 'agent.js', 'nested');
+  const changed = node('changed', 'human.js', 'system');
+  const removed = node('removed', 'unknown.js', 'system');
+  const neither = node('neither', 'other.js');
+  const mixed = node('mixed', 'mixed.js');
+  const system = { id: 'system', label: 'System', file: 'package.json' };
+  const nested = node('nested', undefined, 'system');
+  const overlay = turnOverlay({
+    index: 3, endedAt: 123, fingerprint: 'end',
+    added: [added], changed: [changed, system, nested, neither, mixed], removed: [removed],
+    attribution: { 'agent.js': { source: 'agent', ambiguous: true }, 'human.js': { source: 'human' },
+      'unknown.js': { source: 'unconfirmed' }, 'mixed.js': { source: 'mixed' } }
+  }, { nodes: [added, changed, system, nested, neither, mixed] });
+  assert.equal(overlay.index, 3);
+  assert.equal(overlay.fingerprint, 'end');
+  assert.deepEqual(overlay.nodes.map(({ node: item, change, source, ambiguous }) =>
+    [item.id, change, source, ambiguous]), [
+    ['added', 'added', 'agent', true],
+    ['changed', 'changed', 'human', false],
+    ['system', 'changed', 'mixed', true],
+    ['nested', 'changed', 'agent', true],
+    ['neither', 'changed', 'unconfirmed', false],
+    ['mixed', 'changed', 'mixed', false],
+    ['removed', 'removed', 'unconfirmed', false]
+  ]);
+  assert.equal(turnOverlay(undefined, { nodes: [] }), null);
+  assert.deepEqual(turnOverlay({ added: [], changed: [], removed: [], attribution: {} }, { nodes: [] }).nodes, []);
+});
+
+test('intent groups preserve scope labels, document anchors, moved hints and staleness evidence', () => {
+  const forward = { id: 'b', time: 'forward', scope: 'part', doc: 'plan.md', lines: [12, 13] };
+  const current = { id: 'a', time: 'current', doc: 'design.md', lines: [6, 7] };
+  assert.equal(intentLabel({ value: 'holds', time: 'forward' }, current), 'PLANNED, NOW BUILT (document out of date)');
+  assert.equal(intentLabel({ value: 'holds', reason: 'location only; behaviour unchecked' }, forward),
+    'PLANNED, ARTIFACT EXISTS (plan itself not verified)');
+  assert.equal(intentLabel({ value: 'holds', time: 'current', reason: 'location only' }, forward),
+    'HOLDS (location only, behaviour unchecked)');
+  for (const value of ['not built', 'contradicted']) {
+    assert.equal(intentLabel({ value }, forward), 'OPEN WORK (planned, not built yet)');
+    assert.equal(intentLabel({ value }, current), 'MISMATCH (' + value + ')');
+  }
+  const staleEvidence = { section: { doc: 'design.md', start: 1, end: 8 }, element: { file: 'src/main.js' } };
+  const hints = ['Possible move to src/main.js'];
+  const groups = groupIntentClaims({ claims: [forward, current], statuses: [
+    { claimId: 'b', value: 'holds', anchor: { line: 20 } },
+    { claimId: 'a', value: 'contradicted', unanchored: true, anchor: { line: 6 }, stale: true, staleEvidence, hints }
+  ] });
+  assert.deepEqual(groups.map(group => group.value), ['contradicted', 'holds']);
+  const [unanchored] = groups[0].claims;
+  assert.equal(unanchored.line, undefined);
+  assert.equal(unanchored.unanchored, true);
+  assert.equal(unanchored.stale, true);
+  assert.deepEqual(unanchored.staleEvidence, staleEvidence);
+  assert.deepEqual(unanchored.hints, hints);
+  assert.equal(groups[1].claims[0].line, 20);
+});
+
+const evaluation = path.resolve(__dirname, '../../../Master Thesis/evaluation');
+const report = path.join(evaluation, 'scripts/render_report.py');
+const pilots = [
+  ['codeboarding', 'claims/gold-annotator.json', 'intent-gold-at-a8ac0af.json'],
+  ['codeboarding', 'claims/gold-annotator.json', 'intent-claims-gold.json'],
+  ['codeboarding', 'claims/extractor-v1.json', 'intent-claims-codex.clean.json'],
+  ['codeboarding', 'claims/extractor-v2.json', 'intent-claims-codex-v2.clean.json'],
+  ['a3se', 'claims/gold-annotator.json', 'intent-gold-at-a8ac0af.json'],
+  ['a3se', 'claims/gold-annotator.json', 'intent-gold-at-7cc5d9e.json'],
+  ['a3se', 'claims/extractor-v3.json', 'intent-extractor-v3-at-7cc5d9e.json'],
+  ['a3se', 'claims/extractor-v3.json', 'intent-extractor-v3-at-f5338f9.json'],
+  ['a3se', 'claims/extractor-v4.json', 'intent-extractor-v4-at-937c75e.json']
+];
+
+for (const [pilot, claimsFile, resultFile] of pilots) {
+  test('intent labels match the Python report for ' + pilot + ' ' + resultFile,
+    { skip: !existsSync(report) && 'requires the adjacent thesis evaluation checkout' }, () => {
+      const pilotPath = path.join(evaluation, 'pilots', '2026-11-21-' + pilot);
+      const claimsPath = path.join(pilotPath, claimsFile);
+      const resultPath = path.join(pilotPath, 'results', resultFile);
+      const raw = readFileSync(claimsPath, 'utf8');
+      const { claims } = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));
+      const { statuses } = JSON.parse(readFileSync(resultPath, 'utf8'));
+      const markdown = execFileSync('python3', ['-I', report, pilot, claimsPath, resultPath], { encoding: 'utf8' });
+      const expected = [...markdown.matchAll(/^- \*\*(.+?)\*\* /gm)].map(match => match[1]);
+      const actual = groupIntentClaims({ claims, statuses }).flatMap(group => group.claims.map(claim => claim.label));
+      assert.equal(expected.length, statuses.length);
+      assert.deepEqual(actual, expected);
+    });
+}

@@ -8,6 +8,11 @@ const state = {
   tab: remembered.tab || app?.dataset.startView || 'architecture',
   scope: remembered.scope || null,
   selected: remembered.selected || null,
+  selectedIds: new Set(remembered.selectedIds || [remembered.selected].filter(Boolean)),
+  multiple: false,
+  lastTurnVisible: remembered.lastTurnVisible || false,
+  turnNodes: new Map(),
+  inspectedRemoval: null,
   query: '',
   graph: null,
   graphObserver: null,
@@ -41,7 +46,8 @@ function send(type, data = {}) {
 }
 
 function persist() {
-  vscode.setState({ tab: state.tab, scope: state.scope, selected: state.selected })
+  vscode.setState({ tab: state.tab, scope: state.scope, selected: state.selected,
+    selectedIds: [...state.selectedIds], lastTurnVisible: state.lastTurnVisible })
 }
 
 function updateSnapshot(snapshot) {
@@ -51,10 +57,13 @@ function updateSnapshot(snapshot) {
   if (priorProject && priorProject !== snapshot.project) {
     state.scope = null
     state.selected = null
+    state.selectedIds.clear()
     state.query = ''
   }
   state.snapshot = snapshot
   state.nodes = new Map(snapshot.nodes.map(node => [node.id, node]))
+  state.turnNodes = new Map((snapshot.lastTurn?.nodes || []).map(entry => [entry.node.id, entry]))
+  if (state.turnNodes.get(state.inspectedRemoval)?.change !== 'removed') state.inspectedRemoval = null
   state.children = new Map()
   state.edgeIndex = new Map()
   for (const node of state.nodes.values()) {
@@ -70,8 +79,10 @@ function updateSnapshot(snapshot) {
     }
   }
   if (!state.nodes.has(state.scope)) state.scope = null
-  if (!state.nodes.has(state.selected)) state.selected = null
+  for (const id of state.selectedIds) if (!state.nodes.has(id)) state.selectedIds.delete(id)
+  if (!state.nodes.has(state.selected)) state.selected = [...state.selectedIds].at(-1) || null
   if (state.tab === 'focus' && !snapshot.focus) state.tab = 'architecture'
+  if (state.tab === 'intent' && !snapshot.intent) state.tab = 'architecture'
   const focusKey = snapshot.focus ? JSON.stringify(snapshot.focus) : null
   const explicitEntry = ['overview', 'assessment', 'review', 'agent'].includes(app.dataset.startView)
   if (focusKey && focusKey !== state.previousFocus && (!firstLoad || !explicitEntry)) state.tab = 'focus'
@@ -98,19 +109,43 @@ function ancestors(id) {
 function chooseNode(id, navigate = false) {
   const node = state.nodes.get(id)
   if (!node) return
+  state.inspectedRemoval = null
   if (navigate) {
     state.scope = parentOf(node)
     state.query = ''
     state.tab = 'architecture'
   }
-  state.selected = id
+  if (navigate || !state.multiple) {
+    state.selectedIds = new Set([id])
+  } else if (!state.selectedIds.delete(id)) {
+    if (state.selectedIds.size >= 50) {
+      state.selectionStatus.textContent = 'Select up to 50 nodes.'
+      return
+    }
+    state.selectedIds.add(id)
+  }
+  state.selected = state.selectedIds.has(id) ? id : [...state.selectedIds].at(-1) || null
+  publishSelection()
   if (navigate) render()
   else updateSelection()
 }
 
+function publishSelection() {
+  if (!state.snapshot.intent) return
+  send('map-selection', { fingerprint: state.snapshot.fingerprint, ids: [...state.selectedIds] })
+}
+
+function clearSelection() {
+  const hadSelection = state.selectedIds.size > 0
+  state.selectedIds.clear()
+  state.selected = null
+  state.inspectedRemoval = null
+  if (hadSelection) publishSelection()
+}
+
 function drill(id = null) {
   state.scope = id
-  state.selected = null
+  clearSelection()
   state.query = ''
   state.tab = 'architecture'
   render()
@@ -203,6 +238,7 @@ function render() {
     ['assessment', 'Assessment'],
     ['agent', 'Ask Codex'],
   ]
+  if (snapshot.intent) tabs.splice(3, 0, ['intent', 'Intent'])
   if (snapshot.review || app.dataset.startView === 'review') tabs.splice(2, 0, ['review', 'Review'])
   if (snapshot.focus) tabs.push(['focus', 'Agent view'])
   for (const [id, name] of tabs) {
@@ -234,6 +270,9 @@ function render() {
     case 'assessment':
       renderAssessment()
       break
+    case 'intent':
+      renderIntent()
+      break
     case 'agent':
       renderAgent()
       break
@@ -244,7 +283,9 @@ function renderAgent() {
   const actions = element('div', 'actions')
   actions.append(button('Enter a question', () => send('ask-codex'), 'button primary'),
     button('Continue Codex chat', () => send('continue-codex')),
-    button('Draft for coding agent', () => send('draft-in-harness', { nodeIds: [state.selected || state.scope].filter(Boolean) })),
+    button('Draft for coding agent', () => send('draft-in-harness', {
+      nodeIds: state.selectedIds.size ? [...state.selectedIds] : [state.scope].filter(Boolean)
+    })),
     button('Codex sidebar', () => send('open-codex-sidebar')))
   app.append(panelHeading('Ask Codex', 'Ask a question about the current architecture. Codex returns an explanation alongside a focused map.', actions))
   if (state.snapshot.focus) app.append(button('Open agent view', () => {
@@ -374,6 +415,80 @@ function renderBreadcrumb() {
   return nav
 }
 
+const turnChanges = { added: 'Added', changed: 'Changed', removed: 'Removed' }
+const turnSources = { agent: 'Agent', human: 'Human', mixed: 'Mixed', unconfirmed: 'Unconfirmed' }
+
+function nodeOverlay(id) {
+  const entry = state.lastTurnVisible && state.turnNodes.get(id)
+  return entry?.change === 'removed' && state.nodes.has(id) ? undefined : entry
+}
+
+function turnSourceLabel({ source, ambiguous }) {
+  return turnSources[source] + (ambiguous ? ' · session ambiguous' : '')
+}
+
+function inspectRemoval(id) {
+  state.inspectedRemoval = id
+  updateSelection()
+}
+
+function renderLastTurn(turn) {
+  const panel = element('section', 'last-turn')
+  panel.setAttribute('aria-label', 'Last turn')
+  if (!turn || turn.error) {
+    panel.append(element('p', 'muted', turn?.error ? 'Could not read the last turn. ' + turn.error : 'No completed agent turn yet.'))
+    return panel
+  }
+  const removedNodes = turn.nodes.filter(entry => entry.change === 'removed')
+  const counts = { added: 0, changed: 0, removed: removedNodes.length }
+  for (const { change } of turn.nodes) if (change !== 'removed') counts[change]++
+  panel.append(element('h3', '', 'Turn ' + turn.index))
+  if (turn.fingerprint !== state.snapshot.fingerprint) {
+    panel.append(element('p', 'muted', 'The map has changed since this turn.'))
+  }
+  const changes = element('ul', 'turn-legend')
+  changes.setAttribute('aria-label', 'Node changes')
+  for (const [change, label] of Object.entries(turnChanges)) {
+    changes.append(element('li', 'turn-change-' + change, label + ' · ' + counts[change]))
+  }
+  const sources = element('ul', 'turn-legend')
+  sources.setAttribute('aria-label', 'Attribution')
+  for (const [source, label] of Object.entries(turnSources)) {
+    sources.append(element('li', 'turn-source-' + source, label))
+  }
+  panel.append(changes, sources)
+  if (removedNodes.length) {
+    const removed = element('details', 'turn-details')
+    removed.append(element('summary', '', 'Removed nodes · ' + removedNodes.length))
+    const list = element('ul')
+    for (const entry of removedNodes) {
+      const { node } = entry
+      const row = element('li')
+      row.append(button(node.label, () => {
+        inspectRemoval(node.id)
+        state.inspector.querySelector('h3')?.focus()
+      }, 'source'))
+      row.append(element('span', 'muted', [node.file && locationLabel(node), turnSourceLabel(entry)].filter(Boolean).join(' · ')))
+      list.append(row)
+    }
+    removed.append(list)
+    panel.append(removed)
+  }
+  if (turn.files.length) {
+    const files = element('details', 'turn-details')
+    files.append(element('summary', '', 'Attributed files · ' + turn.files.length))
+    const list = element('ul')
+    for (const entry of turn.files) {
+      const row = element('li')
+      row.append(element('code', '', entry.file), element('span', 'muted', turnSourceLabel(entry)))
+      list.append(row)
+    }
+    files.append(list)
+    panel.append(files)
+  }
+  return panel
+}
+
 function renderMap() {
   const focus = state.tab === 'focus' ? state.snapshot.focus : null
   const scope = state.nodes.get(state.scope)
@@ -384,6 +499,12 @@ function renderMap() {
   name.tabIndex = -1
   heading.append(name)
   if (focus?.summary) heading.append(element('p', 'view-summary', focus.summary))
+  const notes = [...new Set(focus?.notes || [])].filter(note => note.trim() && note !== focus.summary)
+  if (notes.length) {
+    const list = element('ul', 'focus-notes')
+    for (const note of notes) list.append(element('li', '', note))
+    heading.append(list)
+  }
   app.append(heading)
 
   const grid = element('div', 'map-layout')
@@ -406,7 +527,32 @@ function renderMap() {
   const fit = button('Fit map', () => state.fitGraph?.())
   const navigation = element('div', 'map-navigation')
   navigation.append(zoomOut, zoomIn, fit)
-  tools.append(search, navigation)
+  const selection = element('div', 'map-selection')
+  const multiple = button('Select multiple', () => {
+    state.multiple = !state.multiple
+    multiple.setAttribute('aria-pressed', String(state.multiple))
+  })
+  multiple.setAttribute('aria-pressed', String(state.multiple))
+  state.clearSelection = button('Clear selection', () => {
+    clearSelection()
+    updateSelection()
+    multiple.focus()
+  })
+  state.selectionStatus = element('span', 'muted')
+  state.selectionStatus.setAttribute('role', 'status')
+  const lastTurn = button('Last turn', () => {
+    state.lastTurnVisible = !state.lastTurnVisible
+    if (!state.lastTurnVisible) state.inspectedRemoval = null
+    lastTurn.setAttribute('aria-pressed', String(state.lastTurnVisible))
+    turnPanel.hidden = !state.lastTurnVisible
+    refreshMap()
+  }, 'button last-turn-toggle')
+  lastTurn.setAttribute('aria-pressed', String(state.lastTurnVisible))
+  selection.append(multiple, state.clearSelection, state.selectionStatus)
+  if (state.snapshot.intent) selection.append(lastTurn)
+  tools.append(search, navigation, selection)
+  const turnPanel = renderLastTurn(state.snapshot.lastTurn)
+  turnPanel.hidden = !state.lastTurnVisible || !state.snapshot.intent
   const graphArea = element('div', 'canvas')
   graphArea.setAttribute('aria-hidden', 'true')
   const nodeList = element('div', 'node-list')
@@ -414,7 +560,7 @@ function renderMap() {
   gallery.open = true
   const gallerySummary = element('summary')
   gallery.append(gallerySummary, nodeList)
-  map.append(tools, graphArea, gallery)
+  map.append(tools, turnPanel, graphArea, gallery)
   const inspector = element('aside', 'inspector')
   inspector.setAttribute('aria-label', 'Node details')
   grid.append(map, inspector)
@@ -422,29 +568,38 @@ function renderMap() {
   state.inspector = inspector
   state.nodeList = nodeList
 
-  const allNodes = focus
+  const currentNodes = focus
     ? [...new Set(focus.nodes || [])].map(id => state.nodes.get(id)).filter(Boolean)
     : state.children.get(state.scope) || []
-  const indexSize = allNodes.length
+  const highlights = new Set(focus?.nodes)
+  const removed = focus ? [] : [...state.turnNodes.values()].filter(({ node, change }) => (
+    change === 'removed' && !state.nodes.has(node.id) && (node.parent || null) === state.scope
+  )).map(entry => entry.node)
   const limit = 65
-  state.scopeRelations = focus ? focusEdges(allNodes) : projectEdges(allNodes)
+  state.scopeRelations = focus ? focusEdges(currentNodes) : projectEdges(currentNodes)
 
   function refreshMap() {
     destroyGraph()
     graphArea.replaceChildren()
     nodeList.replaceChildren()
     const query = search.value.toLocaleLowerCase().trim()
+    const allNodes = state.lastTurnVisible ? [...currentNodes, ...removed] : currentNodes
     const matches = allNodes.filter(node => (
       `${node.label} ${node.kind} ${node.file || ''}`.toLocaleLowerCase().includes(query)
     ))
     const visible = matches.slice(0, limit)
-    gallerySummary.textContent = `Nodes · ${matches.length} of ${indexSize}`
+    gallerySummary.textContent = `Nodes · ${matches.length} of ${allNodes.length}`
     for (const control of [fit, zoomIn, zoomOut]) control.disabled = !visible.length
     for (const node of visible) {
-      const item = button(node.label, () => chooseNode(node.id), 'node-button')
+      const entry = nodeOverlay(node.id)
+      const item = button(node.label, () => chooseDisplayedNode(node.id), 'node-button')
       item.dataset.node = node.id
-      item.setAttribute('aria-label', `${node.label}, ${kindLabel(node)}`)
-      item.append(element('small', '', kindLabel(node)))
+      if (entry) item.classList.add('turn-change-' + entry.change, 'turn-source-' + entry.source)
+      if (highlights.has(node.id)) item.classList.add('is-highlighted')
+      const detail = [kindLabel(node), highlights.has(node.id) && 'Agent highlight',
+        entry && turnChanges[entry.change], entry && turnSourceLabel(entry)].filter(Boolean).join(' · ')
+      item.setAttribute('aria-label', node.label + ', ' + detail)
+      item.append(element('small', '', detail))
       nodeList.append(item)
     }
     if (matches.length > limit) {
@@ -461,7 +616,7 @@ function renderMap() {
         state.graphFrame = null
         if (!graphArea.isConnected) return
         try {
-          mountGraph(graphArea, visible, edges)
+          mountGraph(graphArea, visible, edges, highlights)
           updateGraphSelection()
         } catch {
           graphArea.replaceChildren(element('p', 'canvas-empty', 'Graph unavailable. Explore the node list below.'))
@@ -477,6 +632,11 @@ function renderMap() {
     refreshMap()
   })
   refreshMap()
+}
+
+function chooseDisplayedNode(id) {
+  if (nodeOverlay(id)?.change === 'removed') inspectRemoval(id)
+  else chooseNode(id)
 }
 
 function focusEdges(visible) {
@@ -523,12 +683,15 @@ function kindLabel(node) {
   return String(node.kind || 'element').replace(/[_-]/g, ' ')
 }
 
-function mountGraph(container, nodes, edges) {
+function mountGraph(container, nodes, edges, highlights) {
   const css = getComputedStyle(container)
   const color = token => css.getPropertyValue(token).trim()
-  const elements = nodes.map((node, index) => ({
-    data: { id: `node-${index}`, nodeId: node.id, label: node.label },
-  }))
+  const elements = nodes.map((node, index) => {
+    const entry = nodeOverlay(node.id)
+    return { data: { id: `node-${index}`, nodeId: node.id, label: node.label },
+      classes: [highlights.has(node.id) && 'is-highlighted',
+        entry && 'turn-change-' + entry.change, entry && 'turn-source-' + entry.source].filter(Boolean) }
+  })
   const graphIds = new Map(elements.map(({ data }) => [data.nodeId, data.id]))
   edges.forEach((edge, index) => {
     elements.push({
@@ -573,6 +736,19 @@ function mountGraph(container, nodes, edges) {
         'border-color': color('--accent'),
         'border-width': 2.4,
       } },
+      { selector: 'node.is-highlighted', style: {
+        'border-color': color('--accent'),
+        'border-width': 3,
+        'border-style': 'double',
+      } },
+      ...[['added', '--added', 'solid'], ['changed', '--modified', 'dashed'], ['removed', '--deleted', 'dotted']]
+        .map(([change, token, style]) => ({ selector: 'node.turn-change-' + change, style: {
+          'border-color': color(token), 'border-width': 3, 'border-style': style,
+        } })),
+      ...Object.keys(turnSources).map(source => ({ selector: 'node.turn-source-' + source, style: {
+        'underlay-color': color('--turn-' + source), 'underlay-opacity': 0.28,
+        'underlay-padding': 5, 'underlay-shape': 'round-rectangle',
+      } })),
       { selector: 'edge', style: {
         width: 1.4,
         'curve-style': 'bezier',
@@ -592,22 +768,25 @@ function mountGraph(container, nodes, edges) {
   state.fitGraph = () => graph.fit(graph.elements(), 26)
   state.graphObserver = new ResizeObserver(() => graph.resize())
   state.graphObserver.observe(container)
-  graph.on('tap', 'node', event => chooseNode(event.target.data('nodeId')))
+  graph.on('tap', 'node', event => chooseDisplayedNode(event.target.data('nodeId')))
 }
 
 function updateGraphSelection() {
   if (!state.graph) return
   state.graph.elements().removeClass('is-selected')
-  const nodes = state.graph.nodes().filter(node => node.data('nodeId') === state.selected)
-  nodes.addClass('is-selected')
-  nodes.connectedEdges().addClass('is-selected')
+  const selected = state.graph.nodes().filter(node => state.selectedIds.has(node.data('nodeId')))
+  selected.connectedEdges().addClass('is-selected')
+  selected.addClass('is-selected')
+  state.graph.nodes().filter(node => node.data('nodeId') === state.inspectedRemoval).addClass('is-selected')
 }
 
 function updateSelection() {
   persist()
-  for (const item of state.nodeList.querySelectorAll('[data-node]')) {
-    item.setAttribute('aria-pressed', String(item.dataset.node === state.selected))
-  }
+  for (const item of state.nodeList.querySelectorAll('[data-node]')) item.setAttribute('aria-pressed',
+    String(state.selectedIds.has(item.dataset.node) || item.dataset.node === state.inspectedRemoval))
+  const count = state.selectedIds.size
+  state.clearSelection.disabled = !count && !state.inspectedRemoval
+  state.selectionStatus.textContent = count ? `${count} selected` : ''
   updateGraphSelection()
   renderInspector()
 }
@@ -615,6 +794,14 @@ function updateSelection() {
 function renderInspector() {
   const panel = state.inspector
   panel.replaceChildren()
+  const removal = state.turnNodes.get(state.inspectedRemoval)
+  if (removal) {
+    const name = element('h3', '', removal.node.label)
+    name.tabIndex = -1
+    panel.append(element('p', 'eyebrow', 'REMOVED'), name, element('p', 'muted', turnSourceLabel(removal)))
+    if (removal.node.file) panel.append(element('p', 'muted', 'Previous location · ' + locationLabel(removal.node)))
+    return
+  }
   const selected = state.nodes.get(state.selected)
   if (!selected) {
     panel.append(
@@ -640,6 +827,8 @@ function renderInspector() {
     return
   }
   panel.append(element('p', 'eyebrow', kindLabel(selected).toUpperCase()), element('h3', '', selected.label))
+  const entry = nodeOverlay(selected.id)
+  if (entry) panel.append(element('p', 'muted', turnChanges[entry.change] + ' · ' + turnSourceLabel(entry)))
   if (selected.description) panel.append(element('p', 'description', selected.description))
   if (selected.signature) panel.append(element('pre', 'signature', selected.signature))
   const controls = element('div', 'inspector-actions')
@@ -691,6 +880,50 @@ function panelHeading(title, description, action) {
   header.append(text)
   if (action) header.append(action)
   return header
+}
+
+function renderIntent() {
+  const intent = state.snapshot.intent
+  app.append(panelHeading('Intent', 'Review document claims against the current architecture.'))
+  if (!intent?.available || !intent.groups.length) {
+    const message = intent?.error ? 'Could not check intent. ' + intent.error
+      : intent?.available ? 'The claims file contains no claims.' : 'No claims found in .architecture-assessment/claims.json.'
+    app.append(element('p', 'empty', message))
+    return
+  }
+  const labels = { contradicted: 'Contradicted', 'not built': 'Not built', holds: 'Holds',
+    unchecked: 'Unchecked', pending: 'Pending' }
+  for (const { value, claims } of intent.groups) {
+    const section = element('section', 'intent-group')
+    section.append(element('h3', '', labels[value] + ' · ' + claims.length))
+    const list = element('ul', 'requirement-list')
+    for (const claim of claims) {
+      const item = element('li', 'requirement intent-claim')
+      item.append(element('p', 'status', claim.label))
+      if (claim.doc) {
+        const open = button(claim.quote || claim.doc, () => send('open-claim', { id: claim.id }), 'source intent-source')
+        if (claim.quote) open.append(element('code', '', locationLabel({ file: claim.doc, line: claim.line })))
+        item.append(open)
+        if (claim.unanchored) item.append(element('p', 'muted', 'Quote not found in the document.'))
+      } else if (claim.quote) item.append(element('p', '', claim.quote))
+      const { op, args } = claim.predicate || {}
+      if (op && Array.isArray(args)) item.append(element('code', 'intent-predicate', op + '(' + args.join(', ') + ')'))
+      if (claim.reason) item.append(element('p', 'muted', claim.reason))
+      for (const evidence of claim.evidence || []) item.append(element('p', '', 'Evidence · ' + evidence))
+      for (const hint of claim.hints || []) item.append(element('p', 'muted', hint))
+      if (claim.stale) {
+        item.append(element('p', 'status', 'STALE DOCUMENT'))
+        const { section, element: newest } = claim.staleEvidence || {}
+        const revision = commit => commit ? commit.slice(0, 12) : 'working tree'
+        if (section) item.append(element('p', 'muted',
+          `Document section · ${section.doc}${claim.unanchored ? '' : ':' + section.start + '–' + section.end} · ${revision(section.commit)}`))
+        if (newest) item.append(element('p', 'muted', `Newer element · ${newest.path} · ${revision(newest.commit)}`))
+      }
+      list.append(item)
+    }
+    section.append(list)
+    app.append(section)
+  }
 }
 
 function renderChanges() {

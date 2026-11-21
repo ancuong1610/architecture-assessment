@@ -6,10 +6,9 @@ const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { repositoryFiles } = require('./analyze.cjs');
 const { checkAnchoredClaims } = require('./intent.cjs');
-const { git, localFile, localPath, readJson, snapshot, VIEW, HISTORY_VIEW } = require('./snapshot.cjs');
+const { git, localFile, localPath, readJson, snapshot, VIEW, HISTORY_VIEW, SELECTION } = require('./snapshot.cjs');
 
 const STATE = '.architecture-assessment/state';
-const SELECTION = '.architecture-assessment/selection.json';
 const CLAIMS = '.architecture-assessment/claims.json';
 const SESSION = /^[a-zA-Z0-9_-]{1,100}$/;
 const JOURNAL = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -462,5 +461,5 @@ async function endTurn(directory, session, index) {
   return result;
 }
 
-module.exports = { SELECTION, LOCAL_GIT, stateDirectory, beginTurn, endTurn, recordTouched, recordBashHint,
+module.exports = { STATE, SELECTION, CLAIMS, LOCAL_GIT, stateDirectory, beginTurn, endTurn, recordTouched, recordBashHint,
   readTurns, latestTurn, readIntent, carryPending };

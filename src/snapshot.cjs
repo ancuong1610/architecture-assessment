@@ -10,6 +10,7 @@ const exec = promisify(execFile);
 const INTENT = '.architecture-assessment/requirements.json';
 const VIEW = '.architecture-assessment/view.json';
 const HISTORY_VIEW = '.architecture-assessment/history-view.json';
+const SELECTION = '.architecture-assessment/selection.json';
 const MAX_JSON = 32 * 1024 * 1024;
 
 function localPath(value) {
@@ -202,13 +203,13 @@ async function gitState(root, base = 'HEAD') {
     const fields = raw.split('\0');
     for (let index = 0; index + 1 < fields.length; index += 2) {
       const file = workspacePath(fields[index + 1]);
-      if (localPath(file) && file !== VIEW && file !== HISTORY_VIEW) files.set(file, fields[index]);
+      if (localPath(file) && ![VIEW, HISTORY_VIEW, SELECTION].includes(file)) files.set(file, fields[index]);
     }
   }
   const inventory = await git(root, ['ls-files', '--full-name', ...(resolved ? ['--others', '--exclude-standard'] : ['--cached', '--others', '--exclude-standard']), '-z', '--', '.']);
   for (const value of inventory.split('\0')) {
     const file = workspacePath(value);
-    if (localPath(file) && file !== VIEW && file !== HISTORY_VIEW && !files.has(file)) files.set(file, resolved ? '?' : 'A');
+    if (localPath(file) && ![VIEW, HISTORY_VIEW, SELECTION].includes(file) && !files.has(file)) files.set(file, resolved ? '?' : 'A');
   }
   return { revision: revision || undefined, changes: { base: resolved ? base : 'Initial workspace', commit: resolved || undefined,
     files: [...files].sort(([a], [b]) => a.localeCompare(b)).map(([file, status]) => ({ file, status })) } };
@@ -287,7 +288,8 @@ function validateFocus(report, graph) {
   if (nodes.length !== new Set(report.nodes).size) throw new Error('Some focus node IDs are absent in this map. Export a new snapshot.');
   if (report.revision && report.revision !== graph.revision) throw new Error('Focus view belongs to a different Git revision.');
   if (report.fingerprint && report.fingerprint !== graph.fingerprint) throw new Error('Focus view is older than the current analysis. Ask your agent to refresh it.');
-  return { title: report.title, summary: report.summary, nodes };
+  const notes = Array.isArray(report.notes) ? report.notes.filter(note => typeof note === 'string') : [];
+  return { title: report.title, summary: report.summary, nodes, ...(notes.length ? { notes } : {}) };
 }
 
 async function snapshot(directory, { base, importFile, analysisDocument, loadFocus = true, compareArchitecture = false,
@@ -329,7 +331,7 @@ async function snapshot(directory, { base, importFile, analysisDocument, loadFoc
     const analyzed = [...new Set(result.nodes.filter(node => node.kind === 'file' && node.file).map(node => node.file))].sort();
     const inventory = await git(root, ['ls-files', '--cached', '--others', '--exclude-standard', '--deduplicate', '-z', '--', '.']).catch(() => '');
     if (inventory) {
-      const paths = new Set(inventory.split('\0').filter(file => localPath(file) && file !== VIEW && file !== HISTORY_VIEW));
+      const paths = new Set(inventory.split('\0').filter(file => localPath(file) && ![VIEW, HISTORY_VIEW, SELECTION].includes(file)));
       for (const file of analyzed) paths.delete(file);
       const summary = { analyzed: analyzed.length, not_analyzed: paths.size, total_files: analyzed.length + paths.size };
       if (includeReview) result.reviewCoverage = { mapped: summary.analyzed, inventory: summary.total_files };
@@ -376,4 +378,4 @@ async function snapshot(directory, { base, importFile, analysisDocument, loadFoc
   return result;
 }
 
-module.exports = { INTENT, VIEW, HISTORY_VIEW, localPath, localFile, readJson, snapshot, validateFocus, git, historicalGraph };
+module.exports = { INTENT, VIEW, HISTORY_VIEW, SELECTION, localPath, localFile, readJson, snapshot, validateFocus, git, historicalGraph };

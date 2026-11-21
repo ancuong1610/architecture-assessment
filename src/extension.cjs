@@ -4,6 +4,8 @@ const { randomUUID } = require('node:crypto');
 const { Worker } = require('node:worker_threads');
 const vscode = require('vscode');
 const { localFile, INTENT, VIEW, git } = require('./snapshot.cjs');
+const { CLAIMS, STATE } = require('./turns.cjs');
+const { selectionPayload, writeSelection } = require('./map-state.cjs');
 const { renderer, boardingPage, renderBridge } = require('./boarding-view.cjs');
 const { readExportComparison } = require('./export-comparison.cjs');
 const { readBaselineText } = require('./git-evidence.cjs');
@@ -16,6 +18,17 @@ const { askArchitecture, draftArchitecture, openCodexSidebar } = require('./code
 
 const DIFF_SCHEME = 'architecture-assessment-git';
 const historyDocuments = new Map();
+const selectionWrites = new Map();
+const selectionOwners = new Map();
+
+function publishSelection(root, payload) {
+  const pending = (selectionWrites.get(root) ?? Promise.resolve()).catch(() => {})
+    .then(() => writeSelection(root, payload));
+  selectionWrites.set(root, pending);
+  return pending.finally(() => {
+    if (selectionWrites.get(root) === pending) selectionWrites.delete(root);
+  });
+}
 
 function historyDocument(file, content) {
   if (historyDocuments.size >= 60) throw new Error('Close a historical editor before opening more revisions.');
@@ -147,7 +160,7 @@ async function openPanel(context, mode, selectedFolder, initialBase) {
   const root = await realpath(folder.uri.fsPath);
   let importFile = mode === 'import' ? await selectExport(folder) : undefined;
   if (mode === 'import' && !importFile) return;
-  const rendererAssets = ['assessment', 'guide', 'review', 'agent'].includes(mode) ? undefined : await renderer(vscode);
+  const rendererAssets = ['compare', 'generated', 'import'].includes(mode) ? await renderer(vscode) : undefined;
   if (mode === 'compare' && !rendererAssets) throw new Error('Comparison requires installed CodeBoarding 0.14.3.');
   const title = { guide: 'Project Guide', assessment: 'Evidence and Requirements', review: 'Change Review', agent: 'Ask Codex' }[mode] ?? 'Architecture Assessment';
   const panel = vscode.window.createWebviewPanel('architectureAssessment', title,
@@ -163,6 +176,7 @@ async function openPanel(context, mode, selectedFolder, initialBase) {
   let base = typeof initialBase === 'string' && initialBase.trim() ? initialBase.trim() : undefined;
   let active;
   let current;
+  let previousMapFingerprint;
   let reviewReady = false;
   let ready = false;
   let scheduled;
@@ -172,6 +186,7 @@ async function openPanel(context, mode, selectedFolder, initialBase) {
   let analysisDocument;
   let useUpstream = mode === 'generated';
   const bridge = rendererAssets && renderBridge(panel, vscode, { refresh, openSource, openDiff, compare, history,
+    openMap: () => openPanel(context, 'map', folder),
     openGuide: () => openPanel(context, 'guide', folder),
     openPullRequests: () => openPullRequestDashboard(vscode, context),
     openHistory: () => openHistory(context, folder),
@@ -268,7 +283,8 @@ async function openPanel(context, mode, selectedFolder, initialBase) {
     update('loading');
     const pythonExecutable = vscode.workspace.getConfiguration('architectureAssessment').get('pythonExecutable');
     const worker = new Worker(path.join(__dirname, 'worker.cjs'), { workerData: {
-      root, options: { base, importFile, analysisDocument, pythonExecutable, fileCoverage: !!bridge,
+      root, includeMapState: !bridge && !importFile && !analysisDocument,
+      options: { base, importFile, analysisDocument, pythonExecutable, fileCoverage: !!bridge,
         compareArchitecture: !!bridge && !!base && base !== 'HEAD', includeReview: mode === 'review' }
     } });
     active = worker;
@@ -283,6 +299,20 @@ async function openPanel(context, mode, selectedFolder, initialBase) {
       active = undefined;
       if (error) update('error', error);
       else {
+        const selection = selectionOwners.get(root);
+        if (result.intent && current?.intent && current.fingerprint !== result.fingerprint) {
+          previousMapFingerprint = current.fingerprint;
+        } else if (!result.intent || !current?.intent) {
+          previousMapFingerprint = undefined;
+        }
+        if (current?.intent && selection?.panel === panel && (!result.intent || current.fingerprint !== result.fingerprint)) {
+          const payload = selectionPayload(result, result.intent ? selection.ids : []);
+          selection.ids = payload.nodes.map(node => node.id);
+          if (!selection.ids.length) selectionOwners.delete(root);
+          publishSelection(root, payload).catch(error => {
+            if (ready) vscode.window.showErrorMessage('Architecture Assessment: ' + error.message);
+          });
+        }
         current = result;
         reviewReady = !!result.review?.baseCommit;
         update('snapshot', result);
@@ -293,7 +323,8 @@ async function openPanel(context, mode, selectedFolder, initialBase) {
     worker.once('exit', () => complete({ error: 'Analysis worker closed before returning a result.' }));
   }
 
-  const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, '{' + VIEW + ',' + INTENT + '}'));
+  const watched = bridge ? [VIEW, INTENT] : [VIEW, INTENT, CLAIMS, STATE + '/turn-*.json'];
+  const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, '{' + watched.join(',') + '}'));
   const changed = () => {
     agentRun?.abort();
     clearTimeout(scheduled);
@@ -308,13 +339,17 @@ async function openPanel(context, mode, selectedFolder, initialBase) {
     if (relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)) changed();
   });
 
-  async function openSource(file, line) {
+  async function openSource(file, line, revealLine = true) {
     const target = await localFile(root, file);
     if (!target) {
       vscode.window.showWarningMessage('The source file is unavailable in this workspace.');
       return;
     }
     const document = await vscode.workspace.openTextDocument(vscode.Uri.file(target));
+    if (!revealLine) {
+      await vscode.window.showTextDocument(document, { viewColumn: vscode.ViewColumn.Beside });
+      return;
+    }
     const index = Number.isSafeInteger(line) && line > 0 ? line - 1 : 0;
     if (index >= document.lineCount) {
       vscode.window.showWarningMessage('That source line is outside the current file. Refresh the map.');
@@ -425,6 +460,23 @@ async function openPanel(context, mode, selectedFolder, initialBase) {
         case 'open':
           await openSource(message.file, message.line);
           break;
+        case 'map-selection': {
+          if (!current?.intent || typeof message.fingerprint !== 'string' ||
+              (current.fingerprint !== message.fingerprint && previousMapFingerprint !== message.fingerprint) ||
+              !Array.isArray(message.ids) ||
+              message.ids.some(id => typeof id !== 'string')) break;
+          const payload = selectionPayload(current, message.ids);
+          if (message.fingerprint === current.fingerprint && message.ids.length && !payload.nodes.length) break;
+          if (payload.nodes.length) selectionOwners.set(root, { panel, ids: payload.nodes.map(node => node.id) });
+          else selectionOwners.delete(root);
+          await publishSelection(root, payload);
+          break;
+        }
+        case 'open-claim': {
+          const claim = current?.intent?.groups?.flatMap(group => group.claims).find(item => item.id === message.id);
+          if (claim?.doc) await openSource(claim.doc, claim.line, claim.line !== undefined);
+          break;
+        }
         case 'diff':
           await openDiff(message.file, message.line);
           break;
@@ -514,6 +566,7 @@ async function openPanel(context, mode, selectedFolder, initialBase) {
 
   panel.onDidDispose(() => {
     ready = false;
+    if (selectionOwners.get(root)?.panel === panel) selectionOwners.delete(root);
     clearTimeout(scheduled);
     watcher.dispose();
     saves.dispose();
