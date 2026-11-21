@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "requirements": [
+    {
+      "id": "FR-01",
+      "kind": "FR",
+      "title": "Reject sign-in attempts for unknown accounts",
+      "source": {"file": "spec.md", "line": 3},
+      "evidence": [
+        {"file": "backend/auth.ts", "line": 3},
+        {"file": "backend/auth.test.ts", "line": 4}
+      ]
+    },
+    {
+      "id": "NFR-01",
+      "kind": "NFR",
+      "title": "Handle sign-in within 300 ms under the agreed workload",
+      "source": {"file": "spec.md", "line": 4},
+      "evidence": []
+    }
+  ]
+}

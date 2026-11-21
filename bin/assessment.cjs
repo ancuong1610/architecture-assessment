@@ -1,0 +1,100 @@
+#!/usr/bin/env node
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { snapshot } = require('../src/snapshot.cjs');
+const { historyFrame } = require('../src/architecture-history.cjs');
+const { historyFingerprint, publishFocus } = require('../src/visual-focus.cjs');
+const { runUpstream } = require('../src/upstream.cjs');
+const { renderBoardingDocs } = require('../src/boarding-docs.cjs');
+const { reviewMarkdown } = require('../src/slice-review.cjs');
+
+function print(value) {
+  process.stdout.write(JSON.stringify(value, null, 2) + '\n');
+}
+
+async function main(args) {
+  const [command, directory, ...options] = args;
+  if (!command || ['--help', '-h'].includes(command)) {
+    process.stdout.write('architecture-assessment snapshot [folder] [--base ref] [--codeboarding analysis.json | --revision sha [--parent sha]]\n' +
+      'architecture-assessment review [folder] [--base ref] [--format markdown|json]\n' +
+      'architecture-assessment render <analysis.json> --output-dir <parent-folder> [--format md|html|mdx|rst] [--executable path]\n' +
+      'architecture-assessment upstream [folder] [--executable path] [--local-model model] [--depth-cap n]\n' +
+      'architecture-assessment focus <folder> <draft.json> [--base ref] [--codeboarding analysis.json | --revision sha [--parent sha]]\n');
+    return;
+  }
+  if (!['snapshot', 'focus', 'upstream', 'review', 'render'].includes(command)) {
+    throw new Error('Unknown command. Run architecture-assessment --help.');
+  }
+
+  let base;
+  let revision;
+  let parent;
+  let importFile;
+  let executable;
+  let localModel;
+  let depthCap;
+  let outputDirectory;
+  let format = command === 'render' ? 'md' : 'markdown';
+  const draft = command === 'focus' ? options.shift() : undefined;
+  if (command === 'focus' && !draft) throw new Error('Pass a focus draft JSON file.');
+  for (let index = 0; index < options.length; index += 2) {
+    const [flag, value] = options.slice(index, index + 2);
+    if (flag === '--base' && value && ['snapshot', 'review', 'focus'].includes(command)) base = value;
+    else if (flag === '--revision' && value && ['snapshot', 'focus'].includes(command)) revision = value;
+    else if (flag === '--parent' && value && ['snapshot', 'focus'].includes(command)) parent = value;
+    else if (flag === '--format' && ['markdown', 'json'].includes(value) && command === 'review') format = value;
+    else if (flag === '--format' && ['md', 'html', 'mdx', 'rst'].includes(value) && command === 'render') format = value;
+    else if (flag === '--output-dir' && value && command === 'render') outputDirectory = value;
+    else if (flag === '--codeboarding' && value && ['snapshot', 'focus'].includes(command)) importFile = path.resolve(value);
+    else if (flag === '--executable' && value && ['upstream', 'render'].includes(command)) executable = value;
+    else if (flag === '--local-model' && value && command === 'upstream') localModel = value;
+    else if (flag === '--depth-cap' && value && command === 'upstream') depthCap = Number(value);
+    else throw new Error('Unexpected option: ' + flag);
+  }
+  if (command === 'render') {
+    if (!directory || !outputDirectory) throw new Error('Pass an analysis.json file and an existing output parent folder.');
+    print(await renderBoardingDocs(directory, outputDirectory, { format, executable }));
+    return;
+  }
+  const root = await fs.realpath(path.resolve(directory ?? '.'));
+  if (command === 'upstream') {
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    process.once('SIGINT', cancel);
+    process.once('SIGTERM', cancel);
+    try {
+      const { analysis } = await runUpstream(root, {
+        executable, localModel, depthCap, signal: controller.signal,
+        onOutput: status => process.stderr.write(status + '\n')
+      });
+      print(analysis);
+    } finally {
+      process.removeListener('SIGINT', cancel);
+      process.removeListener('SIGTERM', cancel);
+    }
+    return;
+  }
+  if (revision && importFile) throw new Error('Choose a Git revision or an imported CodeBoarding analysis.');
+  if (parent && (!revision || base)) throw new Error('Use --parent with --revision and without --base.');
+  const graph = revision ? await historyFrame(root, revision, parent ?? base, parent ? 'parent' : undefined) :
+    await snapshot(root, { base, importFile, includeReview: command === 'review', loadFocus: command === 'snapshot' });
+  if (command === 'review') {
+    if (!graph.review?.baseCommit) throw new Error('A committed Git baseline is required for a review.');
+    if (format === 'json') print(graph.review);
+    else process.stdout.write(reviewMarkdown(graph.review));
+    return;
+  }
+  if (command === 'snapshot') {
+    if (graph.history) {
+      const { baseline, ...visible } = graph;
+      print({ ...visible, fingerprint: historyFingerprint(graph) });
+    } else print(graph);
+    return;
+  }
+  print(await publishFocus(root, graph, draft));
+}
+
+main(process.argv.slice(2)).catch(error => {
+  process.stderr.write('Architecture Assessment: ' + error.message + '\n');
+  process.exitCode = 1;
+});

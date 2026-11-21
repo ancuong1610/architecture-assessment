@@ -1,0 +1,382 @@
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+const { execFile } = require("node:child_process");
+const { promisify } = require("node:util");
+const { createHash } = require("node:crypto");
+const ts = require("typescript");
+
+const git = promisify(execFile);
+const MAX_FILES = 3000;
+const MAX_FILE_BYTES = 750_000;
+const MAX_SOURCE_BYTES = 24_000_000;
+const MAX_INVENTORY_ENTRIES = 100_000;
+const MAX_SYMBOLS = 20_000;
+const MAX_EDGES = 50_000;
+const SOURCE = /\.(?:[cm]?[jt]s|[jt]sx)$/i;
+const EXCLUDED_DIRS = new Set([".git", ".hg", ".svn", "node_modules", "dist", "build", "coverage", ".next", ".output", ".turbo", ".venv", "vendor"]);
+
+function relativeTo(root, absolute) {
+  const relative = path.relative(root, absolute);
+  if (relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) return null;
+  return relative.split(path.sep).join("/");
+}
+
+// Only accept the same canonical path. Git lists symlinks as files and a regular
+// leaf under a symlinked directory would otherwise appear to be inside the repo.
+function regularFile(absolute) {
+  try {
+    if (fs.realpathSync.native(absolute) !== absolute) return undefined;
+    const stat = fs.lstatSync(absolute);
+    return stat.isFile() ? stat : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function inventory(root, warnings) {
+  try {
+    const { stdout } = await git("git", ["-c", "core.fsmonitor=false", "ls-files", "-z",
+      "--cached", "--others", "--exclude-standard", "--deduplicate", "--", "."], {
+      cwd: root,
+      maxBuffer: 16 * 1024 * 1024,
+      timeout: 12_000,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+    });
+    const rows = stdout.split("\0").filter(Boolean);
+    return { paths: rows.slice(0, MAX_INVENTORY_ENTRIES), truncated: rows.length > MAX_INVENTORY_ENTRIES };
+  } catch {
+    warnings.push("Git inventory unavailable. Directory scan respects built-in exclusions and may include .gitignore matches.");
+  }
+
+  const paths = [];
+  const pending = [root];
+  let visited = 0;
+  while (pending.length) {
+    if (visited >= MAX_INVENTORY_ENTRIES) return { paths, truncated: true };
+    const directory = pending.pop();
+    let entries;
+    try {
+      if (fs.realpathSync.native(directory) !== directory) continue;
+      entries = fs.readdirSync(directory, { withFileTypes: true }).sort((a, b) =>
+        a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+    } catch {
+      warnings.push(`Could not list ${relativeTo(root, directory) || "."}.`);
+      continue;
+    }
+    for (const entry of entries) {
+      if (++visited > MAX_INVENTORY_ENTRIES) return { paths, truncated: true };
+      const absolute = path.join(directory, entry.name);
+      if (entry.isDirectory() && !EXCLUDED_DIRS.has(entry.name)) pending.push(absolute);
+      else if (entry.isFile()) paths.push(relativeTo(root, absolute));
+    }
+  }
+  return { paths, truncated: false };
+}
+
+function readBounded(absolute) {
+  const stat = regularFile(absolute);
+  if (stat && stat.size <= MAX_FILE_BYTES) {
+    try {
+      return ts.sys.readFile(absolute);
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+function compilerSettings(root, host, warnings) {
+  const config = ["tsconfig.json", "jsconfig.json"]
+    .map((name) => path.join(root, name))
+    .find((name) => host.fileExists(name));
+  let options = {};
+  if (config) {
+    const result = ts.readConfigFile(config, host.readFile);
+    if (result.error) warnings.push(`Could not parse ${path.basename(config)}. Using default resolver settings.`);
+    else {
+      const parsed = ts.parseJsonConfigFileContent(result.config, {
+        ...host, useCaseSensitiveFileNames: true, readDirectory: () => [],
+      }, root, undefined, config);
+      options = parsed.options;
+      if (parsed.errors.some((error) => error.code !== 18003)) {
+        warnings.push(`${path.basename(config)} has configuration diagnostics. Some resolutions may be incomplete.`);
+      }
+    }
+  }
+  return {
+    target: ts.ScriptTarget.ESNext,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    jsx: ts.JsxEmit.Preserve,
+    ...options,
+    allowJs: true,
+    checkJs: false,
+    noEmit: true,
+    noLib: false,
+    types: [],
+  };
+}
+
+function createProgram(root, files, warnings) {
+  const compilerLib = fs.realpathSync.native(path.dirname(ts.getDefaultLibFilePath({})));
+  const sourcePaths = new Set(files.keys());
+  const safePaths = new Map();
+  const allowed = (name) => {
+    const absolute = path.resolve(root, name);
+    const relative = relativeTo(root, absolute);
+    const compilerRelative = relativeTo(compilerLib, absolute);
+    if (sourcePaths.has(absolute)) return absolute;
+    if (compilerRelative && /^lib(?:\.[\w.-]+)?\.d\.ts$/i.test(compilerRelative)) return absolute;
+    if (relative && !relative.split("/").some((part) => EXCLUDED_DIRS.has(part)) &&
+        /\.json$/i.test(relative)) return absolute;
+    return undefined;
+  };
+  const readFile = (name) => {
+    const safe = allowed(name);
+    if (!safe) return undefined;
+    if (files.has(safe)) return files.get(safe);
+    if (!safePaths.has(safe)) safePaths.set(safe, readBounded(safe));
+    return safePaths.get(safe);
+  };
+  const directoryExists = (name) => {
+    const absolute = path.resolve(root, name);
+    const relative = relativeTo(root, absolute);
+    if (absolute !== compilerLib &&
+        (relative === null || relative.split("/").some((part) => EXCLUDED_DIRS.has(part)))) return false;
+    try {
+      return fs.realpathSync.native(absolute) === absolute && fs.statSync(absolute).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  const hostConstraints = {
+    fileExists: (name) => readFile(name) !== undefined,
+    readFile,
+    directoryExists,
+    realpath: (name) => path.resolve(root, name),
+    getCurrentDirectory: () => root,
+    getDirectories: () => [],
+  };
+  const options = compilerSettings(root, hostConstraints, warnings);
+  const compilerHost = {
+    ...ts.createCompilerHost(options),
+    ...hostConstraints,
+    getSourceFile(name, languageVersion) {
+      const contents = readFile(name);
+      if (contents === undefined) return undefined;
+      return ts.createSourceFile(name, contents, languageVersion, true);
+    },
+  };
+  const resolutionCache = ts.createModuleResolutionCache(root, (name) => name, options);
+  return {
+    program: ts.createProgram([...sourcePaths], options, compilerHost),
+    resolveModule(specifier, referrer) {
+      return ts.resolveModuleName(specifier, referrer, options, compilerHost, resolutionCache)
+        .resolvedModule?.resolvedFileName;
+    },
+  };
+}
+
+function declaredSymbol(node, source) {
+  if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) {
+    const name = declarationName(node, source);
+    if (name) return { kind: "class", name };
+  }
+  if (ts.isFunctionDeclaration(node) && node.body) {
+    const name = declarationName(node, source);
+    if (name) return { kind: "function", name };
+  }
+  if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) {
+    const name = declarationName(node, source);
+    if (name) return { kind: "function", name };
+  }
+  if (ts.isConstructorDeclaration(node) && node.body) return { kind: "method", name: "constructor" };
+  if ((ts.isMethodDeclaration(node) || ts.isAccessor(node)) && node.body) {
+    return { kind: "method", name: node.name.getText(source).slice(0, 120) };
+  }
+  return undefined;
+}
+
+function declarationName(node, source) {
+  const parent = node.parent;
+  if ((ts.isVariableDeclaration(parent) || ts.isPropertyDeclaration(parent) || ts.isPropertyAssignment(parent)) &&
+      parent.initializer === node) {
+    return parent.name.getText(source).slice(0, 120);
+  }
+  if (node.name) return node.name.getText(source).slice(0, 120);
+  if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      parent.right === node && ts.isPropertyAccessExpression(parent.left)) {
+    return parent.left.name.getText(source).slice(0, 120);
+  }
+  if (ts.canHaveModifiers(node) && ts.getModifiers(node)?.some((modifier) => modifier.kind === ts.SyntaxKind.DefaultKeyword)) {
+    return "default export";
+  }
+  if (ts.isExportAssignment(parent) && !parent.isExportEquals) return "default export";
+  return undefined;
+}
+
+function moduleSpecifier(node, checker) {
+  if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+      node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) return node.moduleSpecifier;
+  if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference) &&
+      node.moduleReference.expression && ts.isStringLiteralLike(node.moduleReference.expression)) {
+    return node.moduleReference.expression;
+  }
+  if (ts.isCallExpression(node) && node.arguments.length && ts.isStringLiteralLike(node.arguments[0])) {
+    const callee = node.expression;
+    const requireCall = ts.isIdentifier(callee) && callee.text === "require" &&
+      !checker.getSymbolAtLocation(callee)?.declarations?.length;
+    if (callee.kind === ts.SyntaxKind.ImportKeyword ||
+        requireCall) {
+      return node.arguments[0];
+    }
+  }
+  return undefined;
+}
+
+function lineOf(source, node) {
+  return source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
+}
+
+async function analyze(inputRoot) {
+  const root = fs.realpathSync.native(path.resolve(inputRoot));
+  if (!fs.statSync(root).isDirectory()) throw new Error("Select a repository directory.");
+  const warnings = [];
+  const discovered = await inventory(root, warnings);
+  const coverage = {
+    filesAnalyzed: 0, filesSkipped: 0, unresolvedImports: 0, unresolvedCalls: 0,
+    truncated: discovered.truncated, languages: [],
+  };
+  const files = new Map();
+  const sourceHash = createHash("sha256");
+  let totalBytes = 0;
+  for (const relative of [...new Set(discovered.paths)].sort()) {
+    if (!SOURCE.test(relative) || relative.split("/").some((part) => EXCLUDED_DIRS.has(part))) continue;
+    const absolute = path.resolve(root, relative);
+    if (relativeTo(root, absolute) !== relative) continue;
+    const stat = regularFile(absolute);
+    if (!stat || stat.size > MAX_FILE_BYTES || files.size >= MAX_FILES || totalBytes + stat.size > MAX_SOURCE_BYTES) {
+      coverage.filesSkipped++;
+      if (stat) coverage.truncated = true;
+      continue;
+    }
+    const contents = readBounded(absolute);
+    if (contents === undefined) {
+      coverage.filesSkipped++;
+      continue;
+    }
+    totalBytes += Buffer.byteLength(contents);
+    files.set(absolute, contents);
+    sourceHash.update(JSON.stringify([relative, contents]));
+  }
+  coverage.filesAnalyzed = files.size;
+  if ([...files.keys()].some((file) => /\.[cm]?tsx?$/i.test(file))) coverage.languages.push("TypeScript");
+  if ([...files.keys()].some((file) => /\.[cm]?jsx?$/i.test(file))) coverage.languages.push("JavaScript");
+
+  const result = { project: path.basename(root), nodes: [], edges: [], coverage, warnings, sourceHash: sourceHash.digest("hex") };
+  if (!files.size) {
+    warnings.push("No supported TypeScript or JavaScript source files found.");
+    return result;
+  }
+
+  const { program, resolveModule } = createProgram(root, files, warnings);
+  const checker = program.getTypeChecker();
+  const usedIds = new Set();
+  const fileNodes = new Map();
+  const declarations = new Map();
+  const symbols = new Map();
+  let syntaxFailures = 0;
+  const sources = [...files.keys()].map((file) => program.getSourceFile(file)).filter(Boolean);
+
+  const addNode = (node) => {
+    usedIds.add(node.id);
+    result.nodes.push(node);
+  };
+  for (const source of sources) {
+    const file = relativeTo(root, source.fileName);
+    const parts = file.split("/");
+    let parent;
+    let prefix = "";
+    for (const directory of parts.slice(0, -1)) {
+      prefix = prefix ? prefix + "/" + directory : directory;
+      const id = "component:" + prefix;
+      if (!usedIds.has(id)) addNode({ id, label: directory, kind: "component", parent });
+      parent = id;
+    }
+    const fileId = "file:" + file;
+    addNode({ id: fileId, label: parts.at(-1), kind: "file", parent, file, line: 1 });
+    fileNodes.set(source.fileName, fileId);
+    if (program.getSyntacticDiagnostics(source).length) syntaxFailures++;
+
+    const visit = (node, owner) => {
+      const declared = declaredSymbol(node, source);
+      if (declared && declarations.size < MAX_SYMBOLS) {
+        const scope = owner === fileId ? "symbol:" + encodeURIComponent(file) : owner;
+        const stem = scope + "#" + encodeURIComponent(declared.name);
+        let id = stem;
+        let suffix = 2;
+        while (usedIds.has(id)) id = stem + "~" + suffix++;
+        const signed = declared.kind !== "class" && checker.getSignatureFromDeclaration(node);
+        const signature = signed ? checker.signatureToString(signed, node).slice(0, 300) : undefined;
+        const endLine = source.getLineAndCharacterOfPosition(Math.max(node.getStart(source), node.getEnd() - 1)).line + 1;
+        addNode({ id, label: declared.name, kind: declared.kind, parent: owner, file, line: lineOf(source, node), endLine, signature });
+        declarations.set(node, id);
+        const name = node.name ?? node.parent?.name;
+        const symbol = name && checker.getSymbolAtLocation(name);
+        if (symbol && !symbols.has(symbol)) symbols.set(symbol, id);
+        owner = id;
+      } else if (declared) {
+        coverage.truncated = true;
+      }
+      ts.forEachChild(node, (child) => visit(child, owner));
+    };
+    ts.forEachChild(source, (node) => visit(node, fileId));
+  }
+  if (syntaxFailures) {
+    coverage.incomplete = true;
+    warnings.push(`Syntax diagnostics in ${syntaxFailures} file(s). Extracted facts may be incomplete.`);
+  }
+
+  const addEdge = (source, target, kind, file, line) => {
+    if (result.edges.length >= MAX_EDGES) {
+      coverage.truncated = true;
+      return;
+    }
+    result.edges.push({ source, target, kind, file, line });
+  };
+  for (const source of sources) {
+    const file = relativeTo(root, source.fileName);
+    const fileId = fileNodes.get(source.fileName);
+    const visit = (node, owner) => {
+      owner = declarations.get(node) ?? owner;
+      const specifier = moduleSpecifier(node, checker);
+      if (specifier) {
+        const resolved = checker.getSymbolAtLocation(specifier)?.declarations
+          ?.find(ts.isSourceFile)?.fileName ?? resolveModule(specifier.text, source.fileName);
+        const target = resolved && fileNodes.get(resolved);
+        if (target) addEdge(fileId, target, "import", file, lineOf(source, specifier));
+        else coverage.unresolvedImports++;
+      } else if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+        const declaration = checker.getResolvedSignature(node)?.declaration;
+        let target = declaration && declarations.get(declaration);
+        if (!target && declaration?.name) target = symbols.get(checker.getSymbolAtLocation(declaration.name));
+        if (!target && ts.isNewExpression(node)) {
+          let symbol = checker.getSymbolAtLocation(node.expression);
+          if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+          target = symbols.get(symbol);
+        }
+        if (target) addEdge(owner, target, "call", file, lineOf(source, node));
+        else coverage.unresolvedCalls++;
+      }
+      ts.forEachChild(node, (child) => visit(child, owner));
+    };
+    ts.forEachChild(source, (node) => visit(node, fileId));
+  }
+
+  if (coverage.truncated) warnings.push("Analysis reached inventory, source, symbol, or relationship limits.");
+  return result;
+}
+
+module.exports = { analyze };

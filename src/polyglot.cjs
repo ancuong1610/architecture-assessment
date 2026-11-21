@@ -1,0 +1,870 @@
+"use strict";
+
+const fs = require("node:fs/promises");
+const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = require("node:fs").constants;
+const path = require("node:path");
+const os = require("node:os");
+const { execFile } = require("node:child_process");
+const { promisify } = require("node:util");
+const { createHash } = require("node:crypto");
+const ts = require("typescript");
+
+const exec = promisify(execFile);
+const excluded = new Set([".git", "node_modules", "dist", "build", "vendor", "coverage", ".next",
+  ".turbo", ".output", ".venv", "venv", "__pycache__", ".pytest_cache"]);
+const JS_SOURCE = /\.(?:[cm]?[jt]s|[jt]sx)$/i;
+const HTTP_METHOD = /^(?:GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|TRACE)$/;
+const LIMIT_FILES = 3_000;
+const LIMIT_FILE_BYTES = 750_000;
+const LIMIT_SOURCE_BYTES = 24_000_000;
+const LIMIT_INVENTORY = 100_000;
+const LIMIT_EDGES = 50_000;
+const LIMIT_ENDPOINTS = 5_000;
+
+// Only the stdlib parser sees the source. -I -S -B disables environment paths,
+// site initialization, and bytecode writes. The Python process never opens files
+// in the workspace or imports project modules.
+const PYTHON_INSPECTOR = String.raw`
+import ast, base64, json, sys
+
+remaining = 150000
+
+def dotted(node):
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        parent = dotted(node.value)
+        return parent + "." + node.attr if parent else ""
+    return ""
+
+def literal(node):
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+def option(call, key, default):
+    for item in call.keywords:
+        if item.arg == key:
+            return literal(item.value)
+    if any(item.arg is None for item in call.keywords):
+        return None
+    return default
+
+def signature(node):
+    args = node.args
+    rows = [arg.arg for arg in args.posonlyargs]
+    if rows:
+        rows.append("/")
+    rows.extend(arg.arg for arg in args.args)
+    if args.vararg:
+        rows.append("*" + args.vararg.arg)
+    elif args.kwonlyargs:
+        rows.append("*")
+    rows.extend(arg.arg for arg in args.kwonlyargs)
+    if args.kwarg:
+        rows.append("**" + args.kwarg.arg)
+    suffix = " -> " + ast.unparse(node.returns)[:140] if node.returns is not None else ""
+    return ("(" + ", ".join(rows) + ")" + suffix)[:300]
+
+class Inspector(ast.NodeVisitor):
+    def __init__(self):
+        self.owner = ""
+        self.in_class = False
+        self.ids = set()
+        self.remaining = 15000
+        self.output = {key: [] for key in ("symbols", "imports", "calls", "assignments", "registrations", "routes", "bindings")}
+
+    def record(self, category, node, **details):
+        global remaining
+        if remaining <= 0 or self.remaining <= 0:
+            raise OverflowError()
+        remaining -= 1
+        self.remaining -= 1
+        self.output[category].append(dict(owner=self.owner, line=node.lineno, **details))
+
+    def visit_ClassDef(self, node):
+        self.definition(node, "class")
+
+    def visit_FunctionDef(self, node):
+        self.definition(node, "method" if self.in_class else "function")
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def definition(self, node, kind):
+        label = node.name
+        stem = self.owner + "." + label if self.owner else label
+        key = stem
+        count = 2
+        while key in self.ids:
+            key = stem + "~" + str(count)
+            count += 1
+        self.ids.add(key)
+        start_line = min([node.lineno] + [decorator.lineno for decorator in node.decorator_list])
+        self.record("symbols", node, key=key, label=label, kind=kind,
+                    startLine=start_line, endLine=node.end_lineno,
+                    signature=None if kind == "class" else signature(node))
+        for decorator in node.decorator_list:
+            if isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Attribute):
+                method = decorator.func.attr.upper()
+                route = literal(decorator.args[0]) if decorator.args else option(decorator, "path", None)
+                if route is not None and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    methods = [method]
+                    if method == "API_ROUTE":
+                        values = next((k.value for k in decorator.keywords if k.arg == "methods"), None)
+                        methods = [literal(m) for m in values.elts] if isinstance(values, (ast.List, ast.Tuple)) else []
+                    for method in methods:
+                        self.record("routes", decorator, key=key, receiver=dotted(decorator.func.value),
+                                    method=method, path=route)
+            self.visit(decorator)
+        previous_owner, previous_class = self.owner, self.in_class
+        self.owner, self.in_class = key, kind == "class"
+        if kind != "class":
+            args = node.args
+            for arg in args.posonlyargs + args.args + args.kwonlyargs + [args.vararg, args.kwarg]:
+                if arg:
+                    self.record("bindings", arg, name=arg.arg)
+        for item in node.body:
+            self.visit(item)
+        self.owner, self.in_class = previous_owner, previous_class
+
+    def visit_Import(self, node):
+        for name in node.names:
+            self.record("imports", node, module=name.name, alias=name.asname or name.name.split(".")[0],
+                        level=0, name=None, alias_explicit=bool(name.asname))
+
+    def visit_ImportFrom(self, node):
+        for name in node.names:
+            if name.name != "*":
+                self.record("imports", node, module=node.module or "", alias=name.asname or name.name,
+                            level=node.level, name=name.name, alias_explicit=True)
+
+    def assignment(self, target, value, node):
+        if not isinstance(target, ast.Name):
+            return
+        self.record("bindings", node, name=target.id)
+        if isinstance(value, ast.Call):
+            factory = dotted(value.func)
+            if factory:
+                self.record("assignments", node, name=target.id, factory=factory, prefix=option(value, "prefix", ""))
+
+    def visit_Assign(self, node):
+        for item in node.targets:
+            self.assignment(item, node.value, node)
+        self.generic_visit(node)
+
+    def visit_AnnAssign(self, node):
+        self.assignment(node.target, node.value, node)
+        self.generic_visit(node)
+
+    def visit_Call(self, node):
+        callee = dotted(node.func)
+        if callee:
+            self.record("calls", node, callee=callee)
+            if isinstance(node.func, ast.Attribute) and node.func.attr == "include_router":
+                router = dotted(node.args[0]) if node.args else ""
+                if not router:
+                    router = next((dotted(item.value) for item in node.keywords if item.arg == "router"), "")
+                if router:
+                    self.record("registrations", node, receiver=dotted(node.func.value),
+                                router=router, prefix=option(node, "prefix", ""))
+        self.generic_visit(node)
+
+rows = []
+for file, encoded in json.load(sys.stdin):
+    try:
+        inspector = Inspector()
+        inspector.visit(ast.parse(base64.b64decode(encoded), filename=file))
+        rows.append(dict(file=file, **inspector.output))
+    except (SyntaxError, ValueError, RecursionError):
+        rows.append(dict(file=file, error=True))
+    except OverflowError:
+        rows.append(dict(file=file, error=True, truncated=True))
+json.dump(rows, sys.stdout)
+`;
+
+function validFile(file) {
+  return typeof file === "string" && !/^[A-Za-z]:|[\\\0]/.test(file) &&
+    file.split("/").every(part => part !== "." && part !== ".." && part && !excluded.has(part.toLowerCase()));
+}
+
+async function interpreter(root) {
+  const executable = process.platform === "win32" ? "python3.exe" : "python3";
+  for (const directory of (process.env.PATH || "").split(path.delimiter)) {
+    if (!path.isAbsolute(directory)) continue;
+    try {
+      const location = await fs.realpath(path.join(directory, executable));
+      const relative = path.relative(root, location);
+      if (!relative.startsWith(".." + path.sep) && relative !== ".." && !path.isAbsolute(relative)) continue;
+      if ((await fs.stat(location)).isFile()) return location;
+    } catch {
+      // Check the next PATH directory.
+    }
+  }
+  return undefined;
+}
+
+async function filesIn(root) {
+  let found;
+  let inventoryTruncated = false;
+  try {
+    const { stdout } = await exec("git", ["-c", "core.fsmonitor=false", "--no-optional-locks", "ls-files",
+      "-z", "--cached", "--others", "--exclude-standard", "--deduplicate", "--", "."],
+    { cwd: root, maxBuffer: 16 * 1024 * 1024, timeout: 10_000, windowsHide: true });
+    found = stdout.split("\0");
+  } catch {
+    found = [];
+    const pending = [""];
+    let entries = 0;
+    while (pending.length && entries < LIMIT_INVENTORY) {
+      const directory = pending.pop();
+      let children;
+      try {
+        const absolute = path.join(root, directory);
+        if (await fs.realpath(absolute) !== absolute) continue;
+        children = await fs.readdir(absolute, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of children) {
+        if (++entries > LIMIT_INVENTORY) {
+          inventoryTruncated = true;
+          break;
+        }
+        const relative = directory ? directory + "/" + entry.name : entry.name;
+        if (!validFile(relative)) continue;
+        if (entry.isDirectory()) pending.push(relative);
+        else if (entry.isFile()) found.push(relative);
+      }
+    }
+    inventoryTruncated ||= pending.length > 0;
+  }
+  return {
+    truncated: inventoryTruncated || found.length > LIMIT_INVENTORY,
+    files: [...new Set(found.slice(0, LIMIT_INVENTORY).filter(validFile))].sort(),
+  };
+}
+
+async function source(root, file, maxBytes = LIMIT_FILE_BYTES) {
+  if (!validFile(file)) return undefined;
+  const absolute = path.join(root, file);
+  let handle;
+  try {
+    if (await fs.realpath(absolute) !== absolute) return undefined;
+    handle = await fs.open(absolute, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > maxBytes) return undefined;
+    const bytes = Buffer.allocUnsafe(stat.size + 1);
+    const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
+    if (bytesRead === stat.size) return bytes.subarray(0, bytesRead);
+  } catch {
+    return undefined;
+  } finally {
+    if (handle) await handle.close();
+  }
+  return undefined;
+}
+
+async function pythonFacts(binary, sources) {
+  return new Promise((resolve, reject) => {
+    const child = execFile(binary, ["-I", "-S", "-B", "-X", "utf8", "-c", PYTHON_INSPECTOR],
+      { cwd: os.tmpdir(), maxBuffer: 64 * 1024 * 1024, timeout: 15_000, windowsHide: true }, (error, stdout) => {
+        if (error) return reject(error);
+        try {
+          resolve(JSON.parse(stdout));
+        } catch (parseError) {
+          reject(parseError);
+        }
+      });
+    child.stdin.on("error", () => { /* Exit and timeout are handled by execFile. */ });
+    child.stdin.end(JSON.stringify(sources));
+  });
+}
+
+function packageId(directory) {
+  return "component:" + directory;
+}
+
+function symbolId(file, key) {
+  return "python:" + encodeURIComponent(file) + "#" + encodeURIComponent(key);
+}
+
+function fileId(file) {
+  return "file:" + file;
+}
+
+function group(nodes, table, directory) {
+  if (!directory || directory === ".") return undefined;
+  const id = packageId(directory);
+  if (!table.has(id)) {
+    const parent = group(nodes, table, path.posix.dirname(directory));
+    const node = { id, label: path.posix.basename(directory), kind: "component", parent };
+    nodes.push(node);
+    table.set(id, node);
+  }
+  return id;
+}
+
+function appendPython(facts, graph, table, add) {
+  const byFile = new Map(facts.map(fact => [fact.file, fact]));
+  const modules = new Map();
+  const ambiguous = new Set();
+
+  for (const fact of facts) {
+    const { file, error } = fact;
+    const node = { id: fileId(file), label: path.posix.basename(file), kind: "file",
+      parent: group(graph.nodes, table, path.posix.dirname(file)), file, line: 1 };
+    table.set(node.id, node);
+    graph.nodes.push(node);
+    if (error) continue;
+
+    const packageFile = file.endsWith("/__init__.py") || file === "__init__.py";
+    const prefix = file.split("/").slice(0, -1);
+    let first = prefix.length;
+    while (first > 0 && byFile.has(prefix.slice(0, first).join("/") + "/__init__.py")) first--;
+    const basename = path.posix.basename(file, ".py");
+    const canonical = [...prefix.slice(first), ...(packageFile ? [] : [basename])].join(".");
+    const full = [...prefix, ...(packageFile ? [] : [basename])].join(".");
+    fact.module = canonical || full;
+    fact.package = packageFile ? fact.module : fact.module.split(".").slice(0, -1).join(".");
+    for (const name of new Set([canonical, full])) {
+      if (!name || ambiguous.has(name)) continue;
+      if (modules.has(name)) {
+        modules.delete(name);
+        ambiguous.add(name);
+      } else {
+        modules.set(name, fact);
+      }
+    }
+
+    fact.scope = new Map();
+    fact.definition = new Map();
+    const bindings = (owner) => {
+      if (!fact.scope.has(owner)) fact.scope.set(owner, new Map());
+      return fact.scope.get(owner);
+    };
+    for (const symbol of fact.symbols) {
+      const id = symbolId(file, symbol.key);
+      const node = { id, kind: symbol.kind, label: symbol.label,
+        parent: symbol.owner ? symbolId(file, symbol.owner) : fileId(file),
+        file, line: symbol.line, startLine: symbol.startLine, endLine: symbol.endLine, signature: symbol.signature || undefined };
+      table.set(id, node);
+      graph.nodes.push(node);
+      fact.definition.set(symbol.key, symbol);
+      bind(bindings(symbol.owner), symbol.label, { symbol: node, fact, declaration: symbol });
+    }
+    for (const entry of fact.imports) bind(bindings(entry.owner), entry.alias, { imported: entry, fact });
+    for (const entry of fact.assignments) bind(bindings(entry.owner), entry.name, { assignment: entry, fact });
+    const assignmentLocations = new Set(fact.assignments.map(entry => entry.owner + "\0" + entry.name + "\0" + entry.line));
+    for (const entry of fact.bindings) {
+      if (!assignmentLocations.has(entry.owner + "\0" + entry.name + "\0" + entry.line)) {
+        bind(bindings(entry.owner), entry.name, { shadowed: true, fact });
+      }
+    }
+  }
+
+  function bind(scope, name, value) {
+    if (scope.has(name)) scope.set(name, { shadowed: true });
+    else scope.set(name, value);
+  }
+
+  function importPath(entry, fact) {
+    if (!entry.level) return entry.module;
+    const parts = fact.package ? fact.package.split(".") : [];
+    if (entry.level > parts.length) return null;
+    const base = parts.slice(0, parts.length - entry.level + 1);
+    return [...base, ...(entry.module ? [entry.module] : [])].join(".");
+  }
+
+  function lookup(fact, owner, name) {
+    const origin = owner;
+    while (owner) {
+      const definition = fact.definition.get(owner);
+      if (definition.kind !== "class" || owner === origin) {
+        const value = fact.scope.get(owner)?.get(name);
+        if (value) return value;
+      }
+      owner = definition.owner;
+    }
+    return fact.scope.get("")?.get(name);
+  }
+
+  function resolve(fact, owner, expression, hideSelf = false, depth = 0) {
+    if (!expression || depth > 12) return undefined;
+    const [head, ...tail] = expression.split(".");
+    if (!hideSelf && (head === "self" || head === "cls") && tail.length) {
+      const context = fact.definition.get(owner);
+      if (context?.kind === "method" && fact.definition.get(context.owner)?.kind === "class") {
+        const value = fact.scope.get(context.owner)?.get(tail[0]);
+        if (tail.length === 1 && value?.symbol) return value;
+      }
+    }
+    const value = lookup(fact, owner, head);
+    if (value?.imported) {
+      const { imported } = value;
+      const module = importPath(imported, fact);
+      if (module === null) return undefined;
+      const parts = [module, ...(imported.name ? [imported.name] : []), ...tail].filter(Boolean);
+      if (!imported.name && !imported.alias_explicit && imported.module.includes(".")) {
+        parts[0] = imported.module.split(".")[0];
+      }
+      const dotted = parts.join(".");
+      if (dotted === "fastapi.FastAPI" || dotted === "fastapi.APIRouter") return { framework: dotted };
+      for (let count = parts.length; count > 0; count--) {
+        const target = modules.get(parts.slice(0, count).join("."));
+        if (!target) continue;
+        const remaining = parts.slice(count);
+        if (!remaining.length) return { module: target };
+        return resolve(target, "", remaining.join("."), true, depth + 1);
+      }
+      return undefined;
+    }
+    if (value?.symbol && tail.length === 1 && value.declaration.kind === "class") {
+      return fact.scope.get(value.declaration.key)?.get(tail[0]);
+    }
+    return tail.length ? undefined : value;
+  }
+
+  function anchor(fact, owner, expression) {
+    const located = resolve(fact, owner, expression);
+    const entry = located?.assignment;
+    if (!entry) return undefined;
+    const framework = resolve(located.fact, entry.owner, entry.factory)?.framework;
+    if (!framework || entry.prefix === null) return undefined;
+    return { ...entry, fact: located.fact, framework,
+      id: located.fact.file + "\0" + entry.owner + "\0" + entry.name };
+  }
+
+  let unresolvedCalls = 0;
+  let unresolvedImports = 0;
+  const mounts = new Map();
+  const decorated = [];
+  for (const fact of facts) {
+    if (fact.error) continue;
+    for (const entry of fact.imports) {
+      const module = importPath(entry, fact);
+      const target = module !== null && (modules.get([module, entry.name].filter(Boolean).join(".")) || modules.get(module));
+      if (target && target.file !== fact.file) {
+        add({ kind: "import", source: fileId(fact.file), target: fileId(target.file), file: fact.file, line: entry.line });
+      } else if (!target) unresolvedImports++;
+    }
+    for (const call of fact.calls) {
+      const target = resolve(fact, call.owner, call.callee)?.symbol;
+      if (target) {
+        add({ kind: "call", source: call.owner ? symbolId(fact.file, call.owner) : fileId(fact.file),
+          target: target.id, file: fact.file, line: call.line });
+      } else unresolvedCalls++;
+    }
+    for (const entry of fact.registrations) {
+      const receiver = anchor(fact, entry.owner, entry.receiver);
+      const router = anchor(fact, entry.owner, entry.router);
+      if (receiver && router?.framework === "fastapi.APIRouter" && entry.prefix !== null) {
+        if (!mounts.has(router.id)) mounts.set(router.id, []);
+        mounts.get(router.id).push({ receiver, file: fact.file, line: entry.line, owner: entry.owner, prefix: entry.prefix });
+      }
+    }
+    for (const entry of fact.routes) {
+      if (!HTTP_METHOD.test(entry.method ?? "")) continue;
+      const router = anchor(fact, entry.owner, entry.receiver);
+      if (router) decorated.push({ router, fact, route: entry });
+    }
+  }
+
+  function mountPaths(router) {
+    const locations = [];
+    const pending = [{ router, prefix: "", chain: [], visited: new Set() }];
+    let work = 0;
+    while (pending.length && locations.length < 100 && work++ < 5000) {
+      const current = pending.pop();
+      if (current.router.framework === "fastapi.FastAPI") {
+        locations.push({ ...current, app: current.router });
+        continue;
+      }
+      if (current.visited.has(current.router.id) || current.visited.size >= 8) continue;
+      const visited = new Set(current.visited).add(current.router.id);
+      for (const mount of (mounts.get(current.router.id) || []).slice(0, 100)) {
+        pending.push({ router: mount.receiver, prefix: mount.prefix + current.router.prefix + current.prefix,
+          chain: [...current.chain, mount], visited });
+      }
+    }
+    if (pending.length) graph.coverage.truncated = true;
+    return locations;
+  }
+
+  const endpoints = [];
+  const mounted = new Map();
+  routes: for (const { router, fact, route } of decorated) {
+    if (!mounted.has(router.id)) mounted.set(router.id, mountPaths(router));
+    for (const location of mounted.get(router.id)) {
+      if (endpoints.length >= LIMIT_ENDPOINTS) {
+        graph.coverage.truncated = true;
+        break routes;
+      }
+      const mount = location.chain[0];
+      const endpoint = {
+        method: route.method, route: location.prefix + route.path || "/",
+        target: symbolId(fact.file, route.key), targetFile: fact.file,
+        targetLine: fact.definition.get(route.key).line, decoratorLine: route.line,
+        registrationFile: mount?.file ?? fact.file,
+        registrationLine: mount?.line ?? route.line,
+      };
+      if (location.chain.length > 1) {
+        endpoint.registrations = location.chain.map(item => ({ file: item.file, line: item.line }));
+      }
+      if (!endpoint.route.startsWith("/")) continue;
+      endpoints.push(endpoint);
+      const registration = mount ?? location.app;
+      const registerFile = mount?.file ?? location.app.fact.file;
+      add({ kind: "route", source: registration.owner ? symbolId(registerFile, registration.owner) : fileId(registerFile),
+        ...endpoint, file: endpoint.registrationFile, line: endpoint.registrationLine,
+        description: `${endpoint.method} ${endpoint.route} · FastAPI route declaration` });
+      const appDirectory = path.posix.dirname(location.app.fact.file);
+      if (appDirectory !== ".") {
+        const topLevel = table.get(packageId(appDirectory.split("/")[0]));
+        if (topLevel && topLevel.label !== "FastAPI backend") {
+          Object.assign(topLevel, { label: "FastAPI backend", file: location.app.fact.file, line: location.app.line,
+            description: "FastAPI application and supporting Python modules." });
+        }
+      }
+    }
+  }
+  return { endpoints, unresolvedCalls, unresolvedImports };
+}
+
+function manifestPattern(pattern) {
+  if (typeof pattern !== "string" || pattern.startsWith("!") || !/^[\w./*-]+$/.test(pattern)) return undefined;
+  return new RegExp("^" + pattern.replace(/^\.\//, "").replace(/\/$/, "").split("/").map(part =>
+    part === "**" ? ".*" : part.replace(/\./g, "\\.").replace(/\*/g, "[^/]*")).join("/") + "$");
+}
+
+function lineAt(text, index) {
+  return index < 0 ? 1 : text.slice(0, index).split(/\r\n|\n|\r/).length;
+}
+
+async function workspaces(root, files, graph, table, add, hash) {
+  const readManifest = async (file) => {
+    const bytes = await source(root, file, 128 * 1024);
+    if (!bytes) return undefined;
+    try {
+      return { json: JSON.parse(bytes.toString("utf8")), text: bytes.toString("utf8") };
+    } catch {
+      return undefined;
+    }
+  };
+  const registry = new Map();
+  const rootFile = files.includes("package.json") && await readManifest("package.json");
+  const declared = rootFile?.json?.workspaces;
+  const patterns = (Array.isArray(declared) ? declared : declared?.packages);
+  if (!Array.isArray(patterns)) return registry;
+  const globs = patterns.map(manifestPattern).filter(Boolean);
+  if (!globs.length) return registry;
+  hash.update(JSON.stringify(["package.json", rootFile.text]));
+  const candidates = [];
+  const duplicates = new Set();
+  const seen = new Set();
+  for (const file of files.filter(file => file.endsWith("/package.json")).slice(0, LIMIT_FILES)) {
+    const directory = path.posix.dirname(file);
+    if (!globs.some(glob => glob.test(directory))) continue;
+    const manifest = await readManifest(file);
+    const name = manifest?.json?.name;
+    if (typeof name !== "string" || !/^(?:@[a-z0-9._-]+\/)?[a-z0-9._-]{1,100}$/i.test(name)) continue;
+    if (seen.has(name)) duplicates.add(name);
+    seen.add(name);
+    candidates.push({ file, directory, name, ...manifest });
+  }
+
+  const collapsed = new Set();
+  for (const candidate of candidates) {
+    const { file, directory, name, text } = candidate;
+    if (duplicates.has(name)) continue;
+    const id = group(graph.nodes, table, directory);
+    const node = table.get(id);
+    let parent = node.parent;
+    while (parent) {
+      collapsed.add(parent);
+      parent = table.get(parent)?.parent;
+    }
+    Object.assign(node, { label: name, parent: undefined, file, line: lineAt(text, text.indexOf('"name"')),
+      description: "npm workspace package declared in the repository manifest." });
+    registry.set(name, { id, ...candidate });
+    hash.update(JSON.stringify([file, text]));
+  }
+
+  // Package roots are promoted so the overview contains architectural units.
+  // Hide only directory shells emptied by promotion.
+  let dirty = true;
+  while (dirty) {
+    dirty = false;
+    const parents = new Set(graph.nodes.map(node => node.parent));
+    graph.nodes = graph.nodes.filter(node => {
+      if (collapsed.has(node.id) && !parents.has(node.id) && !node.file) {
+        table.delete(node.id);
+        dirty = true;
+        return false;
+      }
+      return true;
+    });
+  }
+
+  for (const item of registry.values()) {
+    const { dependencies, peerDependencies, optionalDependencies } = item.json;
+    for (const name of Object.keys({ ...dependencies, ...peerDependencies, ...optionalDependencies })) {
+      const target = registry.get(name);
+      if (!target || target.id === item.id) continue;
+      add({ kind: "dependency", source: item.id, target: target.id, file: item.file,
+        line: lineAt(item.text, item.text.indexOf(JSON.stringify(name))),
+        description: "Declares an npm workspace dependency." });
+    }
+  }
+  return registry;
+}
+
+function scriptFacts(file, text, nodeLines) {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const imports = [];
+  const assignments = new Map();
+  const requests = [];
+  const bindings = new Map();
+  const line = node => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
+  const literal = node => node && ts.isStringLiteralLike(node) ? node.text : undefined;
+
+  for (const node of source.statements) {
+    if (ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier)) {
+      const module = node.moduleSpecifier.text;
+      const position = line(node.moduleSpecifier);
+      const names = new Map();
+      const clause = node.importClause;
+      if (!clause?.isTypeOnly && clause?.name) names.set(clause.name.text, "default");
+      if (!clause?.isTypeOnly && clause?.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+        for (const item of clause.namedBindings.elements) {
+          if (!item.isTypeOnly) names.set(item.name.text, item.propertyName?.text ?? item.name.text);
+        }
+      }
+      imports.push({ module, line: position, names });
+    } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
+      imports.push({ module: node.moduleSpecifier.text, line: line(node.moduleSpecifier), names: new Map() });
+    } else if (ts.isVariableStatement(node)) {
+      const isConst = (node.declarationList.flags & ts.NodeFlags.Const) !== 0;
+      const exported = ts.getModifiers(node)?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword);
+      for (const declaration of node.declarationList.declarations) {
+        const value = declaration.initializer;
+        if (isConst && ts.isIdentifier(declaration.name) && value && ts.isCallExpression(value) &&
+            ts.isIdentifier(value.expression)) {
+          assignments.set(declaration.name.text, { factory: value.expression.text, exported });
+        }
+      }
+    }
+  }
+
+  const visit = (node, owner) => {
+    if (ts.isFunctionLike(node) || ts.isClassLike(node)) {
+      const name = node.name?.getText(source) ?? node.parent?.name?.getText(source);
+      const candidates = nodeLines.get(line(node)) || [];
+      owner = (candidates.find(candidate => candidate.label === name) ??
+        (name ? undefined : candidates.find(candidate => candidate.label === "default export")))?.id ?? owner;
+    }
+    if (ts.isBindingElement(node) || ts.isParameter(node) || ts.isVariableDeclaration(node) ||
+        ts.isFunctionDeclaration(node) || ts.isImportClause(node) || ts.isImportSpecifier(node)) {
+      if (node.name && ts.isIdentifier(node.name)) bindings.set(node.name.text, (bindings.get(node.name.text) || 0) + 1);
+    }
+    if (ts.isCallExpression(node)) {
+      const target = node.expression;
+      const requestPath = literal(node.arguments[0]);
+      if (requestPath?.startsWith("/") && !requestPath.startsWith("//")) {
+        if (ts.isPropertyAccessExpression(target) && ts.isIdentifier(target.expression) && HTTP_METHOD.test(target.name.text)) {
+          requests.push({ owner, line: line(node), method: target.name.text, route: requestPath, client: target.expression.text });
+        } else if (ts.isIdentifier(target) && target.text === "fetch") {
+          const config = node.arguments[1];
+          let method = !config ? "GET" : undefined;
+          if (config && ts.isObjectLiteralExpression(config) && config.properties.every(ts.isPropertyAssignment)) {
+            const keys = config.properties.filter(item => item.name?.getText(source).replace(/^["']|["']$/g, "") === "method");
+            if (!keys.length) method = "GET";
+            else if (keys.length === 1) method = literal(keys[0].initializer)?.toUpperCase();
+          }
+          if (method && HTTP_METHOD.test(method)) requests.push({ owner, line: line(node), method, route: requestPath });
+        }
+      }
+    }
+    ts.forEachChild(node, child => visit(child, owner));
+  };
+  visit(source, fileId(file));
+  return { imports, assignments, requests: requests.filter(request =>
+    request.client ? bindings.get(request.client) === 1 : !bindings.has("fetch")) };
+}
+
+function normalizeRoute(route) {
+  return route.split(/[?#]/)[0];
+}
+
+function routeIndex(endpoints) {
+  const exact = new Map();
+  const templates = new Map();
+  for (const endpoint of endpoints) {
+    const key = endpoint.method + " " + endpoint.route;
+    if (!exact.has(key)) exact.set(key, []);
+    exact.get(key).push(endpoint);
+    if (!endpoint.route.includes("{")) continue;
+    const segments = endpoint.route.split("/");
+    const structural = endpoint.method + ":" + segments.length;
+    if (!templates.has(structural)) templates.set(structural, []);
+    templates.get(structural).push({ endpoint, segments });
+  }
+  return (request) => {
+    const requested = normalizeRoute(request.route);
+    const matches = exact.get(request.method + " " + requested);
+    if (matches) return matches;
+    const client = requested.split("/");
+    const comparable = templates.get(request.method + ":" + client.length) || [];
+    return comparable.filter(({ segments }) => segments.every((segment, index) =>
+      segment === client[index] || (/^\{[\w-]+\}$/.test(segment) && Boolean(client[index]))))
+      .map(({ endpoint }) => endpoint);
+  };
+}
+
+async function connectClients(root, graph, workspace, endpoints, add) {
+  if (!workspace.size && !endpoints.length) return 0;
+  const lines = new Map();
+  for (const node of graph.nodes) {
+    if (!node.file || !JS_SOURCE.test(node.file)) continue;
+    if (!lines.has(node.file)) lines.set(node.file, new Map());
+    const positions = lines.get(node.file);
+    if (node.kind === "file") continue;
+    if (!positions.has(node.line)) positions.set(node.line, []);
+    positions.get(node.line).push(node);
+  }
+  const facts = new Map();
+  let total = 0;
+  for (const [file, positions] of lines) {
+    if (total > LIMIT_SOURCE_BYTES) break;
+    const text = await source(root, file);
+    if (!text) continue;
+    total += text.length;
+    facts.set(file, scriptFacts(file, text.toString("utf8"), positions));
+  }
+
+  function resolveLocal(file, specifier) {
+    if (!specifier.startsWith(".")) return undefined;
+    const absolute = path.posix.normalize(path.posix.join(path.posix.dirname(file), specifier));
+    const stem = absolute.replace(/\.(?:[cm]?js|jsx)$/i, "");
+    for (const option of [absolute, stem + ".ts", stem + ".tsx", stem + ".js", stem + ".jsx",
+      stem + ".mts", stem + ".cts", stem + "/index.ts", stem + "/index.tsx", stem + "/index.js"]) {
+      if (facts.has(option)) return facts.get(option);
+    }
+    return undefined;
+  }
+
+  const recognizedFactory = (record, name) => record.imports.some(item => {
+    const original = item.names.get(name);
+    return (item.module === "openapi-fetch" && ["default", "createClient"].includes(original)) ||
+      (/(?:^|\/)api-client$/.test(item.module) && ["createApiClient", "createClient"].includes(original));
+  });
+  const isClient = (file, record, name) => {
+    const assignment = record.assignments.get(name);
+    if (assignment && recognizedFactory(record, assignment.factory)) return true;
+    return record.imports.some(item => {
+      const original = item.names.get(name);
+      const target = original && resolveLocal(file, item.module);
+      const declared = target && target.assignments.get(original);
+      return declared?.exported && recognizedFactory(target, declared.factory);
+    });
+  };
+
+  const endpointCandidates = routeIndex(endpoints);
+  let matches = 0;
+  for (const [file, record] of facts) {
+    for (const item of record.imports) {
+      const manifest = [...workspace.values()].find(candidate =>
+        item.module === candidate.name || item.module.startsWith(candidate.name + "/"));
+      if (manifest) add({ kind: "import", source: fileId(file), target: manifest.id, file, line: item.line,
+        description: "Import refers to this npm workspace package." });
+    }
+    for (const request of record.requests) {
+      if (request.client && !isClient(file, record, request.client)) continue;
+      const candidates = endpointCandidates(request);
+      if (candidates.length !== 1) continue;
+      const endpoint = candidates[0];
+      add({ kind: "http", source: request.owner, ...endpoint, file, line: request.line, confidence: "inferred",
+        description: `${endpoint.method} ${endpoint.route} · Static method/path match. Runtime destination may differ.` });
+      matches++;
+    }
+  }
+  return matches;
+}
+
+async function augment(directory, input) {
+  const root = await fs.realpath(directory);
+  const graph = { ...input, nodes: input.nodes.map(node => ({ ...node })), edges: [...input.edges],
+    warnings: [...input.warnings], coverage: { ...input.coverage, languages: [...input.coverage.languages] } };
+  const table = new Map(graph.nodes.map(node => [node.id, node]));
+  let newEdges = 0;
+  const add = (edge) => {
+    if (newEdges < LIMIT_EDGES) {
+      graph.edges.push(edge);
+      newEdges++;
+    } else graph.coverage.truncated = true;
+  };
+  const { files, truncated } = await filesIn(root);
+  if (truncated) graph.coverage.truncated = true;
+  const hash = createHash("sha256").update(graph.sourceHash ?? "");
+  const sources = [];
+  let bytes = 0;
+  let skipped = 0;
+  for (const file of files.filter(file => /\.py$/i.test(file))) {
+    if (sources.length >= LIMIT_FILES || bytes >= LIMIT_SOURCE_BYTES) {
+      skipped++;
+      continue;
+    }
+    const contents = await source(root, file);
+    if (!contents || bytes + contents.length > LIMIT_SOURCE_BYTES) {
+      skipped++;
+      continue;
+    }
+    bytes += contents.length;
+    sources.push([file, contents.toString("base64")]);
+    hash.update(JSON.stringify([file, sources.at(-1)[1]]));
+  }
+  let endpoints = [];
+  if (sources.length) {
+    const binary = await interpreter(root);
+    let facts;
+    try {
+      if (binary) facts = await pythonFacts(binary, sources);
+    } catch {
+      graph.warnings.push("Python source analysis did not finish. The JavaScript and TypeScript map is still available.");
+    }
+    if (!binary) graph.warnings.push("Python source analysis requires python3 with the standard library.");
+    if (facts) {
+      const parsed = appendPython(facts, graph, table, add);
+      endpoints = parsed.endpoints;
+      if (!graph.coverage.languages.includes("Python")) graph.coverage.languages.push("Python");
+      graph.coverage.filesAnalyzed += facts.length;
+      graph.coverage.unresolvedCalls += parsed.unresolvedCalls;
+      graph.coverage.unresolvedImports += parsed.unresolvedImports;
+      graph.coverage.pythonFiles = facts.length;
+      graph.coverage.fastApiRoutes = endpoints.length;
+      const failed = facts.filter(fact => fact.error && !fact.truncated).length;
+      const beyondBudget = facts.filter(fact => fact.truncated).length;
+      if (failed) {
+        graph.coverage.incomplete = true;
+        graph.warnings.push(`Python syntax could not be parsed in ${failed} file(s).`);
+      }
+      if (beyondBudget) {
+        graph.coverage.truncated = true;
+        graph.warnings.push(`Python analysis reached the fact limit for ${beyondBudget} file(s).`);
+      }
+      graph.warnings = graph.warnings.filter(warning => warning !== "No supported TypeScript or JavaScript source files found.");
+    } else {
+      skipped += sources.length;
+    }
+  }
+  if (skipped) {
+    graph.coverage.filesSkipped += skipped;
+    graph.coverage.truncated = true;
+    graph.warnings.push(`Python analysis skipped ${skipped} source candidate(s) because of file access or size limits.`);
+  }
+
+  const workspace = await workspaces(root, files, graph, table, add, hash);
+  graph.coverage.workspacePackages = workspace.size;
+  graph.coverage.httpMatches = await connectClients(root, graph, workspace, endpoints, add);
+  graph.sourceHash = hash.digest("hex");
+  return graph;
+}
+
+module.exports = { augment };

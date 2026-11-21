@@ -1,0 +1,10 @@
+.pr-section { border: 1px solid var(--rule); border-radius: 4px; margin-top: 12px; }
+.pr-heading { display: flex; align-items: center; gap: 7px; padding: 7px 10px; background: var(--surface); font-size: 14px; }
+.pr-section[data-category="needs-you"] .pr-heading { color: var(--accent); }
+.pr-section[data-category="ready-to-merge"] .pr-heading { color: var(--added); }
+.pr-section[data-category="blocked"] .pr-heading { color: var(--deleted); }
+.pr-list { padding: 0; list-style: none; }
+.pr-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 7px 14px; border-top: 1px solid var(--rule); padding: 8px 10px; }
+.pr-description, #repository-count { min-width: 0; overflow-wrap: anywhere; }
+.pr-empty { padding: 7px 10px; color: var(--quiet); }
+#dashboard-content .notice { padding-inline-start: 26px; }

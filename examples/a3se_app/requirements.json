@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "requirements": [
+    {
+      "id": "FR-005",
+      "kind": "FR",
+      "title": "Anonymous customer exploration · catalogue search slice",
+      "source": {"file": "docs/requirements/functional-requirements.md", "line": 17},
+      "reviewNotes": "Run the catalogue search test and verify search in a fresh browser without an account. For full FR-005 sign-off, also verify that anonymous customers can seek advice, review travel information, and obtain plausibility or availability results. Check that unconfirmed context remains distinguishable from a customer record.",
+      "evidence": [
+        {"file": "frontend/apps/customer/app/routes/search-results.tsx", "line": 35, "role": "implementation"},
+        {"file": "backend/src/cct/api/catalogue_search.py", "line": 66, "role": "implementation"},
+        {"file": "frontend/apps/customer/app/routes/search-results.test.tsx", "line": 29, "role": "test"}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+.git/**
+AGENTS.md
+test/**
+*.vsix
+.DS_Store

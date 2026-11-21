@@ -1,0 +1,565 @@
+const path = require('node:path');
+const { realpath } = require('node:fs/promises');
+const { randomUUID } = require('node:crypto');
+const { Worker } = require('node:worker_threads');
+const vscode = require('vscode');
+const { localFile, INTENT, VIEW, git } = require('./snapshot.cjs');
+const { renderer, boardingPage, renderBridge } = require('./boarding-view.cjs');
+const { readExportComparison } = require('./export-comparison.cjs');
+const { readBaselineText } = require('./git-evidence.cjs');
+const { runUpstream } = require('./upstream.cjs');
+const { reviewMarkdown } = require('./slice-review.cjs');
+const { openPullRequestDashboard } = require('./pr-dashboard.cjs');
+const { renderBoardingDocs } = require('./boarding-docs.cjs');
+const { openHistoryPanel } = require('./history-view.cjs');
+const { askArchitecture, draftArchitecture, openCodexSidebar } = require('./codex-view.cjs');
+
+const DIFF_SCHEME = 'architecture-assessment-git';
+const historyDocuments = new Map();
+
+function historyDocument(file, content) {
+  if (historyDocuments.size >= 60) throw new Error('Close a historical editor before opening more revisions.');
+  const uri = vscode.Uri.from({ scheme: DIFF_SCHEME, path: '/' + file, query: randomUUID() });
+  historyDocuments.set(uri.query, content);
+  return uri;
+}
+
+function page(webview, extensionUri, startView = 'architecture') {
+  const resource = (...parts) => webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, ...parts));
+  const csp = webview.cspSource;
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${csp}; style-src ${csp} 'unsafe-inline'; img-src ${csp} data:">
+<title>Architecture Assessment</title>
+<link rel="stylesheet" href="${resource('media', 'map.css')}">
+</head>
+<body>
+<main id="app" data-start-view="${startView}"></main>
+<script src="${resource('node_modules', 'cytoscape', 'dist', 'cytoscape.min.js')}"></script>
+<script src="${resource('media', 'map.js')}"></script>
+</body>
+</html>`;
+}
+
+async function workspace() {
+  const folders = vscode.workspace.workspaceFolders?.filter(folder => folder.uri.scheme === 'file') ?? [];
+  if (folders.length === 0) {
+    vscode.window.showInformationMessage('Open a local repository folder to map its architecture.');
+    return undefined;
+  }
+  if (folders.length === 1) return folders[0];
+  const options = folders.map(folder => ({ label: folder.name, description: folder.uri.fsPath, folder }));
+  return (await vscode.window.showQuickPick(options, { placeHolder: 'Select a workspace folder to analyze' }))?.folder;
+}
+
+async function openHistory(context, selectedFolder) {
+  const folder = selectedFolder ?? await workspace();
+  if (folder) openHistoryPanel(vscode, context, await realpath(folder.uri.fsPath), historyDocument);
+}
+
+async function selectExport(folder, title = 'Select a CodeBoarding analysis.json export') {
+  const result = await vscode.window.showOpenDialog({
+    defaultUri: folder && vscode.Uri.joinPath(folder.uri, '.codeboarding'),
+    filters: { JSON: ['json'] },
+    title,
+    canSelectMany: false
+  });
+  return result?.[0]?.scheme === 'file' ? result[0].fsPath : undefined;
+}
+
+async function renderDocumentation() {
+  const analysis = await selectExport(undefined, 'Select the CodeBoarding export to render');
+  if (!analysis) return;
+  const choices = [{ label: 'Markdown + Mermaid', format: 'md' }, { label: 'HTML', format: 'html' },
+    { label: 'MDX', format: 'mdx' }, { label: 'reStructuredText', format: 'rst' }];
+  const choice = await vscode.window.showQuickPick(choices, { title: 'Choose documentation format' });
+  if (!choice) return;
+  const selection = await vscode.window.showOpenDialog({ title: 'Choose a parent folder for a new documentation directory',
+    canSelectFiles: false, canSelectFolders: true, canSelectMany: false });
+  if (selection?.[0]?.scheme !== 'file') return;
+  const executable = vscode.workspace.getConfiguration('architectureAssessment').get('codeboardingRenderExecutable');
+  const rendered = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
+    title: 'Rendering CodeBoarding documentation', cancellable: true }, async (_progress, cancellation) => {
+    const controller = new AbortController();
+    const listener = cancellation.onCancellationRequested(() => controller.abort());
+    try {
+      if (cancellation.isCancellationRequested) controller.abort();
+      return await renderBoardingDocs(analysis, selection[0].fsPath, { format: choice.format, executable, signal: controller.signal });
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+      return undefined;
+    } finally {
+      listener.dispose();
+    }
+  });
+  if (rendered && await vscode.window.showInformationMessage('CodeBoarding documentation generated.', 'Open overview') === 'Open overview') {
+    await vscode.window.showTextDocument(vscode.Uri.file(rendered.overview));
+  }
+}
+
+async function openExportComparison() {
+  const assets = await renderer(vscode);
+  if (!assets) throw new Error('Comparing exports requires the installed CodeBoarding 0.14.3 renderer.');
+  const baseline = await selectExport(undefined, 'Select the baseline CodeBoarding export');
+  if (!baseline) return;
+  const current = await selectExport(undefined, 'Select the current CodeBoarding export');
+  if (!current) return;
+  const panel = vscode.window.createWebviewPanel('architectureAssessmentExportComparison', 'Compare CodeBoarding Exports',
+    vscode.ViewColumn.Active, { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [assets] });
+
+  let busy = false;
+  let disposed = false;
+  const bridge = renderBridge(panel, vscode, { exportComparison: true, refresh });
+  async function refresh() {
+    if (busy || disposed) return;
+    busy = true;
+    try {
+      await bridge.update('loading');
+      const comparison = await readExportComparison(baseline, current);
+      if (!disposed) await bridge.update('export-comparison', comparison);
+    } catch (error) {
+      if (!disposed) await bridge.update('error', error.message);
+    } finally {
+      busy = false;
+    }
+  }
+
+  const receiver = panel.webview.onDidReceiveMessage(message => bridge.receive(message).catch(error => {
+    if (!disposed) vscode.window.showErrorMessage('Architecture Assessment: ' + error.message);
+  }));
+  panel.onDidDispose(() => {
+    disposed = true;
+    receiver.dispose();
+  });
+  panel.webview.html = boardingPage(panel.webview, assets, vscode, { exportComparison: true });
+}
+
+function shellQuote(value) {
+  return "'" + value.replace(/'/g, "'\\''") + "'";
+}
+
+async function openPanel(context, mode, selectedFolder, initialBase) {
+  const folder = selectedFolder ?? await workspace();
+  if (!folder) return;
+  const root = await realpath(folder.uri.fsPath);
+  let importFile = mode === 'import' ? await selectExport(folder) : undefined;
+  if (mode === 'import' && !importFile) return;
+  const rendererAssets = ['assessment', 'guide', 'review', 'agent'].includes(mode) ? undefined : await renderer(vscode);
+  if (mode === 'compare' && !rendererAssets) throw new Error('Comparison requires installed CodeBoarding 0.14.3.');
+  const title = { guide: 'Project Guide', assessment: 'Evidence and Requirements', review: 'Change Review', agent: 'Ask Codex' }[mode] ?? 'Architecture Assessment';
+  const panel = vscode.window.createWebviewPanel('architectureAssessment', title,
+    vscode.ViewColumn.Active, {
+      enableScripts: true,
+      retainContextWhenHidden: true,
+      localResourceRoots: rendererAssets ? [rendererAssets] : [
+        vscode.Uri.joinPath(context.extensionUri, 'media'),
+        vscode.Uri.joinPath(context.extensionUri, 'node_modules', 'cytoscape', 'dist')
+      ]
+    });
+
+  let base = typeof initialBase === 'string' && initialBase.trim() ? initialBase.trim() : undefined;
+  let active;
+  let current;
+  let reviewReady = false;
+  let ready = false;
+  let scheduled;
+  let officialRun;
+  let agentRun;
+  let harnessDraftOpen = false;
+  let analysisDocument;
+  let useUpstream = mode === 'generated';
+  const bridge = rendererAssets && renderBridge(panel, vscode, { refresh, openSource, openDiff, compare, history,
+    openGuide: () => openPanel(context, 'guide', folder),
+    openPullRequests: () => openPullRequestDashboard(vscode, context),
+    openHistory: () => openHistory(context, folder),
+    openAgent: () => openPanel(context, 'agent', folder),
+    openReview: () => openPanel(context, 'review', folder, base) });
+
+  function update(type, value) {
+    if (bridge) bridge.update(type, value);
+    else panel.webview.postMessage({ type, ...(type === 'snapshot' ? { snapshot: value } : type === 'error' ? { message: value } : {}) });
+  }
+
+  async function compare(selected) {
+    let value = selected;
+    if (value === undefined && mode === 'review') {
+      const commits = await history(40);
+      const choice = await vscode.window.showQuickPick([
+        { label: 'Enter a branch, tag, or commit…' },
+        { label: 'HEAD', description: 'Current commit', ref: 'HEAD' },
+        ...commits.map(commit => ({ label: commit.message, description: commit.shortHash, ref: commit.hash }))
+      ], { title: 'Choose a baseline for this review', matchOnDescription: true });
+      if (!choice) return;
+      value = choice.ref;
+    }
+    value ??= await vscode.window.showInputBox({ title: 'Compare workspace with a Git revision',
+      value: base ?? 'HEAD', prompt: 'Enter a branch, tag, or commit SHA' });
+    if (value?.trim()) {
+      base = value.trim();
+      refresh();
+    }
+  }
+
+  async function history(limit) {
+    const count = Number.isInteger(limit) ? Math.max(1, Math.min(limit, 100)) : 50;
+    const rows = await git(root, ['log', '-z', '-n', String(count), '--format=%H%x00%aI%x00%an%x00%s']).catch(() => '');
+    const values = rows.split('\0');
+    const commits = [];
+    for (let i = 0; i + 3 < values.length; i += 4) {
+      const [hash, date, author, message] = values.slice(i, i + 4);
+      commits.push({ hash, shortHash: hash.slice(0, 7), date, author, message, hasAnalysis: true });
+    }
+    return commits;
+  }
+
+  async function generateOfficial() {
+    if (officialRun) return;
+    const worker = active;
+    active = undefined;
+    worker?.terminate();
+    const controller = new AbortController();
+    officialRun = controller;
+    update('loading');
+    const config = vscode.workspace.getConfiguration('architectureAssessment');
+    const localModel = config.get('codeboardingLocalModel') || undefined;
+    try {
+      const result = await vscode.window.withProgress({
+        location: vscode.ProgressLocation.Notification, title: 'CodeBoarding analysis', cancellable: true
+      }, async (progress, cancellation) => {
+        const stop = cancellation.onCancellationRequested(() => controller.abort());
+        try {
+          if (!localModel) progress.report({ message: 'The configured model provider may receive source excerpts.' });
+          return await runUpstream(root, {
+            executable: config.get('codeboardingExecutable'),
+            localModel,
+            depthCap: config.get('codeboardingDepth'),
+            signal: controller.signal,
+            onOutput: message => progress.report({
+              message: !localModel && message.startsWith('Running') ? message + ' The provider may receive source excerpts.' : message
+            })
+          });
+        } finally {
+          stop.dispose();
+        }
+      });
+      if (officialRun !== controller) return;
+      analysisDocument = result.analysis;
+      officialRun = undefined;
+      refresh();
+    } catch (error) {
+      if (officialRun === controller) update('error', error.message);
+    } finally {
+      if (officialRun === controller) officialRun = undefined;
+    }
+  }
+
+  function refresh(regenerate = false) {
+    if (officialRun) return;
+    agentRun?.abort();
+    if (useUpstream && (!analysisDocument || regenerate)) {
+      generateOfficial();
+      return;
+    }
+    active?.terminate();
+    reviewReady = false;
+    update('loading');
+    const worker = new Worker(path.join(__dirname, 'worker.cjs'), { workerData: {
+      root, options: { base, importFile, analysisDocument, fileCoverage: !!bridge,
+        compareArchitecture: !!bridge && !!base && base !== 'HEAD', includeReview: mode === 'review' }
+    } });
+    active = worker;
+    const timeout = setTimeout(() => {
+      worker.terminate();
+      complete({ error: 'Analysis exceeded 60 seconds. Try a smaller workspace folder.' });
+    }, 60000);
+
+    function complete({ result, error }) {
+      clearTimeout(timeout);
+      if (active !== worker) return;
+      active = undefined;
+      if (error) update('error', error);
+      else {
+        current = result;
+        reviewReady = !!result.review?.baseCommit;
+        update('snapshot', result);
+      }
+    }
+    worker.once('message', complete);
+    worker.once('error', error => complete({ error: error.message }));
+    worker.once('exit', () => complete({ error: 'Analysis worker closed before returning a result.' }));
+  }
+
+  const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, '{' + VIEW + ',' + INTENT + '}'));
+  const changed = () => {
+    agentRun?.abort();
+    clearTimeout(scheduled);
+    if (ready && (!useUpstream || analysisDocument)) scheduled = setTimeout(refresh, 350);
+  };
+  watcher.onDidChange(changed);
+  watcher.onDidCreate(changed);
+  watcher.onDidDelete(changed);
+  const saves = vscode.workspace.onDidSaveTextDocument(document => {
+    if (document.uri.scheme !== 'file') return;
+    const relative = path.relative(root, document.uri.fsPath);
+    if (relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)) changed();
+  });
+
+  async function openSource(file, line) {
+    const target = await localFile(root, file);
+    if (!target) {
+      vscode.window.showWarningMessage('The source file is unavailable in this workspace.');
+      return;
+    }
+    const document = await vscode.workspace.openTextDocument(vscode.Uri.file(target));
+    const index = Number.isSafeInteger(line) && line > 0 ? line - 1 : 0;
+    if (index >= document.lineCount) {
+      vscode.window.showWarningMessage('That source line is outside the current file. Refresh the map.');
+      return;
+    }
+    const position = new vscode.Position(index, 0);
+    await vscode.window.showTextDocument(document, { viewColumn: vscode.ViewColumn.Beside,
+      selection: new vscode.Range(position, position) });
+  }
+
+  async function openDiff(file, line) {
+    if (mode === 'review' && !reviewReady) return;
+    const changes = current?.changes;
+    const change = changes?.files.find(row => row.file === file);
+    if (!change || !changes.commit) return openSource(file, line);
+    const prior = await readBaselineText(root, changes.commit, file);
+    if (prior === null && !['A', '?'].includes(change.status)) {
+      vscode.window.showWarningMessage('The Git baseline has no readable text for this file.');
+      return;
+    }
+    const target = change.status === 'D' ? null : await localFile(root, file);
+    if (!target && change.status !== 'D') return openSource(file, line);
+    if (historyDocuments.size > 30) {
+      vscode.window.showWarningMessage('Close an architecture diff to open more historical files.');
+      return;
+    }
+    const left = historyDocument(file, prior ?? '');
+    const right = target ? vscode.Uri.file(target) : historyDocument(file, '');
+    const title = path.basename(file) + ' (' + changes.commit.slice(0, 7) + ' ↔ Working Tree)';
+    const options = { viewColumn: vscode.ViewColumn.Beside, preview: true };
+    if (target && Number.isSafeInteger(line) && line > 0) {
+      const position = new vscode.Position(line - 1, 0);
+      options.selection = new vscode.Range(position, position);
+    }
+    try {
+      await vscode.commands.executeCommand('vscode.diff', left, right, title, options);
+    } catch (error) {
+      historyDocuments.delete(left.query);
+      if (!target) historyDocuments.delete(right.query);
+      throw error;
+    }
+  }
+
+  async function openBaselineSource(file, line) {
+    if (!reviewReady || !current?.review?.dependencyChanges.some(edge =>
+      edge.status === 'removed' && edge.evidence?.file === file && edge.evidence?.line === line)) return;
+    const prior = await readBaselineText(root, current.review.baseCommit, file);
+    if (prior === null) {
+      vscode.window.showWarningMessage('The Git baseline has no readable text for this file.');
+      return;
+    }
+    if (historyDocuments.size > 30) {
+      vscode.window.showWarningMessage('Close an architecture diff to open more historical files.');
+      return;
+    }
+    const uri = historyDocument(file, prior);
+    try {
+      const document = await vscode.workspace.openTextDocument(uri);
+      const index = Number.isSafeInteger(line) && line > 0 ? Math.min(line - 1, document.lineCount - 1) : 0;
+      const position = new vscode.Position(index, 0);
+      await vscode.window.showTextDocument(document, { viewColumn: vscode.ViewColumn.Beside,
+        selection: new vscode.Range(position, position), preview: true });
+    } catch (error) {
+      historyDocuments.delete(uri.query);
+      throw error;
+    }
+  }
+
+  panel.webview.onDidReceiveMessage(async message => {
+    try {
+      if (bridge) {
+        ready = true;
+        await bridge.receive(message);
+        return;
+      }
+      switch (message?.type) {
+        case 'ready':
+          ready = true;
+          if (current) update('snapshot', current);
+          else refresh();
+          break;
+        case 'refresh':
+          refresh(true);
+          break;
+        case 'local':
+          useUpstream = false;
+          analysisDocument = undefined;
+          officialRun?.abort();
+          officialRun = undefined;
+          importFile = undefined;
+          refresh();
+          break;
+        case 'compare':
+          await compare();
+          break;
+        case 'import': {
+          const selected = await selectExport(folder);
+          if (selected) {
+            useUpstream = false;
+            analysisDocument = undefined;
+            officialRun?.abort();
+            officialRun = undefined;
+            importFile = selected;
+            refresh();
+          }
+          break;
+        }
+        case 'open':
+          await openSource(message.file, message.line);
+          break;
+        case 'diff':
+          await openDiff(message.file, message.line);
+          break;
+        case 'open-review':
+          await openPanel(context, 'review', folder, base);
+          break;
+        case 'open-history':
+          await openHistory(context, folder);
+          break;
+        case 'open-codex-sidebar':
+          await openCodexSidebar(vscode);
+          break;
+        case 'draft-in-harness': {
+          if (!current || active || officialRun || harnessDraftOpen) break;
+          if (analysisDocument) throw new Error('Import the saved CodeBoarding export before drafting for the coding agent.');
+          const selected = current;
+          harnessDraftOpen = true;
+          try {
+            await draftArchitecture(vscode, selected, { root, base, importFile,
+              cliPath: path.join(context.extensionPath, 'bin', 'assessment.cjs'), storageDirectory: context.globalStorageUri.fsPath,
+              nodeIds: Array.isArray(message.nodeIds) ? message.nodeIds : [], isCurrent: () => ready && !active && current === selected });
+          } finally {
+            harnessDraftOpen = false;
+          }
+          break;
+        }
+        case 'ask-codex':
+        case 'continue-codex': {
+          if (!current || active || officialRun || agentRun) break;
+          const controller = new AbortController();
+          agentRun = controller;
+          const graph = current;
+          try {
+            const focus = await askArchitecture(vscode, graph, controller, undefined, undefined, message.type === 'continue-codex' ? root : undefined);
+            if (focus && !controller.signal.aborted && !active && graph.fingerprint === current?.fingerprint) {
+              current = { ...current, focus };
+              await panel.webview.postMessage({ type: 'agent-focus', focus });
+            } else if (focus && !controller.signal.aborted) {
+              vscode.window.showInformationMessage('The architecture changed during the Codex run. Ask again to use the latest map.');
+            }
+          } finally {
+            agentRun = undefined;
+          }
+          break;
+        }
+        case 'copy-review':
+          if (reviewReady && current?.review) {
+            await vscode.env.clipboard.writeText(reviewMarkdown(current.review));
+            vscode.window.showInformationMessage('Copied the architecture review as Markdown.');
+          }
+          break;
+        case 'open-baseline':
+          await openBaselineSource(message.file, message.line);
+          break;
+        case 'copy': {
+          if (useUpstream) {
+            if (current) await vscode.env.clipboard.writeText(JSON.stringify(current, null, 2));
+            break;
+          }
+          const cli = shellQuote(path.join(context.extensionPath, 'bin', 'assessment.cjs'));
+          const project = shellQuote(root);
+          const source = importFile ? ' --codeboarding ' + shellQuote(importFile) : '';
+          const comparison = base ? ' --base ' + shellQuote(base) : '';
+          const subject = await vscode.window.showInputBox({
+            title: 'Focus an architecture investigation',
+            prompt: 'Enter a question for your agent or leave it blank for general instructions',
+            validateInput: value => value.length > 1000 ? 'Use 1000 characters or fewer.' : undefined
+          });
+          if (subject === undefined) break;
+          await vscode.env.clipboard.writeText([
+            'Investigate the current workspace and return an Architecture Assessment focus view.',
+            subject && 'Question: ' + subject,
+            'Read the current graph with: node ' + cli + ' snapshot ' + project + comparison + source,
+            'Use existing node IDs from the snapshot. Cite source files and lines in your summary and label any inference.',
+            'Write a temporary JSON object with version: 1, fingerprint from the snapshot, title, optional summary, and nodes (1 to 40 IDs). Pass it to:',
+            'node ' + cli + ' focus ' + project + ' /path/to/temporary-focus.json' + source,
+            'Do not modify application code or mark acceptance criteria as passed.'
+          ].filter(Boolean).join('\n'));
+          vscode.window.showInformationMessage('Copied investigation instructions for your coding agent.');
+          break;
+        }
+      }
+    } catch (error) {
+      vscode.window.showErrorMessage('Architecture Assessment: ' + error.message);
+    }
+  });
+
+  panel.onDidDispose(() => {
+    ready = false;
+    clearTimeout(scheduled);
+    watcher.dispose();
+    saves.dispose();
+    const worker = active;
+    active = undefined;
+    const controller = officialRun;
+    officialRun = undefined;
+    controller?.abort();
+    agentRun?.abort();
+    worker?.terminate();
+  });
+  const startView = { guide: 'overview', assessment: 'assessment', review: 'review', agent: 'agent' }[mode] ?? 'architecture';
+  panel.webview.html = rendererAssets ? boardingPage(panel.webview, rendererAssets, vscode) :
+    page(panel.webview, context.extensionUri, startView);
+  if (mode === 'compare' && !base) await compare();
+}
+
+function activate(context) {
+  function register(name, mode) {
+    return vscode.commands.registerCommand(name, () => openPanel(context, mode).catch(error =>
+      vscode.window.showErrorMessage('Architecture Assessment: ' + error.message)));
+  }
+  context.subscriptions.push(
+    vscode.workspace.registerTextDocumentContentProvider(DIFF_SCHEME, {
+      provideTextDocumentContent: uri => historyDocuments.get(uri.query) ?? ''
+    }),
+    vscode.workspace.onDidCloseTextDocument(document => {
+      if (document.uri.scheme === DIFF_SCHEME) historyDocuments.delete(document.uri.query);
+    }),
+    register('architectureAssessment.open', 'map'),
+    register('architectureAssessment.openAssessment', 'assessment'),
+    register('architectureAssessment.openProjectGuide', 'guide'),
+    register('architectureAssessment.askCodex', 'agent'),
+    vscode.commands.registerCommand('architectureAssessment.openHistory', () => openHistory(context).catch(error =>
+      vscode.window.showErrorMessage('Architecture History: ' + error.message))),
+    vscode.commands.registerCommand('architectureAssessment.openPullRequests', () => openPullRequestDashboard(vscode, context).catch(error =>
+      vscode.window.showErrorMessage('Architecture Assessment: ' + error.message))),
+    vscode.commands.registerCommand('architectureAssessment.openReview', ref => openPanel(context, 'review', undefined, ref).catch(error =>
+      vscode.window.showErrorMessage('Architecture Assessment: ' + error.message))),
+    register('architectureAssessment.generateCodeBoarding', 'generated'),
+    register('architectureAssessment.compare', 'compare'),
+    register('architectureAssessment.importCodeBoarding', 'import'),
+    vscode.commands.registerCommand('architectureAssessment.renderCodeBoardingDocs', () => renderDocumentation().catch(error =>
+      vscode.window.showErrorMessage('Architecture Assessment: ' + error.message))),
+    vscode.commands.registerCommand('architectureAssessment.compareCodeBoardingExports', () => openExportComparison().catch(error =>
+      vscode.window.showErrorMessage('Architecture Assessment: ' + error.message)))
+  );
+}
+
+module.exports = { activate, page };

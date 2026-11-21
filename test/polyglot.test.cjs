@@ -1,0 +1,178 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+const { access, chmod, mkdtemp, mkdir, rm, symlink, writeFile } = require("node:fs/promises");
+const os = require("node:os");
+const path = require("node:path");
+const { test } = require("node:test");
+const { analyze } = require("../src/analyze.cjs");
+const { augment } = require("../src/polyglot.cjs");
+
+async function fixture(t, files) {
+  const root = await mkdtemp(path.join(os.tmpdir(), "architecture-polyglot-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const [file, text] of Object.entries(files)) {
+    const target = path.join(root, file);
+    await mkdir(path.dirname(target), { recursive: true });
+    await writeFile(target, text);
+  }
+  return root;
+}
+
+test("maps npm workspace packages and links a typed HTTP request to its FastAPI handler and mount", async (t) => {
+  const root = await fixture(t, {
+    "package.json": '{"workspaces":["frontend/*"]}',
+    "frontend/customer/package.json": '{\n  "name":"@demo/customer",\n  "dependencies":{"@demo/api-client":"*"}\n}',
+    "frontend/client/package.json": '{\n  "name":"@demo/api-client"\n}',
+    "frontend/client/index.ts": "export function createApiClient() { return {}; }",
+    "frontend/customer/api.ts": [
+      'import { createApiClient as make } from "@demo/api-client";',
+      "export const api = make();",
+    ].join("\n"),
+    "frontend/customer/index.tsx": [
+      'import { api as service } from "./api";',
+      "export function Search() {",
+      '  return service.GET("/catalogue-search");',
+      "}",
+    ].join("\n"),
+    "backend/api/__init__.py": "",
+    "backend/api/app.py": [
+      "import fastapi as f",
+      "from . import catalogue",
+      "def create_app():",
+      "    app = f.FastAPI()",
+      "    app.include_router(catalogue.router)",
+      "    return app",
+    ].join("\n"),
+    "backend/api/catalogue.py": [
+      "from fastapi import APIRouter as Router",
+      "from .helpers import transform as clean",
+      "router = Router(prefix='/catalogue-search')",
+      "@router.get('')",
+      "async def find(query: str) -> str:",
+      "    return clean(query)",
+    ].join("\n"),
+    "backend/api/helpers.py": [
+      "class Validator:",
+      "    def run(self, value):",
+      "        return self.strip(value)",
+      "    def strip(self, value):",
+      "        return value.strip()",
+      "def transform(value):",
+      "    return Validator().run(value)",
+    ].join("\n"),
+  });
+  const input = await analyze(root);
+  const graph = await augment(root, input);
+  assert.deepEqual(graph.coverage.languages, ["TypeScript", "Python"]);
+  assert.equal(graph.coverage.fastApiRoutes, 1);
+  assert.equal(graph.coverage.httpMatches, 1);
+  assert.equal(graph.coverage.workspacePackages, 2);
+  assert.ok(input.nodes.every(node => node.label !== "FastAPI backend"));
+  const byId = new Map(graph.nodes.map(node => [node.id, node]));
+  const client = graph.nodes.find(node => node.label === "@demo/customer");
+  assert.equal(client.file, "frontend/customer/package.json");
+  assert.equal(client.line, 2);
+  assert.equal(client.parent, undefined);
+  assert.equal(graph.nodes.find(node => node.label === "FastAPI backend").parent, undefined);
+  assert.ok(graph.edges.some(edge => edge.kind === "dependency" && edge.source === client.id &&
+    byId.get(edge.target).label === "@demo/api-client" && edge.line === 3));
+
+  const http = graph.edges.find(edge => edge.kind === "http");
+  assert.equal(byId.get(http.source).label, "Search");
+  assert.equal(byId.get(http.target).label, "find");
+  assert.equal(http.file, "frontend/customer/index.tsx");
+  assert.deepEqual([http.method, http.route, http.line, http.targetLine, http.decoratorLine],
+    ["GET", "/catalogue-search", 3, 5, 4]);
+  assert.deepEqual([http.registrationFile, http.registrationLine, http.confidence],
+    ["backend/api/app.py", 5, "inferred"]);
+  assert.equal(byId.get(http.target).signature, "(query) -> str");
+
+  const mount = graph.edges.find(edge => edge.kind === "route");
+  assert.equal(mount.target, http.target);
+  assert.equal(byId.get(mount.source).label, "create_app");
+  assert.ok(graph.edges.some(edge => edge.kind === "call" && edge.source === mount.target &&
+    byId.get(edge.target).label === "transform"));
+  assert.ok(graph.edges.some(edge => edge.kind === "call" && byId.get(edge.source).label === "run" &&
+    byId.get(edge.target).label === "strip"));
+  assert.ok(graph.edges.every(edge => byId.has(edge.source) && byId.has(edge.target)));
+  assert.deepEqual(await augment(root, input), graph);
+});
+
+test("handles nested FastAPI mounts and does not link unmounted, ambiguous, or shadowed requests", async (t) => {
+  const root = await fixture(t, {
+    "api.py": [
+      "from fastapi import APIRouter, FastAPI",
+      "app = FastAPI()",
+      "parent = APIRouter(prefix='/v1')",
+      "api = APIRouter(prefix='/things')",
+      "orphan = APIRouter(prefix='/orphan')",
+      "@api.get('/{id}')",
+      "def thing(id): pass",
+      "@orphan.get('/x')",
+      "def not_mounted(): pass",
+      "@app.get('/duplicate')",
+      "def first(): pass",
+      "@app.get('/duplicate')",
+      "def second(): pass",
+      "parent.include_router(api, prefix='/people')",
+      "app.include_router(parent, prefix='/api')",
+    ].join("\n"),
+    "client.ts": [
+      'import make from "openapi-fetch";',
+      "const client = make();",
+      'client.GET("/api/v1/people/things/12?limit=1");',
+      'client.GET("/orphan/x");',
+      'client.GET("/duplicate");',
+      'fetch("/api/v1/people/things/12", {method: "POST"});',
+      'const cache = {GET(path) { return path; }};',
+      'cache.GET("/api/v1/people/things/12");',
+    ].join("\n"),
+    "shadow.ts": [
+      'import make from "openapi-fetch";',
+      "const client = make();",
+      'export function check(client) { return client.GET("/api/v1/people/things/12"); }',
+      'export function mock(fetch) { return fetch("/api/v1/people/things/12"); }',
+    ].join("\n"),
+  });
+  const graph = await augment(root, await analyze(root));
+  const edges = graph.edges.filter(edge => edge.kind === "http");
+  assert.equal(edges.length, 1);
+  assert.equal(edges[0].file, "client.ts");
+  assert.equal(edges[0].route, "/api/v1/people/things/{id}");
+  assert.deepEqual(edges[0].registrations, [{ file: "api.py", line: 14 }, { file: "api.py", line: 15 }]);
+  assert.ok(!graph.edges.some(edge => edge.kind === "route" && edge.route === "/orphan/x"));
+});
+
+test("parses only safe project files, without importing or executing Python sources", async (t) => {
+  const root = await fixture(t, {
+    ".gitignore": "secret.py\n",
+    "main.py": [
+      'open("python-ran", "w").write("unexpected")',
+      'raise RuntimeError("must never execute")',
+      "def safe(): return 1",
+    ].join("\n"),
+    "secret.py": "def hidden(): pass",
+    "bad.py": "def missing(): return +",
+    "fake-bin/python3": '#!/bin/sh\nexit 9\n',
+  });
+  const external = await fixture(t, { "data.py": "def external(): pass" });
+  await symlink(path.join(external, "data.py"), path.join(root, "linked.py"));
+  await chmod(path.join(root, "fake-bin/python3"), 0o755);
+  execFileSync("git", ["init", "--template="], { cwd: root, stdio: "ignore" });
+
+  const oldPath = process.env.PATH;
+  process.env.PATH = path.join(root, "fake-bin") + path.delimiter + oldPath;
+  let graph;
+  try {
+    graph = await augment(root, await analyze(root));
+  } finally {
+    process.env.PATH = oldPath;
+  }
+  assert.ok(graph.nodes.some(node => node.label === "safe"));
+  assert.ok(graph.nodes.some(node => node.file === "bad.py"));
+  assert.ok(graph.warnings.some(message => message.includes("Python syntax could not be parsed")));
+  assert.ok(graph.nodes.every(node => !["linked.py", "secret.py"].includes(node.file)));
+  await assert.rejects(access(path.join(root, "python-ran")), { code: "ENOENT" });
+});

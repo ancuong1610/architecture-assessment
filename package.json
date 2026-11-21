@@ -1,0 +1,90 @@
+{
+  "name": "architecture-assessment",
+  "displayName": "Architecture Assessment",
+  "description": "Explore repository architecture, Git changes, and evidence for acceptance decisions.",
+  "version": "0.10.0",
+  "publisher": "master-thesis",
+  "private": true,
+  "engines": {"vscode": "^1.95.0"},
+  "categories": ["Visualization", "Other"],
+  "main": "./src/extension.cjs",
+  "bin": {"architecture-assessment": "./bin/assessment.cjs"},
+  "scripts": {
+    "check": "node --check src/extension.cjs && node --check src/snapshot.cjs && node --check src/analyze.cjs && node --check src/codeboarding.cjs && node --check src/boarding-data.cjs && node --check src/boarding-view.cjs && node --check src/boarding-docs.cjs && node --check src/export-comparison.cjs && node --check src/polyglot.cjs && node --check src/git-evidence.cjs && node --check src/upstream.cjs && node --check src/slice-review.cjs && node --check src/pull-requests.cjs && node --check src/pr-dashboard.cjs && node --check media/map.js && node --check media/pr-dashboard.js && node --check bin/assessment.cjs && node --check src/architecture-history.cjs && node --check src/history-worker.cjs && node --check src/history-view.cjs && node --check src/codex-focus.cjs && node --check src/codex-view.cjs && node --check media/history.js && node --check src/harness-bridge.cjs && node --check src/visual-focus.cjs && node --check src/history-patch.cjs && node --check src/codex-sessions.cjs",
+    "test": "node --test test/*.test.cjs",
+    "package": "vsce package --allow-missing-repository --skip-license --out architecture-assessment.vsix"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {"supported": false},
+    "virtualWorkspaces": {"supported": false}
+  },
+  "contributes": {
+    "configuration": {
+      "title": "Architecture Assessment",
+      "properties": {
+        "architectureAssessment.githubRepositories": {
+          "type": "array",
+          "items": {"type": "string"},
+          "maxItems": 10,
+          "uniqueItems": true,
+          "default": [],
+          "scope": "application",
+          "description": "GitHub owner/repo names shown in the read-only pull request dashboard."
+        },
+        "architectureAssessment.codexExecutable": {
+          "type": "string",
+          "default": "codex",
+          "scope": "machine",
+          "description": "Command or absolute executable path for the Codex CLI used by Ask Codex."
+        },
+        "architectureAssessment.codeboardingExecutable": {
+          "type": "string",
+          "default": "codeboarding",
+          "scope": "machine",
+          "description": "Command or absolute path to the official CodeBoarding CLI."
+        },
+        "architectureAssessment.codeboardingRenderExecutable": {
+          "type": "string",
+          "default": "codeboarding-render",
+          "scope": "machine",
+          "description": "Command or absolute path to the official CodeBoarding documentation renderer."
+        },
+        "architectureAssessment.codeboardingLocalModel": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Optional installed Ollama model for CodeBoarding generation. Leave empty to use CodeBoarding’s configured provider."
+        },
+        "architectureAssessment.codeboardingDepth": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8,
+          "default": 3,
+          "scope": "machine",
+          "description": "Maximum architecture nesting passed to the CodeBoarding CLI. Use one level for a project overview."
+        }
+      }
+    },
+    "commands": [
+      {"command": "architectureAssessment.open", "title": "Open Map", "category": "Architecture Assessment"},
+      {"command": "architectureAssessment.openAssessment", "title": "Open Evidence and Requirements", "category": "Architecture Assessment"},
+      {"command": "architectureAssessment.openProjectGuide", "title": "Open Project Guide", "category": "Architecture Assessment"},
+      {"command": "architectureAssessment.openHistory", "title": "Open Architecture History", "category": "Architecture Assessment"},
+      {"command": "architectureAssessment.askCodex", "title": "Ask Codex", "category": "Architecture Assessment"},
+      {"command": "architectureAssessment.openPullRequests", "title": "Open Pull Request Dashboard", "category": "Architecture Assessment"},
+      {"command": "architectureAssessment.openReview", "title": "Open Change Review", "category": "Architecture Assessment"},
+      {"command": "architectureAssessment.generateCodeBoarding", "title": "Generate Map With CodeBoarding", "category": "Architecture Assessment"},
+      {"command": "architectureAssessment.compare", "title": "Open Map Against Git Baseline", "category": "Architecture Assessment"},
+      {"command": "architectureAssessment.importCodeBoarding", "title": "Open CodeBoarding Analysis", "category": "Architecture Assessment"},
+      {"command": "architectureAssessment.renderCodeBoardingDocs", "title": "Render CodeBoarding Documentation", "category": "Architecture Assessment"},
+      {"command": "architectureAssessment.compareCodeBoardingExports", "title": "Compare CodeBoarding Exports", "category": "Architecture Assessment"}
+    ]
+  },
+  "dependencies": {
+    "cytoscape": "3.35.0",
+    "typescript": "5.9.3"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "4.1.1"
+  }
+}
