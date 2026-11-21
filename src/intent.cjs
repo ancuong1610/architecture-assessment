@@ -102,7 +102,18 @@ function movedHints(graph, { op, args }, missing) {
       });
     }
   }
-  return [...locations].sort().slice(0, 3).map(location => `possibly moved to ${location}`);
+  // A newcomer read "possibly moved to tests/..." as the new home of production code;
+  // test locations are only offered when nothing else matches.
+  const production = [...locations].filter(location => !isTestLocation(location));
+  return (production.length ? production : [...locations]).sort().slice(0, 3)
+    .map(location => `possibly moved to ${location}`);
+}
+
+function isTestLocation(location) {
+  const segments = location.replace(/:\d+$/, "").split("/").filter(Boolean);
+  const name = segments.at(-1) ?? "";
+  return segments.some(segment => ["test", "tests", "__tests__", "spec", "specs"].includes(segment)) ||
+    /^test_|_test\.py$|\.(test|spec)\.[cm]?[jt]sx?$/.test(name);
 }
 
 function checkClaim(graph, claim, { repositoryFiles } = {}) {

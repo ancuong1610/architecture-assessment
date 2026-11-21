@@ -444,6 +444,15 @@ test("moved directory hints are sorted, capped, and also find ancestors of mappe
   });
 });
 
+test("moved hints drop test locations when a production location exists", async t => {
+  const graph = await graphFrom(t, {
+    "infra/repo_utils/a.py": "def a():\n    return 1\n", "tests/infra/repo_utils/test_a.py": "def test_a():\n    pass\n",
+    "only_tests/tests/helpers/h.py": "def h():\n    pass\n"
+  });
+  assert.deepEqual(checkClaim(graph, structural("exists", "repo_utils/")).hints, ["possibly moved to infra/repo_utils/"]);
+  assert.deepEqual(checkClaim(graph, structural("exists", "helpers/")).hints, ["possibly moved to only_tests/tests/helpers/"]);
+});
+
 test("moved symbol hints prefer qualified names and fall back to the last segment elsewhere", async t => {
   const graph = await graphFrom(t, {
     "a.ts": "class Current { dispatch() {} }",
