@@ -16,9 +16,13 @@ function qualifiedName(node) {
   return parts.map(part => decodeURIComponent(part.replace(duplicateSuffix, ""))).join(".");
 }
 
-function expand(graph, operand) {
-  const files = graph.nodes.filter(node => node.kind === "file")
+function filePaths(graph) {
+  return graph.nodes.filter(node => node.kind === "file")
     .map(node => node.file ?? node.id.slice(FILE_PREFIX.length));
+}
+
+function expand(graph, operand) {
+  const files = filePaths(graph);
   if (operand.endsWith("/")) {
     const matches = files.filter(file => file.startsWith(operand)).sort();
     return matches.length ? matches : null;
@@ -51,11 +55,52 @@ function coverageGaps(coverage, sourceFiles, targetFiles) {
   return gaps;
 }
 
-function checkClaim(graph, claim) {
-  const status = (value, reason = null, evidence = []) => ({
-    claimId: claim.id, value, reason: value === "holds" && claim.scope === "part"
-      ? "location only; behaviour unchecked" : reason, time: claim.time ?? "current", evidence,
+function movedSymbols(graph, file, name) {
+  const exact = new Map();
+  const fallback = new Map();
+  const shortName = name.split(".").at(-1);
+  for (const node of graph.nodes) {
+    if (!SYMBOL_KINDS.has(node.kind) || !node.file || node.file === file || !node.line) continue;
+    const qualified = qualifiedName(node);
+    const matches = qualified === name ? exact : qualified.split(".").at(-1) === shortName ? fallback : null;
+    if (matches) matches.set(node.file, Math.min(matches.get(node.file) ?? Infinity, node.line));
+  }
+  return [...(exact.size ? exact : fallback)].map(([file, line]) => `${file}:${line}`);
+}
+
+function movedHints(graph, { op, args }, missing) {
+  const locations = new Set();
+  const symbols = op === "defines" ? [args] : args.flatMap(operand => {
+    const separator = operand.lastIndexOf("#");
+    return separator > 0 && !operand.endsWith("/")
+      ? [[operand.slice(0, separator), operand.slice(separator + 1)]] : [];
   });
+  for (const [file, name] of symbols) {
+    for (const location of movedSymbols(graph, file, name)) locations.add(location);
+  }
+  const directoryNames = new Set(missing.filter(operand => operand.endsWith("/"))
+    .map(operand => operand.split("/").at(-2)));
+  if (directoryNames.size) {
+    for (const file of filePaths(graph)) {
+      const segments = file.split("/");
+      segments.slice(0, -1).forEach((segment, index) => {
+        if (directoryNames.has(segment)) locations.add(segments.slice(0, index + 1).join("/") + "/");
+      });
+    }
+  }
+  return [...locations].sort().slice(0, 3).map(location => `possibly moved to ${location}`);
+}
+
+function checkClaim(graph, claim) {
+  const status = (value, reason = null, evidence = []) => {
+    const result = { claimId: claim.id, value, reason, time: claim.time ?? "current", evidence };
+    if (value === "holds" && claim.scope === "part") result.reason = "location only; behaviour unchecked";
+    if (value === "not built" || value === "contradicted") {
+      const hints = movedHints(graph, claim.predicate, value === "not built" ? evidence : []);
+      if (hints.length) result.hints = hints;
+    }
+    return result;
+  };
   if (claim.kind !== "structural") return status("unchecked", "not structural");
   const { op, args } = claim.predicate ?? {};
   if (!ARITY.has(op) || !Array.isArray(args) || args.length !== ARITY.get(op) ||

@@ -61,8 +61,9 @@ test("checks qualified definitions and strips duplicate suffixes in Python and T
   assert.deepEqual(checkClaim(graph, structural("defines", "a.ts", "D.m")), status("holds"));
   assert.deepEqual(checkClaim(graph, structural("defines", "a.ts", 'D.["a~2.b"]')), status("holds"));
   assert.deepEqual(expand(graph, "a.ts#D.m"), ["a.ts"]);
-  assert.deepEqual(checkClaim(graph, structural("defines", "missing.py", "run")),
-    status("not built", { evidence: ["missing.py"] }));
+  assert.deepEqual(checkClaim(graph, structural("defines", "missing.py", "run")), {
+    ...status("not built", { evidence: ["missing.py"] }), hints: ["possibly moved to a.py:1"],
+  });
 });
 
 test("reports the first direct import linking two directories", async t => {
@@ -277,4 +278,45 @@ test("a part predicate reports location-only evidence when it holds", async t =>
     status("not built", { evidence: ["missing.ts"] }));
   assert.deepEqual(checkClaim(graph, { id: "claim", kind: "descriptive", scope: "part" }),
     status("unchecked", { reason: "not structural" }));
+});
+
+test("moved classes produce hints for definitions and symbol operands, and absent classes produce none", async t => {
+  const graph = await graphFrom(t, {
+    "old.py": "class Unrelated: pass\n",
+    "new.py": "\nclass Moved: pass\n\nclass Moved: pass\n",
+  });
+  assert.deepEqual(checkClaim(graph, structural("defines", "old.py", "Absent")), status("contradicted"));
+  const hints = ["possibly moved to new.py:2"];
+  assert.deepEqual(checkClaim(graph, structural("defines", "old.py", "Moved")), { ...status("contradicted"), hints });
+  assert.deepEqual(checkClaim(graph, structural("exists", "missing.py#Moved")),
+    { ...status("not built", { evidence: ["missing.py#Moved"] }), hints });
+});
+
+test("moved directory hints are sorted, capped, and also find ancestors of mapped files", async t => {
+  const graph = await graphFrom(t, {
+    "a/lib/deeper/module.ts": "",
+    "b/lib/module.ts": "",
+    "c/lib/module.ts": "",
+    "z/lib/module.ts": "",
+    "lib-extra/module.ts": "",
+  });
+  assert.deepEqual(checkClaim(graph, structural("exists", "old/lib/")), {
+    ...status("not built", { evidence: ["old/lib/"] }),
+    hints: ["possibly moved to a/lib/", "possibly moved to b/lib/", "possibly moved to c/lib/"],
+  });
+});
+
+test("moved symbol hints prefer qualified names and fall back to the last segment elsewhere", async t => {
+  const graph = await graphFrom(t, {
+    "a.ts": "class Current { dispatch() {} }",
+    "b.ts": "\nclass Replacement { dispatch() {} }",
+    "c.ts": "\n\nclass Other { dispatch() {} }",
+  });
+  assert.deepEqual(checkClaim(graph, structural("defines", "a.ts", "Replacement.dispatch")), {
+    ...status("contradicted"), hints: ["possibly moved to b.ts:2"],
+  });
+  assert.deepEqual(checkClaim(graph, structural("exists", "a.ts#Old.dispatch")), {
+    ...status("not built", { evidence: ["a.ts#Old.dispatch"] }),
+    hints: ["possibly moved to b.ts:2", "possibly moved to c.ts:3"],
+  });
 });
