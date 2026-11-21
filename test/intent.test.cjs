@@ -78,6 +78,25 @@ test("reports the first direct import linking two directories", async t => {
   assert.deepEqual(checkClaim(graph, structural("depends_on", "a/", "c/")), status("contradicted"));
 });
 
+test("workspace component imports target their descendant files for both dependency predicates", async t => {
+  const graph = await graphFrom(t, {
+    "package.json": '{"workspaces":["packages/*"]}',
+    "packages/app/package.json": '{"name":"@cct/app"}',
+    "packages/app/main.ts": 'import "@cct/ui";\n',
+    "packages/ui/package.json": '{"name":"@cct/ui"}',
+    "packages/ui/src/view.ts": "export function render() {}",
+    "packages/ui-kit/package.json": '{"name":"@cct/ui-kit"}',
+    "packages/ui-kit/index.ts": "",
+  });
+  const evidence = ["packages/app/main.ts:1 -> component:packages/ui"];
+  assert.deepEqual(checkClaim(graph, structural("depends_on", "packages/app/", "packages/ui/src/")),
+    status("holds", { evidence }));
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "packages/app/", "packages/ui/src/view.ts#render")),
+    status("contradicted", { evidence }));
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "packages/app/", "packages/ui-kit/")),
+    status("holds"));
+});
+
 test("contradicts a dependency claim with full coverage and no import edge", async t => {
   const graph = await graphFrom(t, { "a/main.ts": "run();", "b/lib.ts": "function run() {}" });
   assert.ok(graph.edges.some(edge => edge.kind === "call" && edge.file === "a/main.ts"));

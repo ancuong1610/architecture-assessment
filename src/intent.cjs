@@ -8,6 +8,7 @@ const ARITY = new Map([["exists", 1], ["defines", 2], ["depends_on", 2], ["not_d
 const SYMBOL_KINDS = new Set(["function", "class", "method"]);
 const CODE_FILE = /\.(?:py|[cm]?[jt]s|[jt]sx)$/i;
 const FILE_PREFIX = "file:";
+const COMPONENT_PREFIX = "component:";
 
 function qualifiedName(node) {
   // JS/TS IDs delimit each scope with '#'. Python encodes the dotted name in one segment.
@@ -124,10 +125,15 @@ function checkClaim(graph, claim) {
   const [sourceFiles, targetFiles] = expansions;
   const sources = new Set(sourceFiles.map(file => FILE_PREFIX + file));
   const targets = new Set(targetFiles.map(file => FILE_PREFIX + file));
+  for (const file of targetFiles) {
+    for (let slash = file.indexOf("/"); slash !== -1; slash = file.indexOf("/", slash + 1)) {
+      targets.add(COMPONENT_PREFIX + file.slice(0, slash));
+    }
+  }
   const edge = graph.edges.find(edge => edge.kind === "import" && sources.has(edge.source) && targets.has(edge.target));
   const positive = op === "depends_on";
   if (edge) {
-    const evidence = `${edge.source.slice(FILE_PREFIX.length)}:${edge.line} -> ${edge.target.slice(FILE_PREFIX.length)}`;
+    const evidence = `${edge.source.slice(FILE_PREFIX.length)}:${edge.line} -> ${edge.target.replace(/^file:/, "")}`;
     return status(positive ? "holds" : "contradicted", null, [evidence]);
   }
   const gaps = coverageGaps(graph.coverage ?? {}, sourceFiles, targetFiles);
