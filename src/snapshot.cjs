@@ -97,8 +97,10 @@ async function addOverview(root, graph) {
     }
   }));
 }
-async function git(root, args, { input, ...options } = {}) {
-  const argv = ['-c', 'core.fsmonitor=false', '--no-optional-locks', '--literal-pathspecs', '-C', root, ...args];
+async function git(root, args, { input, literalPathspecs = true, ...options } = {}) {
+  const argv = ['-c', 'core.fsmonitor=false', '--no-optional-locks'];
+  if (literalPathspecs) argv.push('--literal-pathspecs');
+  argv.push('-C', root, ...args);
   const configuration = {
     timeout: 10000,
     maxBuffer: 8 * 1024 * 1024,

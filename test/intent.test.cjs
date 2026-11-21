@@ -2,11 +2,11 @@
 
 const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
-const { mkdtemp, mkdir, realpath, rm, symlink, writeFile } = require("node:fs/promises");
+const { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
-const { expand, checkClaim, checkAll } = require("../src/intent.cjs");
+const { expand, checkClaim, checkAll, checkAnchoredClaims } = require("../src/intent.cjs");
 const { repositoryFiles } = require("../src/analyze.cjs");
 const { git, snapshot } = require("../src/snapshot.cjs");
 
@@ -890,6 +890,222 @@ test("Task 7.4 adds only staleness to descriptive claims with element paths", as
   const { staleEvidence, ...withFlag } = statuses[1];
   assert.deepEqual(withFlag, { ...base, stale: true });
   assert.deepEqual(statuses[2], { ...base, stale: false });
+});
+
+async function stalenessFixture(t, files, date = DOCUMENT_DATE) {
+  const root = await makeRepo(t, { "doc.md": "# Worker\nThe worker dispatches jobs.\n", ...files });
+  await git(root, ["init", "--quiet"]);
+  const initial = await commitFixture(root, date);
+  return { root, initial };
+}
+
+test("Task 8.1 checks a directory with over 200 elements in at most four operand Git calls", async t => {
+  const files = Object.fromEntries(Array.from({ length: 201 }, (_, i) => [`bulk/file-${i}.txt`, "original\n"]));
+  const { root } = await stalenessFixture(t, files);
+  await writeFile(path.join(root, "bulk/file-200.txt"), "changed\n");
+  const commit = await commitFixture(root, LATER_DATE);
+  const probe = await makeRepo(t, { "count.cjs": `
+    const cp = require("node:child_process");
+    const fs = require("node:fs");
+    const { promisify } = require("node:util");
+    const original = cp.execFile;
+    const scoped = /^(?:\\.\\/)?bulk(?:\\/|$)/;
+    function record(file, args) {
+      if (file === "git" && (args.some(arg => scoped.test(arg)) ||
+          args.includes("check-ignore") || args.includes("merge-base"))) {
+        fs.appendFileSync(process.env.TASK8_CALLS, JSON.stringify(args) + "\\n");
+      }
+    }
+    cp.execFile = function(file, args, ...rest) {
+      record(file, args);
+      return original.call(this, file, args, ...rest);
+    };
+    cp.execFile[promisify.custom] = function(file, args, ...rest) {
+      record(file, args);
+      return original[promisify.custom].call(this, file, args, ...rest);
+    };
+  ` });
+  const callsFile = path.join(probe, "calls");
+  const { statuses: [result] } = await runIntent(t, root, [anchoredClaim(structural("exists", "bulk/"))], {
+    env: { ...process.env, NODE_OPTIONS: `--require ${JSON.stringify(path.join(probe, "count.cjs"))}`, TASK8_CALLS: callsFile },
+  });
+  assert.deepEqual(result.staleEvidence?.element, { path: "bulk/file-200.txt", commit, time: seconds(LATER_DATE) });
+  const calls = (await readFile(callsFile, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+  t.diagnostic(`counted ${calls.length} operand Git calls`);
+  assert.ok(calls.length <= 4, `expected at most 4 operand Git calls, saw ${calls.length}`);
+  assert.equal(calls.filter(args => args.includes("log")).length, 1);
+  assert.equal(calls.filter(args => args.includes("status")).length, 1);
+});
+
+for (const [label, date] of [["equal", DOCUMENT_DATE], ["inverted", "2024-01-01T12:00:00Z"]]) {
+  test(`Task 8.2 uses ancestry with ${label} committer times`, async t => {
+    const { root, initial } = await stalenessFixture(t, { "worker.ts": "export {};\n" });
+    await writeFile(path.join(root, "worker.ts"), "export const changed = true;\n");
+    const commit = await commitFixture(root, date);
+    const { statuses: [result] } = await runIntent(t, root, [anchoredClaim(structural("exists", "worker.ts"))]);
+    assert.equal(result.stale, true);
+    assert.equal(result.staleEvidence.section.commit, initial);
+    assert.deepEqual(result.staleEvidence.element, { path: "worker.ts", commit, time: seconds(date) });
+  });
+}
+
+test("Task 8.2 recognizes a section refresh committed after the element with an older clock", async t => {
+  const { root } = await stalenessFixture(t, { "worker.ts": "export {};\n" });
+  await writeFile(path.join(root, "worker.ts"), "export const changed = true;\n");
+  await commitFixture(root, LATER_DATE);
+  await writeFile(path.join(root, "doc.md"), "# Worker\nThe worker dispatches jobs.\nThe description is current.\n");
+  await commitFixture(root, "2024-01-01T12:00:00Z");
+  const { statuses: [result] } = await runIntent(t, root, [anchoredClaim(structural("exists", "worker.ts"))]);
+  assert.equal(result.stale, false);
+});
+
+test("Task 8.3 records deleted and renamed paths in the same commit", async t => {
+  const { root } = await stalenessFixture(t, {
+    "src/deleted.txt": "this text is unique to the deleted file\n",
+    "src/old name.txt": "this text is unique to the renamed file\n",
+  });
+  await git(root, ["rm", "--quiet", "--", "src/deleted.txt"]);
+  await git(root, ["mv", "--", "src/old name.txt", "moved.txt"]);
+  const commit = await commitFixture(root, LATER_DATE);
+  const claims = [
+    structural("exists", "src/deleted.txt"),
+    structural("exists", "src/old name.txt"),
+    { id: "descriptive", kind: "descriptive", elements: ["src/old name.txt"] },
+  ];
+  const { statuses } = await runIntent(t, root, claims.map(anchoredClaim));
+  assert.deepEqual(statuses.map(({ value, stale }) => [value, stale]),
+    [["not built", true], ["not built", true], ["unchecked", true]]);
+  assert.deepEqual(statuses.map(result => result.staleEvidence.element), [
+    { path: "src/deleted.txt", commit, time: seconds(LATER_DATE), change: "deleted" },
+    ...Array(2).fill({ path: "src/old name.txt", commit, time: seconds(LATER_DATE), change: "renamed" }),
+  ]);
+});
+
+test("Task 8.3 preserves a deleted literal name containing # and scopes directory claims to directories", async t => {
+  const { root } = await stalenessFixture(t, {
+    "worker.ts": "export function service() {}\n",
+    "worker.ts#service": "literal name\n",
+  });
+  await git(root, ["rm", "--quiet", "--", "worker.ts#service"]);
+  await writeFile(path.join(root, "worker.ts"), "export function service() { return 42; }\n");
+  const commit = await commitFixture(root, LATER_DATE);
+  const [literal, directory] = (await runIntent(t, root, ["worker.ts#service", "worker.ts/"].map(file =>
+    anchoredClaim(structural("exists", file))))).statuses;
+  assert.deepEqual(literal.staleEvidence?.element, {
+    path: "worker.ts#service", commit, time: seconds(LATER_DATE), change: "deleted",
+  });
+  assert.equal(directory.value, "not built");
+  assert.equal(directory.stale, false);
+});
+
+test("Task 8.3 finds deletions when a file and directory take each other's names", async t => {
+  const { root } = await stalenessFixture(t, {
+    "adapter[old]": "file content\n", "module/index.txt": "directory content\n",
+  });
+  await rm(path.join(root, "adapter[old]"));
+  await rm(path.join(root, "module"), { recursive: true });
+  await mkdir(path.join(root, "adapter[old]"));
+  await writeFile(path.join(root, "adapter[old]/keep.txt"), "replacement content\n");
+  await writeFile(path.join(root, "adapter[old]/remove.txt"), "more content\n");
+  await writeFile(path.join(root, "module"), "new file content\n");
+  const commit = await commitFixture(root, LATER_DATE);
+  // This descendant deletion should not hide the earlier removal of adapter[old] itself.
+  await rm(path.join(root, "adapter[old]/remove.txt"));
+  await commitFixture(root, "2024-01-04T12:00:00Z");
+  const { statuses } = await runIntent(t, root, ["adapter[old]", "module/"].map(file =>
+    anchoredClaim(structural("exists", file))));
+  assert.deepEqual(statuses.map(({ staleEvidence }) => staleEvidence?.element), [
+    { path: "adapter[old]", commit, time: seconds(LATER_DATE), change: "deleted" },
+    { path: "module/index.txt", commit, time: seconds(LATER_DATE), change: "deleted" },
+  ]);
+});
+
+test("Task 8.4 omits ignored element paths and still flags untracked work", async t => {
+  const { root } = await stalenessFixture(t, { ".gitignore": "build/\n" });
+  await mkdir(path.join(root, "build"));
+  await writeFile(path.join(root, "build/out.js"), "export {};\n");
+  await writeFile(path.join(root, "new.js"), "export {};\n");
+  const { statuses } = await runIntent(t, root, [
+    { id: "ignored", kind: "descriptive", elements: ["build/out.js"] },
+    structural("exists", "build/"),
+    structural("exists", "new.js"),
+  ].map(anchoredClaim));
+  assert.deepEqual(statuses.map(({ stale, staleReason }) => [stale, staleReason]),
+    [[undefined, "element ignored"], [undefined, "element ignored"], [true, undefined]]);
+  assert.equal(statuses[2].staleEvidence.element.commit, null);
+});
+
+test("Task 8.5 omits staleness at a shallow history boundary", async t => {
+  const { root } = await stalenessFixture(t, { "worker.ts": "export {};\n" });
+  await writeFile(path.join(root, "worker.ts"), "export const changed = true;\n");
+  const shallow = await commitFixture(root, LATER_DATE);
+  await writeFile(path.join(root, ".git/shallow"), shallow + "\n");
+  const { statuses: [result] } = await runIntent(t, root, [anchoredClaim(structural("exists", "worker.ts"))]);
+  assert.equal(result.stale, undefined);
+  assert.equal(result.staleReason, "shallow clone");
+});
+
+test("Task 8.6 uses the whole headingless document when it starts with YAML front matter", async t => {
+  const document = "---\ntitle: worker\n---\nThe worker dispatches jobs.\n";
+  const { root } = await stalenessFixture(t, { "doc.md": document, "worker.ts": "export {};\n" });
+  await writeFile(path.join(root, "worker.ts"), "export const changed = true;\n");
+  await commitFixture(root, LATER_DATE);
+  const first = await runIntent(t, root, [anchoredClaim(structural("exists", "worker.ts"))]);
+  assert.equal(first.statuses[0].staleEvidence?.section.start, 1);
+  await writeFile(path.join(root, "doc.md"), document.replace("title: worker", "title: dispatch"));
+  await commitFixture(root, "2024-01-04T12:00:00Z");
+  const second = await runIntent(t, root, [anchoredClaim(structural("exists", "worker.ts"))]);
+  assert.equal(second.statuses[0].stale, false);
+});
+
+test("Task 8.6 explains symlinks and submodules at the operand or on its path", async t => {
+  const { root, initial } = await stalenessFixture(t, {
+    "src/worker.ts": "export {};\n", "worker.ts": "export {};\n",
+  });
+  await symlink("src", path.join(root, "linked"));
+  await mkdir(path.join(root, "vendor"));
+  await writeFile(path.join(root, "vendor/lib.ts"), "export {};\n");
+  await git(root, ["update-index", "--add", "--cacheinfo", "160000", initial, "vendor"]);
+  const claims = ["linked/", "linked/worker.ts", "vendor/", "vendor/lib.ts", "worker.ts"];
+  const { statuses } = await runIntent(t, root, claims.map(file => anchoredClaim(structural("exists", file))));
+  assert.deepEqual(statuses.map(({ stale, staleReason }) => [stale, staleReason]), [
+    [undefined, "element symlink"], [undefined, "element symlink"],
+    [undefined, "element submodule"], [undefined, "element submodule"], [false, undefined],
+  ]);
+});
+
+test("Task 8.6 contains inventory errors within one claim", async t => {
+  const { root } = await stalenessFixture(t, { "worker.ts": "export {};\n" });
+  const analyzer = require("../src/analyze.cjs");
+  const original = analyzer.repositoryFiles;
+  t.mock.method(analyzer, "repositoryFiles", async () => {
+    analyzer.repositoryFiles = original;
+    throw new Error("inventory failed");
+  });
+  const claim = anchoredClaim(structural("exists", "worker.ts"));
+  const graph = { nodes: [{ id: "file:worker.ts", kind: "file" }], edges: [] };
+  const statuses = await checkAnchoredClaims(await realpath(root), graph, [claim, claim]);
+  assert.deepEqual(statuses.map(({ value, stale, staleReason }) => [value, stale, staleReason]),
+    [["holds", undefined, "element inventory unavailable"], ["holds", false, undefined]]);
+});
+
+test("Task 8.6 contains element errors within one claim", async t => {
+  const { root } = await stalenessFixture(t, { "bad.ts": "export {};\n", "worker.ts": "export {};\n" });
+  const canonicalRoot = await realpath(root);
+  const fs = require("node:fs/promises");
+  const lstat = fs.lstat;
+  t.mock.method(fs, "lstat", async target => {
+    if (target === path.join(canonicalRoot, "bad.ts")) {
+      throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+    }
+    return lstat(target);
+  });
+  const files = ["bad.ts", "worker.ts"];
+  const claims = files.map(file => anchoredClaim(structural("exists", file)));
+  const graph = { nodes: files.map(file => ({ id: "file:" + file, kind: "file" })), edges: [] };
+  const statuses = await checkAnchoredClaims(canonicalRoot, graph, claims, { repositoryFiles: files });
+  assert.deepEqual(statuses.map(({ value, stale, staleReason }) => [value, stale, staleReason]),
+    [["holds", undefined, "element revision unavailable"], ["holds", false, undefined]]);
 });
 
 for (const [name, suffix, code] of [

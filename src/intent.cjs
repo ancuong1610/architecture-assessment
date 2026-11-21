@@ -295,11 +295,15 @@ async function nameOccursInFile(root, [file, qualified]) {
 function markdownSections(markdown) {
   const lines = markdown.split(/\r?\n/);
   if (lines.at(-1) === "") lines.pop();
+  const frontMatterEnd = /^\uFEFF?---[ \t]*$/.test(lines[0])
+    ? lines.findIndex((line, index) => index > 0 && /^---[ \t]*$/.test(line))
+    : -1;
   const headings = [];
   let fence;
   let comment = false;
   let paragraph;
   for (const [index, line] of lines.entries()) {
+    if (index <= frontMatterEnd) continue;
     const delimiter = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
     if (fence) {
       if (delimiter && delimiter[1][0] === fence[0] && delimiter[1].length >= fence.length && !delimiter[2].trim()) {
@@ -344,55 +348,79 @@ function sectionRange(document, line) {
   return { start, end: next ? next.start - 1 : lineCount };
 }
 
-function newestBlamedLine(porcelain, uncommitted) {
+function blamedRevisions(porcelain, uncommitted) {
   const times = new Map();
+  const revisions = new Map();
   let commit;
-  let latest;
   for (const line of porcelain.split("\n")) {
     const header = /^([a-f0-9]{40}|[a-f0-9]{64}) \d+ \d+(?: \d+)?$/.exec(line);
     if (header) commit = header[1];
     else if (commit && line.startsWith("committer-time ")) times.set(commit, Number(line.slice(15)));
     else if (commit && line.startsWith("\t")) {
-      const revision = /^0+$/.test(commit) ? uncommitted : { commit, time: times.get(commit) };
-      if (!Number.isFinite(revision.time)) return null;
-      if (!latest || revision.time > latest.time) latest = revision;
+      if (/^0+$/.test(commit)) return [uncommitted];
+      const time = times.get(commit);
+      if (!Number.isFinite(time)) return [];
+      if (!revisions.has(commit)) revisions.set(commit, { commit, time });
       commit = undefined;
     }
   }
-  return latest;
+  return [...revisions.values()];
 }
 
-async function elementFiles(root, kind, operands, files) {
-  if (kind === "structural") {
-    return [...new Set(operands.flatMap(operand => inventoryPaths(operand, files)))].filter(localPath).sort();
+async function elementStat(root, file) {
+  let absolute = root;
+  let stat;
+  for (const part of file.split("/")) {
+    absolute += "/" + part;
+    try {
+      stat = await fs.lstat(absolute);
+    } catch (error) {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+      throw error;
+    }
+    if (stat.isSymbolicLink()) break;
   }
-  const paths = new Set();
-  for (const operand of operands) {
-    if (typeof operand !== "string") continue;
-    const directory = operand.endsWith("/");
-    const file = directory ? operand.slice(0, -1) : operand;
-    if (!localPath(file)) continue;
-    if (!directory && (files.includes(file) || await localFile(root, file))) paths.add(file);
-    else for (const entry of inventoryPaths(file + "/", files)) paths.add(entry);
+  return stat;
+}
+
+function containsPath(parent, file) {
+  return file === parent || file.startsWith(parent + "/");
+}
+
+function changedPaths(diff) {
+  // Git emits status and paths as separate NUL-delimited fields with -z.
+  const fields = diff.split("\0");
+  const changes = new Map();
+  for (let i = 0; i + 1 < fields.length && fields[i].trim(); i += 2) {
+    const type = fields[i].trim()[0];
+    changes.set(fields[i + 1], type);
+    if (type === "R" || type === "C") i++;
   }
-  return [...paths].filter(localPath).sort();
+  return changes;
 }
 
 function stalenessCheck(root, options) {
   const uncommitted = { commit: null, time: Math.floor(Date.now() / 1000) };
   const gitOptions = { env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", GIT_TERMINAL_PROMPT: "0" } };
-  const runGit = args => git(root, args, gitOptions);
+  const runGit = (args, extra) => git(root, args, { ...gitOptions, ...extra });
   const tracked = new Map();
   const sections = new Map();
   const elements = new Map();
-  let workTree;
+  const comparisons = new Map();
+  let repo;
+  let specialPaths;
   let inventory = options?.repositoryFiles;
 
   async function sectionRevision(doc, start, end) {
     try {
       const blame = await runGit(["-c", "blame.ignoreRevsFile=", "blame", "--porcelain", "--no-textconv",
         "-L", start + "," + end, "--", doc]);
-      return newestBlamedLine(blame, uncommitted);
+      const revisions = blamedRevisions(blame, uncommitted);
+      if (revisions.length < 2) return revisions[0];
+      // A descendant's line update takes precedence even if its clock is behind.
+      const tips = new Set((await runGit(["merge-base", "--independent",
+        ...revisions.map(revision => revision.commit)])).trim().split("\n"));
+      return revisions.sort((a, b) => b.time - a.time).find(revision => tips.has(revision.commit));
     } catch {
       // A staged new document has no lines in HEAD. This includes an unborn branch.
       const head = await runGit(["rev-parse", "--verify", "--quiet", "HEAD"]).catch(error => {
@@ -404,14 +432,104 @@ function stalenessCheck(root, options) {
     }
   }
 
-  async function elementRevision(file) {
+  async function ignored(file) {
+    try {
+      return Boolean(await runGit(["check-ignore", "--stdin", "-z"], {
+        // check-ignore accepts filenames rather than pathspec magic.
+        literalPathspecs: false, input: "./" + file + "\0",
+      }));
+    } catch (error) {
+      if (error.code === 1) return false;
+      throw error;
+    }
+  }
+
+  async function elementRevision(file, stat, directory, prefix) {
+    for (const [path, reason] of specialPaths) {
+      if (containsPath(path, file) || (directory && containsPath(file, path))) return { staleReason: reason };
+    }
+    if (stat?.isSymbolicLink()) return { staleReason: "element symlink" };
+    const operand = file + (directory ? "/" : "");
+    const matches = path => directory ? path.startsWith(operand) : path === file;
+    const present = stat?.isDirectory() === directory;
+    if (await ignored(operand)) return { staleReason: "element ignored" };
+    if (present && !stat.isFile() && !stat.isDirectory()) return { staleReason: "element revision unavailable" };
+
     const changes = await runGit(["status", "--porcelain=v1", "-z", "--untracked-files=all",
-      "--no-renames", "--ignore-submodules=all", "--", file]);
-    if (changes) return { path: file, ...uncommitted };
-    const log = (await runGit(["log", "-1", "--no-show-signature", "--format=%H %ct", "--", file])).trim();
-    if (!log) return { path: file, ...uncommitted };
-    const [commit, time] = log.split(" ");
-    return { path: file, commit, time: Number(time) };
+      "--no-renames", "--ignore-submodules=all", "--", operand]);
+    const dirty = changes.split("\0").filter(Boolean).map(row => row.slice(3 + prefix.length)).filter(matches).sort();
+    for (const path of dirty) {
+      if (!localPath(path)) throw new Error("Invalid Git status path");
+      if (path !== file && (await elementStat(root, path))?.isSymbolicLink()) {
+        return { staleReason: "element symlink" };
+      }
+    }
+    if (dirty.length) return { path: dirty[0], ...uncommitted };
+
+    // An old file path can now name a directory. Exclude its descendants so
+    // their removals cannot shadow the commit that removed the file itself.
+    const exactFile = !present && !directory;
+    const repoPath = prefix + file;
+    const pathspecs = exactFile
+      ? [":(top,literal)" + repoPath, ":(top,exclude,glob)" + repoPath.replace(/[\\*?[\]]/g, "\\$&") + "/**"]
+      : [operand];
+    const log = await runGit(["log", "-1", "--no-show-signature", "--no-relative", "--no-renames",
+      "--diff-merges=first-parent", "--format=%H %ct", "--name-status", "-z",
+      ...(!present ? ["--diff-filter=DR"] : []), "--", ...pathspecs], { literalPathspecs: !exactFile });
+    if (!log) return null;
+    const boundary = log.indexOf("\0");
+    const [commit, time] = log.slice(0, boundary).split(" ");
+    const changed = changedPaths(log.slice(boundary + 1));
+    const path = [...changed.keys()].filter(name => name.startsWith(prefix))
+      .map(name => name.slice(prefix.length)).filter(matches).sort()[0];
+    if (!path) return null;
+    const revision = { path, commit, time: Number(time) };
+    if (!present) {
+      // A scoped diff reports a rename out of the scope as a deletion. Inspect
+      // the whole commit to recover the rename, using the old path as evidence.
+      const fullDiff = await runGit(["show", "--format=", "--no-show-signature", "--no-relative",
+        "--diff-merges=first-parent", "--find-renames", "--diff-filter=DR", "--name-status", "-z", commit]);
+      revision.change = changedPaths(fullDiff).get(prefix + path) === "R" ? "renamed" : "deleted";
+    }
+    return revision;
+  }
+
+  async function cachedElement(file, stat, directory, prefix) {
+    const key = directory ? file + "/" : file;
+    if (!elements.has(key)) elements.set(key, await elementRevision(file, stat, directory, prefix));
+    return elements.get(key);
+  }
+
+  async function operandRevision(operand, kind, prefix) {
+    const explicitDirectory = operand.endsWith("/");
+    const file = explicitDirectory ? operand.slice(0, -1) : operand;
+    if (!localPath(file)) return null;
+    const stat = await elementStat(root, file);
+    const directory = explicitDirectory || (kind === "descriptive" && stat?.isDirectory() === true);
+    const literal = await cachedElement(file, stat, directory, prefix);
+    if (literal || stat || directory || kind !== "structural" || !file.includes("#")) return literal;
+    // Probe the literal's history before interpreting '#' as a symbol delimiter.
+    const symbolFile = inventoryPaths(file, inventory)[0] ?? file.replace(/(\.(?:py|[cm]?[jt]s|[jt]sx))#[^/]+$/i, "$1");
+    if (symbolFile === file || !localPath(symbolFile)) return null;
+    return cachedElement(symbolFile, await elementStat(root, symbolFile), false, prefix);
+  }
+
+  async function isNewer(element, section) {
+    if (element.commit === section.commit || section.commit === null) return false;
+    if (element.commit === null) return true;
+    const laterTime = element.time > section.time;
+    // Check for ancestry that would override the timestamp ordering.
+    const [ancestor, descendant] = laterTime ? [element.commit, section.commit] : [section.commit, element.commit];
+    const key = ancestor + " " + descendant;
+    if (!comparisons.has(key)) {
+      const isAncestor = await runGit(["merge-base", "--is-ancestor", ancestor, descendant])
+        .then(() => true, error => {
+          if (error.code === 1) return false;
+          throw error;
+        });
+      comparisons.set(key, isAncestor);
+    }
+    return laterTime ? !comparisons.get(key) : comparisons.get(key);
   }
 
   return async (claim, status, document, line) => {
@@ -422,8 +540,12 @@ function stalenessCheck(root, options) {
       operands = predicate.op === "defines" ? predicate.args.slice(0, 1) : predicate.args;
     }
     if (!operands) return {};
-    workTree ??= await runGit(["rev-parse", "--is-inside-work-tree"]).then(value => value.trim() === "true", () => false);
-    if (!workTree) return { staleReason: "outside a Git work tree" };
+    repo ??= await runGit(["rev-parse", "--is-inside-work-tree", "--is-shallow-repository", "--show-prefix"])
+      .then(value => value.split("\n"), () => []);
+    const [workTree, shallow, ...prefixLines] = repo;
+    if (workTree !== "true") return { staleReason: "outside a Git work tree" };
+    if (shallow === "true") return { staleReason: "shallow clone" };
+    const prefix = prefixLines.join("\n").slice(0, -1);
 
     try {
       if (!tracked.has(doc)) tracked.set(doc, Boolean(await runGit(["ls-files", "--cached", "-z", "--", doc])));
@@ -438,16 +560,39 @@ function stalenessCheck(root, options) {
     const revision = sections.get(key);
     if (!revision) return { staleReason: "section revision unavailable" };
 
-    inventory ??= await require("./analyze.cjs").repositoryFiles(root);
-    let newest;
-    for (const file of await elementFiles(root, kind, operands, inventory)) {
-      if (!elements.has(file)) elements.set(file, await elementRevision(file).catch(() => null));
-      const element = elements.get(file);
-      if (!element || !Number.isFinite(element.time)) return { staleReason: "element revision unavailable" };
-      if (element.time > revision.time && (!newest || element.time > newest.time)) newest = element;
+    try {
+      inventory ??= await require("./analyze.cjs").repositoryFiles(root);
+      if (!specialPaths) {
+        const index = await runGit(["ls-files", "--stage", "-z", "--", "."]);
+        specialPaths = new Map();
+        for (const entry of index.split("\0")) {
+          const mode = entry.slice(0, 6);
+          if (mode === "120000" || mode === "160000") {
+            specialPaths.set(entry.slice(entry.indexOf("\t") + 1), mode === "120000" ? "element symlink" : "element submodule");
+          }
+        }
+      }
+    } catch {
+      return { staleReason: "element inventory unavailable" };
     }
-    if (!newest) return { stale: false };
-    return { stale: true, staleEvidence: { section: { doc, start, end, ...revision }, element: newest } };
+
+    try {
+      let newest;
+      for (const operand of [...new Set(operands.filter(value => typeof value === "string"))].sort()) {
+        const element = await operandRevision(operand, kind, prefix);
+        if (!element) continue;
+        if (element.staleReason) return { staleReason: element.staleReason };
+        if (!Number.isFinite(element.time)) return { staleReason: "element revision unavailable" };
+        if (await isNewer(element, revision) &&
+            (!newest || element.time > newest.time || (element.time === newest.time && element.path < newest.path))) {
+          newest = element;
+        }
+      }
+      if (!newest) return { stale: false };
+      return { stale: true, staleEvidence: { section: { doc, start, end, ...revision }, element: newest } };
+    } catch {
+      return { staleReason: "element revision unavailable" };
+    }
   };
 }
 
