@@ -188,12 +188,31 @@ async function claimDocument(root, doc) {
   }
 }
 
+async function nameOccursInFile(root, [file, qualified]) {
+  const name = qualified.split(".").at(-1);
+  if (!name) return false;
+  const absolute = await localFile(root, file);
+  if (!absolute) return false;
+  const bytes = await require("./polyglot.cjs").readSource(absolute);
+  if (!bytes) return false;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(String.raw`(?<![\p{ID_Continue}$])${escaped}(?![\p{ID_Continue}$])`, "u")
+    .test(bytes.toString("utf8"));
+}
+
 async function checkAnchoredClaims(root, graph, claims, options) {
   const statuses = checkAll(graph, claims, options);
   const documents = new Map();
-  for (const [index, { doc, quote }] of claims.entries()) {
-    if (doc === undefined) continue;
+  for (const [index, { doc, quote, predicate }] of claims.entries()) {
     const status = statuses[index];
+    // Only the repository-backed check can consult names that are absent from the graph.
+    if (status.value === "contradicted" && predicate.op === "defines" &&
+        await nameOccursInFile(root, predicate.args)) {
+      status.value = "unchecked";
+      status.reason = "name present but not an indexed symbol";
+      delete status.hints;
+    }
+    if (doc === undefined) continue;
     const text = typeof quote === "string" ? plainMarkdownLines(quote).filter(Boolean).join(" ") : "";
     if (text && !documents.has(doc)) documents.set(doc, await claimDocument(root, doc));
     const document = documents.get(doc);

@@ -269,9 +269,11 @@ async function filesIn(root) {
   };
 }
 
-async function source(root, file, maxBytes = LIMIT_FILE_BYTES) {
-  if (!validFile(file)) return undefined;
-  const absolute = path.join(root, file);
+function source(root, file, maxBytes) {
+  return validFile(file) ? readSource(path.join(root, file), maxBytes) : undefined;
+}
+
+async function readSource(absolute, maxBytes = LIMIT_FILE_BYTES) {
   let handle;
   try {
     if (await fs.realpath(absolute) !== absolute) return undefined;
@@ -911,4 +913,4 @@ async function augment(directory, input, pythonOptions = {}) {
   return graph;
 }
 
-module.exports = { augment };
+module.exports = { augment, readSource };

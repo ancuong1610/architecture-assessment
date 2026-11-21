@@ -328,6 +328,26 @@ test("intent CLI walks an unversioned repository using the analyzer exclusions",
   ]);
 });
 
+test("intent CLI treats whole names outside the symbol index as unchecked", async t => {
+  const root = await makeRepo(t, {
+    "package.json": '{"workspaces":["packages/*"]}',
+    "packages/app/package.json": '{"name":"app"}',
+    "packages/app/main.ts": "export type Settings = {};\nexport const MODE_NAME = 1;\nclass Current { run() {} }\n",
+    "backend/config.py": "MAX_DEPTH = 3\n",
+  });
+  const file = "packages/app/main.ts";
+  const { statuses } = await runIntent(t, root, [
+    structural("defines", file, "Options.Settings"),
+    structural("defines", file, "Old.run"),
+    structural("defines", "backend/config.py", "MAX_DEPTH"),
+    structural("defines", file, "MODE"),
+    structural("defines", file, "settings"),
+    structural("defines", file, "Current.run"),
+  ]);
+  const unchecked = status("unchecked", { reason: "name present but not an indexed symbol" });
+  assert.deepEqual(statuses, [unchecked, unchecked, unchecked, status("contradicted"), status("contradicted"), status("holds")]);
+});
+
 test("intent CLI replaces a stale line range with the first line of a Markdown quote", async t => {
   const root = await makeRepo(t, {
     "a.ts": "",
