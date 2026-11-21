@@ -14,6 +14,7 @@ const MAX_SOURCE_BYTES = 24_000_000;
 const MAX_INVENTORY_ENTRIES = 100_000;
 const MAX_SYMBOLS = 20_000;
 const MAX_EDGES = 50_000;
+const MAX_UNRESOLVED_IMPORT_SITES = 20_000;
 const SOURCE = /\.(?:[cm]?[jt]s|[jt]sx)$/i;
 const EXCLUDED_DIRS = new Set([".git", ".hg", ".svn", "node_modules", "dist", "build", "coverage", ".next", ".output", ".turbo", ".venv", "vendor"]);
 
@@ -240,6 +241,15 @@ function lineOf(source, node) {
   return source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
 }
 
+function recordUnresolvedImport(coverage, file, line, specifier, level = 0) {
+  coverage.unresolvedImports++;
+  if (coverage.unresolvedImportSites.length < MAX_UNRESOLVED_IMPORT_SITES) {
+    coverage.unresolvedImportSites.push({ file, line, specifier, level });
+  } else {
+    coverage.unresolvedImportSitesTruncated = true;
+  }
+}
+
 async function analyze(inputRoot) {
   const root = fs.realpathSync.native(path.resolve(inputRoot));
   if (!fs.statSync(root).isDirectory()) throw new Error("Select a repository directory.");
@@ -247,6 +257,7 @@ async function analyze(inputRoot) {
   const discovered = await inventory(root, warnings);
   const coverage = {
     filesAnalyzed: 0, filesSkipped: 0, unresolvedImports: 0, unresolvedCalls: 0,
+    unresolvedImportSites: [], parseFailures: [],
     truncated: discovered.truncated, languages: [],
   };
   const files = new Map();
@@ -265,6 +276,7 @@ async function analyze(inputRoot) {
     const contents = readBounded(absolute);
     if (contents === undefined) {
       coverage.filesSkipped++;
+      coverage.parseFailures.push(relative);
       continue;
     }
     totalBytes += Buffer.byteLength(contents);
@@ -278,6 +290,7 @@ async function analyze(inputRoot) {
   const result = { project: path.basename(root), nodes: [], edges: [], coverage, warnings, sourceHash: sourceHash.digest("hex") };
   if (!files.size) {
     warnings.push("No supported TypeScript or JavaScript source files found.");
+    coverage.parseFailures.sort();
     return result;
   }
 
@@ -288,7 +301,12 @@ async function analyze(inputRoot) {
   const declarations = new Map();
   const symbols = new Map();
   let syntaxFailures = 0;
-  const sources = [...files.keys()].map((file) => program.getSourceFile(file)).filter(Boolean);
+  const sources = [];
+  for (const file of files.keys()) {
+    const source = program.getSourceFile(file);
+    if (source) sources.push(source);
+    else coverage.parseFailures.push(relativeTo(root, file));
+  }
 
   const addNode = (node) => {
     usedIds.add(node.id);
@@ -308,7 +326,10 @@ async function analyze(inputRoot) {
     const fileId = "file:" + file;
     addNode({ id: fileId, label: parts.at(-1), kind: "file", parent, file, line: 1 });
     fileNodes.set(source.fileName, fileId);
-    if (program.getSyntacticDiagnostics(source).length) syntaxFailures++;
+    if (program.getSyntacticDiagnostics(source).length) {
+      syntaxFailures++;
+      coverage.parseFailures.push(file);
+    }
 
     const visit = (node, owner) => {
       const declared = declaredSymbol(node, source);
@@ -356,8 +377,9 @@ async function analyze(inputRoot) {
         const resolved = checker.getSymbolAtLocation(specifier)?.declarations
           ?.find(ts.isSourceFile)?.fileName ?? resolveModule(specifier.text, source.fileName);
         const target = resolved && fileNodes.get(resolved);
-        if (target) addEdge(fileId, target, "import", file, lineOf(source, specifier));
-        else coverage.unresolvedImports++;
+        const line = lineOf(source, specifier);
+        if (target) addEdge(fileId, target, "import", file, line);
+        else recordUnresolvedImport(coverage, file, line, specifier.text);
       } else if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
         const declaration = checker.getResolvedSignature(node)?.declaration;
         let target = declaration && declarations.get(declaration);
@@ -376,7 +398,8 @@ async function analyze(inputRoot) {
   }
 
   if (coverage.truncated) warnings.push("Analysis reached inventory, source, symbol, or relationship limits.");
+  coverage.parseFailures.sort();
   return result;
 }
 
-module.exports = { analyze };
+module.exports = { analyze, recordUnresolvedImport };

@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { snapshot } = require('../src/snapshot.cjs');
+const { readJson, snapshot } = require('../src/snapshot.cjs');
 const { historyFrame } = require('../src/architecture-history.cjs');
 const { historyFingerprint, publishFocus } = require('../src/visual-focus.cjs');
 const { runUpstream } = require('../src/upstream.cjs');
 const { renderBoardingDocs } = require('../src/boarding-docs.cjs');
 const { reviewMarkdown } = require('../src/slice-review.cjs');
+const { checkAll } = require('../src/intent.cjs');
 
 function print(value) {
   process.stdout.write(JSON.stringify(value, null, 2) + '\n');
@@ -16,13 +17,14 @@ async function main(args) {
   const [command, directory, ...options] = args;
   if (!command || ['--help', '-h'].includes(command)) {
     process.stdout.write('architecture-assessment snapshot [folder] [--base ref] [--codeboarding analysis.json | --revision sha [--parent sha]]\n' +
+      'architecture-assessment intent <folder> --claims <file.json>\n' +
       'architecture-assessment review [folder] [--base ref] [--format markdown|json]\n' +
       'architecture-assessment render <analysis.json> --output-dir <parent-folder> [--format md|html|mdx|rst] [--executable path]\n' +
       'architecture-assessment upstream [folder] [--executable path] [--local-model model] [--depth-cap n]\n' +
       'architecture-assessment focus <folder> <draft.json> [--base ref] [--codeboarding analysis.json | --revision sha [--parent sha]]\n');
     return;
   }
-  if (!['snapshot', 'focus', 'upstream', 'review', 'render'].includes(command)) {
+  if (!['snapshot', 'focus', 'upstream', 'review', 'render', 'intent'].includes(command)) {
     throw new Error('Unknown command. Run architecture-assessment --help.');
   }
 
@@ -34,6 +36,7 @@ async function main(args) {
   let localModel;
   let depthCap;
   let outputDirectory;
+  let claimsFile;
   let format = command === 'render' ? 'md' : 'markdown';
   const draft = command === 'focus' ? options.shift() : undefined;
   if (command === 'focus' && !draft) throw new Error('Pass a focus draft JSON file.');
@@ -45,6 +48,7 @@ async function main(args) {
     else if (flag === '--format' && ['markdown', 'json'].includes(value) && command === 'review') format = value;
     else if (flag === '--format' && ['md', 'html', 'mdx', 'rst'].includes(value) && command === 'render') format = value;
     else if (flag === '--output-dir' && value && command === 'render') outputDirectory = value;
+    else if (flag === '--claims' && value && command === 'intent') claimsFile = value;
     else if (flag === '--codeboarding' && value && ['snapshot', 'focus'].includes(command)) importFile = path.resolve(value);
     else if (flag === '--executable' && value && ['upstream', 'render'].includes(command)) executable = value;
     else if (flag === '--local-model' && value && command === 'upstream') localModel = value;
@@ -55,6 +59,20 @@ async function main(args) {
     if (!directory || !outputDirectory) throw new Error('Pass an analysis.json file and an existing output parent folder.');
     print(await renderBoardingDocs(directory, outputDirectory, { format, executable }));
     return;
+  }
+  let claims;
+  if (command === 'intent') {
+    if (!directory || !claimsFile) throw new Error('Pass a repository folder and --claims <file.json>.');
+    try {
+      const document = await readJson(await fs.realpath(claimsFile));
+      if (!Array.isArray(document?.claims)) throw new Error('Expected a top-level claims array.');
+      if (document.claims.some(claim => typeof claim?.id !== 'string')) throw new Error('Each claim needs a string id.');
+      claims = document.claims;
+    } catch (error) {
+      process.stderr.write('Architecture Assessment: Invalid claims file. ' + error.message + '\n');
+      process.exitCode = 2;
+      return;
+    }
   }
   const root = await fs.realpath(path.resolve(directory ?? '.'));
   if (command === 'upstream') {
@@ -78,6 +96,13 @@ async function main(args) {
   if (parent && (!revision || base)) throw new Error('Use --parent with --revision and without --base.');
   const graph = revision ? await historyFrame(root, revision, parent ?? base, parent ? 'parent' : undefined) :
     await snapshot(root, { base, importFile, includeReview: command === 'review', loadFocus: command === 'snapshot' });
+  if (command === 'intent') {
+    const statuses = checkAll(graph, claims);
+    const summary = {};
+    for (const { value } of statuses) summary[value] = (summary[value] ?? 0) + 1;
+    print({ statuses, summary });
+    return;
+  }
   if (command === 'review') {
     if (!graph.review?.baseCommit) throw new Error('A committed Git baseline is required for a review.');
     if (format === 'json') print(graph.review);

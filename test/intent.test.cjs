@@ -1,0 +1,205 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
+const { mkdtemp, mkdir, rm, writeFile } = require("node:fs/promises");
+const os = require("node:os");
+const path = require("node:path");
+const { test } = require("node:test");
+const { expand, checkClaim, checkAll } = require("../src/intent.cjs");
+const { snapshot } = require("../src/snapshot.cjs");
+
+async function makeRepo(t, files) {
+  const root = await mkdtemp(path.join(os.tmpdir(), "architecture-intent-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const [file, contents] of Object.entries(files)) {
+    const target = path.join(root, file);
+    await mkdir(path.dirname(target), { recursive: true });
+    await writeFile(target, contents);
+  }
+  return root;
+}
+
+async function graphFrom(t, files) {
+  return snapshot(await makeRepo(t, files), { loadFocus: false });
+}
+
+function structural(op, ...args) {
+  return { id: "claim", kind: "structural", predicate: { op, args } };
+}
+
+function status(value, { reason = null, evidence = [], time = "current", claimId = "claim" } = {}) {
+  return { claimId, value, reason, time, evidence };
+}
+
+test("checks claim kind before checking its predicate", () => {
+  assert.deepEqual(checkClaim({}, { id: "claim", kind: "test-backed", time: "forward" }),
+    status("unchecked", { reason: "not structural", time: "forward" }));
+});
+
+test("checks predicate availability and arity before expanding operands", () => {
+  const claims = [{ id: "claim", kind: "structural" }, structural("toString"), structural("exists", "missing/", "extra")];
+  assert.deepEqual(checkAll({}, claims), claims.map(() => status("unchecked", { reason: "no predicate" })));
+});
+
+test("checks existence and expands directories to sorted file paths", async t => {
+  const graph = await graphFrom(t, { "a/z.py": "", "a/sub/b.py": "", "ab/c.py": "" });
+  assert.deepEqual(expand(graph, "a/"), ["a/sub/b.py", "a/z.py"]);
+  assert.equal(expand(graph, "missing/"), null);
+  assert.deepEqual(checkClaim(graph, structural("exists", "missing/")), status("not built", { evidence: ["missing/"] }));
+  assert.deepEqual(checkClaim(graph, structural("exists", "a/z.py")), status("holds"));
+});
+
+test("checks qualified definitions and strips duplicate suffixes in Python and TypeScript", async t => {
+  const graph = await graphFrom(t, {
+    "a.py": "def run(): pass\nclass C: pass\nclass C:\n    def m(self): pass\n",
+    "a.ts": 'export class D {}\nexport class D { m() {} ["a~2.b"]() {} }\n',
+  });
+  assert.deepEqual(checkClaim(graph, structural("defines", "a.py", "missing")), status("contradicted"));
+  assert.deepEqual(checkClaim(graph, structural("defines", "a.py", "run")), status("holds"));
+  assert.deepEqual(checkClaim(graph, structural("defines", "a.py", "C.m")), status("holds"));
+  assert.deepEqual(checkClaim(graph, structural("defines", "a.ts", "D.m")), status("holds"));
+  assert.deepEqual(checkClaim(graph, structural("defines", "a.ts", 'D.["a~2.b"]')), status("holds"));
+  assert.deepEqual(expand(graph, "a.ts#D.m"), ["a.ts"]);
+  assert.deepEqual(checkClaim(graph, structural("defines", "missing.py", "run")),
+    status("not built", { evidence: ["missing.py"] }));
+});
+
+test("reports the first direct import linking two directories", async t => {
+  const graph = await graphFrom(t, {
+    "a/main.py": "\nimport b.one\nimport b.two\n",
+    "b/one.py": "import c.end\n",
+    "b/two.py": "",
+    "c/end.py": "",
+  });
+  assert.deepEqual(checkClaim(graph, structural("depends_on", "a/", "b/")),
+    status("holds", { evidence: ["a/main.py:2 -> b/one.py"] }));
+  assert.deepEqual(checkClaim(graph, structural("depends_on", "a/", "c/")), status("contradicted"));
+});
+
+test("contradicts a dependency claim with full coverage and no import edge", async t => {
+  const graph = await graphFrom(t, { "a/main.ts": "run();", "b/lib.ts": "function run() {}" });
+  assert.ok(graph.edges.some(edge => edge.kind === "call" && edge.file === "a/main.ts"));
+  assert.deepEqual(checkClaim(graph, { ...structural("depends_on", "a/", "b/"), time: "forward" }),
+    status("contradicted", { time: "forward" }));
+});
+
+test("only Python absolute imports that could name the target block a verdict", async t => {
+  const graph = await graphFrom(t, {
+    "a/stdlib.py": "import json\n",
+    "a/local.py": "import storage.missing\n",
+    "src/storage/base.py": "",
+  });
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "a/stdlib.py", "src/storage/")), status("holds"));
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "a/local.py", "src/storage/")),
+    status("unchecked", { reason: "incomplete evidence", evidence: ["a/local.py:1: unresolved 'storage.missing'"] }));
+});
+
+test("records unresolved relative Python imports and blocks both absence-based verdicts", async t => {
+  const graph = await graphFrom(t, { "a/main.py": "\nfrom ..missing import thing\n", "b/lib.py": "" });
+  assert.deepEqual(graph.coverage.unresolvedImportSites, [{ file: "a/main.py", line: 2, specifier: "missing", level: 2 }]);
+  for (const op of ["depends_on", "not_depends_on"]) {
+    assert.deepEqual(checkClaim(graph, structural(op, "a/", "b/")),
+      status("unchecked", { reason: "incomplete evidence", evidence: ["a/main.py:2: unresolved 'missing'"] }));
+  }
+});
+
+test("records sorted Python and TypeScript parse failures and scopes gaps to the source", async t => {
+  const graph = await graphFrom(t, {
+    "a/broken.py": "def invalid(:\n",
+    "a/broken.ts": "export const invalid = ;\n",
+    "a/valid.py": "",
+    "b/lib.py": "",
+  });
+  assert.deepEqual(graph.coverage.parseFailures, ["a/broken.py", "a/broken.ts"]);
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "a/", "b/")),
+    status("unchecked", { reason: "incomplete evidence", evidence: ["a/broken.py: parse errors", "a/broken.ts: parse errors"] }));
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "a/valid.py", "a/")), status("holds"));
+});
+
+test("a Python wildcard import is a dependency and cannot yield a false holds", async t => {
+  const graph = await graphFrom(t, {
+    "pkg/__init__.py": "", "pkg/b.py": "def g():\n    return 1\n",
+    "pkg/a.py": "from pkg.b import *\n", "pkg/c.py": "from .b import *\n"
+  });
+  assert.equal(checkClaim(graph, structural("not_depends_on", "pkg/a.py", "pkg/b.py")).value, "contradicted");
+  assert.equal(checkClaim(graph, structural("not_depends_on", "pkg/c.py", "pkg/b.py")).value, "contradicted");
+  assert.equal(checkClaim(graph, structural("depends_on", "pkg/a.py", "pkg/b.py")).value, "holds");
+});
+
+test("contradicts a negative dependency claim when an import is present despite gaps", async t => {
+  const graph = await graphFrom(t, { "a/main.py": "from .missing import x\nimport b.lib\n", "b/lib.py": "" });
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "a/", "b/")),
+    status("contradicted", { evidence: ["a/main.py:2 -> b/lib.py"] }));
+});
+
+test("reports missing symbol operands while existing symbols expand to their file", async t => {
+  const graph = await graphFrom(t, { "pkg/a.py": "class C:\n    def m(self): pass\n" });
+  assert.deepEqual(expand(graph, "pkg/a.py#C.m"), ["pkg/a.py"]);
+  assert.deepEqual(checkClaim(graph, structural("exists", "pkg/a.py#Missing")),
+    status("not built", { evidence: ["pkg/a.py#Missing"] }));
+});
+
+test("TypeScript path aliases block a verdict while external package names allow it", async t => {
+  const graph = await graphFrom(t, {
+    "a/alias.ts": 'import "@/lib/x";\nimport "~/lib/x";\nimport "#lib/x";\n',
+    "a/package.ts": 'import "react";\nimport "@scope/pkg";\n',
+    "lib/x.ts": "",
+  });
+  assert.equal(graph.coverage.unresolvedImports, 5);
+  assert.deepEqual(graph.coverage.unresolvedImportSites[0], { file: "a/alias.ts", line: 1, specifier: "@/lib/x", level: 0 });
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "a/alias.ts", "lib/")),
+    status("unchecked", { reason: "incomplete evidence", evidence: [
+      "a/alias.ts:1: unresolved '@/lib/x'", "a/alias.ts:2: unresolved '~/lib/x'", "a/alias.ts:3: unresolved '#lib/x'",
+    ] }));
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "a/package.ts", "lib/")), status("holds"));
+});
+
+test("caps mixed-language import detail and keeps edge and existence verdicts available", async t => {
+  const graph = await graphFrom(t, {
+    "app.ts": 'import "react";\n',
+    "pkg/one.py": "import target.lib\n" + "import json\n".repeat(10_000),
+    "pkg/two.py": "import json\n".repeat(10_000),
+    "target/lib.py": "",
+  });
+  assert.equal(graph.coverage.unresolvedImports, 20_001);
+  assert.equal(graph.coverage.unresolvedImportSites.length, 20_000);
+  assert.equal(graph.coverage.unresolvedImportSitesTruncated, true);
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "app.ts", "target/")),
+    status("unchecked", { reason: "incomplete evidence", evidence: ["coverage detail truncated"] }));
+  assert.deepEqual(checkClaim(graph, structural("depends_on", "pkg/", "target/")),
+    status("holds", { evidence: ["pkg/one.py:1 -> target/lib.py"] }));
+  assert.deepEqual(checkClaim(graph, structural("exists", "app.ts")), status("holds"));
+});
+
+test("intent CLI reports all four statuses from an unversioned repo and rejects invalid claims files", async t => {
+  const root = await makeRepo(t, { "a.py": "def run(): pass\n" });
+  const claimsFile = path.join(root, "claims.json");
+  const args = [path.join(__dirname, "../bin/assessment.cjs"), "intent", root, "--claims", claimsFile];
+  const claims = [
+    { id: "exists", kind: "structural", predicate: { op: "exists", args: ["a.py"] } },
+    { ...structural("defines", "a.py", "missing"), id: "definition", time: "forward" },
+    { ...structural("exists", "b.py"), id: "future" },
+    { id: "description", kind: "descriptive", quote: "A description." },
+  ];
+  await writeFile(claimsFile, JSON.stringify({ claims }));
+  const result = spawnSync(process.execPath, args, { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), {
+    statuses: [
+      status("holds", { claimId: "exists" }),
+      status("contradicted", { claimId: "definition", time: "forward" }),
+      status("not built", { claimId: "future", evidence: ["b.py"] }),
+      status("unchecked", { claimId: "description", reason: "not structural" }),
+    ],
+    summary: { holds: 1, contradicted: 1, "not built": 1, unchecked: 1 },
+  });
+
+  for (const invalid of ["{", '{"claims":null}', '{"claims":[null]}']) {
+    await writeFile(claimsFile, invalid);
+    const failure = spawnSync(process.execPath, args, { encoding: "utf8" });
+    assert.equal(failure.status, 2);
+    assert.equal(failure.stdout, "");
+    assert.match(failure.stderr, /Invalid claims file/);
+  }
+});

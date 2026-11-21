@@ -8,6 +8,7 @@ const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
 const { createHash } = require("node:crypto");
 const ts = require("typescript");
+const { recordUnresolvedImport } = require("./analyze.cjs");
 
 const exec = promisify(execFile);
 const excluded = new Set([".git", "node_modules", "dist", "build", "vendor", "coverage", ".next",
@@ -135,6 +136,11 @@ class Inspector(ast.NodeVisitor):
             if name.name != "*":
                 self.record("imports", node, module=node.module or "", alias=name.asname or name.name,
                             level=node.level, name=name.name, alias_explicit=True)
+            else:
+                # A wildcard import still makes this file depend on the module.
+                # The alias "*" binds no usable identifier.
+                self.record("imports", node, module=node.module or "", alias="*",
+                            level=node.level, name=None, alias_explicit=True)
 
     def assignment(self, target, value, node):
         if not isinstance(target, ast.Name):
@@ -433,7 +439,6 @@ function appendPython(facts, graph, table, add) {
   }
 
   let unresolvedCalls = 0;
-  let unresolvedImports = 0;
   const mounts = new Map();
   const decorated = [];
   for (const fact of facts) {
@@ -443,7 +448,9 @@ function appendPython(facts, graph, table, add) {
       const target = module !== null && (modules.get([module, entry.name].filter(Boolean).join(".")) || modules.get(module));
       if (target && target.file !== fact.file) {
         add({ kind: "import", source: fileId(fact.file), target: fileId(target.file), file: fact.file, line: entry.line });
-      } else if (!target) unresolvedImports++;
+      } else if (!target) {
+        recordUnresolvedImport(graph.coverage, fact.file, entry.line, entry.module, entry.level);
+      }
     }
     for (const call of fact.calls) {
       const target = resolve(fact, call.owner, call.callee)?.symbol;
@@ -525,7 +532,7 @@ function appendPython(facts, graph, table, add) {
       }
     }
   }
-  return { endpoints, unresolvedCalls, unresolvedImports };
+  return { endpoints, unresolvedCalls };
 }
 
 function manifestPattern(pattern) {
@@ -791,7 +798,9 @@ async function connectClients(root, graph, workspace, endpoints, add) {
 async function augment(directory, input) {
   const root = await fs.realpath(directory);
   const graph = { ...input, nodes: input.nodes.map(node => ({ ...node })), edges: [...input.edges],
-    warnings: [...input.warnings], coverage: { ...input.coverage, languages: [...input.coverage.languages] } };
+    warnings: [...input.warnings], coverage: { ...input.coverage, languages: [...input.coverage.languages],
+      unresolvedImportSites: [...(input.coverage.unresolvedImportSites ?? [])],
+      parseFailures: [...(input.coverage.parseFailures ?? [])] } };
   const table = new Map(graph.nodes.map(node => [node.id, node]));
   let newEdges = 0;
   const add = (edge) => {
@@ -836,14 +845,14 @@ async function augment(directory, input) {
       if (!graph.coverage.languages.includes("Python")) graph.coverage.languages.push("Python");
       graph.coverage.filesAnalyzed += facts.length;
       graph.coverage.unresolvedCalls += parsed.unresolvedCalls;
-      graph.coverage.unresolvedImports += parsed.unresolvedImports;
       graph.coverage.pythonFiles = facts.length;
       graph.coverage.fastApiRoutes = endpoints.length;
-      const failed = facts.filter(fact => fact.error && !fact.truncated).length;
+      const failed = facts.filter(fact => fact.error && !fact.truncated);
       const beyondBudget = facts.filter(fact => fact.truncated).length;
-      if (failed) {
+      if (failed.length) {
+        graph.coverage.parseFailures.push(...failed.map(fact => fact.file));
         graph.coverage.incomplete = true;
-        graph.warnings.push(`Python syntax could not be parsed in ${failed} file(s).`);
+        graph.warnings.push(`Python syntax could not be parsed in ${failed.length} file(s).`);
       }
       if (beyondBudget) {
         graph.coverage.truncated = true;
@@ -863,6 +872,7 @@ async function augment(directory, input) {
   const workspace = await workspaces(root, files, graph, table, add, hash);
   graph.coverage.workspacePackages = workspace.size;
   graph.coverage.httpMatches = await connectClients(root, graph, workspace, endpoints, add);
+  graph.coverage.parseFailures.sort();
   graph.sourceHash = hash.digest("hex");
   return graph;
 }

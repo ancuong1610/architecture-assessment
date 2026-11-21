@@ -1,0 +1,90 @@
+"use strict";
+
+const ARITY = new Map([["exists", 1], ["defines", 2], ["depends_on", 2], ["not_depends_on", 2]]);
+const SYMBOL_KINDS = new Set(["function", "class", "method"]);
+const CODE_FILE = /\.(?:py|[cm]?[jt]s|[jt]sx)$/i;
+const FILE_PREFIX = "file:";
+
+function qualifiedName(node) {
+  // JS/TS IDs delimit each scope with '#'. Python encodes the dotted name in one segment.
+  const [prefix, ...parts] = node.id.split("#");
+  const duplicateSuffix = prefix.startsWith("python:") ? /~\d+(?=\.|$)/g : /~\d+$/;
+  return parts.map(part => decodeURIComponent(part.replace(duplicateSuffix, ""))).join(".");
+}
+
+function expand(graph, operand) {
+  const files = graph.nodes.filter(node => node.kind === "file")
+    .map(node => node.file ?? node.id.slice(FILE_PREFIX.length));
+  if (operand.endsWith("/")) {
+    const matches = files.filter(file => file.startsWith(operand)).sort();
+    return matches.length ? matches : null;
+  }
+  if (files.includes(operand)) return [operand];
+  if (!operand.includes("#")) return null;
+  const symbol = graph.nodes.find(node => SYMBOL_KINDS.has(node.kind) &&
+    operand.startsWith(node.file + "#") && qualifiedName(node) === operand.slice(node.file.length + 1) &&
+    files.includes(node.file));
+  return symbol ? [symbol.file] : null;
+}
+
+function coverageGaps(coverage, sourceFiles, targetFiles) {
+  const gaps = [];
+  if (coverage.unresolvedImportSitesTruncated) gaps.push("coverage detail truncated");
+  const sources = new Set(sourceFiles);
+  for (const file of coverage.parseFailures ?? []) {
+    if (sources.has(file) && CODE_FILE.test(file)) gaps.push(`${file}: parse errors`);
+  }
+  const targetRoots = new Set(targetFiles.map(file => file.replace(/^src\//, "").split("/", 1)[0]));
+  for (const { file, line, specifier, level } of coverage.unresolvedImportSites ?? []) {
+    if (!sources.has(file)) continue;
+    const couldNameTarget = /\.py$/i.test(file)
+      ? level > 0 || targetRoots.has(specifier.split(".", 1)[0])
+      : /^(?:[./#]|[@~]\/)/.test(specifier);
+    if (couldNameTarget) gaps.push(`${file}:${line}: unresolved '${specifier}'`);
+  }
+  return gaps;
+}
+
+function checkClaim(graph, claim) {
+  const status = (value, reason = null, evidence = []) => ({
+    claimId: claim.id, value, reason, time: claim.time ?? "current", evidence,
+  });
+  if (claim.kind !== "structural") return status("unchecked", "not structural");
+  const { op, args } = claim.predicate ?? {};
+  if (!ARITY.has(op) || !Array.isArray(args) || args.length !== ARITY.get(op) ||
+      args.some(arg => typeof arg !== "string")) {
+    return status("unchecked", "no predicate");
+  }
+
+  // The second argument to defines is a qualified name, so only the file must exist.
+  const operands = op === "defines" ? args.slice(0, 1) : args;
+  const expansions = operands.map(operand => expand(graph, operand));
+  const missing = operands.filter((_, index) => expansions[index] === null);
+  if (missing.length) return status("not built", null, missing);
+  if (op === "exists") return status("holds");
+  if (op === "defines") {
+    const [file, name] = args;
+    const defined = graph.nodes.some(node => node.file === file && SYMBOL_KINDS.has(node.kind) &&
+      qualifiedName(node) === name);
+    return status(defined ? "holds" : "contradicted");
+  }
+
+  const [sourceFiles, targetFiles] = expansions;
+  const sources = new Set(sourceFiles.map(file => FILE_PREFIX + file));
+  const targets = new Set(targetFiles.map(file => FILE_PREFIX + file));
+  const edge = graph.edges.find(edge => edge.kind === "import" && sources.has(edge.source) && targets.has(edge.target));
+  const positive = op === "depends_on";
+  if (edge) {
+    const evidence = `${edge.source.slice(FILE_PREFIX.length)}:${edge.line} -> ${edge.target.slice(FILE_PREFIX.length)}`;
+    return status(positive ? "holds" : "contradicted", null, [evidence]);
+  }
+  const gaps = coverageGaps(graph.coverage ?? {}, sourceFiles, targetFiles);
+  if (gaps.length) return status("unchecked", "incomplete evidence", gaps);
+  return status(positive ? "contradicted" : "holds");
+}
+
+function checkAll(graph, claims) {
+  return claims.map(claim => checkClaim(graph, claim));
+}
+
+module.exports = { expand, checkClaim, checkAll };
