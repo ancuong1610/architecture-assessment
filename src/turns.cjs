@@ -14,6 +14,7 @@ const CLAIMS = '.architecture-assessment/claims.json';
 const SESSION = /^[a-zA-Z0-9_-]{1,100}$/;
 const JOURNAL = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const STATE_BUDGET = 128 * 1024 * 1024;
+const BASH_HINT_LIMIT = 32;
 const LOCAL_GIT = { env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '', GIT_TERMINAL_PROMPT: '0' } };
 
 function workspaceFile(file) {
@@ -113,17 +114,21 @@ function latestTurn(turns) {
   return turns.reduce((latest, turn) => latest && compareEnds(latest, turn) >= 0 ? latest : turn, undefined);
 }
 
-async function turnIndex(folder, session, index, next = false) {
+async function turnIndex(folder, session, index, mode = 'current', promptId) {
   if (typeof session !== 'string' || !SESSION.test(session)) {
     throw new Error('A session must contain 1–100 letters, digits, hyphens or underscores.');
   }
   if (index === undefined) {
     const turns = await records(folder, { active: true, session });
-    const active = turns.reduce((maximum, turn) => turn.endedAt === undefined ? Math.max(maximum, turn.index) : maximum, -1);
-    if (active >= 0) index = active;
+    const prior = promptId && turns.find(turn => turn.promptId === promptId);
+    if (prior) index = prior.index;
     else {
-      const latest = turns.reduce((maximum, turn) => Math.max(maximum, turn.index), -1);
-      index = next ? latest + 1 : latest;
+      const active = turns.reduce((maximum, turn) => turn.endedAt === undefined ? Math.max(maximum, turn.index) : maximum, -1);
+      if (active >= 0 && mode !== 'newPrompt') index = active;
+      else {
+        const latest = turns.reduce((maximum, turn) => Math.max(maximum, turn.index), -1);
+        index = mode === 'current' ? latest : latest + 1;
+      }
     }
   }
   if (!Number.isSafeInteger(index) || index < 0) throw new Error('Pass a non-negative turn index for an existing turn.');
@@ -214,10 +219,10 @@ async function baselineAttribution(root, files) {
   return Object.fromEntries(files.map(file => [file, { source: 'unknown', author: authors.get(file) ?? null }]));
 }
 
-async function beginTurn(directory, session, index) {
+async function beginTurn(directory, session, index, { newPrompt = false, promptId } = {}) {
   const root = await fs.realpath(directory);
   const folder = await stateDirectory(root, true);
-  index = await turnIndex(folder, session, index, true);
+  index = await turnIndex(folder, session, index, newPrompt ? 'newPrompt' : 'begin', promptId);
   const key = session + '-' + index;
   const existing = await readState(folder, 'turn-' + key + '.json') ?? await readState(folder, 'start-' + key + '.json');
   if (existing) return { session, index, fingerprint: existing.startFingerprint ?? existing.fingerprint };
@@ -238,7 +243,7 @@ async function beginTurn(directory, session, index) {
   try {
     const record = await createRecord(folder, active, {
       session, index, startedAt, ...start, journal: token, intent: carryPending(start.intent, previous?.intent),
-      between, baselineAttribution: baseline
+      between, baselineAttribution: baseline, promptId
     });
     const finished = await readState(folder, completed);
     if (finished) {
@@ -246,6 +251,17 @@ async function beginTurn(directory, session, index) {
       return { session, index, fingerprint: finished.startFingerprint };
     }
     keep = record.journal === token;
+    if (newPrompt) {
+      // A new prompt in the same session supersedes any start left by a missed Stop.
+      const abandoned = history.filter(turn => turn.session === session && turn.index < index && turn.endedAt === undefined);
+      for (const turn of abandoned) {
+        const oldKey = session + '-' + turn.index;
+        await fs.rm(path.join(folder, 'start-' + oldKey + '.json'), { force: true });
+        for (const sealed of [false, true]) {
+          await fs.rm(journalPath(folder, oldKey, turn.journal, sealed), { recursive: true, force: true });
+        }
+      }
+    }
     return { session, index, fingerprint: record.fingerprint };
   } finally {
     if (!keep) await fs.rm(journal, { recursive: true, force: true });
@@ -270,20 +286,43 @@ async function recordTouched(directory, session, index, file) {
     file = localPath(relative) ? relative : path.relative(root, canonical);
   }
   if (!workspaceFile(file)) throw new Error('Pass a workspace-relative file path, or an absolute path inside the workspace.');
+  await recordHint(folder, key, { file });
+  return { session, index, file };
+}
+
+async function recordBashHint(directory, session, command) {
+  if (typeof command !== 'string' || !command.trim()) throw new Error('Expected a Bash command hint.');
+  const root = await fs.realpath(directory);
+  const folder = await stateDirectory(root);
+  const index = await turnIndex(folder, session);
+  await recordHint(folder, session + '-' + index, { command: command.slice(0, 4096) });
+}
+
+async function recordCommandHint(journal, command) {
+  for (let index = 0; index < BASH_HINT_LIMIT; index++) {
+    const name = 'bash-' + String(index).padStart(2, '0') + '.json';
+    const record = await readState(journal, name) ?? await createRecord(journal, name, { command });
+    if (record?.command === command) return;
+  }
+}
+
+async function recordHint(folder, key, hint) {
   const start = folder && await readState(folder, 'start-' + key + '.json');
   if (!start || await readState(folder, 'turn-' + key + '.json')) {
     throw new Error('No active turn for this session and index.');
   }
-  const hash = createHash('sha256').update(file).digest('hex');
   const journal = journalPath(folder, key, start.journal);
   try {
     await verifyDirectory(journal);
-    await createRecord(journal, hash + '.json', { file });
+    if (hint.command !== undefined) await recordCommandHint(journal, hint.command);
+    else {
+      const id = createHash('sha256').update(hint.file).digest('hex');
+      await createRecord(journal, id + '.json', hint);
+    }
   } catch (error) {
     if (error.code === 'ENOENT') throw new Error('The turn has stopped accepting touches.');
     throw error;
   }
-  return { session, index, file };
 }
 
 function byId(items) {
@@ -399,6 +438,11 @@ async function endTurn(directory, session, index) {
     const entry = await readState(sealed, name);
     if (entry) touchedPaths.push(entry.file);
   }
+  const bashHints = [];
+  for (const name of touches.filter(name => /^bash-\d{2}\.json$/.test(name)).sort().slice(0, BASH_HINT_LIMIT)) {
+    const entry = await readState(sealed, name);
+    if (typeof entry?.command === 'string') bashHints.push(entry.command);
+  }
   const history = await records(folder, { active: true });
   const ambiguous = history.some(other => other.session !== session &&
     other.startedAt <= endedAt && (other.endedAt === undefined || other.endedAt > start.startedAt));
@@ -409,6 +453,8 @@ async function endTurn(directory, session, index) {
     fingerprint: end.fingerprint, startRevision: start.revision, revision: end.revision, hashes: end.hashes,
     ...diffElements(start, end, paths), ...updateIntent(start, end, paths, previous),
     touchedPaths: touchedPaths.sort(), attribution: attribute(start, paths, touchedPaths, ambiguous),
+    ...(bashHints.length ? { bashHints } : {}),
+    ...(start.promptId ? { promptId: start.promptId } : {}),
     baselineAttribution: start.baselineAttribution
   });
   await Promise.all([fs.rm(path.join(folder, 'start-' + key + '.json'), { force: true }),
@@ -416,4 +462,5 @@ async function endTurn(directory, session, index) {
   return result;
 }
 
-module.exports = { SELECTION, LOCAL_GIT, beginTurn, endTurn, recordTouched, readTurns, latestTurn, readIntent, carryPending };
+module.exports = { SELECTION, LOCAL_GIT, stateDirectory, beginTurn, endTurn, recordTouched, recordBashHint,
+  readTurns, latestTurn, readIntent, carryPending };

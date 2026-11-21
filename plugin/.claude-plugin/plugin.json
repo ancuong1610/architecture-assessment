@@ -1,0 +1,5 @@
+{
+  "name": "architecture-assessment",
+  "version": "0.10.0",
+  "description": "Share the developer's architecture view and track architecture changes across Claude Code turns."
+}

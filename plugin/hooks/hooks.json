@@ -1,0 +1,33 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {"type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/run-hook.cjs\" SessionStart", "timeout": 20}
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {"type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/run-hook.cjs\" UserPromptSubmit", "timeout": 20}
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash",
+        "hooks": [
+          {"type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/run-hook.cjs\" PostToolUse", "timeout": 20}
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {"type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/run-hook.cjs\" Stop", "timeout": 20}
+        ]
+      }
+    ]
+  }
+}

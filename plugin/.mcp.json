@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "architecture": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/../bin/assessment.cjs", "serve", "${CLAUDE_PROJECT_DIR}"]
+    }
+  }
+}
