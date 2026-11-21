@@ -1,6 +1,7 @@
 "use strict";
 
 const fs = require("node:fs/promises");
+const { posix } = require("node:path");
 const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = require("node:fs").constants;
 const { localFile } = require("./snapshot.cjs");
 
@@ -43,6 +44,7 @@ function coverageGaps(coverage, sourceFiles, targetFiles, targetIds) {
     if (sources.has(file) && CODE_FILE.test(file)) gaps.push(`${file}: parse errors`);
   }
   const pythonRoots = new Set(targetFiles.map(file => file.replace(/^src\//, "").split("/", 1)[0]));
+  const targetExtensions = new Set(targetFiles.map(file => posix.extname(file).toLowerCase()));
   const jsPrefixes = new Set(coverage.pathAliasPrefixes);
   for (const file of targetFiles) jsPrefixes.add(file.split("/", 1)[0]);
   const workspaceNames = new Set((coverage.workspacePackageRoots ?? [])
@@ -53,6 +55,10 @@ function coverageGaps(coverage, sourceFiles, targetFiles, targetIds) {
     if (/\.py$/i.test(file)) {
       couldNameTarget = level > 0 || pythonRoots.has(specifier.split(".", 1)[0]);
     } else {
+      if (specifier.startsWith("./") || specifier.startsWith("../")) {
+        const extension = posix.extname(specifier.split(/[?#]/, 1)[0]).toLowerCase();
+        if (extension && !CODE_FILE.test(extension) && !targetExtensions.has(extension)) continue;
+      }
       const segments = specifier.split("/", 2);
       const packageName = specifier.startsWith("@") ? segments.join("/") : segments[0];
       couldNameTarget = /^(?:[./#]|[@~]\/)/.test(specifier) || jsPrefixes.has(segments[0]) ||

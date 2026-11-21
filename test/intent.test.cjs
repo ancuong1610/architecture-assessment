@@ -239,6 +239,31 @@ test("unresolved bare workspace subpaths are gaps only for the matching package"
   assert.deepEqual(checkClaim(graph, structural("not_depends_on", "packages/app/", "packages/other/")), status("holds"));
 });
 
+test("unresolved relative assets affect coverage only for targets with the same extension", async t => {
+  const graph = await graphFrom(t, {
+    "package.json": '{"workspaces":["packages/*"]}',
+    "packages/app/package.json": '{"name":"app"}',
+    "packages/app/assets.ts": 'import "./style.css";\nimport "../icon.svg?url";\nimport "./logo.png";\nimport "./settings.json";',
+    "packages/app/main.ts": 'import "./missing";\nimport "./missing.tsx";',
+    "packages/lib/package.json": '{"name":"lib"}',
+    "packages/lib/index.ts": "",
+  });
+  const assets = "packages/app/assets.ts";
+  const target = "packages/lib/index.ts";
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", assets, target)), status("holds"));
+  assert.deepEqual(checkClaim(graph, structural("depends_on", assets, target)), status("contradicted"));
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "packages/app/main.ts", target)),
+    status("unchecked", { reason: "incomplete evidence", evidence: [
+      "packages/app/main.ts:1: unresolved './missing'",
+      "packages/app/main.ts:2: unresolved './missing.tsx'",
+    ] }));
+
+  const svg = "packages/lib/asset.svg";
+  graph.nodes.push({ id: "file:" + svg, kind: "file", file: svg });
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", assets, svg)),
+    status("unchecked", { reason: "incomplete evidence", evidence: ["packages/app/assets.ts:2: unresolved '../icon.svg?url'"] }));
+});
+
 test("intent CLI reports all four statuses from an unversioned repo and rejects invalid claims files", async t => {
   const root = await makeRepo(t, { "a.py": "def run(): pass\n" });
   const claimsFile = path.join(root, "claims.json");
