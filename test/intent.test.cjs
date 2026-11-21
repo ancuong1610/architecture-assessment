@@ -264,3 +264,17 @@ test("intent CLI cannot anchor a quote to a path or symlink outside the reposito
   const { statuses } = await runIntent(t, root, claims);
   assert.deepEqual(statuses, claims.map(() => ({ ...status("holds"), anchor: null, unanchored: true })));
 });
+
+test("a part predicate reports location-only evidence when it holds", async t => {
+  const graph = await graphFrom(t, { "a.ts": "", "b.ts": "" });
+  const holds = structural("exists", "a.ts");
+  assert.deepEqual(checkClaim(graph, { ...holds, scope: "part" }),
+    status("holds", { reason: "location only; behaviour unchecked" }));
+  assert.deepEqual(checkClaim(graph, { ...holds, scope: "full" }), status("holds"));
+  assert.deepEqual(checkClaim(graph, holds), status("holds"));
+  assert.deepEqual(checkClaim(graph, { ...structural("defines", "a.ts", "missing"), scope: "part" }), status("contradicted"));
+  assert.deepEqual(checkClaim(graph, { ...structural("exists", "missing.ts"), scope: "part" }),
+    status("not built", { evidence: ["missing.ts"] }));
+  assert.deepEqual(checkClaim(graph, { id: "claim", kind: "descriptive", scope: "part" }),
+    status("unchecked", { reason: "not structural" }));
+});

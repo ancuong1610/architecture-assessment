@@ -53,7 +53,8 @@ function coverageGaps(coverage, sourceFiles, targetFiles) {
 
 function checkClaim(graph, claim) {
   const status = (value, reason = null, evidence = []) => ({
-    claimId: claim.id, value, reason, time: claim.time ?? "current", evidence,
+    claimId: claim.id, value, reason: value === "holds" && claim.scope === "part"
+      ? "location only; behaviour unchecked" : reason, time: claim.time ?? "current", evidence,
   });
   if (claim.kind !== "structural") return status("unchecked", "not structural");
   const { op, args } = claim.predicate ?? {};
