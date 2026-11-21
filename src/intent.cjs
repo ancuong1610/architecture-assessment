@@ -8,6 +8,7 @@ const { localFile } = require("./snapshot.cjs");
 const ARITY = new Map([["exists", 1], ["defines", 2], ["depends_on", 2], ["not_depends_on", 2]]);
 const SYMBOL_KINDS = new Set(["function", "class", "method"]);
 const CODE_FILE = /\.(?:py|[cm]?[jt]s|[jt]sx)$/i;
+const IMPORT_SOURCE = /\.(?:py|[cm]?[jt]s|[jt]sx|vue|svelte|astro)$/i;
 const FILE_PREFIX = "file:";
 const COMPONENT_PREFIX = "component:";
 
@@ -36,23 +37,49 @@ function expand(graph, operand, files = filePaths(graph)) {
   return symbol ? [symbol.file] : null;
 }
 
-function coverageGaps(coverage, sourceFiles, targetFiles, targetIds) {
+function inventoryPaths(operand, files) {
+  if (operand.endsWith("/")) return files.filter(file => file.startsWith(operand));
+  // Check exact paths before stripping a symbol name. A filename may itself contain '#'.
+  let file = operand;
+  while (true) {
+    if (files.includes(file)) return [file];
+    const separator = file.lastIndexOf("#");
+    if (separator <= 0) return [];
+    file = file.slice(0, separator);
+  }
+}
+
+function unanalyzedSources(operand, repositoryFiles, analyzedFiles) {
+  if (!repositoryFiles) return [];
+  const analyzed = new Set(analyzedFiles ?? []);
+  return inventoryPaths(operand, repositoryFiles).filter(file => IMPORT_SOURCE.test(file) && !analyzed.has(file))
+    .sort().map(file => `${file}: not analyzed`);
+}
+
+function coverageGaps(coverage, sourceFiles, targetFiles, targetComponents, packageImports) {
   const gaps = [];
+  if (coverage.truncated) gaps.push("analysis truncated");
   if (coverage.unresolvedImportSitesTruncated) gaps.push("coverage detail truncated");
   const sources = new Set(sourceFiles);
   for (const file of coverage.parseFailures ?? []) {
     if (sources.has(file) && CODE_FILE.test(file)) gaps.push(`${file}: parse errors`);
   }
-  const pythonRoots = new Set(targetFiles.map(file => file.replace(/^src\//, "").split("/", 1)[0]));
+  const pythonRoots = new Set(targetFiles.flatMap(file => file.split("/").slice(0, -1)));
   const targetExtensions = new Set(targetFiles.map(file => posix.extname(file).toLowerCase()));
   const jsPrefixes = new Set(coverage.pathAliasPrefixes);
   for (const file of targetFiles) jsPrefixes.add(file.split("/", 1)[0]);
-  const workspaceNames = new Set((coverage.workspacePackageRoots ?? [])
-    .filter(({ directory }) => targetIds.has(COMPONENT_PREFIX + directory)).map(({ name }) => name));
+  const workspaceRoots = new Map((coverage.workspacePackageRoots ?? [])
+    .filter(({ directory }) => targetComponents.has(COMPONENT_PREFIX + directory))
+    .map(({ name, directory }) => [name, directory]));
+  const packageSites = new Set(packageImports.map(({ source, line, target }) =>
+    `${source.slice(FILE_PREFIX.length)}:${line}: imports package ${target.slice(COMPONENT_PREFIX.length)}`));
+  gaps.push(...packageSites);
   for (const { file, line, specifier, level } of coverage.unresolvedImportSites ?? []) {
     if (!sources.has(file)) continue;
     let couldNameTarget;
-    if (/\.py$/i.test(file)) {
+    if (specifier === "<dynamic>") {
+      couldNameTarget = true;
+    } else if (/\.py$/i.test(file)) {
       couldNameTarget = level > 0 || pythonRoots.has(specifier.split(".", 1)[0]);
     } else {
       if (specifier.startsWith("./") || specifier.startsWith("../")) {
@@ -61,8 +88,10 @@ function coverageGaps(coverage, sourceFiles, targetFiles, targetIds) {
       }
       const segments = specifier.split("/", 2);
       const packageName = specifier.startsWith("@") ? segments.join("/") : segments[0];
+      const directory = workspaceRoots.get(packageName);
+      if (directory !== undefined && packageSites.has(`${file}:${line}: imports package ${directory}`)) continue;
       couldNameTarget = /^(?:[./#]|[@~]\/)/.test(specifier) || jsPrefixes.has(segments[0]) ||
-        workspaceNames.has(packageName);
+        directory !== undefined;
     }
     if (couldNameTarget) gaps.push(`${file}:${line}: unresolved '${specifier}'`);
   }
@@ -132,38 +161,68 @@ function checkClaim(graph, claim, { repositoryFiles } = {}) {
       args.some(arg => typeof arg !== "string")) {
     return status("unchecked", "no predicate");
   }
+  if (op === "defines" && args[0].endsWith("/")) {
+    return status("unchecked", "no predicate");
+  }
 
   // The second argument to defines is a qualified name, so only the file must exist.
   const operands = op === "defines" ? args.slice(0, 1) : args;
-  const files = op === "exists" ? repositoryFiles : undefined;
-  const expansions = operands.map(operand => expand(graph, operand, files));
+  const files = filePaths(graph);
+  if (op === "defines" && args[0].includes("#") && !files.includes(args[0]) && !repositoryFiles?.includes(args[0])) {
+    return status("unchecked", "no predicate");
+  }
+  const expansions = operands.map(operand => {
+    if (op === "exists") return expand(graph, operand, repositoryFiles ?? files);
+    if (op === "defines" || repositoryFiles?.includes(operand)) return files.includes(operand) ? [operand] : null;
+    return expand(graph, operand, files);
+  });
   const missing = operands.filter((_, index) => expansions[index] === null);
+  if (op !== "exists" && missing.length && repositoryFiles) {
+    const unanalyzed = missing.some(operand =>
+      inventoryPaths(operand, repositoryFiles).some(file => !files.includes(file)));
+    if (unanalyzed) {
+      const gaps = op === "defines" ? [] : unanalyzedSources(args[0], repositoryFiles, expansions[0]);
+      return status("unchecked", "not analyzed", gaps);
+    }
+  }
   if (missing.length) return status("not built", null, missing);
   if (op === "exists") return status("holds");
+  const coverage = graph.coverage ?? {};
   if (op === "defines") {
     const [file, name] = args;
     const defined = graph.nodes.some(node => node.file === file && SYMBOL_KINDS.has(node.kind) &&
       qualifiedName(node) === name);
+    if (!defined && coverage.truncated) return status("unchecked", "incomplete evidence", ["analysis truncated"]);
     return status(defined ? "holds" : "contradicted");
   }
 
   const [sourceFiles, targetFiles] = expansions;
   const sources = new Set(sourceFiles.map(file => FILE_PREFIX + file));
   const targets = new Set(targetFiles.map(file => FILE_PREFIX + file));
+  const targetComponents = new Set();
   for (const file of targetFiles) {
     for (let slash = file.indexOf("/"); slash !== -1; slash = file.indexOf("/", slash + 1)) {
-      targets.add(COMPONENT_PREFIX + file.slice(0, slash));
+      targetComponents.add(COMPONENT_PREFIX + file.slice(0, slash));
     }
   }
-  const edge = graph.edges.find(edge => edge.kind === "import" && sources.has(edge.source) && targets.has(edge.target));
-  const positive = op === "depends_on";
-  if (edge) {
+  const targetOperand = args[1];
+  const packageImports = [];
+  for (const edge of graph.edges) {
+    if (edge.kind !== "import" || !sources.has(edge.source)) continue;
+    if (targetComponents.has(edge.target)) {
+      const directory = edge.target.slice(COMPONENT_PREFIX.length) + "/";
+      if (!targetOperand.endsWith("/") || !directory.startsWith(targetOperand)) {
+        packageImports.push(edge);
+        continue;
+      }
+    } else if (!targets.has(edge.target)) continue;
     const evidence = `${edge.source.slice(FILE_PREFIX.length)}:${edge.line} -> ${edge.target.replace(/^file:/, "")}`;
-    return status(positive ? "holds" : "contradicted", null, [evidence]);
+    return status(op === "depends_on" ? "holds" : "contradicted", null, [evidence]);
   }
-  const gaps = coverageGaps(graph.coverage ?? {}, sourceFiles, targetFiles, targets);
+  const gaps = coverageGaps(coverage, sourceFiles, targetFiles, targetComponents, packageImports);
+  gaps.push(...unanalyzedSources(args[0], repositoryFiles, sourceFiles));
   if (gaps.length) return status("unchecked", "incomplete evidence", gaps);
-  return status(positive ? "contradicted" : "holds");
+  return status(op === "depends_on" ? "contradicted" : "holds");
 }
 
 function checkAll(graph, claims, options) {

@@ -2,11 +2,12 @@
 
 const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
-const { mkdtemp, mkdir, rm, symlink, writeFile } = require("node:fs/promises");
+const { mkdtemp, mkdir, realpath, rm, symlink, writeFile } = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 const { expand, checkClaim, checkAll } = require("../src/intent.cjs");
+const { repositoryFiles } = require("../src/analyze.cjs");
 const { snapshot } = require("../src/snapshot.cjs");
 
 async function makeRepo(t, files) {
@@ -88,11 +89,11 @@ test("workspace component imports target their descendant files for both depende
     "packages/ui-kit/package.json": '{"name":"@cct/ui-kit"}',
     "packages/ui-kit/index.ts": "",
   });
-  const evidence = ["packages/app/main.ts:1 -> component:packages/ui"];
+  const evidence = ["packages/app/main.ts:1: imports package packages/ui"];
   assert.deepEqual(checkClaim(graph, structural("depends_on", "packages/app/", "packages/ui/src/")),
-    status("holds", { evidence }));
+    status("unchecked", { reason: "incomplete evidence", evidence }));
   assert.deepEqual(checkClaim(graph, structural("not_depends_on", "packages/app/", "packages/ui/src/view.ts#render")),
-    status("contradicted", { evidence }));
+    status("unchecked", { reason: "incomplete evidence", evidence }));
   assert.deepEqual(checkClaim(graph, structural("not_depends_on", "packages/app/", "packages/ui-kit/")),
     status("holds"));
 });
@@ -296,10 +297,10 @@ test("intent CLI reports all four statuses from an unversioned repo and rejects 
   }
 });
 
-async function runIntent(t, root, claims) {
+async function runIntent(t, root, claims, { flags = [], env } = {}) {
   const directory = await makeRepo(t, { "claims.json": JSON.stringify({ claims }) });
-  const args = [path.join(__dirname, "../bin/assessment.cjs"), "intent", root, "--claims", path.join(directory, "claims.json")];
-  const result = spawnSync(process.execPath, args, { encoding: "utf8" });
+  const args = [path.join(__dirname, "../bin/assessment.cjs"), "intent", root, "--claims", path.join(directory, "claims.json"), ...flags];
+  const result = spawnSync(process.execPath, args, { encoding: "utf8", env });
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
 }
@@ -330,8 +331,246 @@ test("intent CLI uses the Git inventory for existence claims only", async t => {
     status("holds"),
     status("not built", { evidence: ["ignored/"] }),
     status("not built", { evidence: ["deleted.txt"] }),
-    status("not built", { evidence: ["backend/Dockerfile"] }),
-    status("not built", { evidence: ["backend/", "docs/"] }),
+    status("unchecked", { reason: "not analyzed" }),
+    status("unchecked", { reason: "not analyzed" }),
+  ]);
+});
+
+test("Task 5.1 reports files omitted by the analyzer, including in partly mapped directories", async t => {
+  const root = await makeRepo(t, {
+    "src/only/big.ts": "import '../b';\n//" + "a".repeat(800_000),
+    "src/mixed/big.ts": "import '../b';\n//" + "a".repeat(800_000),
+    "src/mixed/other#draft.ts": "import '../b';\n//" + "a".repeat(800_000),
+    "src/mixed/ok.ts": "export {}",
+    "src/b.ts": "export {}",
+    "python/a/big.py": "import b.y\n#" + "a".repeat(800_000),
+    "python/a/ok.py": "",
+    "python/b/y.py": "",
+    "src/other/ok.d.ts": "",
+    "src/other/x.vue": '<script>import "../b"</script>',
+    "src/other/y.svelte": '<script>import "../b"</script>',
+    "src/other/z.astro": '---\nimport "../b"\n---',
+  });
+  const { statuses } = await runIntent(t, root, [
+    structural("not_depends_on", "src/only/", "src/b.ts"),
+    structural("depends_on", "src/only/big.ts", "src/b.ts"),
+    structural("defines", "src/only/big.ts", "f"),
+    structural("exists", "src/only/big.ts"),
+    structural("not_depends_on", "src/mixed/", "src/b.ts"),
+    structural("not_depends_on", "python/a/", "python/b/"),
+    structural("defines", "python/a/big.py", "x"),
+    structural("depends_on", "python/a/ok.py", "python/b/"),
+    structural("not_depends_on", "src/other/", "src/b.ts"),
+    structural("not_depends_on", "src/b.ts", "src/only/big.ts#f"),
+    structural("depends_on", "src/b.ts", "missing.ts"),
+    structural("not_depends_on", "src/mixed/other#draft.ts#f", "src/b.ts"),
+  ]);
+  const unchecked = evidence => status("unchecked", { reason: "not analyzed", evidence });
+  assert.deepEqual(statuses.slice(0, 4), [
+    unchecked(["src/only/big.ts: not analyzed"]), unchecked(["src/only/big.ts: not analyzed"]), unchecked([]), status("holds"),
+  ]);
+  for (const [index, files] of [
+    [4, ["src/mixed/big.ts", "src/mixed/other#draft.ts"]],
+    [5, ["python/a/big.py"]],
+    [8, ["src/other/x.vue", "src/other/y.svelte", "src/other/z.astro"]],
+  ]) {
+    assert.equal(statuses[index].value, "unchecked");
+    assert.equal(statuses[index].reason, "incomplete evidence");
+    for (const file of files) assert.ok(statuses[index].evidence.includes(file + ": not analyzed"));
+  }
+  assert.deepEqual(statuses[6], unchecked([]));
+  assert.equal(statuses[7].value, "unchecked");
+  assert.deepEqual(statuses[9], unchecked([]));
+  assert.deepEqual(statuses[10], status("not built", { evidence: ["missing.ts"] }));
+  assert.deepEqual(statuses[11], unchecked(["src/mixed/other#draft.ts: not analyzed"]));
+});
+
+test("Task 5.2 truncation blocks absence-based verdicts while direct evidence still counts", async t => {
+  const graph = await graphFrom(t, { "src/a/x.ts": "import '../b';\n", "src/b.ts": "", "src/c.ts": "" });
+  graph.coverage.truncated = true;
+  const evidence = ["src/a/x.ts:1 -> src/b.ts"];
+  for (const op of ["depends_on", "not_depends_on"]) {
+    assert.deepEqual(checkClaim(graph, structural(op, "src/a/", "src/c.ts")),
+      status("unchecked", { reason: "incomplete evidence", evidence: ["analysis truncated"] }));
+  }
+  assert.deepEqual(checkClaim(graph, structural("defines", "src/b.ts", "missing")),
+    status("unchecked", { reason: "incomplete evidence", evidence: ["analysis truncated"] }));
+  assert.deepEqual(checkClaim(graph, structural("depends_on", "src/a/", "src/b.ts")), status("holds", { evidence }));
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "src/a/", "src/b.ts")), status("contradicted", { evidence }));
+  assert.deepEqual(checkClaim(graph, structural("exists", "src/a/x.ts")), status("holds"));
+});
+
+test("Task 5.3 unresolved Python namespace imports can name a nested package root", async t => {
+  const graph = await graphFrom(t, {
+    "backend/app/a/x.py": "from app.lib import y\n",
+    "backend/app/lib/y.py": "z = 1\n",
+  });
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "backend/app/a/", "backend/app/lib/")),
+    status("unchecked", { reason: "incomplete evidence", evidence: ["backend/app/a/x.py:1: unresolved 'app.lib'"] }));
+});
+
+test("Task 5.3 an ambiguous Python module name can refer to either package root", async t => {
+  const graph = await graphFrom(t, {
+    "backend/app/__init__.py": "",
+    "backend/app/a.py": "import app.b\n",
+    "backend/app/b.py": "",
+    "worker/app/__init__.py": "",
+    "worker/app/b.py": "",
+  });
+  for (const target of ["backend/app/b.py", "worker/app/b.py"]) {
+    assert.deepEqual(checkClaim(graph, structural("not_depends_on", "backend/app/a.py", target)),
+      status("unchecked", { reason: "incomplete evidence", evidence: ["backend/app/a.py:1: unresolved 'app.b'"] }));
+  }
+});
+
+test("Task 5.4 non-literal TypeScript imports and template literals are coverage gaps", async t => {
+  const graph = await graphFrom(t, {
+    "src/a/x.ts": "const n = '../b';\nimport(n);\nrequire(n);\nimport(`./${n}`);\nimport(`../b`);\nrequire(`../b`);\n",
+    "src/a/literal.cjs": "require('../b');\n",
+    "src/a/ambient.ts": "declare function require(name: string): unknown;\nconst name = '../b'; require(name);\nexport {};",
+    "src/a/node.mjs": "import { createRequire as makeRequire } from 'node:module';\nconst require = makeRequire(import.meta.url);\nconst name = '../b'; require(name);",
+    "src/a/shadow.ts": "function load(require: (name: string) => void, name: string) { require(name); }",
+    "src/a/local-base.mjs": "import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\nrequire('./target.cjs');",
+    "src/a/other-base.mjs": "import { createRequire } from 'node:module';\nconst require = createRequire(new URL('../other/base.cjs', import.meta.url));\nrequire('./target.cjs');",
+    "src/a/target.cjs": "",
+    "src/other/target.cjs": "",
+    "src/b.ts": "export {}",
+  });
+  for (const op of ["depends_on", "not_depends_on"]) {
+    assert.deepEqual(checkClaim(graph, structural(op, "src/a/x.ts", "src/b.ts")),
+      status("unchecked", { reason: "incomplete evidence",
+        evidence: [2, 3, 4, 5, 6].map(line => `src/a/x.ts:${line}: unresolved '<dynamic>'`) }));
+  }
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "src/a/literal.cjs", "src/b.ts")),
+    status("contradicted", { evidence: ["src/a/literal.cjs:1 -> src/b.ts"] }));
+  for (const [file, line] of [["src/a/ambient.ts", 2], ["src/a/node.mjs", 3]]) {
+    assert.deepEqual(checkClaim(graph, structural("not_depends_on", file, "src/b.ts")),
+      status("unchecked", { reason: "incomplete evidence", evidence: [`${file}:${line}: unresolved '<dynamic>'`] }));
+  }
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "src/a/shadow.ts", "src/b.ts")), status("holds"));
+  assert.deepEqual(checkClaim(graph, structural("depends_on", "src/a/local-base.mjs", "src/a/target.cjs")),
+    status("holds", { evidence: ["src/a/local-base.mjs:3 -> src/a/target.cjs"] }));
+  assert.deepEqual(checkClaim(graph, structural("depends_on", "src/a/other-base.mjs", "src/a/target.cjs")),
+    status("unchecked", { reason: "incomplete evidence", evidence: ["src/a/other-base.mjs:3: unresolved '<dynamic>'"] }));
+});
+
+test("Task 5.4 Python import calls record dynamic sites and resolve string literals", async t => {
+  const graph = await graphFrom(t, {
+    "a/dynamic.py": 'import importlib\nimportlib.import_module(name)\n__import__(name)\nimportlib.import_module(f"b.{name}")\ndef load(value=importlib.import_module(name)): pass\n',
+    "a/importlib_literal.py": 'import importlib\nimportlib.import_module("b.y")\n',
+    "a/builtin_literal.py": '__import__("b.y")\n',
+    "a/unresolved.py": 'import importlib\nimportlib.import_module("b.missing")\n',
+    "a/aliased.py": "import importlib as il\nfrom importlib import import_module as load\nil.import_module(name)\nload(name)\n",
+    "a/aliased_literal.py": 'from importlib import import_module as load\nload("b.y")\n',
+    "a/aliased_shadowed.py": "from importlib import import_module as load\ndef f(load, name):\n    load(name)\n",
+    "a/fromlist.py": '__import__("b", fromlist=["y"])\n',
+    "a/fake_import.py": 'def __import__(name): pass\n__import__("b.y")\n',
+    "a/fake_importlib.py": 'class Fake:\n    def import_module(self, name): pass\nimportlib = Fake()\nimportlib.import_module("b.y")\n',
+    "b/__init__.py": "",
+    "b/y.py": "",
+    "unrelated/z.ts": "",
+  });
+  for (const op of ["depends_on", "not_depends_on"]) {
+    assert.deepEqual(checkClaim(graph, structural(op, "a/dynamic.py", "unrelated/z.ts")),
+      status("unchecked", { reason: "incomplete evidence",
+        evidence: [2, 3, 4, 5].map(line => `a/dynamic.py:${line}: unresolved '<dynamic>'`) }));
+  }
+  for (const [file, line] of [["a/importlib_literal.py", 2], ["a/builtin_literal.py", 1]]) {
+    assert.deepEqual(checkClaim(graph, structural("not_depends_on", file, "b/y.py")),
+      status("contradicted", { evidence: [`${file}:${line} -> b/y.py`] }));
+  }
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "a/unresolved.py", "b/y.py")),
+    status("unchecked", { reason: "incomplete evidence", evidence: ["a/unresolved.py:2: unresolved 'b.missing'"] }));
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "a/aliased.py", "unrelated/z.ts")),
+    status("unchecked", { reason: "incomplete evidence",
+      evidence: [3, 4].map(line => `a/aliased.py:${line}: unresolved '<dynamic>'`) }));
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "a/aliased_literal.py", "b/y.py")),
+    status("contradicted", { evidence: ["a/aliased_literal.py:2 -> b/y.py"] }));
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "a/aliased_shadowed.py", "b/y.py")), status("holds"));
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "a/fromlist.py", "b/y.py")),
+    status("contradicted", { evidence: ["a/fromlist.py:1 -> b/y.py"] }));
+  for (const file of ["a/fake_import.py", "a/fake_importlib.py"]) {
+    assert.deepEqual(checkClaim(graph, structural("depends_on", file, "b/y.py")), status("contradicted"));
+  }
+});
+
+test("Task 5.5 a package import only proves a dependency on directories containing the package", async t => {
+  const graph = await graphFrom(t, {
+    "package.json": '{"workspaces":["packages/*"]}',
+    "packages/ui/package.json": '{"name":"@cct/ui","main":"src/index.ts"}',
+    "packages/ui/src/index.ts": "export {}",
+    "packages/ui/src/button.ts": "export function render() {}",
+    "consumer/main.ts": "import '@cct/ui';\n",
+    "consumer/direct.ts": "import '../packages/ui/src/button';\n",
+  });
+  for (const target of ["packages/ui/src/button.ts", "packages/ui/src/button.ts#render", "packages/ui/src/"]) {
+    for (const op of ["depends_on", "not_depends_on"]) {
+      assert.deepEqual(checkClaim(graph, structural(op, "consumer/main.ts", target)),
+        status("unchecked", { reason: "incomplete evidence", evidence: ["consumer/main.ts:1: imports package packages/ui"] }));
+    }
+  }
+  for (const target of ["packages/", "packages/ui/"]) {
+    const evidence = ["consumer/main.ts:1 -> component:packages/ui"];
+    assert.deepEqual(checkClaim(graph, structural("depends_on", "consumer/main.ts", target)), status("holds", { evidence }));
+    assert.deepEqual(checkClaim(graph, structural("not_depends_on", "consumer/main.ts", target)), status("contradicted", { evidence }));
+  }
+  assert.deepEqual(checkClaim(graph, structural("depends_on", "consumer/direct.ts", "packages/ui/src/button.ts#render")),
+    status("holds", { evidence: ["consumer/direct.ts:1 -> packages/ui/src/button.ts"] }));
+});
+
+test("Task 5.6 defines requires a file operand", async t => {
+  const graph = await graphFrom(t, { "a/m.py": "def g():\n    pass\n", "a/data#draft.ts": "export function g() {}" });
+  for (const operand of ["a/", "a/m.py#g", "missing/", "missing.py#g"]) {
+    assert.deepEqual(checkClaim(graph, structural("defines", operand, "g")),
+      status("unchecked", { reason: "no predicate" }));
+  }
+  assert.deepEqual(checkClaim(graph, structural("defines", "a/m.py", "g")), status("holds"));
+  assert.deepEqual(checkClaim(graph, structural("defines", "a/data#draft.ts", "g")), status("holds"));
+});
+
+test("Task 5.7 invalid Python flag, environment and setting stop interpreter discovery", async t => {
+  const root = await makeRepo(t, {
+    "src/a/x.py": "import b.y\n",
+    "src/a/ok.ts": "export {}",
+    "src/b/y.py": "",
+    "src/b/z.ts": "",
+  });
+  const tools = await makeRepo(t, {});
+  const missing = path.join(tools, "missing-python");
+  const failing = path.join(tools, "failing-python");
+  const fallback = path.join(tools, "fallback-python");
+  await writeFile(failing, "#!/bin/sh\ncase \"$*\" in\n  *--version*) echo 'Python 3.12.16' ;;\n  *) exit 1 ;;\nesac\n", { mode: 0o700 });
+  await writeFile(fallback, "#!/bin/sh\ncase \"$*\" in\n  *--version*) echo 'Python 3.12.16' ;;\n  *) /bin/cat >/dev/null; echo '[]' ;;\nesac\n", { mode: 0o700 });
+  await symlink(fallback, path.join(tools, "python3.14"));
+  const cli = path.join(__dirname, "../bin/assessment.cjs");
+  const env = { ...process.env, PATH: tools, ARCHITECTURE_ASSESSMENT_PYTHON: fallback };
+  const cliGraph = spawnSync(process.execPath, [cli, "snapshot", root, "--python", missing], { encoding: "utf8", env });
+  const envGraph = spawnSync(process.execPath, [cli, "snapshot", root], {
+    encoding: "utf8", env: { ...env, ARCHITECTURE_ASSESSMENT_PYTHON: missing },
+  });
+  const settingGraph = spawnSync(process.execPath, ["-e",
+    "require(process.argv[1]).snapshot(process.argv[2], { pythonExecutable: process.argv[3] }).then(graph => console.log(JSON.stringify(graph)))",
+    path.join(__dirname, "../src/snapshot.cjs"), root, failing], {
+    encoding: "utf8", env: { ...env, ARCHITECTURE_ASSESSMENT_PYTHON: "" },
+  });
+  const inventory = await repositoryFiles(await realpath(root));
+  for (const [result, configured] of [[cliGraph, missing], [envGraph, missing], [settingGraph, failing]]) {
+    assert.equal(result.status, 0, result.stderr);
+    const graph = JSON.parse(result.stdout);
+    assert.ok(graph.warnings.some(warning => warning.includes(configured)), JSON.stringify(graph.warnings));
+    assert.equal(Object.hasOwn(graph.coverage, "pythonVersion"), false);
+    assert.equal(expand(graph, "src/a/x.py"), null);
+    const status = checkClaim(graph, structural("not_depends_on", "src/a/", "src/b/"), { repositoryFiles: inventory });
+    assert.equal(status.value, "unchecked");
+    assert.ok(status.evidence.includes("src/a/x.py: not analyzed"));
+  }
+  const { statuses } = await runIntent(t, root, [
+    structural("not_depends_on", "src/a/x.py", "src/b/y.py"),
+    structural("defines", "src/a/x.py", "f"),
+  ], { flags: ["--python", missing], env });
+  assert.deepEqual(statuses, [
+    status("unchecked", { reason: "not analyzed", evidence: ["src/a/x.py: not analyzed"] }),
+    status("unchecked", { reason: "not analyzed" }),
   ]);
 });
 

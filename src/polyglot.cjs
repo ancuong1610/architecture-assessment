@@ -66,12 +66,19 @@ def signature(node):
     return ("(" + ", ".join(rows) + ")" + suffix)[:300]
 
 class Inspector(ast.NodeVisitor):
-    def __init__(self):
+    def __init__(self, tree):
         self.owner = ""
         self.in_class = False
         self.ids = set()
         self.remaining = 15000
         self.output = {key: [] for key in ("symbols", "imports", "calls", "assignments", "registrations", "routes", "bindings")}
+        self.import_calls = {"__import__", "importlib.import_module"}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                self.import_calls.update(name.asname + ".import_module" for name in node.names
+                                         if name.name == "importlib" and name.asname)
+            elif isinstance(node, ast.ImportFrom) and not node.level and node.module == "importlib":
+                self.import_calls.update(name.asname or name.name for name in node.names if name.name == "import_module")
 
     def record(self, category, node, **details):
         global remaining
@@ -115,6 +122,10 @@ class Inspector(ast.NodeVisitor):
                         self.record("routes", decorator, key=key, receiver=dotted(decorator.func.value),
                                     method=method, path=route)
             self.visit(decorator)
+        header = [node.args, node.returns] if kind != "class" else node.bases + node.keywords
+        for item in header + getattr(node, "type_params", []):
+            if item is not None:
+                self.visit(item)
         previous_owner, previous_class = self.owner, self.in_class
         self.owner, self.in_class = key, kind == "class"
         if kind != "class":
@@ -160,10 +171,50 @@ class Inspector(ast.NodeVisitor):
         self.assignment(node.target, node.value, node)
         self.generic_visit(node)
 
+    def runtime_import(self, node, callee):
+        def argument(index, name):
+            if index < len(node.args):
+                return node.args[index]
+            return next((item.value for item in node.keywords if item.arg == name), None)
+
+        module = literal(argument(0, "name"))
+        level = 0
+        unresolved = False
+        fromlist = None
+        if callee == "__import__":
+            value = argument(4, "level")
+            if isinstance(value, ast.Constant) and type(value.value) is int and value.value >= 0:
+                level = value.value
+            elif value is not None or any(isinstance(arg, ast.Starred) for arg in node.args) or any(
+                    item.arg is None for item in node.keywords):
+                module = None
+            fromlist = argument(3, "fromlist")
+        elif module and module.startswith("."):
+            stripped = module.lstrip(".")
+            level = len(module) - len(stripped)
+            package = literal(argument(1, "package"))
+            parts = package.split(".") if package else []
+            if level <= len(parts):
+                module = ".".join(parts[:len(parts) - level + 1] + ([stripped] if stripped else []))
+                level = 0
+            else:
+                unresolved = True
+        self.record("imports", node, module=module, level=level, runtime=callee, unresolved=unresolved)
+        if module is None or fromlist is None or (isinstance(fromlist, ast.Constant) and fromlist.value is None):
+            return
+        names = [literal(item) for item in fromlist.elts] if isinstance(fromlist, (ast.List, ast.Tuple)) else [None]
+        if any(not name or name == "*" for name in names):
+            self.record("imports", node, module=None, level=level, runtime=callee)
+        for name in names:
+            if name and name != "*":
+                self.record("imports", node, module=module, level=level, name=name, runtime=callee)
+
     def visit_Call(self, node):
         callee = dotted(node.func)
         if callee:
             self.record("calls", node, callee=callee)
+            if callee in self.import_calls:
+                self.runtime_import(node, callee)
             if isinstance(node.func, ast.Attribute) and node.func.attr == "include_router":
                 router = dotted(node.args[0]) if node.args else ""
                 if not router:
@@ -176,8 +227,9 @@ class Inspector(ast.NodeVisitor):
 rows = []
 for file, encoded in json.load(sys.stdin):
     try:
-        inspector = Inspector()
-        inspector.visit(ast.parse(base64.b64decode(encoded), filename=file))
+        tree = ast.parse(base64.b64decode(encoded), filename=file)
+        inspector = Inspector(tree)
+        inspector.visit(tree)
         rows.append(dict(file=file, **inspector.output))
     except (SyntaxError, ValueError, RecursionError):
         rows.append(dict(file=file, error=True))
@@ -191,15 +243,15 @@ function validFile(file) {
     file.split("/").every(part => part !== "." && part !== ".." && part && !excluded.has(part.toLowerCase()));
 }
 
-async function interpreter(root, { python, pythonExecutable, workspaceRoot = root }) {
+async function interpreter(root, { python, pythonExecutable, workspaceRoot = root }, warnings) {
   const outside = (directory, file) => {
     const relative = path.relative(directory, file);
     return relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative);
   };
-  const usable = async candidate => {
+  const outsideWorkspace = location => outside(root, location) && outside(workspaceRoot, location);
+  const executable = async location => {
     try {
-      const location = await fs.realpath(candidate);
-      if (!outside(root, location) || !outside(workspaceRoot, location) || !(await fs.stat(location)).isFile()) return;
+      if (!(await fs.stat(location)).isFile()) return;
       await fs.access(location, X_OK);
       return location;
     } catch {
@@ -208,17 +260,22 @@ async function interpreter(root, { python, pythonExecutable, workspaceRoot = roo
   };
   for (const configured of [python, process.env.ARCHITECTURE_ASSESSMENT_PYTHON, pythonExecutable]) {
     if (!configured) continue;
-    const location = await usable(path.resolve(configured));
-    if (location) return location;
+    const location = await fs.realpath(path.resolve(configured)).catch(() => undefined);
+    if (location && !outsideWorkspace(location)) {
+      warnings.push(`Ignoring configured Python interpreter "${configured}" inside the analyzed repository.`);
+      continue;
+    }
+    return { configured, binary: location && await executable(location) };
   }
   const directories = (process.env.PATH || "").split(path.delimiter).filter(directory => path.isAbsolute(directory));
   const suffix = process.platform === "win32" ? ".exe" : "";
   for (const name of ["python3.14", "python3.13", "python3.12", "python3.11", "python3.10", "python3"]) {
     for (const directory of directories) {
-      const location = await usable(path.join(directory, name + suffix));
-      if (location) return location;
+      const location = await fs.realpath(path.join(directory, name + suffix)).catch(() => undefined);
+      if (location && outsideWorkspace(location) && await executable(location)) return { binary: location };
     }
   }
+  return {};
 }
 
 async function pythonVersion(binary) {
@@ -297,7 +354,9 @@ async function pythonFacts(binary, sources) {
       { cwd: os.tmpdir(), maxBuffer: 64 * 1024 * 1024, timeout: 15_000, windowsHide: true }, (error, stdout) => {
         if (error) return reject(error);
         try {
-          resolve(JSON.parse(stdout));
+          const facts = JSON.parse(stdout);
+          if (!Array.isArray(facts)) throw new Error("Python did not return a source analysis.");
+          resolve(facts);
         } catch (parseError) {
           reject(parseError);
         }
@@ -379,7 +438,9 @@ function appendPython(facts, graph, table, add) {
       fact.definition.set(symbol.key, symbol);
       bind(bindings(symbol.owner), symbol.label, { symbol: node, fact, declaration: symbol });
     }
-    for (const entry of fact.imports) bind(bindings(entry.owner), entry.alias, { imported: entry, fact });
+    for (const entry of fact.imports) {
+      if (!entry.runtime) bind(bindings(entry.owner), entry.alias, { imported: entry, fact });
+    }
     for (const entry of fact.assignments) bind(bindings(entry.owner), entry.name, { assignment: entry, fact });
     const assignmentLocations = new Set(fact.assignments.map(entry => entry.owner + "\0" + entry.name + "\0" + entry.line));
     for (const entry of fact.bindings) {
@@ -395,6 +456,7 @@ function appendPython(facts, graph, table, add) {
   }
 
   function importPath(entry, fact) {
+    if (entry.module === null || entry.unresolved) return null;
     if (!entry.level) return entry.module;
     const parts = fact.package ? fact.package.split(".") : [];
     if (entry.level > parts.length) return null;
@@ -467,12 +529,23 @@ function appendPython(facts, graph, table, add) {
   for (const fact of facts) {
     if (fact.error) continue;
     for (const entry of fact.imports) {
+      if (entry.runtime) {
+        const [binding, member] = entry.runtime.split(".");
+        const location = lookup(fact, entry.owner, binding);
+        if (entry.runtime === "__import__") {
+          if (location) continue;
+        } else {
+          const imported = location?.imported;
+          if (imported?.module !== "importlib" || imported.level ||
+              (member ? imported.name !== null : imported.name !== "import_module")) continue;
+        }
+      }
       const module = importPath(entry, fact);
       const target = module !== null && (modules.get([module, entry.name].filter(Boolean).join(".")) || modules.get(module));
       if (target && target.file !== fact.file) {
         add({ kind: "import", source: fileId(fact.file), target: fileId(target.file), file: fact.file, line: entry.line });
       } else if (!target) {
-        recordUnresolvedImport(graph.coverage, fact.file, entry.line, entry.module, entry.level);
+        recordUnresolvedImport(graph.coverage, fact.file, entry.line, entry.module ?? "<dynamic>", entry.level);
       }
     }
     for (const call of fact.calls) {
@@ -854,24 +927,29 @@ async function augment(directory, input, pythonOptions = {}) {
   }
   let endpoints = [];
   if (sources.length) {
-    const binary = await interpreter(root, pythonOptions);
+    const { binary, configured } = await interpreter(root, pythonOptions, graph.warnings);
     let facts;
     try {
       if (binary) {
-        const version = await pythonVersion(binary).catch(() => undefined);
-        if (version) {
-          graph.coverage.pythonVersion = version;
-          const [major, minor] = version.split(".").map(Number);
-          if (major < 3 || (major === 3 && minor < 10)) {
-            graph.warnings.push(`Python ${version} is older than 3.10. Newer syntax may fail to parse.`);
-          }
-        }
+        const version = await pythonVersion(binary);
+        if (!version) throw new Error("Python did not report a version.");
         facts = await pythonFacts(binary, sources);
+        graph.coverage.pythonVersion = version;
+        const [major, minor] = version.split(".").map(Number);
+        if (major < 3 || (major === 3 && minor < 10)) {
+          graph.warnings.push(`Python ${version} is older than 3.10. Newer syntax may fail to parse.`);
+        }
       }
     } catch {
-      graph.warnings.push("Python source analysis did not finish. The JavaScript and TypeScript map is still available.");
+      if (!configured) {
+        graph.warnings.push("Python source analysis did not finish. The JavaScript and TypeScript map is still available.");
+      }
     }
-    if (!binary) graph.warnings.push("Python source analysis requires python3 with the standard library.");
+    if (configured && !facts) {
+      graph.warnings.push(`Configured Python interpreter "${configured}" is unusable. Python source analysis was skipped.`);
+    } else if (!binary) {
+      graph.warnings.push("Python source analysis requires python3 with the standard library.");
+    }
     if (facts) {
       const parsed = appendPython(facts, graph, table, add);
       endpoints = parsed.endpoints;
@@ -893,7 +971,8 @@ async function augment(directory, input, pythonOptions = {}) {
       }
       graph.warnings = graph.warnings.filter(warning => warning !== "No supported TypeScript or JavaScript source files found.");
     } else {
-      skipped += sources.length;
+      graph.coverage.filesSkipped += sources.length;
+      graph.coverage.truncated = true;
     }
   }
   if (skipped) {

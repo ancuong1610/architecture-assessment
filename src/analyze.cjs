@@ -237,21 +237,40 @@ function declarationName(node, source) {
   return undefined;
 }
 
-function moduleSpecifier(node, checker) {
-  if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
-      node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) return node.moduleSpecifier;
-  if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference) &&
-      node.moduleReference.expression && ts.isStringLiteralLike(node.moduleReference.expression)) {
-    return node.moduleReference.expression;
+function requireResolution(callee, checker) {
+  if (!ts.isIdentifier(callee) || callee.text !== "require") return;
+  const declarations = checker.getSymbolAtLocation(callee)?.declarations ?? [];
+  if (!declarations.length || declarations.some(declaration => declaration.flags & ts.NodeFlags.Ambient)) return "local";
+  for (const declaration of declarations) {
+    if (!ts.isVariableDeclaration(declaration) || !declaration.initializer ||
+        !ts.isCallExpression(declaration.initializer)) continue;
+    const factory = declaration.initializer.expression;
+    if (!ts.isIdentifier(factory)) continue;
+    const createRequire = checker.getSymbolAtLocation(factory)?.declarations?.some(binding => {
+      if (!ts.isImportSpecifier(binding) || (binding.propertyName ?? binding.name).text !== "createRequire") return false;
+      const { moduleSpecifier } = binding.parent.parent.parent;
+      return ts.isStringLiteral(moduleSpecifier) && /^(?:node:)?module$/.test(moduleSpecifier.text);
+    });
+    if (!createRequire) continue;
+    const base = declaration.initializer.arguments[0];
+    const local = base && ts.isPropertyAccessExpression(base) && base.name.text === "url" &&
+      ts.isMetaProperty(base.expression) && base.expression.keywordToken === ts.SyntaxKind.ImportKeyword;
+    return local ? "local" : "unknown";
   }
-  if (ts.isCallExpression(node) && node.arguments.length && ts.isStringLiteralLike(node.arguments[0])) {
+}
+
+function moduleImport(node, checker) {
+  if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+      node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) return { specifier: node.moduleSpecifier };
+  if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference) &&
+      node.moduleReference.expression) {
+    return { specifier: node.moduleReference.expression };
+  }
+  if (ts.isCallExpression(node) && node.arguments.length) {
     const callee = node.expression;
-    const requireCall = ts.isIdentifier(callee) && callee.text === "require" &&
-      !checker.getSymbolAtLocation(callee)?.declarations?.length;
-    if (callee.kind === ts.SyntaxKind.ImportKeyword ||
-        requireCall) {
-      return node.arguments[0];
-    }
+    if (callee.kind === ts.SyntaxKind.ImportKeyword) return { specifier: node.arguments[0] };
+    const resolution = requireResolution(callee, checker);
+    if (resolution) return { specifier: node.arguments[0], unknownBase: resolution === "unknown" };
   }
   return undefined;
 }
@@ -392,14 +411,19 @@ async function analyze(inputRoot) {
     const fileId = fileNodes.get(source.fileName);
     const visit = (node, owner) => {
       owner = declarations.get(node) ?? owner;
-      const specifier = moduleSpecifier(node, checker);
-      if (specifier) {
-        const resolved = checker.getSymbolAtLocation(specifier)?.declarations
-          ?.find(ts.isSourceFile)?.fileName ?? resolveModule(specifier.text, source.fileName);
-        const target = resolved && fileNodes.get(resolved);
+      const imported = moduleImport(node, checker);
+      if (imported) {
+        const { specifier, unknownBase } = imported;
         const line = lineOf(source, specifier);
-        if (target) addEdge(fileId, target, "import", file, line);
-        else recordUnresolvedImport(coverage, file, line, specifier.text);
+        if (!unknownBase && ts.isStringLiteral(specifier)) {
+          const resolved = checker.getSymbolAtLocation(specifier)?.declarations
+            ?.find(ts.isSourceFile)?.fileName ?? resolveModule(specifier.text, source.fileName);
+          const target = resolved && fileNodes.get(resolved);
+          if (target) addEdge(fileId, target, "import", file, line);
+          else recordUnresolvedImport(coverage, file, line, specifier.text);
+        } else {
+          recordUnresolvedImport(coverage, file, line, "<dynamic>");
+        }
       } else if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
         const declaration = checker.getResolvedSignature(node)?.declaration;
         let target = declaration && declarations.get(declaration);
