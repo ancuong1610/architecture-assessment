@@ -2,7 +2,8 @@ const { execFile } = require('node:child_process');
 
 const RESTRICTED_TOOLS = [
   '--disable', 'shell_tool', '--disable', 'unified_exec', '--disable', 'apps',
-  '--disable', 'browser_use', '--disable', 'hooks', '--disable', 'plugins', '-c', 'web_search="disabled"'
+  '--disable', 'browser_use', '--disable', 'hooks', '--disable', 'plugins', '--disable', 'view_image',
+  '--disable', 'image_generation', '-c', 'web_search="disabled"'
 ];
 
 function codexEnvironment() {

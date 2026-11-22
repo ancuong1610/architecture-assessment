@@ -149,10 +149,13 @@ function movedHints(graph, { op, args }, missing) {
   const production = [...locations].filter(location => !isTestLocation(location));
   // A documented folder that is a single file of the same name (app/types/ vs app/types.ts) is the likeliest reading.
   const missingDirectories = new Set(missing.filter(operand => operand.endsWith("/")).map(operand => operand.slice(0, -1)));
-  const siblings = missingDirectories.size ? [...filePaths(graph)].filter(file =>
-    missingDirectories.has(file.replace(/\.[^./]+$/, ""))).sort().map(file => `exists as a file: ${file}`) : [];
-  return [...siblings, ...(production.length ? production : [...locations]).sort()
-    .map(location => `possibly moved to ${location}`)].slice(0, 3);
+  const siblingFiles = missingDirectories.size ? [...filePaths(graph)].filter(file =>
+    missingDirectories.has(file.replace(/\.[^./]+$/, ""))).sort() : [];
+  const productionSiblings = siblingFiles.filter(file => !isTestLocation(file));
+  const hints = [...productionSiblings.map(file => `exists as a file: ${file}`),
+    ...(production.length ? production : [...locations]).sort().map(location => `possibly moved to ${location}`)];
+  // Test locations come last, as for moved folders.
+  return [...hints, ...siblingFiles.filter(isTestLocation).map(file => `exists as a file: ${file}`)].slice(0, 3);
 }
 
 function isTestLocation(location) {
@@ -618,14 +621,22 @@ async function checkAnchoredClaims(root, graph, claims, options) {
     const text = typeof quote === "string" ? plainMarkdownLines(quote).filter(Boolean).join(" ") : "";
     if (!documents.has(doc)) documents.set(doc, await claimDocument(root, doc));
     const document = documents.get(doc);
-    const offset = text && document ? document.text.indexOf(text) : -1;
+    const lineAt = position => document.lineStarts.findLast(start => start.offset <= position).line;
+    // A repeated sentence: use the occurrence the claim names, else the first one.
+    let offset = text && document ? document.text.indexOf(text) : -1;
+    for (let next = offset; next >= 0 && Array.isArray(claim.lines); next = document.text.indexOf(text, next + 1)) {
+      if (lineAt(next) === claim.lines[0]) {
+        offset = next;
+        break;
+      }
+    }
     if (offset < 0) {
       status.anchor = null;
       status.unanchored = true;
     } else {
-      const { line } = document.lineStarts.findLast(start => start.offset <= offset);
+      const line = lineAt(offset);
       status.anchor = { line };
-      status.lines = [line, line];
+      status.lines = [line, lineAt(offset + text.length - 1)];
     }
     if (document) Object.assign(status, await checkStaleness(claim, status, document, status.anchor?.line));
   }

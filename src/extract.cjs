@@ -159,10 +159,21 @@ function normalizePredicate({ op, args }, literalHashFiles) {
   if (!Array.isArray(args) || args.length !== ARITY.get(op)) return 'wrong number of predicate arguments';
   const paths = (op === 'defines' ? args.slice(0, 1) : args).map(repositoryPath);
   if (paths.includes(undefined)) return 'predicate paths must be repository-relative';
-  if (op !== 'defines') return { op, args: paths };
+  if (op !== 'defines') {
+    // An operand with '#' is a symbol, file#QualName, unless a file of that literal name exists.
+    for (const operand of paths) {
+      if (!operand.includes('#') || literalHashFiles.has(operand)) continue;
+      const separator = operand.lastIndexOf('#');
+      const file = operand.slice(0, separator);
+      if (!file || file.endsWith('/') || file.includes('#') || !QUALIFIED_NAME.test(operand.slice(separator + 1))) {
+        return 'symbol operands must be file#QualifiedName';
+      }
+    }
+    return { op, args: paths };
+  }
   const [file] = paths;
   const name = args[1];
-  const symbolOperand = path.posix.basename(file).includes('#') && !literalHashFiles.has(file);
+  const symbolOperand = file.includes('#') && !literalHashFiles.has(file);
   if (file.endsWith('/') || symbolOperand || typeof name !== 'string' || name.includes('\0') ||
       name.trim() !== name || !QUALIFIED_NAME.test(name)) {
     return 'defines requires a file and a qualified name';
@@ -180,7 +191,7 @@ function normalizeClaims(raw, { documents, maxClaims = 60, inventory = [] }) {
   validateMaxClaims(maxClaims);
   const proposed = Array.isArray(raw) ? raw : raw?.claims;
   if (!Array.isArray(proposed)) throw new Error('Expected a JSON object with a claims array.');
-  const sources = new Map(documents.map(({ doc, text }, order) => [doc, { ...documentIndex(text), order }]));
+  const sources = new Map(documents.map(({ doc, text }, order) => [doc, { ...documentIndex(text), order, used: new Map() }]));
   const literalHashFiles = new Set(inventory.filter(file => file.includes('#')));
   const report = { proposed: proposed.length, kept: 0, dropped: [], downgraded: 0, unanchored: 0, duplicates: 0, capped: 0 };
   const candidates = [];
@@ -190,6 +201,7 @@ function normalizeClaims(raw, { documents, maxClaims = 60, inventory = [] }) {
     let reason;
     if (!source) reason = 'unknown document';
     else if (typeof quote !== 'string') reason = 'quote must be a string';
+    else if (!plainMarkdownLines(quote).some(Boolean)) reason = 'quote is empty';
     else if (!KINDS.includes(kind)) reason = 'invalid claim kind';
     else if (!TIMES.includes(time)) reason = 'invalid claim time';
     if (reason) {
@@ -198,7 +210,15 @@ function normalizeClaims(raw, { documents, maxClaims = 60, inventory = [] }) {
     }
     const claim = { doc, quote, kind, time };
     const normalized = plainMarkdownLines(quote).filter(Boolean).join(' ');
-    const start = normalized ? source.text.indexOf(normalized) : -1;
+    // A sentence repeated in a document: each further claim quoting it takes the next occurrence.
+    const occurrence = (source.used.get(normalized) ?? 0);
+    let start = -1;
+    for (let found = 0, from = 0; found <= occurrence; found++, from = start + 1) {
+      const next = source.text.indexOf(normalized, from);
+      if (next === -1) break;
+      start = next;
+    }
+    source.used.set(normalized, occurrence + 1);
     if (start === -1) claim.unanchored = true;
     else claim.lines = [start, start + normalized.length - 1].map(offset => source.starts.findLast(line => line.offset <= offset).line);
     if (kind === 'structural') {
@@ -213,16 +233,22 @@ function normalizeClaims(raw, { documents, maxClaims = 60, inventory = [] }) {
     }
     if (Array.isArray(tests) && tests.every(test => typeof test === 'string')) claim.tests = [...tests];
     if (Array.isArray(elements) && elements.every(element => typeof element === 'string')) claim.elements = [...elements];
-    candidates.push({ claim, normalized, order: source.order });
+    const place = JSON.stringify([doc, normalized, claim.lines ?? null]);
+    candidates.push({ claim, normalized, order: source.order, place,
+      key: JSON.stringify([place, claim.predicate ?? null]) });
   }
   const priority = claim => (claim.time === 'forward' ? 2 : 0) + (claim.kind === 'structural' ? 1 : 0);
   candidates.sort((a, b) => priority(b.claim) - priority(a.claim) || a.order - b.order ||
     (a.claim.lines?.[0] ?? Infinity) - (b.claim.lines?.[0] ?? Infinity));
+  // Structural claims sort first: a different predicate on the same sentence is a distinct claim,
+  // a non-structural claim on a sentence already claimed is a duplicate.
   const seen = new Set();
+  const places = new Set();
   const unique = [];
-  for (const { claim, normalized } of candidates) {
-    const key = JSON.stringify([claim.doc, normalized]);
-    if (seen.has(key)) {
+  for (const { claim, key, place } of candidates) {
+    const duplicate = claim.predicate ? seen.has(key) : places.has(place);
+    places.add(place);
+    if (duplicate) {
       report.duplicates++;
       continue;
     }
@@ -284,7 +310,7 @@ async function runEngine(engine, prompt, { executable = engine, model, signal, t
     } else {
       // No tools, MCP servers, settings, hooks or slash commands: the prompt carries all data.
       args = ['-p', '--output-format', 'json', '--permission-mode', 'dontAsk', '--tools', '', '--strict-mcp-config',
-        '--setting-sources', '', '--disable-slash-commands', ...(model ? ['--model', model] : [])];
+        '--setting-sources', '', '--disable-slash-commands', '--no-session-persistence', ...(model ? ['--model', model] : [])];
     }
     const stdout = await runPrompt(command, args, prompt, { cwd: cwd ?? directory, signal, timeoutMs, maxBuffer: REPLY_LIMIT,
       ...(codex ? {} : { env: claudeEnvironment() }) })
@@ -349,8 +375,20 @@ async function writeClaims(output, result, signal) {
       await fs.copyFile(output, temporaryBackup);
     }
     if (signal?.aborted) throw new Error('Claim extraction was cancelled.');
-    if (previous) await fs.rename(temporaryBackup, path.join(parent, BACKUP));
-    await fs.rename(temporary, output);
+    const backup = path.join(parent, BACKUP);
+    // Keep the older backup aside until the new output is in place, so a failed rename loses nothing.
+    const priorBackup = path.join(directory, 'prior-' + BACKUP);
+    const hadBackup = previous ? await fs.rename(backup, priorBackup).then(() => true, error => {
+      if (error.code !== 'ENOENT') throw error;
+      return false;
+    }) : false;
+    try {
+      if (previous) await fs.rename(temporaryBackup, backup);
+      await fs.rename(temporary, output);
+    } catch (error) {
+      if (hadBackup) await fs.rename(priorBackup, backup).catch(() => {});
+      throw error;
+    }
   } finally {
     if (lock) await fs.rmdir(lock).catch(() => {});
     await fs.rm(directory, { recursive: true, force: true }).catch(() => {});
@@ -386,4 +424,4 @@ async function extractClaims(root, { engine = 'codex', executable, model, docs, 
   return { output: destination, ...result };
 }
 
-module.exports = { discoverDocuments, buildPrompt, normalizeClaims, runEngine, extractClaims };
+module.exports = { discoverDocuments, buildPrompt, normalizeClaims, runEngine, extractClaims, writeClaims };

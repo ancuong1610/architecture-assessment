@@ -714,7 +714,8 @@ test("intent CLI replaces a stale line range with the first line of a Markdown q
   const claim = { ...structural("exists", "a.ts"), doc: "docs/architecture.md", lines: [80, 81],
     quote: "The `worker_pool` dispatches   jobs." };
   const { statuses, summary } = await runIntent(t, root, [claim]);
-  assert.deepEqual(statuses, [{ ...status("holds"), lines: [3, 3], anchor: { line: 3 },
+  // The anchor is the first line; lines span the whole quote (lines 3-4), as extract writes them.
+  assert.deepEqual(statuses, [{ ...status("holds"), lines: [3, 4], anchor: { line: 3 },
     staleReason: "outside a Git work tree" }]);
   assert.deepEqual(summary, { holds: 1 });
 });
@@ -1223,4 +1224,17 @@ test("a missing directory whose name exists as a sibling file is hinted first (O
   });
   assert.deepEqual(checkClaim(graph, structural("exists", "app/types/")).hints, [
     "exists as a file: app/types.ts", "possibly moved to shared/editor/types/", "possibly moved to shared/types/"]);
+});
+
+test("review 2026-11-22: an unresolved substitution-free template import is a coverage gap, not silence", async t => {
+  const graph = await graphFrom(t, {
+    "a.mjs": "export const load = () => import(`file:///nowhere/b.mjs`);\n",
+    "b.mjs": "export const b = 1;\n",
+  });
+  assert.equal(checkClaim(graph, structural("not_depends_on", "a.mjs", "b.mjs")).value, "unchecked");
+});
+
+test("review 2026-11-22: sibling-file hints prefer production locations", async t => {
+  const graph = await graphFrom(t, { "tests/types.ts": "", "src/types/index.ts": "" });
+  assert.deepEqual(checkClaim(graph, structural("exists", "tests/types/")).hints[0], "possibly moved to src/types/");
 });

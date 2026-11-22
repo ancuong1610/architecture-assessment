@@ -500,11 +500,14 @@ async function analyze(inputRoot) {
         const { specifier, unknownBase, url } = imported;
         const line = lineOf(source, specifier);
         if (!unknownBase && ts.isStringLiteralLike(specifier)) {
+          // A substitution-free template literal counts only when it resolves; otherwise it stays a gap.
+          const template = !ts.isStringLiteral(specifier);
           const resolved = url ? resolveFileUrl(specifier.text, source.fileName) :
             checker.getSymbolAtLocation(specifier)?.declarations
               ?.find(ts.isSourceFile)?.fileName ?? resolveModule(specifier.text, source.fileName);
           const targetPath = url && resolved ? relativeTo(root, resolved) ?? undefined : undefined;
-          recordImport(resolved, url ? relativeSpecifier(specifier.text) : specifier.text, line, targetPath);
+          if (template && !resolved) recordUnresolvedImport(coverage, file, line, "<dynamic>");
+          else recordImport(resolved, url ? relativeSpecifier(specifier.text) : specifier.text, line, targetPath);
         } else {
           recordUnresolvedImport(coverage, file, line, "<dynamic>");
         }

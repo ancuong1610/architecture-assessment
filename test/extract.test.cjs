@@ -162,8 +162,8 @@ const result = ${JSON.stringify(result)};
 if (${JSON.stringify(engine)} === 'claude') {
   assert.deepEqual(args.slice(0, 7), ['-p', '--output-format', 'json', '--permission-mode', 'dontAsk', '--tools', '']);
   assert.ok(!args.includes('--dangerously-skip-permissions'));
-  assert.deepEqual(args.slice(7, 11), ['--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands']);
-  if (mode === 'ok') assert.deepEqual(args.slice(11), ['--model', 'fake-model']);
+  assert.deepEqual(args.slice(7, 12), ['--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--no-session-persistence']);
+  if (mode === 'ok') assert.deepEqual(args.slice(12), ['--model', 'fake-model']);
   console.log(mode === 'invalid' ? 'nonsense' : JSON.stringify({ result: 'Here are the claims:\\n' + result }));
 } else {
   assert.deepEqual(args.slice(0, 8), ['--ask-for-approval', 'never', 'exec', '--sandbox', 'read-only', '--ephemeral',
@@ -300,4 +300,47 @@ test('VS Code extraction uses trusted workspace settings and cancellable progres
   assert.equal(JSON.parse(await fs.readFile(output, 'utf8')).generated.engine, 'claude');
   assert.match(messages[0], /Kept 2 of 3 proposed intent claims/);
   assert.deepEqual(errors, []);
+});
+
+test('review 2026-11-22: empty quotes are dropped, malformed hash operands are downgraded', () => {
+  const { claims, report } = normalizeClaims({ claims: [
+    claim({ quote: '   ' }),
+    claim({ predicate: { op: 'defines', args: ['src#old/main.js', 'run'] } }),
+    claim({ quote: 'Future workers run separately.', predicate: { op: 'exists', args: ['src/main.js#'] } }),
+  ] }, { documents, maxClaims: 60 });
+  assert.deepEqual(report.dropped, [{ index: 0, reason: 'quote is empty' }]);
+  assert.deepEqual(claims.map(c => c.kind), ['descriptive', 'descriptive']);
+});
+
+test('review 2026-11-22: a repeated sentence anchors each claim to its own occurrence and the checker agrees', async t => {
+  const twice = '# A\nThe store keeps\nall rows.\n# B\nThe store keeps\nall rows.\n';
+  const docs = [{ doc: 'README.md', text: twice }];
+  const { claims } = normalizeClaims({ claims: [
+    claim({ quote: 'The store keeps all rows.', predicate: { op: 'exists', args: ['src/a.js'] } }),
+    claim({ quote: 'The store keeps all rows.', predicate: { op: 'exists', args: ['src/b.js'] } }),
+  ] }, { documents: docs, maxClaims: 60 });
+  assert.deepEqual(claims.map(c => c.lines), [[2, 3], [5, 6]]);
+  const root = await repo(t, { 'README.md': twice, 'src/a.js': '', 'src/b.js': '' });
+  spawnSync('git', ['init', '-q'], { cwd: root });
+  const graph = await snapshot(root, { loadFocus: false });
+  const statuses = await checkAnchoredClaims(root, graph, claims);
+  assert.deepEqual(statuses.map(s => s.lines), [[2, 3], [5, 6]]);
+});
+
+test('review 2026-11-22: a failed final rename keeps both the output and the older backup', async t => {
+  const root = await repo(t, { '.architecture-assessment/claims.json': 'current', '.architecture-assessment/claims.previous.json': 'older' });
+  const folder = path.join(root, '.architecture-assessment');
+  const output = path.join(folder, 'claims.json');
+  const fsp = require('node:fs/promises');
+  const rename = fsp.rename;
+  fsp.rename = async (from, to) => {
+    if (to === output) throw Object.assign(new Error('injected'), { code: 'EIO' });
+    return rename(from, to);
+  };
+  t.after(() => { fsp.rename = rename; });
+  const { writeClaims } = require('../src/extract.cjs');
+  await assert.rejects(writeClaims(output, { claims: [] }), /injected/);
+  fsp.rename = rename;
+  assert.equal(await fs.readFile(output, 'utf8'), 'current');
+  assert.equal(await fs.readFile(path.join(folder, 'claims.previous.json'), 'utf8'), 'older');
 });
