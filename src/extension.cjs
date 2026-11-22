@@ -73,6 +73,37 @@ async function openHistory(context, selectedFolder) {
   if (folder) openHistoryPanel(vscode, context, await realpath(folder.uri.fsPath), historyDocument);
 }
 
+async function extractWorkspaceClaims() {
+  if (!vscode.workspace.isTrusted) throw new Error('Trust the workspace before extracting intent claims.');
+  const folder = await workspace();
+  if (!folder) return;
+  const config = vscode.workspace.getConfiguration('architectureAssessment', folder.uri);
+  const engine = config.get('claimsEngine', 'codex');
+  const executable = config.get(engine === 'claude' ? 'claudeExecutable' : 'codexExecutable', engine);
+  const { extractClaims } = require('./extract.cjs');
+  const result = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
+    title: 'Extracting intent claims from docs', cancellable: true }, async (_, token) => {
+    const controller = new AbortController();
+    const cancellation = token.onCancellationRequested(() => controller.abort());
+    if (token.isCancellationRequested) controller.abort();
+    try {
+      return await extractClaims(folder.uri.fsPath, { engine, executable, signal: controller.signal });
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+    } finally {
+      cancellation.dispose();
+    }
+  });
+  if (!result) return;
+  // Open working-tree maps already watch the claims file and refresh on publication.
+  const { report, skippedDocuments } = result.generated;
+  const details = [[report.dropped.length, 'dropped'], [report.downgraded, 'downgraded'], [report.unanchored, 'unanchored'],
+    [report.duplicates, 'duplicates'], [report.capped, 'over the cap'], [skippedDocuments.length, 'documents skipped']]
+    .filter(([count]) => count > 0).map(([count, label]) => `${count} ${label}`);
+  const summary = `Kept ${report.kept} of ${report.proposed} proposed intent claims`;
+  vscode.window.showInformationMessage(`${summary}${details.length ? ` (${details.join(', ')})` : ''}.`);
+}
+
 async function selectExport(folder, title = 'Select a CodeBoarding analysis.json export') {
   const result = await vscode.window.showOpenDialog({
     defaultUri: folder && vscode.Uri.joinPath(folder.uri, '.codeboarding'),
@@ -600,6 +631,8 @@ function activate(context) {
     register('architectureAssessment.openAssessment', 'assessment'),
     register('architectureAssessment.openProjectGuide', 'guide'),
     register('architectureAssessment.askCodex', 'agent'),
+    vscode.commands.registerCommand('architectureAssessment.extractClaims', () => extractWorkspaceClaims().catch(error =>
+      vscode.window.showErrorMessage('Architecture Assessment: ' + error.message))),
     vscode.commands.registerCommand('architectureAssessment.openHistory', () => openHistory(context).catch(error =>
       vscode.window.showErrorMessage('Architecture History: ' + error.message))),
     vscode.commands.registerCommand('architectureAssessment.openPullRequests', () => openPullRequestDashboard(vscode, context).catch(error =>

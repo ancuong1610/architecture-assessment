@@ -499,7 +499,7 @@ async function analyze(inputRoot) {
       if (imported) {
         const { specifier, unknownBase, url } = imported;
         const line = lineOf(source, specifier);
-        if (!unknownBase && ts.isStringLiteral(specifier)) {
+        if (!unknownBase && ts.isStringLiteralLike(specifier)) {
           const resolved = url ? resolveFileUrl(specifier.text, source.fileName) :
             checker.getSymbolAtLocation(specifier)?.declarations
               ?.find(ts.isSourceFile)?.fileName ?? resolveModule(specifier.text, source.fileName);

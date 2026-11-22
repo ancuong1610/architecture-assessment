@@ -147,8 +147,12 @@ function movedHints(graph, { op, args }, missing) {
   // A newcomer read "possibly moved to tests/..." as the new home of production code;
   // test locations are only offered when nothing else matches.
   const production = [...locations].filter(location => !isTestLocation(location));
-  return (production.length ? production : [...locations]).sort().slice(0, 3)
-    .map(location => `possibly moved to ${location}`);
+  // A documented folder that is a single file of the same name (app/types/ vs app/types.ts) is the likeliest reading.
+  const missingDirectories = new Set(missing.filter(operand => operand.endsWith("/")).map(operand => operand.slice(0, -1)));
+  const siblings = missingDirectories.size ? [...filePaths(graph)].filter(file =>
+    missingDirectories.has(file.replace(/\.[^./]+$/, ""))).sort().map(file => `exists as a file: ${file}`) : [];
+  return [...siblings, ...(production.length ? production : [...locations]).sort()
+    .map(location => `possibly moved to ${location}`)].slice(0, 3);
 }
 
 function isTestLocation(location) {
@@ -628,4 +632,4 @@ async function checkAnchoredClaims(root, graph, claims, options) {
   return statuses;
 }
 
-module.exports = { qualifiedName, expand, checkClaim, checkAll, checkAnchoredClaims };
+module.exports = { qualifiedName, expand, checkClaim, checkAll, checkAnchoredClaims, plainMarkdownLines };

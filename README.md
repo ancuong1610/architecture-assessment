@@ -82,6 +82,17 @@ node bin/assessment.cjs focus /path/to/project /path/to/draft.json
 
 A focus draft includes `version: 1`, a `title`, a `fingerprint` from the snapshot, optional `summary`, and a `nodes` array of 1–40 existing IDs. Pass the same `--codeboarding /path/to/analysis.json` to both commands when working with an imported graph.
 
+## Extract intent claims from docs
+
+Run **Architecture Assessment: Extract Intent Claims from Docs** in a trusted VS Code workspace, or use the CLI. The default engine is Codex. Select Claude with `architectureAssessment.claimsEngine` or `--engine claude`. The selected CLI receives the Markdown text and a repository path inventory.
+
+```sh
+node bin/assessment.cjs extract /path/to/project --docs README.md,docs/architecture.md
+node bin/assessment.cjs extract /path/to/project --dry-run
+```
+
+Without `--docs`, extraction discovers the root README, agent and architecture documents, Markdown under `docs/`, and first-level package READMEs. The command validates the model's proposed claims, locates quoted lines, and flags unmatched quotes. Review the proposals in `.architecture-assessment/claims.json` before relying on them. A new extraction backs up existing output as `claims.previous.json`. `--dry-run` prints the full result without writing.
+
 ## Build and verify
 
 Use Node.js 22 or newer, npm, and Git.

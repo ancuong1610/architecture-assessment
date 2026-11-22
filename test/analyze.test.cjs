@@ -119,3 +119,13 @@ test("shows empty language coverage and oversized candidate count", async (t) =>
   assert.equal(graph.coverage.truncated, true);
   assert.ok(graph.warnings.some((warning) => warning.includes("No supported")));
 });
+
+test("resolves a dynamic import whose specifier is a template literal without substitutions", async (t) => {
+  const root = await fixture(t, {
+    "entry.ts": "export const load = () => import(`./feature.ts`);\nexport const other = (name: string) => import(`./${name}.ts`);",
+    "feature.ts": "export const feature = 1;",
+  });
+  const graph = await analyze(root);
+  assert.ok(graph.edges.some((edge) => edge.kind === "import" && edge.source === "file:entry.ts" && edge.target === "file:feature.ts"));
+  assert.equal(graph.coverage.unresolvedImports, 1);
+});

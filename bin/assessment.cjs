@@ -38,6 +38,41 @@ async function runTurn([action, directory, ...options]) {
   } else print(result);
 }
 
+async function runExtract(directory, options) {
+  if (!directory) throw new Error('Pass a repository folder to extract claims from.');
+  const names = new Map([['--engine', 'engine'], ['--executable', 'executable'], ['--model', 'model'],
+    ['--docs', 'docs'], ['--max-claims', 'maxClaims'], ['--output', 'output'], ['--timeout', 'timeoutMs']]);
+  const settings = {};
+  for (let index = 0; index < options.length; index++) {
+    const flag = options[index];
+    if (flag === '--dry-run') {
+      settings.dryRun = true;
+      continue;
+    }
+    const name = names.get(flag);
+    if (!name) throw new Error('Unexpected extract option: ' + flag);
+    const value = options[++index];
+    if (!value || value.startsWith('--')) throw new Error('Pass a value for ' + flag + '.');
+    if (name === 'maxClaims' && !/^\d+$/.test(value)) throw new Error('Max claims must be an integer from 1 to 200.');
+    if (name === 'timeoutMs' && !/^\d+$/.test(value)) throw new Error('Pass the engine time limit in whole seconds (1..1800).');
+    settings[name] = name === 'timeoutMs' ? Number(value) * 1000 : name === 'maxClaims' ? Number(value) : name === 'docs' ? value.split(',') : value;
+  }
+  if (settings.engine && !['codex', 'claude'].includes(settings.engine)) throw new Error('Choose the codex or claude engine.');
+  const { extractClaims } = require('../src/extract.cjs');
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  process.once('SIGINT', cancel);
+  process.once('SIGTERM', cancel);
+  try {
+    const result = await extractClaims(directory, { ...settings, signal: controller.signal });
+    const { output, generated: { report, documents } } = result;
+    print(settings.dryRun ? result : { output, report, documents });
+  } finally {
+    process.removeListener('SIGINT', cancel);
+    process.removeListener('SIGTERM', cancel);
+  }
+}
+
 async function main(args) {
   const [command, ...options] = args;
   if (command === 'turn' || command === 'serve') {
@@ -55,6 +90,7 @@ async function main(args) {
   if (!command || ['--help', '-h'].includes(command)) {
     process.stdout.write('architecture-assessment snapshot [folder] [--base ref] [--python path] [--codeboarding analysis.json | --revision sha [--parent sha]]\n' +
       'architecture-assessment intent <folder> --claims <file.json> [--python path]\n' +
+      'architecture-assessment extract <folder> [--engine codex|claude] [--executable path] [--model m] [--docs a.md,b.md] [--max-claims n (1..200, default 60)] [--timeout seconds (default 600)] [--output file] [--dry-run]\n' +
       'architecture-assessment review [folder] [--base ref] [--format markdown|json] [--python path]\n' +
       'architecture-assessment render <analysis.json> --output-dir <parent-folder> [--format md|html|mdx|rst] [--executable path]\n' +
       'architecture-assessment upstream [folder] [--executable path] [--local-model model] [--depth-cap n]\n' +
@@ -63,6 +99,7 @@ async function main(args) {
       'architecture-assessment serve <folder>\n');
     return;
   }
+  if (command === 'extract') return runExtract(directory, options);
   if (!['snapshot', 'focus', 'upstream', 'review', 'render', 'intent'].includes(command)) {
     throw new Error('Unknown command. Run architecture-assessment --help.');
   }

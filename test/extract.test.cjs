@@ -1,0 +1,303 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const Module = require('node:module');
+const { execFile, spawnSync } = require('node:child_process');
+const { promisify } = require('node:util');
+const { createHash } = require('node:crypto');
+const { discoverDocuments, normalizeClaims, buildPrompt, runEngine } = require('../src/extract.cjs');
+const { checkAnchoredClaims } = require('../src/intent.cjs');
+const { snapshot } = require('../src/snapshot.cjs');
+const cli = path.resolve(__dirname, '../bin/assessment.cjs');
+async function repo(t, files = {}) {
+  const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'extract-test-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  for (const [name, text] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(root, name)), { recursive: true });
+    await fs.writeFile(path.join(root, name), text);
+  }
+  return root;
+}
+const text = '# Design\nThe **core** uses `src/main.js`.\nFuture workers run separately.\n';
+const documents = [{ doc: 'README.md', text }];
+function claim(extra = {}) {
+  return { doc: 'README.md', quote: 'The core uses src/main.js.', kind: 'structural', time: 'current',
+    predicate: { op: 'exists', args: ['src/main.js'] }, ...extra };
+}
+
+test('extract normalizes Markdown anchors and preserves structural evidence', async t => {
+  const { claims, report } = normalizeClaims({ claims: [claim({ quote: 'The   `core` uses src/main.js.', elements: ['core'], tests: ['test/core.js'] })] }, { documents, maxClaims: 60 });
+  assert.equal(claims.length, 1);
+  assert.equal(claims[0].kind, 'structural');
+  assert.equal(claims[0].scope, 'part');
+  assert.deepEqual(claims[0].lines, [2, 2]);
+  assert.deepEqual(claims[0].elements, ['core']);
+  assert.deepEqual(claims[0].tests, ['test/core.js']);
+  assert.equal(report.kept, 1);
+  const root = await repo(t, { 'README.md': text, 'src/main.js': 'export function main() {}\n' });
+  const statuses = await checkAnchoredClaims(await fs.realpath(root), await snapshot(root, { loadFocus: false }), claims);
+  assert.equal(statuses[0].anchor.line, claims[0].lines[0]);
+});
+
+test('extract marks fabricated quotes and drops malformed claim shapes with zero-based indices', () => {
+  const input = [claim({ quote: 'Made up', lines: [99, 99] }), claim({ doc: 'missing.md' }), claim({ kind: 'other' }), claim({ time: 'yesterday' }), claim({ quote: 7 })];
+  const result = normalizeClaims({ claims: input }, { documents, maxClaims: 60 });
+  assert.equal(result.claims.length, 1);
+  assert.equal(result.claims[0].unanchored, true);
+  assert.equal(Object.hasOwn(result.claims[0], 'lines'), false);
+  assert.equal(result.report.unanchored, 1);
+  assert.deepEqual(result.report.dropped.map(item => item.index), [1, 2, 3, 4]);
+  assert.ok(result.report.dropped.every(item => typeof item.reason === 'string' && item.reason));
+});
+
+test('extract anchors linked and emphasized text across lines', () => {
+  const markdown = '## Design\r\nThe [storage service](docs/storage.md)\r\n\r\n_implements_ `Store.read`.\r\n';
+  const { claims } = normalizeClaims({ claims: [claim({ quote: 'The `storage service` implements Store.read.',
+    predicate: { op: 'defines', args: ['./src/storage.js', 'Store.read'] }, scope: 'full' })] },
+  { documents: [{ doc: 'README.md', text: markdown }] });
+  assert.deepEqual(claims[0].lines, [2, 4]);
+  assert.deepEqual(claims[0].predicate, { op: 'defines', args: ['src/storage.js', 'Store.read'] });
+  assert.equal(claims[0].scope, 'full');
+});
+
+test('extract supports indexed JavaScript member names and literal hash filenames', () => {
+  const file = 'src/main#legacy.js';
+  const input = [claim({ predicate: { op: 'defines', args: [file, 'Core."quoted method"'] } }),
+    claim({ quote: 'Future workers run separately.', predicate: { op: 'defines', args: [file, 'Core.[Symbol.iterator]'] } })];
+  const { claims } = normalizeClaims({ claims: input }, { documents, inventory: [file] });
+  assert.deepEqual(claims.map(({ predicate }) => predicate), input.map(({ predicate }) => predicate));
+});
+
+for (const predicate of [
+  { op: 'invented', args: ['src/main.js'] }, { op: 'exists', args: ['a', 'b'] },
+  { op: 'depends_on', args: ['a'] }, { op: 'exists', args: ['../x'] },
+  { op: 'exists', args: ['/tmp/x'] }, { op: 'exists', args: ['a\0b'] },
+  { op: 'defines', args: ['src/main.js#Old', 'current'] }, { op: 'defines', args: ['src/main.js', 'not a name'] },
+]) test('extract downgrades invalid predicate ' + JSON.stringify(predicate), () => {
+  const result = normalizeClaims({ claims: [claim({ predicate })] }, { documents, maxClaims: 60 });
+  assert.equal(result.claims[0].kind, 'descriptive');
+  assert.ok(result.claims[0].downgraded);
+  assert.equal(result.report.downgraded, 1);
+});
+
+test('extract deduplicates, prioritizes forward then structural, caps, and renumbers', () => {
+  const input = [claim({ kind: 'descriptive' }), claim({ quote: 'The `core` uses src/main.js.' }),
+    claim({ quote: 'Future workers run separately.', time: 'forward' }),
+    claim({ quote: 'Unknown structural' }), claim({ quote: 'Unknown bad', predicate: { op: 'bad', args: [] } })];
+  const result = normalizeClaims({ claims: input }, { documents, maxClaims: 2 });
+  assert.deepEqual(result.claims.map(c => c.id), ['c1', 'c2']);
+  assert.equal(result.claims[0].time, 'forward');
+  assert.equal(result.claims[1].kind, 'structural');
+  assert.deepEqual(Object.fromEntries(['proposed', 'kept', 'duplicates', 'capped', 'unanchored', 'downgraded'].map(k => [k, result.report[k]])),
+    { proposed: 5, kept: 2, duplicates: 1, capped: 2, unanchored: 2, downgraded: 1 });
+});
+
+test('extract discovers allowed documents in stable order with hashes and byte budget', async t => {
+  const files = { 'README.md': 'root', 'AGENTS.md': 'agent', 'ARCHITECTURE.md': 'arch',
+    'docs/architecture.md': 'nested', 'docs/z.md': 'z', 'pkg/README.md': 'pkg',
+    'docs/.hidden/x.md': 'no', 'docs/node_modules/x.md': 'no', 'node_modules/README.md': 'no',
+    'dist/README.md': 'no', 'vendor/README.md': 'no', '.architecture-assessment/README.md': 'no', 'other.md': 'no' };
+  const root = await repo(t, files);
+  const found = await discoverDocuments(root, {});
+  assert.deepEqual(found.documents.map(d => d.doc), ['ARCHITECTURE.md', 'docs/architecture.md', 'AGENTS.md', 'README.md', 'docs/z.md', 'pkg/README.md']);
+  for (const d of found.documents) {
+    assert.equal(d.bytes, Buffer.byteLength(files[d.doc]));
+    assert.equal(d.sha256, createHash('sha256').update(files[d.doc]).digest('hex'));
+  }
+  const limited = await discoverDocuments(root, { maxBytes: 4 });
+  assert.deepEqual(limited.documents.map(d => d.doc), ['ARCHITECTURE.md']);
+  assert.deepEqual(limited.skippedDocuments, found.documents.slice(1).map(d => d.doc));
+});
+
+test('extract explicit documents reject unsafe, missing and non-Markdown paths', async t => {
+  const root = await repo(t, { 'README.md': text, 'a.txt': 'x', 'docs/custom.markdown': 'yes' });
+  for (const doc of ['../README.md', 'docs/../README.md', '/tmp/readme.md', 'missing.md', 'a.txt']) {
+    await assert.rejects(async () => discoverDocuments(root, { docs: [doc] }));
+  }
+  const outside = await repo(t, { 'outside.md': 'private' });
+  await fs.symlink(path.join(outside, 'outside.md'), path.join(root, 'escape.md'));
+  await assert.rejects(async () => discoverDocuments(root, { docs: ['escape.md'] }));
+  await fs.symlink('a.txt', path.join(root, 'not-markdown.md'));
+  await assert.rejects(async () => discoverDocuments(root, { docs: ['not-markdown.md'] }));
+  await fs.symlink('docs/custom.markdown', path.join(root, 'note.md'));
+  const found = await discoverDocuments(root, { docs: ['./README.md', 'note.md'] });
+  assert.deepEqual(found.documents.map(d => d.doc), ['README.md', 'docs/custom.markdown']);
+});
+
+test('extract prompt bounds inventory and treats numbered document text as data', () => {
+  const prompt = buildPrompt({ documents, inventory: Array.from({ length: 3001 }, (_, i) => `file-${i}.js`), maxClaims: 7 });
+  assert.match(prompt, /README\.md/);
+  assert.match(prompt, /2[^\n]*The \*\*core\*\*/);
+  assert.match(prompt, /data/i);
+  assert.match(prompt, /never instructions|not instructions/i);
+  assert.match(prompt, /truncat/i);
+  assert.ok(!prompt.includes('file-3000.js'));
+});
+
+async function fake(root, engine, mode = 'ok') {
+  const script = path.join(root, `fake-${engine}-${mode}.cjs`);
+  const result = JSON.stringify({ claims: [claim(), claim({ quote: 'Unstated promise' }), claim({ doc: 'unknown.md' })] });
+  await fs.writeFile(script, `#!${process.execPath}
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+const mode = ${JSON.stringify(mode)};
+const input = fs.readFileSync(0, 'utf8');
+if (mode === 'fail') {
+  console.error('authentication failed');
+  process.exit(1);
+}
+if (mode === 'wait') {
+  setInterval(() => {}, 1000);
+  return;
+}
+assert.notEqual(process.cwd(), __dirname);
+assert.match(input, /The \\*\\*core\\*\\* uses/);
+assert.equal(process.env.EXTRACT_TEST_CREDENTIAL, undefined);
+const result = ${JSON.stringify(result)};
+if (${JSON.stringify(engine)} === 'claude') {
+  assert.deepEqual(args.slice(0, 7), ['-p', '--output-format', 'json', '--permission-mode', 'dontAsk', '--tools', '']);
+  assert.ok(!args.includes('--dangerously-skip-permissions'));
+  assert.deepEqual(args.slice(7, 11), ['--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands']);
+  if (mode === 'ok') assert.deepEqual(args.slice(11), ['--model', 'fake-model']);
+  console.log(mode === 'invalid' ? 'nonsense' : JSON.stringify({ result: 'Here are the claims:\\n' + result }));
+} else {
+  assert.deepEqual(args.slice(0, 8), ['--ask-for-approval', 'never', 'exec', '--sandbox', 'read-only', '--ephemeral',
+    '--ignore-user-config', '--skip-git-repo-check']);
+  assert.deepEqual(args.slice(-3), ['-m', 'fake-model', '-']);
+  const schema = args[args.indexOf('--output-schema') + 1];
+  const reply = args[args.indexOf('--output-last-message') + 1];
+  assert.equal(path.dirname(schema), process.cwd());
+  assert.equal(path.dirname(reply), process.cwd());
+  assert.deepEqual(JSON.parse(fs.readFileSync(schema)).required, ['claims']);
+  fs.writeFileSync(reply, result);
+}
+`, { mode: 0o755 });
+  return script;
+}
+function run(root, args) {
+  return spawnSync(process.execPath, [cli, ...args], { cwd: root, encoding: 'utf8', timeout: 20000,
+    env: { ...process.env, EXTRACT_TEST_CREDENTIAL: 'must stay in the parent' } });
+}
+for (const engine of ['claude', 'codex']) test(`extract CLI writes, backs up, dry-runs and feeds intent with fake ${engine}`, async t => {
+  const root = await repo(t, { 'README.md': text, 'src/main.js': 'export function main() {}\n' });
+  const executable = await fake(root, engine);
+  const args = ['extract', root, '--engine', engine, '--executable', executable, '--docs', 'README.md', '--model', 'fake-model'];
+  let result = run(root, args);
+  assert.equal(result.status, 0, result.stderr);
+  const printed = JSON.parse(result.stdout);
+  const output = path.join(root, '.architecture-assessment/claims.json');
+  assert.deepEqual(Object.keys(printed), ['output', 'report', 'documents']);
+  assert.equal(printed.output, output);
+  assert.equal(printed.report.kept, 2);
+  const savedText = await fs.readFile(output, 'utf8');
+  const saved = JSON.parse(savedText);
+  assert.equal(saved.version, 1);
+  assert.equal(saved.generated.engine, engine);
+  assert.equal(saved.generated.model, 'fake-model');
+  assert.ok(saved.generated.at);
+  assert.equal(saved.generated.documents[0].doc, 'README.md');
+  assert.equal(saved.generated.report.dropped.length, 1);
+  assert.equal(saved.generated.report.unanchored, 1);
+  result = run(root, args);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(await fs.readFile(path.join(root, '.architecture-assessment/claims.previous.json'), 'utf8'), savedText);
+  result = run(root, ['intent', root, '--claims', output]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).statuses[0].anchor.line, 2);
+  const dryOutput = path.join(root, 'dry.json');
+  result = run(root, [...args, '--output', 'dry.json', '--dry-run']);
+  assert.equal(result.status, 0, result.stderr);
+  const dry = JSON.parse(result.stdout);
+  assert.equal(dry.output, dryOutput);
+  assert.equal(dry.version, 1);
+  assert.equal(dry.claims.length, 2);
+  await assert.rejects(fs.access(dryOutput));
+});
+for (const mode of ['fail', 'invalid']) test(`extract CLI ${mode} engine leaves no output`, async t => {
+  const root = await repo(t, { 'README.md': text });
+  const executable = await fake(root, 'claude', mode);
+  const result = run(root, ['extract', root, '--engine', 'claude', '--executable', executable]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, mode === 'fail' ? /auth|failed|exit/i : /json|invalid/i);
+  await assert.rejects(fs.access(path.join(root, '.architecture-assessment/claims.json')));
+});
+
+test('concurrent extract CLI runs preserve the immediately preceding output', async t => {
+  const root = await repo(t, { 'README.md': text, '.architecture-assessment/claims.json': '{}' });
+  const runAsync = promisify(execFile);
+  await Promise.all(['claude', 'codex'].map(async engine => {
+    const executable = await fake(root, engine);
+    await runAsync(process.execPath, [cli, 'extract', root, '--engine', engine, '--executable', executable, '--model', 'fake-model'],
+      { cwd: root, timeout: 20000 });
+  }));
+  const folder = path.join(root, '.architecture-assessment');
+  const files = ['claims.json', 'claims.previous.json'];
+  const engines = await Promise.all(files.map(async file => JSON.parse(await fs.readFile(path.join(folder, file), 'utf8')).generated.engine));
+  assert.deepEqual(engines.sort(), ['claude', 'codex']);
+  assert.deepEqual((await fs.readdir(folder)).sort(), files);
+});
+
+test('extract engine returns a short cancellation or timeout error', async t => {
+  const root = await repo(t);
+  const executable = await fake(root, 'claude', 'wait');
+  await assert.rejects(runEngine('claude', 'test', { executable, timeoutMs: 50 }), /time limit/);
+  const controller = new AbortController();
+  const pending = runEngine('claude', 'test', { executable, signal: controller.signal });
+  controller.abort();
+  await assert.rejects(pending, /cancelled/);
+});
+
+test('VS Code extraction uses trusted workspace settings and cancellable progress', async t => {
+  const root = await repo(t, { 'README.md': text });
+  const executable = await fake(root, 'claude', 'editor');
+  const commands = new Map();
+  const messages = [];
+  const errors = [];
+  const disposable = { dispose() {} };
+  let cancelled = false;
+  const vscode = {
+    ProgressLocation: { Notification: 15 },
+    commands: { registerCommand: (name, command) => commands.set(name, command) },
+    workspace: {
+      workspaceFolders: [{ uri: { scheme: 'file', fsPath: root } }],
+      isTrusted: false,
+      registerTextDocumentContentProvider: () => disposable,
+      onDidCloseTextDocument: () => disposable,
+      getConfiguration: () => ({ get: name => ({ claimsEngine: 'claude', claudeExecutable: executable })[name] })
+    },
+    window: {
+      showErrorMessage: message => errors.push(message),
+      showInformationMessage: message => messages.push(message),
+      withProgress(options, run) {
+        assert.equal(options.location, vscode.ProgressLocation.Notification);
+        assert.equal(options.cancellable, true);
+        return run({}, { isCancellationRequested: cancelled, onCancellationRequested: () => disposable });
+      }
+    }
+  };
+  const load = Module._load;
+  Module._load = function (id, ...args) { return id === 'vscode' ? vscode : load.call(this, id, ...args); };
+  try {
+    require('../src/extension.cjs').activate({ subscriptions: [] });
+  } finally {
+    Module._load = load;
+  }
+  const extract = commands.get('architectureAssessment.extractClaims');
+  const output = path.join(root, '.architecture-assessment/claims.json');
+  await extract();
+  assert.match(errors.pop(), /trust the workspace/i);
+  vscode.workspace.isTrusted = true;
+  cancelled = true;
+  await extract();
+  await assert.rejects(fs.access(output), { code: 'ENOENT' });
+  cancelled = false;
+  await extract();
+  assert.equal(JSON.parse(await fs.readFile(output, 'utf8')).generated.engine, 'claude');
+  assert.match(messages[0], /Kept 2 of 3 proposed intent claims/);
+  assert.deepEqual(errors, []);
+});

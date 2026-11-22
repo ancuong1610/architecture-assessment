@@ -426,6 +426,7 @@ test("Task 5.3 an ambiguous Python module name can refer to either package root"
 test("Task 5.4 non-literal TypeScript imports and template literals are coverage gaps", async t => {
   const graph = await graphFrom(t, {
     "src/a/x.ts": "const n = '../b';\nimport(n);\nrequire(n);\nimport(`./${n}`);\nimport(`../b`);\nrequire(`../b`);\n",
+    "src/a/y.ts": "const n = '../b';\nimport(n);\nrequire(n);\nimport(`./${n}`);\n",
     "src/a/literal.cjs": "require('../b');\n",
     "src/a/ambient.ts": "declare function require(name: string): unknown;\nconst name = '../b'; require(name);\nexport {};",
     "src/a/node.mjs": "import { createRequire as makeRequire } from 'node:module';\nconst require = makeRequire(import.meta.url);\nconst name = '../b'; require(name);",
@@ -436,10 +437,15 @@ test("Task 5.4 non-literal TypeScript imports and template literals are coverage
     "src/other/target.cjs": "",
     "src/b.ts": "export {}",
   });
+  // A template literal without substitutions is statically known (E1(b), 2026-11-22): it resolves.
+  assert.deepEqual(checkClaim(graph, structural("depends_on", "src/a/x.ts", "src/b.ts")),
+    status("holds", { evidence: ["src/a/x.ts:5 -> src/b.ts"] }));
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "src/a/x.ts", "src/b.ts")),
+    status("contradicted", { evidence: ["src/a/x.ts:5 -> src/b.ts"] }));
   for (const op of ["depends_on", "not_depends_on"]) {
-    assert.deepEqual(checkClaim(graph, structural(op, "src/a/x.ts", "src/b.ts")),
+    assert.deepEqual(checkClaim(graph, structural(op, "src/a/y.ts", "src/b.ts")),
       status("unchecked", { reason: "incomplete evidence",
-        evidence: [2, 3, 4, 5, 6].map(line => `src/a/x.ts:${line}: unresolved '<dynamic>'`) }));
+        evidence: [2, 3, 4].map(line => `src/a/y.ts:${line}: unresolved '<dynamic>'`) }));
   }
   assert.deepEqual(checkClaim(graph, structural("not_depends_on", "src/a/literal.cjs", "src/b.ts")),
     status("contradicted", { evidence: ["src/a/literal.cjs:1 -> src/b.ts"] }));
@@ -1209,4 +1215,12 @@ test("moved symbol hints prefer qualified names and fall back to the last segmen
     ...status("not built", { evidence: ["a.ts#Old.dispatch"] }),
     hints: ["possibly moved to b.ts:2", "possibly moved to c.ts:3"],
   });
+});
+
+test("a missing directory whose name exists as a sibling file is hinted first (Outline app/types.ts)", async t => {
+  const graph = await graphFrom(t, {
+    "app/types.ts": "export type A = 1;", "app/main.ts": "", "shared/types/index.ts": "", "shared/editor/types/x.ts": ""
+  });
+  assert.deepEqual(checkClaim(graph, structural("exists", "app/types/")).hints, [
+    "exists as a file: app/types.ts", "possibly moved to shared/editor/types/", "possibly moved to shared/types/"]);
 });

@@ -1,7 +1,7 @@
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { execFile } = require('node:child_process');
+const { RESTRICTED_TOOLS, codexEnvironment, runPrompt } = require('./codex-cli.cjs');
 const { localPath, readJson, validateFocus } = require('./snapshot.cjs');
 
 const MAX_CONTEXT_BYTES = 48 * 1024;
@@ -197,35 +197,23 @@ function citesChangedSymbol(focus, symbol) {
   return label.test(focus.summary) && location.test(focus.summary);
 }
 
-function codexEnvironment() {
-  // Keep the CLI's normal authentication location without forwarding the extension host's other credentials.
-  const keys = /^(?:PATH|HOME|USERPROFILE|CODEX_HOME|LANG|LC_ALL|LC_CTYPE|SYSTEMROOT|WINDIR|PATHEXT|APPDATA|LOCALAPPDATA|XDG_RUNTIME_DIR)$/i;
-  return { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => keys.test(key))), RUST_LOG: 'off' };
-}
-
-function runCodex(executable, args, directory, prompt, signal, timeoutMs) {
-  return new Promise((resolve, reject) => {
-    const child = execFile(executable, args, {
-      cwd: directory, env: codexEnvironment(), signal, timeout: timeoutMs, killSignal: 'SIGKILL',
-      maxBuffer: MAX_REPLY_BYTES * 4, windowsHide: true
-    }, (error, stdout, stderr) => {
-      if (!error) return resolve(stdout);
-      if (signal?.aborted) return reject(new Error('Ask Codex was cancelled.'));
-      if (error.code === 'ENOENT' || error.code === 'EACCES') {
-        return reject(new Error('Codex CLI could not start. Check the configured executable path.'));
-      }
-      if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
-        return reject(new Error('Codex exceeded its output limit. Try a narrower question.'));
-      }
-      if (error.killed) return reject(new Error('Codex exceeded its time limit. Try a narrower question.'));
-      if (/not logged in|401 unauthorized|refresh token|authentication failed/i.test(stderr ?? '')) {
-        return reject(new Error('Codex authentication failed. Check your CLI sign-in with codex login status.'));
-      }
-      return reject(new Error('Codex could not answer. Check your CLI version, sign-in, and network connection, then retry.'));
-    });
-    child.stdin.on('error', () => {});
-    child.stdin.end(prompt);
-  });
+async function runCodex(executable, args, directory, prompt, signal, timeoutMs) {
+  try {
+    return await runPrompt(executable, args, prompt, { cwd: directory, signal, timeoutMs, maxBuffer: MAX_REPLY_BYTES * 4 });
+  } catch (error) {
+    if (signal?.aborted) throw new Error('Ask Codex was cancelled.');
+    if (error.code === 'ENOENT' || error.code === 'EACCES') {
+      throw new Error('Codex CLI could not start. Check the configured executable path.');
+    }
+    if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+      throw new Error('Codex exceeded its output limit. Try a narrower question.');
+    }
+    if (error.killed) throw new Error('Codex exceeded its time limit. Try a narrower question.');
+    if (/not logged in|401 unauthorized|refresh token|authentication failed/i.test(error.stderr ?? '')) {
+      throw new Error('Codex authentication failed. Check your CLI sign-in with codex login status.');
+    }
+    throw new Error('Codex could not answer. Check your CLI version, sign-in, and network connection, then retry.');
+  }
 }
 
 async function askCodexFocus(graph, question, { executable = 'codex', signal, timeoutMs = 120_000, preview, sessionId, workspaceRoot } = {}) {
@@ -272,8 +260,7 @@ async function askCodexFocus(graph, question, { executable = 'codex', signal, ti
     const args = [
       '--ask-for-approval', 'never', 'exec', '--sandbox', 'read-only',
       ...(sessionId ? ['--json', '--cd', workspaceRoot] : ['--ephemeral']), '--ignore-user-config',
-      '--skip-git-repo-check', '--disable', 'shell_tool', '--disable', 'unified_exec', '--disable', 'apps',
-      '--disable', 'browser_use', '--disable', 'hooks', '--disable', 'plugins', '-c', 'web_search="disabled"',
+      '--skip-git-repo-check', ...RESTRICTED_TOOLS,
       '--output-schema', schema, '--output-last-message', reply, ...(sessionId ? ['resume', sessionId] : []), '-'
     ];
     const stdout = await runCodex(executable, args, directory, prompt, signal, timeoutMs);
