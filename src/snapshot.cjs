@@ -19,6 +19,23 @@ function localPath(value) {
     value.split('/').every(part => part && part !== '.' && part !== '..' && part.toLowerCase() !== '.git');
 }
 
+async function localStat(root, file) {
+  if (!localPath(file)) return null;
+  let target = root;
+  let stat;
+  for (const part of file.split('/')) {
+    target += '/' + part;
+    try {
+      stat = await fs.lstat(target);
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+      throw error;
+    }
+    if (stat.isSymbolicLink()) break;
+  }
+  return stat;
+}
+
 async function localFile(root, file) {
   if (!localPath(file)) return null;
   const target = path.join(root, file);
@@ -378,4 +395,4 @@ async function snapshot(directory, { base, importFile, analysisDocument, loadFoc
   return result;
 }
 
-module.exports = { INTENT, VIEW, HISTORY_VIEW, SELECTION, localPath, localFile, readJson, snapshot, validateFocus, git, historicalGraph };
+module.exports = { INTENT, VIEW, HISTORY_VIEW, SELECTION, localPath, localStat, localFile, readJson, snapshot, validateFocus, git, historicalGraph };

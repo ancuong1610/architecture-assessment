@@ -3,9 +3,11 @@
 const fs = require("node:fs/promises");
 const { posix } = require("node:path");
 const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = require("node:fs").constants;
-const { git, localFile, localPath } = require("./snapshot.cjs");
+const { git, localFile, localPath, localStat: elementStat } = require("./snapshot.cjs");
+const { OPERATIONS, checkTextPredicate, textInventory, textOperands } = require("./intent-text.cjs");
 
-const ARITY = new Map([["exists", 1], ["defines", 2], ["depends_on", 2], ["not_depends_on", 2]]);
+const ARITY = new Map([["exists", 1], ["defines", 2], ["depends_on", 2], ["not_depends_on", 2],
+  ...[...OPERATIONS].map(op => [op, 2])]);
 const SYMBOL_KINDS = new Set(["function", "class", "method"]);
 const CODE_FILE = /\.(?:py|[cm]?[jt]s|[jt]sx)$/i;
 const IMPORT_SOURCE = /\.(?:py|[cm]?[jt]s|[jt]sx|vue|svelte|astro)$/i;
@@ -111,6 +113,23 @@ function coverageGaps(coverage, sourceFiles, targetFiles, targetComponents, pack
   return gaps;
 }
 
+function componentIds(files) {
+  const ids = new Set();
+  for (const file of files) {
+    for (let slash = file.indexOf("/"); slash !== -1; slash = file.indexOf("/", slash + 1)) {
+      ids.add(COMPONENT_PREFIX + file.slice(0, slash));
+    }
+  }
+  return ids;
+}
+
+function testCoverageGaps(coverage, file, targets, edges) {
+  const components = componentIds(targets);
+  const packageImports = edges.filter(edge =>
+    edge.kind === "import" && edge.source === FILE_PREFIX + file && components.has(edge.target));
+  return coverageGaps(coverage, [file], targets, components, packageImports);
+}
+
 function movedSymbols(graph, file, name) {
   const exact = new Map();
   const fallback = new Map();
@@ -181,6 +200,7 @@ function checkClaim(graph, claim, { repositoryFiles } = {}) {
       args.some(arg => typeof arg !== "string")) {
     return status("unchecked", "no predicate");
   }
+  if (OPERATIONS.has(op)) return status("unchecked", "needs repository");
   if (op === "defines" && args[0].endsWith("/")) {
     return status("unchecked", "no predicate");
   }
@@ -221,12 +241,7 @@ function checkClaim(graph, claim, { repositoryFiles } = {}) {
   const [sourceFiles, targetFiles] = expansions;
   const sources = new Set(sourceFiles.map(file => FILE_PREFIX + file));
   const targets = new Set(targetFiles.map(file => FILE_PREFIX + file));
-  const targetComponents = new Set();
-  for (const file of targetFiles) {
-    for (let slash = file.indexOf("/"); slash !== -1; slash = file.indexOf("/", slash + 1)) {
-      targetComponents.add(COMPONENT_PREFIX + file.slice(0, slash));
-    }
-  }
+  const targetComponents = componentIds(targetFiles);
   const targetOperand = args[1];
   const packageImports = [];
   for (const edge of graph.edges) {
@@ -372,22 +387,6 @@ function blamedRevisions(porcelain, uncommitted) {
     }
   }
   return [...revisions.values()];
-}
-
-async function elementStat(root, file) {
-  let absolute = root;
-  let stat;
-  for (const part of file.split("/")) {
-    absolute += "/" + part;
-    try {
-      stat = await fs.lstat(absolute);
-    } catch (error) {
-      if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
-      throw error;
-    }
-    if (stat.isSymbolicLink()) break;
-  }
-  return stat;
 }
 
 function containsPath(parent, file) {
@@ -544,7 +543,8 @@ function stalenessCheck(root, options) {
     let operands;
     if (kind === "descriptive" && Array.isArray(claim.elements)) operands = claim.elements;
     if (kind === "structural" && status.reason !== "no predicate") {
-      operands = predicate.op === "defines" ? predicate.args.slice(0, 1) : predicate.args;
+      operands = OPERATIONS.has(predicate.op) ? textOperands(predicate) :
+        predicate.op === "defines" ? predicate.args.slice(0, 1) : predicate.args;
     }
     if (!operands) return {};
     repo ??= await runGit(["rev-parse", "--is-inside-work-tree", "--is-shallow-repository", "--show-prefix"])
@@ -607,9 +607,18 @@ async function checkAnchoredClaims(root, graph, claims, options) {
   const statuses = checkAll(graph, claims, options);
   const documents = new Map();
   const checkStaleness = stalenessCheck(root, options);
+  let inventory;
   for (const [index, claim] of claims.entries()) {
     const { doc, quote, predicate } = claim;
     const status = statuses[index];
+    if (status.reason === "needs repository") {
+      inventory ??= textInventory(options?.textRepositoryFiles ?? options?.repositoryFiles ??
+        await require("./analyze.cjs").repositoryFiles(root));
+      Object.assign(status, await checkTextPredicate(root, graph, predicate, inventory, testCoverageGaps, expand));
+      if (status.value === "holds" && claim.scope === "part") {
+        status.reason = "partial: " + (status.reason ?? "predicate holds");
+      }
+    }
     // Only the repository-backed check can consult names that are absent from the graph.
     if (status.value === "contradicted" && predicate.op === "defines" &&
         await nameOccursInFile(root, predicate.args)) {

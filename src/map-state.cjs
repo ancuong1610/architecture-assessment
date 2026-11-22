@@ -77,6 +77,8 @@ function intentLabel(status, claim) {
   const { value, reason } = status;
   const forward = (status.time === undefined ? claim.time : status.time) === 'forward';
   const partial = reason?.includes('location only');
+  if (value === 'holds' && reason?.startsWith('partial: ')) return forward
+    ? 'PLANNED, PARTIALLY VERIFIED' : 'HOLDS (partial claim)';
   if (value === 'holds' && forward) return partial
     ? 'PLANNED, ARTIFACT EXISTS (plan itself not verified)'
     : 'PLANNED, NOW BUILT (document out of date)';

@@ -134,7 +134,7 @@ async function turnIndex(folder, session, index, mode = 'current', promptId) {
   return index;
 }
 
-async function readIntent(root, graph, files) {
+async function readIntent(root, graph, files, textRepositoryFiles) {
   const target = await localFile(root, CLAIMS);
   if (!target) return { claims: [], statuses: [], available: false };
   const stat = await fs.stat(target, { bigint: true });
@@ -143,7 +143,9 @@ async function readIntent(root, graph, files) {
       new Set(claims.map(claim => claim.id)).size !== claims.length) {
     throw new Error('Expected a claims array with unique string IDs in ' + CLAIMS + '.');
   }
-  const statuses = await checkAnchoredClaims(root, graph, claims, { repositoryFiles: files ?? await repositoryFiles(root) });
+  const statuses = await checkAnchoredClaims(root, graph, claims, {
+    repositoryFiles: files ?? await repositoryFiles(root), textRepositoryFiles
+  });
   // An extraction can republish identical claims after reviewing a changed document.
   const generation = [stat.ino, stat.mtimeNs].join(':');
   return { claims, statuses, available: true, generation };
@@ -180,9 +182,10 @@ async function fileHashes(root, files) {
 
 async function capture(root) {
   const graph = await snapshot(root, { loadFocus: false });
-  const files = (await repositoryFiles(root)).filter(workspaceFile).sort();
+  const inventory = await repositoryFiles(root);
+  const files = inventory.filter(workspaceFile).sort();
   const hashes = await fileHashes(root, files);
-  const intent = await readIntent(root, graph, Object.keys(hashes));
+  const intent = await readIntent(root, graph, Object.keys(hashes), inventory);
   return { fingerprint: graph.fingerprint, revision: graph.revision, hashes, intent,
     nodes: graph.nodes, imports: graph.edges.filter(edge => edge.kind === 'import') };
 }

@@ -71,6 +71,44 @@ test('extract supports indexed JavaScript member names and literal hash filename
   assert.deepEqual(claims.map(({ predicate }) => predicate), input.map(({ predicate }) => predicate));
 });
 
+test('extract normalizes behaviour-level predicates without changing literal operands', () => {
+  const examples = [
+    ['declares_dependency', ['./app/', '@example/library'], ['app/', '@example/library']],
+    ['contains', ['./.github/workflows/', '  ../run [a-z]  '], ['.github/workflows/', '  ../run [a-z]  ']],
+    ['not_contains', ['config#old.txt', 'ümlaut'], ['config#old.txt', 'ümlaut']],
+    ['tested_by', ['./src/main.js#Main.run', './tests/test_core.py::Class::method'], ['src/main.js#Main.run', 'tests/test_core.py::Class::method']],
+    ['tested_by', ['src/main#legacy.js#Main.#run', 'tests/core.test.js'], ['src/main#legacy.js#Main.#run', 'tests/core.test.js']],
+    ['tested_by', ['src/', 'tests/core.test.js'], ['src/', 'tests/core.test.js']],
+  ];
+  for (const [op, args, expected] of examples) {
+    const { claims, report } = normalizeClaims([claim({ predicate: { op, args } })],
+      { documents, inventory: ['src/main#legacy.js'] });
+    assert.deepEqual(claims[0].predicate, { op, args: expected });
+    assert.equal(report.downgraded, 0);
+  }
+});
+
+test('extract rejects invalid behaviour-level operands', () => {
+  const invalid = [
+    ['declares_dependency', ['../package.json', 'library']],
+    ['declares_dependency', ['package.json', '@Upper/library']],
+    ['declares_dependency', ['package.json', 'library>=1']],
+    ['contains', ['/etc/example', 'literal']],
+    ['contains', ['config.yml', 'a']],
+    ['not_contains', ['config.yml', 'x'.repeat(201)]],
+    ['not_contains', ['config.yml']],
+    ['tested_by', ['src/main.js#Not a symbol', 'tests/core.js']],
+    ['tested_by', ['src/main.js', '../tests/core.js::named']],
+    ['tested_by', ['src/main.js', 'tests/::named']],
+    ['tested_by', ['src/main.js', 'tests/core.js::']],
+  ];
+  for (const [op, args] of invalid) {
+    const { claims, report } = normalizeClaims([claim({ predicate: { op, args } })], { documents });
+    assert.equal(claims[0].kind, 'descriptive', `${op} ${JSON.stringify(args)}`);
+    assert.equal(report.downgraded, 1);
+  }
+});
+
 for (const predicate of [
   { op: 'invented', args: ['src/main.js'] }, { op: 'exists', args: ['a', 'b'] },
   { op: 'depends_on', args: ['a'] }, { op: 'exists', args: ['../x'] },
@@ -135,6 +173,12 @@ test('extract prompt bounds inventory and treats numbered document text as data'
   assert.match(prompt, /never instructions|not instructions/i);
   assert.match(prompt, /truncat/i);
   assert.ok(!prompt.includes('file-3000.js'));
+});
+
+test('extract prompt gives document-grounding rules for behaviour-level predicates', () => {
+  const prompt = buildPrompt({ documents, inventory: [] });
+  assert.match(prompt, /Predicates:.*declares_dependency.*contains.*not_contains.*tested_by/);
+  assert.match(prompt, /8\..*package\.json.*pyproject\.toml.*\.github\/workflows\/.*names the test/);
 });
 
 async function fake(root, engine, mode = 'ok') {

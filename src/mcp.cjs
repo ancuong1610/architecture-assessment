@@ -5,6 +5,7 @@ const { snapshot, git, localFile, readJson, validateFocus, VIEW } = require('./s
 const { qualifiedName } = require('./intent.cjs');
 const { writeFocusDraft } = require('./visual-focus.cjs');
 const { readTurns, latestTurn, readIntent, carryPending, LOCAL_GIT, SELECTION } = require('./turns.cjs');
+const { OPERATIONS, textOperands } = require('./intent-text.cjs');
 
 const LIMIT = 200;
 const DETAIL_LIMIT = 12;
@@ -322,6 +323,7 @@ function claimFilterForElement(context, node) {
     if (predicate.op === 'defines' && predicate.args.length === 2) {
       return matches(predicate.args[0]) || matches(predicate.args.join('#'));
     }
+    if (OPERATIONS.has(predicate.op)) return textOperands(predicate).some(matches);
     return predicate.args.some(matches);
   };
 }

@@ -73,7 +73,7 @@ async function inventory(root, warnings, { includeSymlinks = false } = {}) {
     const rows = stdout.split("\0").filter(Boolean);
     const paths = rows.slice(0, MAX_INVENTORY_ENTRIES);
     const symlinks = includeSymlinks ? gitSymlinks(root, paths) : [];
-    return { paths, symlinks, truncated: rows.length > MAX_INVENTORY_ENTRIES };
+    return { paths, symlinks, truncated: rows.length > MAX_INVENTORY_ENTRIES, git: true };
   } catch {
     warnings.push("Git inventory unavailable. Directory scan respects built-in exclusions and may include .gitignore matches.");
   }
@@ -106,11 +106,14 @@ async function inventory(root, warnings, { includeSymlinks = false } = {}) {
 }
 
 async function repositoryFiles(root) {
-  const { paths } = await inventory(root, []);
-  return [...new Set(paths)].filter(file => {
+  const evidenceInventory = await inventory(root, []);
+  const files = [...new Set(evidenceInventory.paths)].filter(file => {
     const absolute = path.resolve(root, file);
     return relativeTo(root, absolute) === file && regularFile(absolute);
   });
+  // Structural callers use regular files; text checks also need to account for skipped Git entries.
+  Object.defineProperty(files, "evidenceInventory", { value: evidenceInventory });
+  return files;
 }
 
 function readBounded(absolute) {
