@@ -651,6 +651,15 @@ function activate(context) {
     return vscode.commands.registerCommand(name, () => openPanel(context, mode).catch(error =>
       vscode.window.showErrorMessage('Architecture Assessment: ' + error.message)));
   }
+  // One visible entry point: a new user should not need to know command names.
+  const entry = vscode.window.createStatusBarItem?.(vscode.StatusBarAlignment?.Left, 100);
+  if (entry) {
+    entry.text = '$(type-hierarchy) Architecture';
+    entry.tooltip = 'Open the architecture map and the document claims checked against the code';
+    entry.command = 'architectureAssessment.open';
+    entry.show();
+    context.subscriptions.push(entry);
+  }
   context.subscriptions.push(
     vscode.workspace.registerTextDocumentContentProvider(DIFF_SCHEME, {
       provideTextDocumentContent: uri => historyDocuments.get(uri.query) ?? ''

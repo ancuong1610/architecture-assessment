@@ -12,6 +12,7 @@
     "Visualization",
     "Other"
   ],
+  "activationEvents": ["onStartupFinished"],
   "main": "./src/extension.cjs",
   "bin": {
     "architecture-assessment": "./bin/assessment.cjs"
