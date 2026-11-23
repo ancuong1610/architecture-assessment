@@ -174,7 +174,9 @@ test("v2.2h resolves graph operands from the claim document", async t => {
     [nested("exists", "/src/index.ts"), "not built", null, undefined, ["/src/index.ts"]],
     [{ ...nested("exists", "./core/x.ts"), doc: "AGENTS.md" }, "not built", null, undefined, ["./core/x.ts"]],
     [{ ...nested("exists", "vitest.config.ts"), doc: "AGENTS.md" }, "unchecked", "ambiguous bare name"],
-    [nested("defines", "src/exact.ts", "nested"), "contradicted", null],
+    // v2.2i: both readings exist and disagree, so no verdict.
+    [nested("defines", "src/exact.ts", "nested"), "unchecked",
+      `two readings: src/exact.ts gives contradicted, ${directory}src/exact.ts gives holds`],
     [nested("defines", "./src/continueSDK.ts", "init"), "holds", reason, [directory + "src/continueSDK.ts", "init"]],
     [nested("depends_on", "src/index.ts", "src/continueSDK.ts#init"), "holds", reason,
       [directory + "src/index.ts", directory + "src/continueSDK.ts#init"],
