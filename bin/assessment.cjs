@@ -41,7 +41,8 @@ async function runTurn([action, directory, ...options]) {
 async function runExtract(directory, options) {
   if (!directory) throw new Error('Pass a repository folder to extract claims from.');
   const names = new Map([['--engine', 'engine'], ['--executable', 'executable'], ['--model', 'model'],
-    ['--docs', 'docs'], ['--max-claims', 'maxClaims'], ['--output', 'output'], ['--timeout', 'timeoutMs']]);
+    ['--docs', 'docs'], ['--max-claims', 'maxClaims'], ['--concurrency', 'concurrency'],
+    ['--output', 'output'], ['--timeout', 'timeoutMs']]);
   const settings = {};
   for (let index = 0; index < options.length; index++) {
     const flag = options[index];
@@ -49,13 +50,21 @@ async function runExtract(directory, options) {
       settings.dryRun = true;
       continue;
     }
+    if (flag === '--per-document' || flag === '--single-call') {
+      settings.perDocument = flag === '--per-document';
+      continue;
+    }
     const name = names.get(flag);
     if (!name) throw new Error('Unexpected extract option: ' + flag);
     const value = options[++index];
     if (!value || value.startsWith('--')) throw new Error('Pass a value for ' + flag + '.');
-    if (name === 'maxClaims' && !/^\d+$/.test(value)) throw new Error('Max claims must be an integer from 1 to 200.');
+    if (name === 'maxClaims' && !/^\d+$/.test(value)) throw new Error('Max claims must be an integer from 1 to 1000.');
+    if (name === 'concurrency' && !/^\d+$/.test(value)) throw new Error('Concurrency must be an integer from 1 to 4.');
     if (name === 'timeoutMs' && !/^\d+$/.test(value)) throw new Error('Pass the engine time limit in whole seconds (1..1800).');
-    settings[name] = name === 'timeoutMs' ? Number(value) * 1000 : name === 'maxClaims' ? Number(value) : name === 'docs' ? value.split(',') : value;
+    if (name === 'timeoutMs') settings[name] = Number(value) * 1000;
+    else if (name === 'maxClaims' || name === 'concurrency') settings[name] = Number(value);
+    else if (name === 'docs') settings[name] = value.split(',');
+    else settings[name] = value;
   }
   if (settings.engine && !['codex', 'claude'].includes(settings.engine)) throw new Error('Choose the codex or claude engine.');
   const { extractClaims } = require('../src/extract.cjs');
@@ -95,7 +104,7 @@ async function main(args) {
   if (!command || ['--help', '-h'].includes(command)) {
     process.stdout.write('architecture-assessment snapshot [folder] [--base ref] [--python path] [--codeboarding analysis.json | --revision sha [--parent sha]]\n' +
       'architecture-assessment intent <folder> --claims <file.json> [--python path]\n' +
-      'architecture-assessment extract <folder> [--engine codex|claude] [--executable path] [--model m] [--docs a.md,b.md] [--max-claims n (1..200, default 60)] [--timeout seconds (default 600)] [--output file] [--dry-run]\n' +
+      'architecture-assessment extract <folder> [--engine codex|claude] [--executable path] [--model m] [--docs a.md,b.md] [--per-document|--single-call] [--max-claims n (1..1000, default 400)] [--concurrency n (1..4, default 3)] [--timeout seconds (default 600)] [--output file] [--dry-run]\n' +
       'architecture-assessment review [folder] [--base ref] [--format markdown|json] [--python path]\n' +
       'architecture-assessment render <analysis.json> --output-dir <parent-folder> [--format md|html|mdx|rst] [--executable path]\n' +
       'architecture-assessment upstream [folder] [--executable path] [--local-model model] [--depth-cap n]\n' +

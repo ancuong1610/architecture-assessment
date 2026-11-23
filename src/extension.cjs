@@ -85,11 +85,13 @@ async function extractWorkspaceClaims(selectedFolder) {
   const root = await realpath(folder.uri.fsPath);
   const discovered = await discoverDocuments(root);
   const { documents } = discovered;
+  const requests = Math.max(1, documents.length);
   const size = (documents.reduce((total, doc) => total + doc.bytes, 0) / 1000).toFixed(1);
   const paths = documents.slice(0, 5).map(({ doc }) => doc.replace(/[\u0000-\u001f\u007f]/g,
     character => JSON.stringify(character).slice(1, -1)));
   if (documents.length > 5) paths.push(`+${documents.length - 5} more`);
   const detail = [
+    `${requests} ${requests === 1 ? 'request' : 'requests'} to ${engine}`,
     `${documents.length} ${documents.length === 1 ? 'document' : 'documents'} · ${size} KB`,
     ...paths,
     '',
@@ -112,9 +114,10 @@ async function extractWorkspaceClaims(selectedFolder) {
   });
   if (!result) return;
   // Open working-tree maps already watch the claims file and refresh on publication.
-  const { report, skippedDocuments } = result.generated;
+  const { report, skippedDocuments, failedDocuments } = result.generated;
   const details = [[report.dropped.length, 'dropped'], [report.downgraded, 'downgraded'], [report.unanchored, 'unanchored'],
-    [report.duplicates, 'duplicates'], [report.capped, 'over the cap'], [skippedDocuments.length, 'documents skipped']]
+    [report.duplicates, 'duplicates'], [report.capped, 'over the cap'], [skippedDocuments.length, 'documents skipped'],
+    [failedDocuments.length, failedDocuments.length === 1 ? 'document failed' : 'documents failed']]
     .filter(([count]) => count > 0).map(([count, label]) => `${count} ${label}`);
   const summary = `Kept ${report.kept} of ${report.proposed} proposed intent claims`;
   vscode.window.showInformationMessage(`${summary}${details.length ? ` (${details.join(', ')})` : ''}.`);

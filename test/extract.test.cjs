@@ -8,7 +8,7 @@ const Module = require('node:module');
 const { execFile, spawnSync } = require('node:child_process');
 const { promisify } = require('node:util');
 const { createHash } = require('node:crypto');
-const { discoverDocuments, normalizeClaims, buildPrompt, runEngine } = require('../src/extract.cjs');
+const { discoverDocuments, normalizeClaims, buildPrompt, runEngine, extractClaims } = require('../src/extract.cjs');
 const { checkAnchoredClaims } = require('../src/intent.cjs');
 const { snapshot } = require('../src/snapshot.cjs');
 const cli = path.resolve(__dirname, '../bin/assessment.cjs');
@@ -181,7 +181,7 @@ test('extract prompt gives document-grounding rules for behaviour-level predicat
   assert.match(prompt, /8\..*package\.json.*pyproject\.toml.*\.github\/workflows\/.*names the test/);
 });
 
-async function fake(root, engine, mode = 'ok') {
+async function fake(root, engine, mode = 'ok', config = {}) {
   const script = path.join(root, `fake-${engine}-${mode}.cjs`);
   const result = JSON.stringify({ claims: [claim(), claim({ quote: 'Unstated promise' }), claim({ doc: 'unknown.md' })] });
   await fs.writeFile(script, `#!${process.execPath}
@@ -197,6 +197,32 @@ if (mode === 'fail') {
 }
 if (mode === 'wait') {
   setInterval(() => {}, 1000);
+  return;
+}
+if (mode === 'documents') {
+  const { responses = {}, delayMs = 0 } = ${JSON.stringify(config)};
+  const docs = [...input.matchAll(/^Begin document data (.+)$/gm)].map(match => JSON.parse(match[1]));
+  const cap = Number(input.match(/Return at most (\\d+) claims/)[1]);
+  const inventory = JSON.parse(input.match(/Repository file inventory[^\\n]*\\n\\n([^\\n]+)/)[1]);
+  const record = event => fs.appendFileSync(path.join(__dirname, 'engine-events.jsonl'),
+    JSON.stringify({ event, docs, cap, inventory }) + '\\n');
+  record('start');
+  const response = docs.length === 1 ? responses[docs[0]] : undefined;
+  if (response === 'wait') {
+    setInterval(() => {}, 1000);
+    return;
+  }
+  setTimeout(() => {
+    record('end');
+    if (response === 'fail') {
+      console.error('authentication failed');
+      process.exitCode = 1;
+    } else if (response === 'invalid') console.log('nonsense');
+    else {
+      const result = Array.isArray(response) || !response ? { claims: response ?? [] } : response;
+      console.log(JSON.stringify({ result: JSON.stringify(result) }));
+    }
+  }, delayMs);
   return;
 }
 assert.notEqual(process.cwd(), __dirname);
@@ -227,6 +253,103 @@ function run(root, args) {
   return spawnSync(process.execPath, [cli, ...args], { cwd: root, encoding: 'utf8', timeout: 20000,
     env: { ...process.env, EXTRACT_TEST_CREDENTIAL: 'must stay in the parent' } });
 }
+
+async function engineEvents(root) {
+  const log = await fs.readFile(path.join(root, 'engine-events.jsonl'), 'utf8');
+  return log.trim().split('\n').map(line => JSON.parse(line));
+}
+
+test('extract defaults to one prompt per document, with shared inventory and the full cap per call', async t => {
+  const root = await repo(t, {
+    'README.md': 'é'.repeat(35), 'docs/empty.md': '', 'docs/tiny.md': 'x'.repeat(3),
+    'docs/other.md': 'y'.repeat(27), 'src/main.js': ''
+  });
+  const executable = await fake(root, 'claude', 'documents');
+  const { generated } = await extractClaims(root, { engine: 'claude', executable, dryRun: true });
+  const starts = (await engineEvents(root)).filter(({ event }) => event === 'start');
+  assert.deepEqual(starts.map(({ docs, cap }) => [docs, cap]).sort(), [
+    // Bytes do not predict claim density (Outline: a 3.9 KB tree held 59 claims), so every call may use the whole cap.
+    [["README.md"], 400], [["docs/empty.md"], 400], [["docs/other.md"], 400], [["docs/tiny.md"], 400]
+  ]);
+  for (const { inventory } of starts) assert.ok(inventory.includes('src/main.js'));
+  assert.equal(generated.report.calls, 4);
+  assert.equal(generated.report.failedCalls, 0);
+  assert.deepEqual(generated.failedDocuments, []);
+});
+
+test('extract keeps successful claims after error, invalid JSON, and timeout and applies the global cap after merging', async t => {
+  const root = await repo(t, { 'README.md': text, 'docs/forward.md': text,
+    'docs/fail.md': text, 'docs/invalid.md': text, 'docs/wait.md': text });
+  const planned = claim({ doc: 'docs/forward.md', quote: 'Future workers run separately.', time: 'forward' });
+  const executable = await fake(root, 'claude', 'documents', { responses: {
+    'README.md': { claims: [claim(), claim(), claim({ doc: 'docs/fail.md', time: 'forward' })], error: 'irrelevant extra field' },
+    'docs/forward.md': [planned],
+    'docs/fail.md': 'fail', 'docs/invalid.md': 'invalid', 'docs/wait.md': 'wait'
+  } });
+  const result = await extractClaims(root, { engine: 'claude', executable, maxClaims: 1, timeoutMs: 1500 });
+  assert.deepEqual(result.claims.map(({ id, doc, lines }) => ({ id, doc, lines })),
+    [{ id: 'c1', doc: 'docs/forward.md', lines: [3, 3] }]);
+  const { failedDocuments, report } = result.generated;
+  assert.deepEqual(failedDocuments.map(({ doc }) => doc), ['docs/fail.md', 'docs/invalid.md', 'docs/wait.md']);
+  assert.match(failedDocuments[0].error, /authentication failed/);
+  assert.match(failedDocuments[1].error, /invalid JSON/);
+  assert.match(failedDocuments[2].error, /time limit/);
+  assert.equal(report.calls, 5);
+  assert.equal(report.failedCalls, 3);
+  assert.equal(report.proposed, 4);
+  assert.deepEqual(report.dropped, [{ index: 2, reason: 'claim names a different document' }]);
+  assert.equal(report.duplicates, 1);
+  assert.equal(report.capped, 1);
+  assert.deepEqual(JSON.parse(await fs.readFile(result.output, 'utf8')).generated.failedDocuments, failedDocuments);
+});
+
+test('extract rejects with the first document error when all calls fail', async t => {
+  const root = await repo(t, { 'README.md': text, 'docs/fail.md': text });
+  const executable = await fake(root, 'claude', 'documents', { responses: { 'README.md': 'invalid', 'docs/fail.md': 'fail' } });
+  await assert.rejects(extractClaims(root, { engine: 'claude', executable }), /invalid JSON/);
+  await assert.rejects(fs.access(path.join(root, '.architecture-assessment/claims.json')), { code: 'ENOENT' });
+});
+
+test('extract bounds overlapping calls at the default and configured concurrency', async t => {
+  for (const [concurrency, limit] of [[undefined, 3], [1, 1], [4, 4]]) {
+    const root = await repo(t, Object.fromEntries(Array.from({ length: 6 }, (_, index) => [`docs/${index}.md`, text])));
+    const executable = await fake(root, 'claude', 'documents', { delayMs: 250 });
+    await extractClaims(root, { engine: 'claude', executable, concurrency, dryRun: true });
+    let active = 0;
+    let peak = 0;
+    for (const { event } of await engineEvents(root)) {
+      active += event === 'start' ? 1 : -1;
+      peak = Math.max(peak, active);
+    }
+    assert.equal(active, 0);
+    assert.equal(peak, limit);
+  }
+});
+
+test('extract rejects invalid concurrency limits', async t => {
+  const root = await repo(t, { 'README.md': text });
+  const executable = await fake(root, 'claude', 'documents');
+  for (const concurrency of [0, 5, 1.5]) {
+    await assert.rejects(extractClaims(root, { engine: 'claude', executable, concurrency }), /concurrency.*1 to 4/i);
+  }
+  await assert.rejects(fs.access(path.join(root, 'engine-events.jsonl')), { code: 'ENOENT' });
+});
+
+test('extract CLI single-call mode sends all documents together and per-document mode can be forced', async t => {
+  const root = await repo(t, { 'README.md': text, 'docs/other.md': text });
+  const executable = await fake(root, 'claude', 'documents');
+  const args = ['extract', root, '--engine', 'claude', '--executable', executable, '--dry-run'];
+  const single = run(root, [...args, '--single-call', '--max-claims', '10']);
+  assert.equal(single.status, 0, single.stderr);
+  const { generated } = JSON.parse(single.stdout);
+  assert.equal(generated.report.calls, 1);
+  assert.equal(generated.report.failedCalls, 0);
+  const forced = run(root, [...args, '--per-document', '--docs', 'README.md', '--max-claims', '10', '--concurrency', '1']);
+  assert.equal(forced.status, 0, forced.stderr);
+  const starts = (await engineEvents(root)).filter(({ event }) => event === 'start');
+  assert.deepEqual(starts.map(({ docs, cap }) => [docs, cap]), [[['README.md', 'docs/other.md'], 10], [['README.md'], 10]]);
+});
+
 for (const engine of ['claude', 'codex']) test(`extract CLI writes, backs up, dry-runs and feeds intent with fake ${engine}`, async t => {
   const root = await repo(t, { 'README.md': text, 'src/main.js': 'export function main() {}\n' });
   const executable = await fake(root, engine);
@@ -303,7 +426,10 @@ test('VS Code extraction uses trusted workspace settings and cancellable progres
   const extra = Object.fromEntries(['a', 'b', 'c', 'd', 'e'].map(name => [`docs/${name}.md`, name]));
   const root = await repo(t, { 'README.md': text, ...extra });
   const { documents: approvedDocuments } = await discoverDocuments(root);
-  const executable = await fake(root, 'claude', 'editor');
+  const executable = await fake(root, 'claude', 'documents', { responses: {
+    'README.md': [claim(), claim({ quote: 'Unstated promise' }), claim({ doc: 'unknown.md' })],
+    'docs/a.md': 'fail'
+  } });
   const commands = new Map();
   const messages = [];
   const errors = [];
@@ -361,6 +487,7 @@ test('VS Code extraction uses trusted workspace settings and cancellable progres
   const disclosure = [warning.message, warning.options.detail].join('\n');
   assert.match(disclosure, /claude/);
   assert.match(disclosure, /6 documents/);
+  assert.match(disclosure, /6 requests to claude/);
   assert.ok(disclosure.includes((approvedDocuments.reduce((sum, doc) => sum + doc.bytes, 0) / 1000).toFixed(1) + ' KB'));
   for (const { doc } of approvedDocuments.slice(0, 5)) assert.ok(disclosure.includes(doc), doc);
   assert.ok(!disclosure.includes(approvedDocuments[5].doc));
@@ -378,6 +505,7 @@ test('VS Code extraction uses trusted workspace settings and cancellable progres
   assert.deepEqual(generated.documents, approvedDocuments.map(({ doc, sha256, bytes }) => ({ doc, sha256, bytes })));
   assert.equal(warnings.length, 3);
   assert.match(messages[0], /Kept 2 of 3 proposed intent claims/);
+  assert.match(messages[0], /1 document failed/);
   assert.deepEqual(errors, []);
 });
 
