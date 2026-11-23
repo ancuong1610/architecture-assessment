@@ -233,6 +233,7 @@ for (const engine of ['claude', 'codex']) test(`extract CLI writes, backs up, dr
   const args = ['extract', root, '--engine', engine, '--executable', executable, '--docs', 'README.md', '--model', 'fake-model'];
   let result = run(root, args);
   assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.stderr.trim().split('\n'), [`Extracting with ${engine}: "README.md"`]);
   const printed = JSON.parse(result.stdout);
   const output = path.join(root, '.architecture-assessment/claims.json');
   assert.deepEqual(Object.keys(printed), ['output', 'report', 'documents']);
@@ -283,7 +284,9 @@ test('concurrent extract CLI runs preserve the immediately preceding output', as
   const files = ['claims.json', 'claims.previous.json'];
   const engines = await Promise.all(files.map(async file => JSON.parse(await fs.readFile(path.join(folder, file), 'utf8')).generated.engine));
   assert.deepEqual(engines.sort(), ['claude', 'codex']);
-  assert.deepEqual((await fs.readdir(folder)).sort(), files);
+  const entries = await fs.readdir(folder);
+  assert.ok(entries.includes('.gitignore'));
+  assert.deepEqual(entries.filter(entry => entry !== '.gitignore').sort(), files);
 });
 
 test('extract engine returns a short cancellation or timeout error', async t => {
@@ -297,13 +300,19 @@ test('extract engine returns a short cancellation or timeout error', async t => 
 });
 
 test('VS Code extraction uses trusted workspace settings and cancellable progress', async t => {
-  const root = await repo(t, { 'README.md': text });
+  const extra = Object.fromEntries(['a', 'b', 'c', 'd', 'e'].map(name => [`docs/${name}.md`, name]));
+  const root = await repo(t, { 'README.md': text, ...extra });
+  const { documents: approvedDocuments } = await discoverDocuments(root);
   const executable = await fake(root, 'claude', 'editor');
   const commands = new Map();
   const messages = [];
   const errors = [];
+  const warnings = [];
   const disposable = { dispose() {} };
   let cancelled = false;
+  let choice;
+  let onConsent;
+  let progress = 0;
   const vscode = {
     ProgressLocation: { Notification: 15 },
     commands: { registerCommand: (name, command) => commands.set(name, command) },
@@ -317,7 +326,13 @@ test('VS Code extraction uses trusted workspace settings and cancellable progres
     window: {
       showErrorMessage: message => errors.push(message),
       showInformationMessage: message => messages.push(message),
+      async showWarningMessage(message, options, ...buttons) {
+        warnings.push({ message, options, buttons });
+        if (choice === 'Extract') await onConsent?.();
+        return choice;
+      },
       withProgress(options, run) {
+        progress++;
         assert.equal(options.location, vscode.ProgressLocation.Notification);
         assert.equal(options.cancellable, true);
         return run({}, { isCancellationRequested: cancelled, onCancellationRequested: () => disposable });
@@ -335,13 +350,33 @@ test('VS Code extraction uses trusted workspace settings and cancellable progres
   const output = path.join(root, '.architecture-assessment/claims.json');
   await extract();
   assert.match(errors.pop(), /trust the workspace/i);
+  assert.equal(warnings.length, 0);
   vscode.workspace.isTrusted = true;
+  await extract();
+  await assert.rejects(fs.access(output), { code: 'ENOENT' });
+  assert.equal(progress, 0);
+  const [warning] = warnings;
+  assert.equal(warning.options.modal, true);
+  assert.deepEqual(warning.buttons, ['Extract']);
+  const disclosure = [warning.message, warning.options.detail].join('\n');
+  assert.match(disclosure, /claude/);
+  assert.match(disclosure, /6 documents/);
+  assert.ok(disclosure.includes((approvedDocuments.reduce((sum, doc) => sum + doc.bytes, 0) / 1000).toFixed(1) + ' KB'));
+  for (const { doc } of approvedDocuments.slice(0, 5)) assert.ok(disclosure.includes(doc), doc);
+  assert.ok(!disclosure.includes(approvedDocuments[5].doc));
+  assert.match(disclosure, /\+1 more/);
+  assert.match(disclosure, /These documents are sent to claude to extract claims\. Code is not sent; the file list is\./);
+  choice = 'Extract';
   cancelled = true;
   await extract();
   await assert.rejects(fs.access(output), { code: 'ENOENT' });
   cancelled = false;
+  onConsent = () => fs.writeFile(path.join(root, 'README.md'), 'Changed after the consent prompt opened.');
   await extract();
-  assert.equal(JSON.parse(await fs.readFile(output, 'utf8')).generated.engine, 'claude');
+  const { generated } = JSON.parse(await fs.readFile(output, 'utf8'));
+  assert.equal(generated.engine, 'claude');
+  assert.deepEqual(generated.documents, approvedDocuments.map(({ doc, sha256, bytes }) => ({ doc, sha256, bytes })));
+  assert.equal(warnings.length, 3);
   assert.match(messages[0], /Kept 2 of 3 proposed intent claims/);
   assert.deepEqual(errors, []);
 });

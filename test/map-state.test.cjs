@@ -3,7 +3,7 @@ const { execFileSync } = require('node:child_process');
 const { existsSync, readFileSync } = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const { selectionPayload, turnOverlay, intentLabel, groupIntentClaims } = require('../src/map-state.cjs');
+const { selectionPayload, turnOverlay, intentLabel, intentFixPrompt, groupIntentClaims } = require('../src/map-state.cjs');
 
 test('selection uses current snapshot nodes and source anchors, with at most 50 unique IDs', () => {
   const graph = { fingerprint: 'current', nodes: [
@@ -79,6 +79,50 @@ test('intent groups preserve scope labels, document anchors, moved hints and sta
   assert.deepEqual(unanchored.staleEvidence, staleEvidence);
   assert.deepEqual(unanchored.hints, hints);
   assert.equal(groups[1].claims[0].line, 20);
+});
+
+test('intent groups flag attention once and link actual predicate operands to the map', () => {
+  const graph = { nodes: [
+    { id: 'component:src', kind: 'component' },
+    { id: 'file:src/a.ts', kind: 'file', file: 'src/a.ts' },
+    { id: 'typescript:src/a.ts#run', kind: 'function', file: 'src/a.ts' }
+  ] };
+  const cases = [
+    ['mismatch', 'contradicted', { op: 'depends_on', args: ['missing.ts', 'src/'] }, {}, true, 'component:src'],
+    ['planned', 'not built', { op: 'exists', args: ['missing.ts'] }, { time: 'forward' }, true],
+    ['built', 'holds', { op: 'defines', args: ['src/a.ts', 'run'] }, { time: 'forward' }, true, 'typescript:src/a.ts#run'],
+    ['stale', 'holds', { op: 'exists', args: ['src/a.ts#run'] }, { stale: true }, true, 'typescript:src/a.ts#run'],
+    ['stale-mismatch', 'contradicted', { op: 'exists', args: ['missing.ts'] }, { stale: true }, true],
+    ['partial', 'holds', { op: 'exists', args: ['src/a.ts'] }, { time: 'forward', reason: 'partial: location only' }, false],
+    ['literal', 'contradicted', { op: 'contains', args: ['missing.ts', 'src/a.ts'] }, {}, true],
+    ['file', 'contradicted', { op: 'defines', args: ['src/a.ts', 'retired'] }, {}, true, 'file:src/a.ts'],
+    ['test', 'contradicted', { op: 'tested_by', args: ['missing.ts', 'src/a.ts::test name'] }, {}, true, 'file:src/a.ts'],
+    ['description', 'unchecked', undefined, { reason: 'not structural' }, false],
+    ['pending', 'pending', undefined, {}, false]
+  ];
+  const groups = groupIntentClaims({ graph,
+    claims: cases.map(([id, , predicate]) => ({ id, predicate })),
+    statuses: cases.map(([claimId, value, , details]) => ({ claimId, value, ...details }))
+  });
+  const items = new Map(groups.flatMap(group => group.claims.map(item => [item.id, item])));
+  for (const [id, , , , needsAttention, mapNode] of cases) {
+    assert.equal(items.get(id).needsAttention, needsAttention, id);
+    assert.equal(items.get(id).mapNode, mapNode, id);
+  }
+});
+
+test('a fix prompt includes all evidence and hints without using an unverified line', () => {
+  const claim = { doc: 'docs/design.md', quote: 'The UI lives in this file.', lines: [4, 7],
+    predicate: { op: 'defines', args: ['ui.ts', 'render'] } };
+  const status = { value: 'contradicted', unanchored: true,
+    evidence: ['first observation', 'second observation'], hints: ['first suggestion', 'second suggestion'] };
+  assert.equal(intentFixPrompt(claim, status), [
+    'The project document docs/design.md says: "The UI lives in this file.".',
+    'The architecture check defines(ui.ts, render) returned MISMATCH (contradicted).',
+    'Evidence: first observation; second observation',
+    'Hints: first suggestion; second suggestion',
+    'Decide whether the document or the code is out of date. Make the smaller correct change to one of them, explain which and why, and do not change anything else.'
+  ].join('\n'));
 });
 
 const evaluation = path.resolve(__dirname, '../../../Master Thesis/evaluation');

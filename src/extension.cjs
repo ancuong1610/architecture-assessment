@@ -5,7 +5,7 @@ const { Worker } = require('node:worker_threads');
 const vscode = require('vscode');
 const { localFile, INTENT, VIEW, git } = require('./snapshot.cjs');
 const { CLAIMS, STATE } = require('./turns.cjs');
-const { selectionPayload, writeSelection } = require('./map-state.cjs');
+const { selectionPayload, writeSelection, intentFixPrompt } = require('./map-state.cjs');
 const { renderer, boardingPage, renderBridge } = require('./boarding-view.cjs');
 const { readExportComparison } = require('./export-comparison.cjs');
 const { readBaselineText } = require('./git-evidence.cjs');
@@ -73,21 +73,37 @@ async function openHistory(context, selectedFolder) {
   if (folder) openHistoryPanel(vscode, context, await realpath(folder.uri.fsPath), historyDocument);
 }
 
-async function extractWorkspaceClaims() {
+async function extractWorkspaceClaims(selectedFolder) {
   if (!vscode.workspace.isTrusted) throw new Error('Trust the workspace before extracting intent claims.');
-  const folder = await workspace();
+  const folder = selectedFolder ? vscode.workspace.workspaceFolders?.find(candidate =>
+    candidate.uri.scheme === 'file' && candidate.uri.fsPath === selectedFolder.uri?.fsPath) : await workspace();
   if (!folder) return;
   const config = vscode.workspace.getConfiguration('architectureAssessment', folder.uri);
   const engine = config.get('claimsEngine', 'codex');
   const executable = config.get(engine === 'claude' ? 'claudeExecutable' : 'codexExecutable', engine);
-  const { extractClaims } = require('./extract.cjs');
+  const { discoverDocuments, extractClaims } = require('./extract.cjs');
+  const root = await realpath(folder.uri.fsPath);
+  const discovered = await discoverDocuments(root);
+  const { documents } = discovered;
+  const size = (documents.reduce((total, doc) => total + doc.bytes, 0) / 1000).toFixed(1);
+  const paths = documents.slice(0, 5).map(({ doc }) => doc.replace(/[\u0000-\u001f\u007f]/g,
+    character => JSON.stringify(character).slice(1, -1)));
+  if (documents.length > 5) paths.push(`+${documents.length - 5} more`);
+  const detail = [
+    `${documents.length} ${documents.length === 1 ? 'document' : 'documents'} · ${size} KB`,
+    ...paths,
+    '',
+    `These documents are sent to ${engine} to extract claims. Code is not sent; the file list is.`
+  ].join('\n');
+  const approval = await vscode.window.showWarningMessage(`Extract claims using ${engine}?`, { modal: true, detail }, 'Extract');
+  if (approval !== 'Extract') return;
   const result = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
     title: 'Extracting intent claims from docs', cancellable: true }, async (_, token) => {
     const controller = new AbortController();
     const cancellation = token.onCancellationRequested(() => controller.abort());
     if (token.isCancellationRequested) controller.abort();
     try {
-      return await extractClaims(folder.uri.fsPath, { engine, executable, signal: controller.signal });
+      return await extractClaims(root, { engine, executable, discovered, signal: controller.signal });
     } catch (error) {
       if (!controller.signal.aborted) throw error;
     } finally {
@@ -508,6 +524,18 @@ async function openPanel(context, mode, selectedFolder, initialBase) {
           if (claim?.doc) await openSource(claim.doc, claim.line, claim.line !== undefined);
           break;
         }
+        case 'copy-fix-prompt': {
+          const claim = current?.intent?.groups?.flatMap(group => group.claims).find(item => item.id === message.id);
+          const prompt = claim && intentFixPrompt(claim, claim);
+          if (prompt) {
+            await vscode.env.clipboard.writeText(prompt);
+            vscode.window.showInformationMessage('Fix prompt copied');
+          }
+          break;
+        }
+        case 'extract-claims':
+          if (current?.intent) await vscode.commands.executeCommand('architectureAssessment.extractClaims', folder);
+          break;
         case 'diff':
           await openDiff(message.file, message.line);
           break;
@@ -631,7 +659,7 @@ function activate(context) {
     register('architectureAssessment.openAssessment', 'assessment'),
     register('architectureAssessment.openProjectGuide', 'guide'),
     register('architectureAssessment.askCodex', 'agent'),
-    vscode.commands.registerCommand('architectureAssessment.extractClaims', () => extractWorkspaceClaims().catch(error =>
+    vscode.commands.registerCommand('architectureAssessment.extractClaims', folder => extractWorkspaceClaims(folder).catch(error =>
       vscode.window.showErrorMessage('Architecture Assessment: ' + error.message))),
     vscode.commands.registerCommand('architectureAssessment.openHistory', () => openHistory(context).catch(error =>
       vscode.window.showErrorMessage('Architecture History: ' + error.message))),

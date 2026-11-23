@@ -460,10 +460,20 @@ details.review-card[open] { border-inline-start-color: var(--accent); }
 .review-path code { grid-column: 2; overflow-wrap: anywhere; }
 .review-path .button { grid-column: 3; grid-row: 1 / span 2; }
 .review-path .muted { grid-column: 2; }
-.intent-group + .intent-group { margin-top: 18px; }
-.intent-group > h3 { margin-bottom: 7px; }
+.intent-summary, .intent-labels { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.intent-summary { margin-bottom: 12px; }
+.intent-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.intent-group + .intent-group { margin-top: 12px; }
+.intent-group > h3, .intent-group > summary { margin-bottom: 7px; }
+.intent-group > summary { cursor: pointer; font-weight: 650; }
+.intent-group > h4 { margin: 9px 0 5px; font-size: 12px; }
 .intent-claim { overflow-wrap: anywhere; }
-.intent-claim .status { margin: 0; }
+.intent-labels { margin-bottom: 5px; }
+.intent-actions { margin-top: 8px; }
+.status.intent-attention { color: var(--modified); }
+.status.intent-mismatch { color: var(--deleted); }
+.status.intent-holds { color: var(--added); }
+.status.intent-unchecked { color: var(--quiet); }
 .intent-source { display: block; font-weight: 600; }
 .intent-source code { display: block; font-weight: 400; }
 .intent-predicate { display: block; margin-block: 5px; color: var(--quiet); }

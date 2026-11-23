@@ -1,6 +1,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { createHash, randomUUID } = require('node:crypto');
+const { createHash } = require('node:crypto');
+const { ensureAssessmentIgnored, assessmentTemporary } = require('./repository-hygiene.cjs');
 const { VIEW, HISTORY_VIEW, localFile, readJson, validateFocus } = require('./snapshot.cjs');
 
 const FOCUS_LIMIT = 128 * 1024;
@@ -31,7 +32,8 @@ async function writeFocusDraft(root, graph, report, metadata = {}) {
   const parent = path.dirname(target);
   await fs.mkdir(parent).catch(error => { if (error.code !== 'EEXIST') throw error; });
   if (await fs.realpath(parent) !== parent) throw new Error('The focus folder must be inside the workspace and cannot be a symlink.');
-  const temporary = path.join(parent, '.view-' + randomUUID() + '.tmp');
+  await ensureAssessmentIgnored(parent);
+  const temporary = assessmentTemporary(parent, 'view');
   try {
     await fs.writeFile(temporary, contents, { mode: 0o600, flag: 'wx' });
     await fs.rename(temporary, target);

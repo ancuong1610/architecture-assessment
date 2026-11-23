@@ -132,6 +132,76 @@ test("an unresolved Python import matching the target file stem blocks tested_by
   ]);
 });
 
+test("unresolved imports only block dependency verdicts for reachable target languages", async t => {
+  const graph = await graphFrom(t, {
+    "src/main.ts": "import(name);\n",
+    "python/main.py": "from .missing import value\n",
+    "targets/ts/model.ts": "",
+    "targets/py/model.py": "",
+  });
+  const asset = "targets/assets/icon.svg";
+  graph.nodes.push({ id: "file:" + asset, kind: "file", file: asset });
+  for (const [op, absence] of [["depends_on", "contradicted"], ["not_depends_on", "holds"]]) {
+    assert.deepEqual(checkClaim(graph, structural(op, "src/main.ts", "targets/py/")), status(absence));
+    assert.deepEqual(checkClaim(graph, structural(op, "python/main.py", "targets/ts/")), status(absence));
+    assert.deepEqual(checkClaim(graph, structural(op, "python/main.py", asset)), status(absence));
+    assert.deepEqual(checkClaim(graph, structural(op, "src/main.ts", asset)),
+      status("unchecked", { reason: "incomplete evidence", evidence: ["src/main.ts:1: unresolved '<dynamic>'"] }));
+  }
+});
+
+test("a package-level import only leaves a file-level gap for reachable target languages", async t => {
+  const files = {
+    "package.json": '{"workspaces":["packages/*"]}',
+    "packages/agent/package.json": '{"name":"@cct/agent"}',
+    "packages/agent/model.py": "",
+    "packages/agent/index.ts": "",
+    "consumer/agent.test.ts": 'import "@cct/agent";\ntest("agent", () => {});\n',
+  };
+  const root = await realpath(await makeRepo(t, files));
+  const graph = await snapshot(root, { loadFocus: false });
+  const source = "consumer/agent.test.ts";
+  const python = "packages/agent/model.py";
+  const javascript = "packages/agent/index.ts";
+  const packageGap = status("unchecked", {
+    reason: "incomplete evidence", evidence: [source + ":1: imports package packages/agent"],
+  });
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", source, python)), status("holds"));
+  assert.deepEqual(checkClaim(graph, structural("depends_on", source, python)), status("contradicted"));
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", source, javascript)), packageGap);
+  const claims = [python, javascript].map(target => structural("tested_by", target, source + "::agent"));
+  assert.deepEqual(await checkAnchoredClaims(root, graph, claims, { textRepositoryFiles: Object.keys(files) }), [
+    status("contradicted"), packageGap,
+  ]);
+});
+
+test("tested_by ignores cross-language import gaps from analyzed and skipped test files", async t => {
+  const files = {
+    "app.py": "",
+    "app.ts": "",
+    "tests/test_app.py": "from .missing import value\ndef test_app(): pass\n",
+    "tests/vendor/test_skipped.py": "def test_app(): pass\n",
+  };
+  const root = await realpath(await makeRepo(t, files));
+  for (const args of [["init", "--quiet"], ["add", "-f", "--", "."]]) {
+    const result = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+  }
+  const graph = await snapshot(root, { loadFocus: false });
+  assert.equal(expand(graph, "tests/vendor/test_skipped.py"), null);
+  const claims = [
+    structural("tested_by", "app.ts", "tests/test_app.py::test_app"),
+    structural("tested_by", "app.ts", "tests/vendor/test_skipped.py::test_app"),
+    structural("tested_by", "app.py", "tests/vendor/test_skipped.py::test_app"),
+    structural("tested_by", "app.ts", "tests/vendor/test_skipped.py::test_missing"),
+  ];
+  assert.deepEqual(await checkAnchoredClaims(root, graph, claims, { textRepositoryFiles: Object.keys(files) }), [
+    status("contradicted"), status("contradicted"),
+    status("unchecked", { reason: "incomplete evidence", evidence: ["tests/vendor/test_skipped.py: test file changed since analysis"] }),
+    status("not built", { evidence: ["tests/vendor/test_skipped.py::test_missing"] }),
+  ]);
+});
+
 test("a Python import can name a module stem below the target directory", async t => {
   const graph = await graphFrom(t, {
     "main.py": "import mod.missing\n",
@@ -332,6 +402,40 @@ async function runIntent(t, root, claims, { flags = [], env } = {}) {
   return JSON.parse(result.stdout);
 }
 
+test("tracked but unanalyzed sources only block dependency verdicts for reachable target languages", async t => {
+  const js = "static_analyzer/x/node_modules/y/index.js";
+  const py = "python_analyzer/vendor/skipped.py";
+  const root = await realpath(await makeRepo(t, {
+    [js]: "",
+    [py]: "",
+    "static_analyzer/parser.py": "",
+    "python_analyzer/helper.ts": "",
+    "agents/agent.py": "",
+    "types/agent.ts": "",
+    "types/icon.svg": "<svg />",
+  }));
+  for (const args of [["init", "--quiet"], ["add", "-f", "--", "."]]) {
+    const result = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+  }
+  const graph = await snapshot(root, { loadFocus: false });
+  const options = { repositoryFiles: await repositoryFiles(root) };
+  for (const file of [js, py]) {
+    assert.ok(options.repositoryFiles.includes(file));
+    assert.equal(expand(graph, file), null);
+  }
+  for (const [op, absence] of [["depends_on", "contradicted"], ["not_depends_on", "holds"]]) {
+    for (const [source, target] of [["static_analyzer/", "agents/"], ["python_analyzer/", "types/"],
+      [js, "agents/"], [py, "types/"], ["static_analyzer/x/", "agents/"]]) {
+      assert.deepEqual(checkClaim(graph, structural(op, source, target), options), status(absence));
+    }
+    for (const [source, target, skipped] of [["static_analyzer/", "types/", js], ["python_analyzer/", "agents/", py]]) {
+      assert.deepEqual(checkClaim(graph, structural(op, source, target), options),
+        status("unchecked", { reason: "incomplete evidence", evidence: [skipped + ": not analyzed"] }));
+    }
+  }
+});
+
 test("intent CLI uses the Git inventory for existence claims only", async t => {
   const root = await makeRepo(t, {
     ".gitignore": "backend/Dockerfile\nignored/\n",
@@ -502,9 +606,10 @@ test("Task 5.4 Python import calls record dynamic sites and resolve string liter
     "b/__init__.py": "",
     "b/y.py": "",
     "unrelated/z.ts": "",
+    "unrelated/z.py": "",
   });
   for (const op of ["depends_on", "not_depends_on"]) {
-    assert.deepEqual(checkClaim(graph, structural(op, "a/dynamic.py", "unrelated/z.ts")),
+    assert.deepEqual(checkClaim(graph, structural(op, "a/dynamic.py", "unrelated/z.py")),
       status("unchecked", { reason: "incomplete evidence",
         evidence: [2, 3, 4, 5].map(line => `a/dynamic.py:${line}: unresolved '<dynamic>'`) }));
   }
@@ -514,7 +619,7 @@ test("Task 5.4 Python import calls record dynamic sites and resolve string liter
   }
   assert.deepEqual(checkClaim(graph, structural("not_depends_on", "a/unresolved.py", "b/y.py")),
     status("unchecked", { reason: "incomplete evidence", evidence: ["a/unresolved.py:2: unresolved 'b.missing'"] }));
-  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "a/aliased.py", "unrelated/z.ts")),
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "a/aliased.py", "unrelated/z.py")),
     status("unchecked", { reason: "incomplete evidence",
       evidence: [3, 4].map(line => `a/aliased.py:${line}: unresolved '<dynamic>'`) }));
   assert.deepEqual(checkClaim(graph, structural("not_depends_on", "a/aliased_literal.py", "b/y.py")),

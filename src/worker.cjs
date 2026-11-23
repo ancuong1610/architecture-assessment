@@ -4,14 +4,17 @@ const { readTurns, latestTurn, readIntent, carryPending } = require('./turns.cjs
 const { turnOverlay, groupIntentClaims } = require('./map-state.cjs');
 
 async function mapIntent(root, graph, latest) {
-  const [checked, turn] = await Promise.all([readIntent(root, graph), latest.catch(() => undefined)]);
+  const [checked, turn] = await Promise.all([
+    readIntent(root, graph, { checkGeneratedDocuments: true }), latest.catch(() => undefined)
+  ]);
   const carried = carryPending(checked, turn?.intent);
   const statuses = carried.statuses.map((status, index) => {
     if (status.value !== 'pending') return status;
     const { anchor, unanchored } = checked.statuses[index];
     return { ...status, anchor, unanchored };
   });
-  return { available: checked.available, groups: groupIntentClaims({ ...checked, statuses }) };
+  return { available: checked.available, documentsChanged: checked.documentsChanged,
+    groups: groupIntentClaims({ ...checked, statuses, graph }) };
 }
 
 async function analyze({ root, options, includeMapState }) {

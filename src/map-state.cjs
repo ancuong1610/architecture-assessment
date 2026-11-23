@@ -1,6 +1,8 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { randomUUID } = require('node:crypto');
+const { ensureAssessmentIgnored, assessmentTemporary } = require('./repository-hygiene.cjs');
+const { qualifiedName } = require('./intent.cjs');
+const { OPERATIONS, textOperands } = require('./intent-text.cjs');
 const { SELECTION } = require('./snapshot.cjs');
 
 function selectionPayload(graph, ids) {
@@ -30,11 +32,12 @@ async function writeSelection(root, payload) {
     if (error.code === 'ENOENT' && !payload.nodes.length) return;
     throw error;
   }
+  await ensureAssessmentIgnored(parent);
   if (!payload.nodes.length) {
     await fs.rm(target, { force: true });
     return;
   }
-  const temporary = path.join(parent, '.selection-' + randomUUID() + '.tmp');
+  const temporary = assessmentTemporary(parent, 'selection');
   try {
     await fs.writeFile(temporary, JSON.stringify(payload) + '\n', { flag: 'wx', mode: 0o600 });
     await fs.rename(temporary, target);
@@ -73,6 +76,8 @@ function turnOverlay(turn, graph) {
   }) };
 }
 
+const BUILT_PLAN = 'PLANNED, NOW BUILT (document out of date)';
+
 function intentLabel(status, claim) {
   const { value, reason } = status;
   const forward = (status.time === undefined ? claim.time : status.time) === 'forward';
@@ -81,23 +86,77 @@ function intentLabel(status, claim) {
     ? 'PLANNED, PARTIALLY VERIFIED' : 'HOLDS (partial claim)';
   if (value === 'holds' && forward) return partial
     ? 'PLANNED, ARTIFACT EXISTS (plan itself not verified)'
-    : 'PLANNED, NOW BUILT (document out of date)';
+    : BUILT_PLAN;
   if (value === 'not built' || value === 'contradicted') return forward
     ? 'OPEN WORK (planned, not built yet)' : 'MISMATCH (' + value + ')';
   if (value === 'holds' && partial) return 'HOLDS (location only, behaviour unchecked)';
   return value.toUpperCase();
 }
 
-function groupIntentClaims({ claims, statuses }) {
+function needsAttention(status, label) {
+  return status.value === 'contradicted' || status.value === 'not built' || label === BUILT_PLAN || status.stale === true;
+}
+
+function intentLine(claim, status) {
+  const line = status.anchor?.line ?? status.lines?.[0] ?? claim.line ?? claim.lines?.[0];
+  if (!status.unanchored && Number.isSafeInteger(line) && line > 0) return line;
+}
+
+function intentFixPrompt(claim, status) {
+  if (!status) return;
+  const label = intentLabel(status, claim);
+  if (!needsAttention(status, label)) return;
+  const line = intentLine(claim, status);
+  const location = claim.doc && (line === undefined ? claim.doc : `${claim.doc}:${line}`);
+  const { op, args } = claim.predicate ?? {};
+  return [
+    location && claim.quote && `The project document ${location} says: "${claim.quote}".`,
+    op && Array.isArray(args) && `The architecture check ${op}(${args.join(', ')}) returned ${label}.`,
+    status.evidence?.length && `Evidence: ${status.evidence.join('; ')}`,
+    status.hints?.length && `Hints: ${status.hints.join('; ')}`,
+    'Decide whether the document or the code is out of date. Make the smaller correct change to one of them, explain which and why, and do not change anything else.'
+  ].filter(Boolean).join('\n');
+}
+
+function intentNodeLookup(graph) {
+  const files = new Map();
+  const components = new Map();
+  const symbols = new Map();
+  for (const node of graph?.nodes ?? []) {
+    if (node.kind === 'file') files.set(node.file, node.id);
+    if (node.kind === 'component') components.set(node.id.slice('component:'.length) + '/', node.id);
+    if (['function', 'class', 'method'].includes(node.kind)) symbols.set(`${node.file}#${qualifiedName(node)}`, node.id);
+  }
+  return predicate => {
+    const { op, args } = predicate ?? {};
+    if (!Array.isArray(args)) return;
+    if (op === 'defines') return symbols.get(args.join('#')) ?? files.get(args[0]);
+    const operands = OPERATIONS.has(op) ? textOperands(predicate) : args;
+    for (const operand of operands) {
+      if (typeof operand !== 'string') continue;
+      const id = files.get(operand) ?? symbols.get(operand) ?? components.get(operand);
+      if (id) return id;
+      if (operand.endsWith('/')) {
+        const file = [...files.keys()].find(file => file.startsWith(operand));
+        if (file) return files.get(file);
+      }
+    }
+  };
+}
+
+function groupIntentClaims({ claims, statuses, graph }) {
   const byId = new Map(claims.map(claim => [claim.id, claim]));
+  const findMapNode = intentNodeLookup(graph);
   const groups = new Map(['contradicted', 'not built', 'holds', 'unchecked', 'pending'].map(value => [value, []]));
   for (const status of statuses) {
     const claim = byId.get(status.claimId);
     const group = groups.get(status.value);
     if (!claim || !group) continue;
-    const line = status.unanchored ? undefined : (status.anchor?.line ?? claim.lines?.[0]);
+    const label = intentLabel(status, claim);
+    const attention = needsAttention(status, label);
     group.push({ ...status, id: claim.id, doc: claim.doc, quote: claim.quote, predicate: claim.predicate,
-      label: intentLabel(status, claim), line: Number.isSafeInteger(line) && line > 0 ? line : undefined });
+      label, line: intentLine(claim, status), needsAttention: attention,
+      mapNode: attention ? findMapNode(claim.predicate) : undefined });
   }
   return [...groups].filter(([, items]) => items.length).map(([value, items]) => ({
     value, claims: items.sort((a, b) => Number(b.time === 'forward') - Number(a.time === 'forward') ||
@@ -105,4 +164,4 @@ function groupIntentClaims({ claims, statuses }) {
   }));
 }
 
-module.exports = { selectionPayload, writeSelection, turnOverlay, intentLabel, groupIntentClaims };
+module.exports = { selectionPayload, writeSelection, turnOverlay, intentLabel, intentFixPrompt, groupIntentClaims };

@@ -188,6 +188,42 @@ test('MCP reports the latest completed turn and keeps edited claims pending unti
   await server.close();
 });
 
+test('MCP exposes the same actionable fix prompt for live and recorded claims', { timeout: 30000 }, async t => {
+  const { root, write } = fixture(t);
+  write('design.md', '# Design\n\nThe API exists.\nThe UI is planned.\nThere is a search module.\n');
+  write('.architecture-assessment/claims.json', JSON.stringify({ claims: [
+    { id: 'holds', doc: 'design.md', quote: 'The API exists.', kind: 'structural',
+      predicate: { op: 'exists', args: ['api/main.ts'] } },
+    { id: 'built', doc: 'design.md', quote: 'The UI is planned.', kind: 'structural', time: 'forward',
+      predicate: { op: 'exists', args: ['api/main.ts'] } },
+    { id: 'missing', doc: 'design.md', quote: 'There is a search module.', kind: 'structural',
+      predicate: { op: 'exists', args: ['api/search.ts'] } }
+  ] }));
+  await beginTurn(root, 'prompts', 0);
+  await endTurn(root, 'prompts', 0);
+  const server = client(t, root);
+  const resolution = 'Decide whether the document or the code is out of date. Make the smaller correct change to one of them, explain which and why, and do not change anything else.';
+  const { claims } = await server.call('get_intent');
+  const [holds, built, missing] = claims;
+  assert.equal(Object.hasOwn(holds, 'fixPrompt'), false);
+  assert.equal(built.fixPrompt, [
+    'The project document design.md:4 says: "The UI is planned.".',
+    'The architecture check exists(api/main.ts) returned PLANNED, NOW BUILT (document out of date).',
+    ...(built.evidence.length ? [`Evidence: ${built.evidence.join('; ')}`] : []),
+    resolution
+  ].join('\n'));
+  assert.equal(missing.fixPrompt, [
+    'The project document design.md:5 says: "There is a search module.".',
+    'The architecture check exists(api/search.ts) returned MISMATCH (not built).',
+    ...(missing.evidence?.length ? [`Evidence: ${missing.evidence.join('; ')}`] : []),
+    ...(missing.hints?.length ? [`Hints: ${missing.hints.join('; ')}`] : []),
+    resolution
+  ].join('\n'));
+  const recorded = await server.call('get_intent', { session: 'prompts', index: 0 });
+  assert.deepEqual(recorded.claims.map(item => item.fixPrompt), claims.map(item => item.fixPrompt));
+  await server.close();
+});
+
 test('MCP accepts long symbol IDs and intent filters for filenames with hash and percent characters', { timeout: 30000 }, async t => {
   const { root, write } = fixture(t);
   const directory = '文'.repeat(65) + '/' + '図'.repeat(65);

@@ -708,6 +708,9 @@ async function checkTest(root, inventory, graph, [target, test], coverageGaps, e
   }
   if (missing.length) return verdict("not built", missing);
 
+  const importCoverage = coverageGaps(coverage, file, targetFiles, graph.edges);
+  const sourceAnalyzed = analyzedFiles.has(file);
+  const needsSourceHash = importCoverage.reachable || sourceAnalyzed;
   if (testFile.absolute) {
     const result = await readText(root, testFile, file, true);
     let testGap = result.gap;
@@ -725,12 +728,12 @@ async function checkTest(root, inventory, graph, [target, test], coverageGaps, e
         testGap = file + ": parse error";
       }
     }
-    if (!result.gap && !sourceHash) {
+    if (!result.gap && !sourceHash && needsSourceHash) {
       testScope.gaps.push(file + ": test file changed since analysis");
     }
     if (testGap) testScope.gaps.push(testGap);
-    else if (sourceHash && !namedTestFound) return verdict("not built", [test]);
-    else if (!targetScope.gaps.length && !testScope.gaps.length && !inventory.truncated &&
+    else if (!namedTestFound && (sourceHash || !needsSourceHash)) return verdict("not built", [test]);
+    else if (sourceHash && !targetScope.gaps.length && !testScope.gaps.length && !inventory.truncated &&
         !coverage.parseFailures?.includes(file)) {
       const targets = new Set(targetFiles.map(path => "file:" + path));
       const direct = graph.edges.find(edge => edge.kind === "import" && edge.source === "file:" + file && targets.has(edge.target));
@@ -744,8 +747,8 @@ async function checkTest(root, inventory, graph, [target, test], coverageGaps, e
   const gaps = [...targetScope.gaps, ...testScope.gaps];
   if (inventory.truncated) gaps.unshift("scope truncated");
   if (gaps.length) return incomplete(gaps);
-  gaps.push(...coverageGaps(coverage, file, targetFiles, graph.edges));
-  if (!analyzedFiles.has(file)) gaps.push(file + ": not analyzed");
+  gaps.push(...importCoverage.gaps);
+  if (importCoverage.reachable && !sourceAnalyzed) gaps.push(file + ": not analyzed");
   if (incompleteAnalysis) gaps.push("analysis incomplete");
   if (coverage.unresolvedImports > (coverage.unresolvedImportSites?.length ?? 0) && !coverage.unresolvedImportSitesTruncated) {
     gaps.push("coverage detail unavailable");

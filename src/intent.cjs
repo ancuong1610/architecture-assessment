@@ -11,6 +11,7 @@ const ARITY = new Map([["exists", 1], ["defines", 2], ["depends_on", 2], ["not_d
 const SYMBOL_KINDS = new Set(["function", "class", "method"]);
 const CODE_FILE = /\.(?:py|[cm]?[jt]s|[jt]sx)$/i;
 const IMPORT_SOURCE = /\.(?:py|[cm]?[jt]s|[jt]sx|vue|svelte|astro)$/i;
+const PYTHON_SOURCE = /\.py$/i;
 const FILE_PREFIX = "file:";
 const COMPONENT_PREFIX = "component:";
 
@@ -51,10 +52,21 @@ function inventoryPaths(operand, files) {
   }
 }
 
-function unanalyzedSources(operand, repositoryFiles, analyzedFiles) {
+function importTargetLanguage(file) {
+  // Everything outside the Python family is a potential JS/TS module or asset.
+  return PYTHON_SOURCE.test(file) ? "python" : "javascript";
+}
+
+function canReachTarget(source, targetLanguages) {
+  if (!IMPORT_SOURCE.test(source)) return true;
+  return targetLanguages.has(importTargetLanguage(source));
+}
+
+function unanalyzedSources(operand, repositoryFiles, analyzedFiles, targetLanguages) {
   if (!repositoryFiles) return [];
   const analyzed = new Set(analyzedFiles ?? []);
-  return inventoryPaths(operand, repositoryFiles).filter(file => IMPORT_SOURCE.test(file) && !analyzed.has(file))
+  return inventoryPaths(operand, repositoryFiles).filter(file => IMPORT_SOURCE.test(file) && !analyzed.has(file) &&
+    (!targetLanguages || canReachTarget(file, targetLanguages)))
     .sort().map(file => `${file}: not analyzed`);
 }
 
@@ -67,7 +79,7 @@ function symlinkSourceGaps(operand, symlinks, analyzedFiles) {
     .map(link => `${link}: symlink not analyzed`);
 }
 
-function coverageGaps(coverage, sourceFiles, targetFiles, targetComponents, packageImports) {
+function coverageGaps(coverage, sourceFiles, targetFiles, packageImports) {
   const gaps = [];
   if (coverage.truncated) gaps.push("analysis truncated");
   if (coverage.unresolvedImportSitesTruncated) gaps.push("coverage detail truncated");
@@ -75,27 +87,34 @@ function coverageGaps(coverage, sourceFiles, targetFiles, targetComponents, pack
   for (const file of coverage.parseFailures ?? []) {
     if (sources.has(file) && CODE_FILE.test(file)) gaps.push(`${file}: parse errors`);
   }
-  const pythonNames = new Set(targetFiles.flatMap(file => {
+  const pythonTargets = targetFiles.filter(file => PYTHON_SOURCE.test(file));
+  const javascriptTargets = targetFiles.filter(file => !PYTHON_SOURCE.test(file));
+  const pythonNames = new Set(pythonTargets.flatMap(file => {
     const segments = file.split("/");
     segments[segments.length - 1] = posix.basename(file, posix.extname(file));
     return segments;
   }));
-  const targetExtensions = new Set(targetFiles.map(file => posix.extname(file).toLowerCase()));
-  const targetDirectories = new Set(targetFiles.map(file => posix.dirname(file)));
+  const targetExtensions = new Set(javascriptTargets.map(file => posix.extname(file).toLowerCase()));
+  const targetDirectories = new Set(javascriptTargets.map(file => posix.dirname(file)));
   const jsPrefixes = new Set(coverage.pathAliasPrefixes);
-  for (const file of targetFiles) jsPrefixes.add(file.split("/", 1)[0]);
+  for (const file of javascriptTargets) jsPrefixes.add(file.split("/", 1)[0]);
+  const javascriptComponents = componentIds(javascriptTargets);
   const workspaceRoots = new Map((coverage.workspacePackageRoots ?? [])
-    .filter(({ directory }) => targetComponents.has(COMPONENT_PREFIX + directory))
+    .filter(({ directory }) => javascriptComponents.has(COMPONENT_PREFIX + directory))
     .map(({ name, directory }) => [name, directory]));
-  const packageSites = new Set(packageImports.map(({ source, line, target }) =>
+  const targetLanguages = new Set(targetFiles.map(importTargetLanguage));
+  const packageSites = new Set(packageImports.filter(({ source }) =>
+    canReachTarget(source.slice(FILE_PREFIX.length), targetLanguages)).map(({ source, line, target }) =>
     `${source.slice(FILE_PREFIX.length)}:${line}: imports package ${target.slice(COMPONENT_PREFIX.length)}`));
   gaps.push(...packageSites);
   for (const { file, line, specifier, level, targetPath } of coverage.unresolvedImportSites ?? []) {
     if (!sources.has(file)) continue;
+    const python = PYTHON_SOURCE.test(file);
+    if (!(python ? pythonTargets.length : javascriptTargets.length)) continue;
     let couldNameTarget;
     if (specifier === "<dynamic>") {
       couldNameTarget = true;
-    } else if (/\.py$/i.test(file)) {
+    } else if (python) {
       couldNameTarget = level > 0 || pythonNames.has(specifier.split(".", 1)[0]);
     } else {
       // A relative file URL has a fixed directory unless a symlink redirects the path.
@@ -131,7 +150,10 @@ function testCoverageGaps(coverage, file, targets, edges) {
   const components = componentIds(targets);
   const packageImports = edges.filter(edge =>
     edge.kind === "import" && edge.source === FILE_PREFIX + file && components.has(edge.target));
-  return coverageGaps(coverage, [file], targets, components, packageImports);
+  return {
+    gaps: coverageGaps(coverage, [file], targets, packageImports),
+    reachable: canReachTarget(file, new Set(targets.map(importTargetLanguage))),
+  };
 }
 
 function movedSymbols(graph, file, name) {
@@ -220,15 +242,28 @@ function checkClaim(graph, claim, { repositoryFiles } = {}) {
     if (op === "defines" || repositoryFiles?.includes(operand)) return files.includes(operand) ? [operand] : null;
     return expand(graph, operand, files);
   });
-  const missing = operands.filter((_, index) => expansions[index] === null);
   const coverage = graph.coverage ?? {};
-  const symlinkGaps = op === "depends_on" || op === "not_depends_on"
+  const dependency = op === "depends_on" || op === "not_depends_on";
+  const symlinkGaps = dependency
     ? symlinkSourceGaps(args[0], coverage.symlinks ?? [], expansions[0]) : [];
+  const coverageTargets = dependency && expansions[1] && repositoryFiles && args[1].endsWith("/")
+    ? [...new Set([...expansions[1], ...inventoryPaths(args[1], repositoryFiles)])] : expansions[1];
+  const targetLanguages = dependency && coverageTargets ? new Set(coverageTargets.map(importTargetLanguage)) : null;
+  if (expansions[0] === null && targetLanguages && repositoryFiles && !symlinkGaps.length) {
+    const sourceInventory = inventoryPaths(args[0], repositoryFiles);
+    const knownScope = args[0].endsWith("/") || sourceInventory.includes(args[0]);
+    const importSources = sourceInventory.filter(file => IMPORT_SOURCE.test(file));
+    if (knownScope && importSources.length && !importSources.some(file => canReachTarget(file, targetLanguages))) {
+      expansions[0] = [];
+    }
+  }
+  const missing = operands.filter((_, index) => expansions[index] === null);
   if (op !== "exists" && missing.length) {
     const unanalyzed = repositoryFiles && missing.some(operand =>
       inventoryPaths(operand, repositoryFiles).some(file => !files.includes(file)));
     if (unanalyzed || (expansions[0] === null && symlinkGaps.length)) {
-      const gaps = op === "defines" ? [] : [...unanalyzedSources(args[0], repositoryFiles, expansions[0]), ...symlinkGaps];
+      const gaps = op === "defines" ? [] :
+        [...unanalyzedSources(args[0], repositoryFiles, expansions[0], targetLanguages), ...symlinkGaps];
       return status("unchecked", "not analyzed", gaps);
     }
   }
@@ -260,8 +295,8 @@ function checkClaim(graph, claim, { repositoryFiles } = {}) {
     const evidence = `${edge.source.slice(FILE_PREFIX.length)}:${edge.line} -> ${edge.target.replace(/^file:/, "")}`;
     return status(op === "depends_on" ? "holds" : "contradicted", null, [evidence]);
   }
-  const gaps = coverageGaps(coverage, sourceFiles, targetFiles, targetComponents, packageImports);
-  gaps.push(...unanalyzedSources(args[0], repositoryFiles, sourceFiles), ...symlinkGaps);
+  const gaps = coverageGaps(coverage, sourceFiles, coverageTargets, packageImports);
+  gaps.push(...unanalyzedSources(args[0], repositoryFiles, sourceFiles, targetLanguages), ...symlinkGaps);
   if (gaps.length) return status("unchecked", "incomplete evidence", gaps);
   return status(op === "depends_on" ? "contradicted" : "holds");
 }

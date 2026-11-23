@@ -64,7 +64,12 @@ async function runExtract(directory, options) {
   process.once('SIGINT', cancel);
   process.once('SIGTERM', cancel);
   try {
-    const result = await extractClaims(directory, { ...settings, signal: controller.signal });
+    const result = await extractClaims(directory, { ...settings, signal: controller.signal,
+      onEngineStart(engine, documents) {
+        const paths = documents.map(({ doc }) => JSON.stringify(doc)).join(', ');
+        process.stderr.write(`Extracting with ${engine}: ${paths || '(no documents)'}\n`);
+      }
+    });
     const { output, generated: { report, documents } } = result;
     print(settings.dryRun ? result : { output, report, documents });
   } finally {

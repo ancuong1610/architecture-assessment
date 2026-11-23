@@ -3,6 +3,7 @@
 const readline = require('node:readline');
 const { snapshot, git, localFile, readJson, validateFocus, VIEW } = require('./snapshot.cjs');
 const { qualifiedName } = require('./intent.cjs');
+const { intentFixPrompt } = require('./map-state.cjs');
 const { writeFocusDraft } = require('./visual-focus.cjs');
 const { readTurns, latestTurn, readIntent, carryPending, LOCAL_GIT, SELECTION } = require('./turns.cjs');
 const { OPERATIONS, textOperands } = require('./intent-text.cjs');
@@ -349,13 +350,15 @@ async function getIntent(context, { element, document, status, time, session, in
       matchesElement(claim);
   });
   const claims = matches.slice(0, LIMIT).map(claim => {
-    const checked = trimStatus(statuses.get(claim.id));
+    const status = statuses.get(claim.id);
+    const checked = trimStatus(status);
     return { id: claim.id, text: String(claim.text ?? claim.quote ?? '').slice(0, 2500), document: claim.doc,
       kind: claim.kind, predicate: claim.predicate && { op: claim.predicate.op, args: Array.isArray(claim.predicate.args)
         ? claim.predicate.args.slice(0, DETAIL_LIMIT).map(arg => String(arg).slice(0, 1024)) : undefined },
       lines: checked.lines, unanchored: checked.unanchored, status: checked.value, reason: checked.reason,
       stale: checked.stale ?? null, staleReason: checked.staleReason, staleEvidence: checked.staleEvidence,
-      evidence: checked.evidence, time: checked.time, scope: claim.scope, hints: checked.hints };
+      evidence: checked.evidence, time: checked.time, scope: claim.scope, hints: checked.hints,
+      fixPrompt: intentFixPrompt(claim, status) };
   });
   return { claims, snapshotFingerprint, truncated: matches.length > LIMIT,
     note: intent.available ? undefined : 'No claims file at .architecture-assessment/claims.json.' };

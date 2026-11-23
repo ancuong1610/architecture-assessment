@@ -11,6 +11,7 @@ const { plainMarkdownLines } = require('./intent.cjs');
 const { CLAIMS } = require('./turns.cjs');
 const { repositoryFiles } = require('./analyze.cjs');
 const { RESTRICTED_TOOLS, claudeEnvironment, runPrompt } = require('./codex-cli.cjs');
+const { ensureAssessmentIgnored } = require('./repository-hygiene.cjs');
 
 const ROOT_DOCS = ['README.md', 'AGENTS.md', 'CLAUDE.md', 'ARCHITECTURE.md'];
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'vendor']);
@@ -387,9 +388,18 @@ async function acquireWriteLock(parent, signal) {
   }
 }
 
+function protectAssessmentIgnore(output) {
+  if (path.basename(output).toLowerCase() === '.gitignore' &&
+      path.basename(path.dirname(output)).toLowerCase() === '.architecture-assessment') {
+    throw new Error('.gitignore is reserved for assessment ignore rules.');
+  }
+}
+
 async function writeClaims(output, result, signal) {
   if (signal?.aborted) throw new Error('Claim extraction was cancelled.');
+  protectAssessmentIgnore(output);
   const parent = path.dirname(output);
+  await ensureAssessmentIgnored(parent);
   const directory = await fs.mkdtemp(path.join(parent, '.claims-'));
   let lock;
   try {
@@ -425,15 +435,17 @@ async function writeClaims(output, result, signal) {
 }
 
 async function extractClaims(root, { engine = 'codex', executable, model, docs, maxClaims = 60, maxBytes,
-  output, dryRun, signal, timeoutMs } = {}) {
+  output, dryRun, signal, timeoutMs, discovered, onEngineStart } = {}) {
   validateMaxClaims(maxClaims);
   const destination = path.resolve(output ?? path.join(root, CLAIMS));
+  protectAssessmentIgnore(destination);
   const name = path.basename(destination);
   if ([BACKUP, WRITE_LOCK].includes(name.toLowerCase())) throw new Error(`${name} is reserved for claims publication.`);
   root = await fs.realpath(root);
   if (signal?.aborted) throw new Error('Claim extraction was cancelled.');
-  const { documents, skippedDocuments } = await discoverDocuments(root, { docs, maxBytes });
+  const { documents, skippedDocuments } = discovered ?? await discoverDocuments(root, { docs, maxBytes });
   const inventory = await repositoryFiles(root);
+  onEngineStart?.(engine, documents);
   const raw = await runEngine(engine, buildPrompt({ documents, inventory, maxClaims }), { executable, model, signal, timeoutMs });
   const { claims, report } = normalizeClaims(raw, { documents, maxClaims, inventory });
   const result = { version: 1, generated: {

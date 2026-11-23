@@ -6,6 +6,7 @@ const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { repositoryFiles } = require('./analyze.cjs');
 const { checkAnchoredClaims } = require('./intent.cjs');
+const { ensureAssessmentIgnored } = require('./repository-hygiene.cjs');
 const { git, localFile, localPath, readJson, snapshot, VIEW, HISTORY_VIEW, SELECTION } = require('./snapshot.cjs');
 
 const STATE = '.architecture-assessment/state';
@@ -32,6 +33,7 @@ async function stateDirectory(root, create = false) {
     if (create) await fs.mkdir(directory).catch(error => { if (error.code !== 'EEXIST') throw error; });
     try {
       await verifyDirectory(directory);
+      if (create) await ensureAssessmentIgnored(directory);
     } catch (error) {
       if (!create && error.code === 'ENOENT') return null;
       throw error;
@@ -134,11 +136,11 @@ async function turnIndex(folder, session, index, mode = 'current', promptId) {
   return index;
 }
 
-async function readIntent(root, graph, files, textRepositoryFiles) {
+async function readIntent(root, graph, { files, textRepositoryFiles, checkGeneratedDocuments } = {}) {
   const target = await localFile(root, CLAIMS);
   if (!target) return { claims: [], statuses: [], available: false };
   const stat = await fs.stat(target, { bigint: true });
-  const { claims } = (await readJson(target)) ?? {};
+  const { claims, generated } = (await readJson(target)) ?? {};
   if (!Array.isArray(claims) || claims.some(claim => typeof claim?.id !== 'string' || !claim.id) ||
       new Set(claims.map(claim => claim.id)).size !== claims.length) {
     throw new Error('Expected a claims array with unique string IDs in ' + CLAIMS + '.');
@@ -148,7 +150,15 @@ async function readIntent(root, graph, files, textRepositoryFiles) {
   });
   // An extraction can republish identical claims after reviewing a changed document.
   const generation = [stat.ino, stat.mtimeNs].join(':');
-  return { claims, statuses, available: true, generation };
+  const result = { claims, statuses, available: true, generation };
+  if (checkGeneratedDocuments && Array.isArray(generated?.documents)) {
+    const documents = new Map(generated.documents.filter(document =>
+      localPath(document?.doc) && typeof document.sha256 === 'string' && /^[a-f\d]{64}$/.test(document.sha256))
+      .map(({ doc, sha256 }) => [doc, sha256]));
+    const hashes = await fileHashes(root, documents.keys());
+    result.documentsChanged = [...documents].filter(([doc, sha256]) => hashes[doc] !== sha256).length;
+  }
+  return result;
 }
 
 function carryPending(intent, previous) {
@@ -185,7 +195,7 @@ async function capture(root) {
   const inventory = await repositoryFiles(root);
   const files = inventory.filter(workspaceFile).sort();
   const hashes = await fileHashes(root, files);
-  const intent = await readIntent(root, graph, Object.keys(hashes), inventory);
+  const intent = await readIntent(root, graph, { files: Object.keys(hashes), textRepositoryFiles: inventory });
   return { fingerprint: graph.fingerprint, revision: graph.revision, hashes, intent,
     nodes: graph.nodes, imports: graph.edges.filter(edge => edge.kind === 'import') };
 }
@@ -316,6 +326,7 @@ async function recordHint(folder, key, hint) {
   const journal = journalPath(folder, key, start.journal);
   try {
     await verifyDirectory(journal);
+    await ensureAssessmentIgnored(folder);
     if (hint.command !== undefined) await recordCommandHint(journal, hint.command);
     else {
       const id = createHash('sha256').update(hint.file).digest('hex');
@@ -418,6 +429,7 @@ async function endTurn(directory, session, index) {
     throw new Error('No active turn for this session and index.');
   }
 
+  await ensureAssessmentIgnored(folder);
   const end = await capture(root);
   const endedAt = Date.now();
   const journal = journalPath(folder, key, start.journal);
