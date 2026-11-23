@@ -914,7 +914,9 @@ async function checkText(root, inventory, op, [operand, arg], getPython) {
     }
     if (checked.length < 5) checked.push(file);
   }
-  if (await missingOperand(root, inventory, operand, present, gaps)) return verdict("not built", [operand]);
+  if (await missingOperand(root, inventory, operand, present, gaps)) {
+    return { ...verdict("not built", [operand]), missingOperands: [{ path: operand }] };
+  }
   if (followScripts) {
     const { evidence, gap } = await packageScriptMatch(root, inventory, scripts, needle);
     if (evidence) return verdict(found, [evidence], "via package script");
@@ -1013,8 +1015,15 @@ async function checkTest(root, inventory, graph, [target, test], coverageGaps, e
   const testFile = testScope.files.length ? await inspect(root, file) : {};
   if (testFile.gap) testScope.gaps.push(testFile.gap);
   const missing = [];
-  if (await missingOperand(root, inventory, targetFile, targetFiles.length, targetScope.gaps)) missing.push(target);
-  if (await missingOperand(root, inventory, file, testFile.absolute, testScope.gaps)) missing.push(test);
+  const missingOperands = [];
+  if (await missingOperand(root, inventory, targetFile, targetFiles.length, targetScope.gaps)) {
+    missing.push(target);
+    missingOperands.push({ path: targetFile, allowsSymbol: targetFile === target });
+  }
+  if (await missingOperand(root, inventory, file, testFile.absolute, testScope.gaps)) {
+    missing.push(test);
+    missingOperands.push({ path: file });
+  }
   if (symbol && targetFiles.length && !targetScope.gaps.length && !expand(graph, target, targetFiles)) {
     if (coverage.truncated || incompleteAnalysis || coverage.parseFailures?.includes(targetFile) || !analyzedFiles.has(targetFile)) {
       targetScope.gaps.push(target + ": symbol not verified");
@@ -1022,20 +1031,20 @@ async function checkTest(root, inventory, graph, [target, test], coverageGaps, e
       missing.push(target);
     }
   }
-  if (missing.length) return verdict("not built", missing);
+  if (missing.length) return { ...verdict("not built", missing), missingOperands };
 
   const importCoverage = coverageGaps(coverage, file, targetFiles, graph.edges);
   const sourceAnalyzed = analyzedFiles.has(file);
-  const needsSourceHash = importCoverage.reachable || sourceAnalyzed;
+  const needsSourceHash = (importCoverage.reachable && !importCoverage.unparsed) || sourceAnalyzed;
   if (testFile.absolute) {
     const result = await readText(root, testFile, file, true);
     let testGap = result.gap;
-    let namedTestFound = true;
+    let namedTestFound = name === undefined;
     const sourceHash = graph.sourceHashes?.[file];
     if (!testGap && sourceHash && !sameSource(result.bytes, sourceHash)) {
       testGap = file + ": test file changed since analysis";
     }
-    if (!testGap && name !== undefined) {
+    if (!testGap && name !== undefined && !importCoverage.unparsed) {
       try {
         if (coverage.parseFailures?.includes(file)) throw new SyntaxError("Invalid test source");
         namedTestFound = await testName(file, result, name, getPython);
@@ -1048,8 +1057,9 @@ async function checkTest(root, inventory, graph, [target, test], coverageGaps, e
       testScope.gaps.push(file + ": test file changed since analysis");
     }
     if (testGap) testScope.gaps.push(testGap);
-    else if (!namedTestFound && (sourceHash || !needsSourceHash)) return verdict("not built", [test]);
-    else if (sourceHash && !targetScope.gaps.length && !testScope.gaps.length && !inventory.truncated &&
+    else if (!importCoverage.unparsed && !namedTestFound && (sourceHash || !needsSourceHash)) {
+      return verdict("not built", [test]);
+    } else if (namedTestFound && sourceHash && !targetScope.gaps.length && !testScope.gaps.length && !inventory.truncated &&
         !coverage.parseFailures?.includes(file)) {
       const targets = new Set(targetFiles.map(path => "file:" + path));
       const direct = graph.edges.find(edge => edge.kind === "import" && edge.source === "file:" + file && targets.has(edge.target));
@@ -1062,6 +1072,7 @@ async function checkTest(root, inventory, graph, [target, test], coverageGaps, e
 
   const gaps = [...targetScope.gaps, ...testScope.gaps];
   if (inventory.truncated) gaps.unshift("scope truncated");
+  if (testFile.absolute && importCoverage.unparsed) gaps.push(importCoverage.unparsed);
   if (gaps.length) return incomplete(gaps);
   gaps.push(...importCoverage.gaps);
   if (importCoverage.reachable && !sourceAnalyzed) gaps.push(file + ": not analyzed");

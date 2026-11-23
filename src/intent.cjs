@@ -11,6 +11,7 @@ const ARITY = new Map([["exists", 1], ["defines", 2], ["depends_on", 2], ["not_d
 const SYMBOL_KINDS = new Set(["function", "class", "method"]);
 const CODE_FILE = /\.(?:py|[cm]?[jt]s|[jt]sx)$/i;
 const IMPORT_SOURCE = /\.(?:py|[cm]?[jt]s|[jt]sx|vue|svelte|astro)$/i;
+const UNPARSED_SOURCE = /\.(?:kt|kts|java|scala|groovy|go|rs|swift|m|mm|c|h|cc|cpp|hpp|cs|fs|rb|php|dart|lua|ex|exs|erl|clj|hs|ml|r|jl|zig)$/i;
 const PYTHON_SOURCE = /\.py$/i;
 const FILE_PREFIX = "file:";
 const COMPONENT_PREFIX = "component:";
@@ -52,6 +53,40 @@ function inventoryPaths(operand, files) {
   }
 }
 
+function unparsedSourceGap(files) {
+  const unparsed = files.filter(file => UNPARSED_SOURCE.test(file)).sort();
+  if (unparsed.length) return `${unparsed.length} files in languages not analyzed (e.g. ${unparsed[0]})`;
+}
+
+function missingPaths(operands, files) {
+  return operands.flatMap(({ path, allowsSymbol }) => {
+    if (!allowsSymbol || path.endsWith("/") || !path.includes("#")) return [{ path }];
+    const [knownFile] = inventoryPaths(path, files);
+    if (knownFile) return knownFile === path ? [{ path }] : [];
+    // A missing symbol operand can still point to an ignored source file. Check
+    // the literal path first, since '#' is also valid in file names.
+    const slash = Math.max(0, path.lastIndexOf("/"));
+    for (let separator = path.lastIndexOf("#"); separator > slash; separator = path.lastIndexOf("#", separator - 1)) {
+      const base = path.slice(0, separator);
+      if (IMPORT_SOURCE.test(base) || UNPARSED_SOURCE.test(base)) return [{ path, symbolFile: base }];
+    }
+    return [{ path }];
+  });
+}
+
+function addSameNameHints(status, missing, files) {
+  const hints = new Set(status.hints);
+  for (const { path, symbolFile } of missing) {
+    if (symbolFile || !path.includes("/") || !localPath(path)) continue;
+    const parent = path.slice(0, path.lastIndexOf("/") + 1);
+    const name = posix.basename(path);
+    const matches = [...new Set(files.filter(file =>
+      file !== path && file.startsWith(parent) && file.endsWith("/" + name) && localPath(file)))].sort();
+    for (const file of matches.slice(0, 3)) hints.add("same name at " + file);
+  }
+  if (hints.size) status.hints = [...hints];
+}
+
 function importTargetLanguage(file) {
   // Everything outside the Python family is a potential JS/TS module or asset.
   return PYTHON_SOURCE.test(file) ? "python" : "javascript";
@@ -62,10 +97,9 @@ function canReachTarget(source, targetLanguages) {
   return targetLanguages.has(importTargetLanguage(source));
 }
 
-function unanalyzedSources(operand, repositoryFiles, analyzedFiles, targetLanguages) {
-  if (!repositoryFiles) return [];
+function unanalyzedSources(sourceInventory, analyzedFiles, targetLanguages) {
   const analyzed = new Set(analyzedFiles ?? []);
-  return inventoryPaths(operand, repositoryFiles).filter(file => IMPORT_SOURCE.test(file) && !analyzed.has(file) &&
+  return sourceInventory.filter(file => IMPORT_SOURCE.test(file) && !analyzed.has(file) &&
     (!targetLanguages || canReachTarget(file, targetLanguages)))
     .sort().map(file => `${file}: not analyzed`);
 }
@@ -153,6 +187,7 @@ function testCoverageGaps(coverage, file, targets, edges) {
   return {
     gaps: coverageGaps(coverage, [file], targets, packageImports),
     reachable: canReachTarget(file, new Set(targets.map(importTargetLanguage))),
+    unparsed: unparsedSourceGap([file]),
   };
 }
 
@@ -258,7 +293,7 @@ function graphResolver(graph, { repositoryFiles } = {}) {
   };
 }
 
-function checkResolvedClaim(graph, claim, { repositoryFiles } = {}) {
+function checkResolvedClaim(graph, claim, { repositoryFiles } = {}, fallbackInventory) {
   const status = (value, reason = null, evidence = []) => {
     const result = { claimId: claim.id, value, reason, time: claim.time ?? "current", evidence };
     if (value === "holds" && claim.scope === "part") result.reason = "location only; behaviour unchecked";
@@ -296,11 +331,14 @@ function checkResolvedClaim(graph, claim, { repositoryFiles } = {}) {
   const coverageTargets = dependency && expansions[1] && repositoryFiles && args[1].endsWith("/")
     ? [...new Set([...expansions[1], ...inventoryPaths(args[1], repositoryFiles)])] : expansions[1];
   const targetLanguages = dependency && coverageTargets ? new Set(coverageTargets.map(importTargetLanguage)) : null;
-  if (expansions[0] === null && targetLanguages && repositoryFiles && !symlinkGaps.length) {
-    const sourceInventory = inventoryPaths(args[0], repositoryFiles);
+  const sourceInventory = dependency && repositoryFiles ? inventoryPaths(args[0], repositoryFiles) : [];
+  const unparsed = dependency && unparsedSourceGap(repositoryFiles ? sourceInventory :
+    inventoryPaths(args[0], fallbackInventory ?? files));
+  if (expansions[0] === null && targetLanguages && (repositoryFiles || unparsed)) {
     const knownScope = args[0].endsWith("/") || sourceInventory.includes(args[0]);
     const importSources = sourceInventory.filter(file => IMPORT_SOURCE.test(file));
-    if (knownScope && importSources.length && !importSources.some(file => canReachTarget(file, targetLanguages))) {
+    if (unparsed || (!symlinkGaps.length && knownScope && importSources.length &&
+        !importSources.some(file => canReachTarget(file, targetLanguages)))) {
       expansions[0] = [];
     }
   }
@@ -310,11 +348,16 @@ function checkResolvedClaim(graph, claim, { repositoryFiles } = {}) {
       inventoryPaths(operand, repositoryFiles).some(file => !files.includes(file)));
     if (unanalyzed || (expansions[0] === null && symlinkGaps.length)) {
       const gaps = op === "defines" ? [] :
-        [...unanalyzedSources(args[0], repositoryFiles, expansions[0], targetLanguages), ...symlinkGaps];
+        [...unanalyzedSources(sourceInventory, expansions[0], targetLanguages), ...symlinkGaps];
       return status("unchecked", "not analyzed", gaps);
     }
   }
-  if (missing.length) return status("not built", null, missing);
+  if (missing.length) {
+    return {
+      ...status("not built", null, missing),
+      missingOperands: missing.map(path => ({ path, allowsSymbol: op !== "defines" })),
+    };
+  }
   if (op === "exists") return status("holds");
   if (op === "defines") {
     const [file, name] = args;
@@ -343,7 +386,8 @@ function checkResolvedClaim(graph, claim, { repositoryFiles } = {}) {
     return status(op === "depends_on" ? "holds" : "contradicted", null, [evidence]);
   }
   const gaps = coverageGaps(coverage, sourceFiles, coverageTargets, packageImports);
-  gaps.push(...unanalyzedSources(args[0], repositoryFiles, sourceFiles, targetLanguages), ...symlinkGaps);
+  gaps.push(...unanalyzedSources(sourceInventory, sourceFiles, targetLanguages), ...symlinkGaps);
+  if (unparsed) gaps.push(unparsed);
   if (gaps.length) return status("unchecked", "incomplete evidence", gaps);
   return status(op === "depends_on" ? "contradicted" : "holds");
 }
@@ -354,10 +398,17 @@ function checkClaim(graph, claim, options) {
 
 function checkAll(graph, claims, options) {
   const resolve = graphResolver(graph, options);
+  let files = options?.repositoryFiles;
   return claims.map(claim => {
     if (OPERATIONS.has(claim.predicate?.op)) return checkResolvedClaim(graph, claim, options);
     const resolution = resolveClaim(claim, resolve);
-    return applyResolution(checkResolvedClaim(graph, resolution.claim, options), resolution);
+    const { missingOperands, ...status } = checkResolvedClaim(graph, resolution.claim, options);
+    applyResolution(status, resolution);
+    if (missingOperands) {
+      files ??= filePaths(graph);
+      addSameNameHints(status, missingPaths(missingOperands, files), files);
+    }
+    return status;
   });
 }
 
@@ -500,10 +551,28 @@ function changedPaths(diff) {
   return changes;
 }
 
-function stalenessCheck(root, options) {
+function ignoredOperandCheck(runGit) {
+  const checked = new Map();
+  function check(file) {
+    if (!checked.has(file)) {
+      checked.set(file, runGit(["check-ignore", "--no-index", "-q", "--", "./" + file], {
+        // check-ignore accepts filenames, so prefix them instead of using pathspec options.
+        literalPathspecs: false,
+      }).then(() => true, () => false));
+    }
+    return checked.get(file);
+  }
+  return async operand => {
+    const file = operand.replace(/\/$/, "");
+    if (!localPath(file)) return false;
+    if (file === operand) return check(file);
+    const [ignored, childIgnored] = await Promise.all([check(file), check(file + "/x")]);
+    return ignored || childIgnored;
+  };
+}
+
+function stalenessCheck(root, options, runGit) {
   const uncommitted = { commit: null, time: Math.floor(Date.now() / 1000) };
-  const gitOptions = { env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", GIT_TERMINAL_PROMPT: "0" } };
-  const runGit = (args, extra) => git(root, args, { ...gitOptions, ...extra });
   const tracked = new Map();
   const sections = new Map();
   const elements = new Map();
@@ -701,24 +770,34 @@ function stalenessCheck(root, options) {
 async function checkAnchoredClaims(root, graph, claims, options) {
   const statuses = [];
   const documents = new Map();
-  const checkStaleness = stalenessCheck(root, options);
+  const gitOptions = { env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", GIT_TERMINAL_PROMPT: "0" } };
+  const runGit = (args, extra) => git(root, args, { ...gitOptions, ...extra });
+  const checkIgnored = ignoredOperandCheck(runGit);
+  const checkStaleness = stalenessCheck(root, options, runGit);
   const resolveGraph = graphResolver(graph, options);
+  let liveInventory;
+  const loadInventory = () => liveInventory ??= require("./analyze.cjs").repositoryFiles(root);
   let inventory;
+  let textFiles;
   let resolveText;
   for (const input of claims) {
     const textCheck = input.kind === "structural" && OPERATIONS.has(input.predicate?.op) && validPredicate(input.predicate);
     if (textCheck && !inventory) {
-      inventory = textInventory(options?.textRepositoryFiles ?? options?.repositoryFiles ??
-        await require("./analyze.cjs").repositoryFiles(root));
+      inventory = textInventory(options?.textRepositoryFiles ?? options?.repositoryFiles ?? await loadInventory());
       resolveText = operandResolver([...inventory.files, ...inventory.unsupported], inventory);
     }
     const resolution = resolveClaim(input, textCheck ? resolveText : resolveGraph);
     const { claim } = resolution;
     const { doc, quote, predicate } = claim;
-    const status = checkResolvedClaim(graph, claim, options);
-    statuses.push(status);
+    const needsSourceInventory = !options?.repositoryFiles && claim.kind === "structural" &&
+      (predicate?.op === "depends_on" || predicate?.op === "not_depends_on") && validPredicate(predicate);
+    const fallbackInventory = needsSourceInventory ? await loadInventory().catch(() => undefined) : undefined;
+    let { missingOperands, ...status } = checkResolvedClaim(graph, claim, options, fallbackInventory);
     if (textCheck) {
-      Object.assign(status, await checkTextPredicate(root, graph, predicate, inventory, testCoverageGaps, expand));
+      const { missingOperands: missingTextOperands, ...verdict } =
+        await checkTextPredicate(root, graph, predicate, inventory, testCoverageGaps, expand);
+      missingOperands = missingTextOperands;
+      Object.assign(status, verdict);
       if (status.value === "holds" && claim.scope === "part") {
         status.reason = "partial: " + (status.reason ?? "predicate holds");
       }
@@ -731,6 +810,27 @@ async function checkAnchoredClaims(root, graph, claims, options) {
       delete status.hints;
     }
     applyResolution(status, resolution);
+    if (missingOperands?.length) {
+      if (textCheck) textFiles ??= inventory.regular
+        ? inventory.files.filter(file => inventory.regular.has(file)) : inventory.files;
+      const files = textCheck ? textFiles : options?.repositoryFiles ??
+        await loadInventory().catch(() => filePaths(graph));
+      const missing = missingPaths(missingOperands, files);
+      const ignored = [];
+      for (const { path, symbolFile } of missing) {
+        if (await checkIgnored(path)) ignored.push(path);
+        else if (symbolFile && await checkIgnored(symbolFile)) ignored.push(symbolFile);
+      }
+      if (ignored.length) {
+        status.value = "unchecked";
+        status.reason = "ignored by Git (build output or local file); not checkable from the repository";
+        status.evidence = [...new Set(ignored)].map(path => path + ": ignored");
+        delete status.hints;
+      } else {
+        addSameNameHints(status, missing, files);
+      }
+    }
+    statuses.push(status);
     if (doc === undefined) continue;
     const text = typeof quote === "string" ? plainMarkdownLines(quote).filter(Boolean).join(" ") : "";
     if (!documents.has(doc)) documents.set(doc, await claimDocument(root, doc));

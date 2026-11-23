@@ -554,11 +554,101 @@ test("intent CLI uses the Git inventory for existence claims only", async t => {
   assert.deepEqual(statuses, [
     status("holds"),
     status("holds"),
-    status("not built", { evidence: ["ignored/"] }),
+    status("unchecked", {
+      reason: "ignored by Git (build output or local file); not checkable from the repository",
+      evidence: ["ignored/: ignored"],
+    }),
     status("not built", { evidence: ["deleted.txt"] }),
     status("unchecked", { reason: "not analyzed" }),
     status("unchecked", { reason: "not analyzed" }),
   ]);
+});
+
+test("intent checks missing graph operands against nested Git ignore rules", async t => {
+  const root = await makeRepo(t, {
+    "extensions/cli/.gitignore": "dist/\ntracked.ts\nretained.ts\n",
+    "extensions/cli/tracked.ts": "export function run() {}",
+    "extensions/cli/retained.ts": "export function run() {}",
+    "core/index.ts": "export {}",
+  });
+  initGit(root);
+  await git(root, ["add", "-f", "--", "extensions/cli/tracked.ts", "extensions/cli/retained.ts"]);
+  await rm(path.join(root, "extensions/cli/tracked.ts"));
+  const ignored = operand => status("unchecked", {
+    reason: "ignored by Git (build output or local file); not checkable from the repository",
+    evidence: [operand + ": ignored"],
+  });
+  const { statuses } = await runIntent(t, root, [
+    structural("exists", "extensions/cli/dist/"),
+    structural("defines", "extensions/cli/dist/main.ts", "run"),
+    structural("depends_on", "extensions/cli/dist/", "core/"),
+    structural("not_depends_on", "core/", "extensions/cli/dist/"),
+    structural("exists", "extensions/cli/tracked.ts#run"),
+    structural("exists", "tracked.ts"),
+    structural("exists", "extensions/cli/missing/"),
+    structural("exists", "extensions/cli/retained.ts#missing"),
+  ]);
+  assert.deepEqual(statuses, [
+    ignored("extensions/cli/dist/"),
+    ignored("extensions/cli/dist/main.ts"),
+    ignored("extensions/cli/dist/"),
+    ignored("extensions/cli/dist/"),
+    ignored("extensions/cli/tracked.ts"),
+    { ...ignored("extensions/cli/tracked.ts"), resolvedArgs: ["extensions/cli/tracked.ts"] },
+    status("not built", { evidence: ["extensions/cli/missing/"] }),
+    status("not built", { evidence: ["extensions/cli/retained.ts#missing"] }),
+  ]);
+});
+
+test("dependency absence requires coverage of unparsed source languages in the inventory", async t => {
+  const root = await makeRepo(t, {
+    "extensions/intellij/Z.kt": "package intellij",
+    "extensions/intellij/A.kt": "package intellij",
+    "extensions/mixed/plugin.kt": "package plugin",
+    "extensions/mixed/index.ts": "export {}",
+    "extensions/with-edge/plugin.kt": "package plugin",
+    "extensions/with-edge/index.ts": "import '../../core';",
+    "extensions/ts-only/index.ts": "export {}",
+    "core/index.ts": "export {}",
+  });
+  initGit(root);
+  const unavailable = (count, first) => status("unchecked", {
+    reason: "incomplete evidence",
+    evidence: [`${count} files in languages not analyzed (e.g. ${first})`],
+  });
+  const claims = ["depends_on", "not_depends_on"].flatMap(op =>
+    ["intellij/", "intellij/A.kt", "mixed/", "with-edge/", "ts-only/"].map(source =>
+      structural(op, "extensions/" + source, "core/")));
+  const { statuses } = await runIntent(t, root, claims);
+  const edge = { evidence: ["extensions/with-edge/index.ts:1 -> core/index.ts"] };
+  const gaps = [
+    unavailable(2, "extensions/intellij/A.kt"),
+    unavailable(1, "extensions/intellij/A.kt"),
+    unavailable(1, "extensions/mixed/plugin.kt"),
+  ];
+  assert.deepEqual(statuses, [
+    ...gaps, status("holds", edge), status("contradicted"),
+    ...gaps, status("contradicted", edge), status("holds"),
+  ]);
+  const graph = await snapshot(root, { loadFocus: false });
+  assert.deepEqual(await checkAnchoredClaims(root, graph, claims), statuses);
+});
+
+test("missing qualified file paths get up to three sorted same-name hints in their parent subtree", async t => {
+  const missing = "binary/pkgJson/package.json";
+  const matches = ["mac/x64", "b", "a", "c"].map(platform => `binary/pkgJson/${platform}/package.json`);
+  const root = await makeRepo(t, Object.fromEntries([
+    ...matches, "binary/pkgJson-other/package.json", "binary/outside/package.json",
+  ].map(file => [file, "{}"])));
+  initGit(root);
+  const claims = [structural("exists", missing)];
+  const { statuses } = await runIntent(t, root, claims);
+  assert.deepEqual(statuses, [{
+    ...status("not built", { evidence: [missing] }),
+    hints: matches.sort().slice(0, 3).map(file => "same name at " + file),
+  }]);
+  const graph = await snapshot(root, { loadFocus: false });
+  assert.deepEqual(await checkAnchoredClaims(root, graph, claims), statuses);
 });
 
 test("Task 5.1 reports files omitted by the analyzer, including in partly mapped directories", async t => {

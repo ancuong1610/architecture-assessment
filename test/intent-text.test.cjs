@@ -520,13 +520,53 @@ test("Git-ignored files and all node_modules contents are excluded", async t => 
     "node_modules/x/hidden.txt": "needle", "app/README.md": "safe"
   });
   assert.deepEqual(await check(root, "not_contains", ["ci/", "needle"]), absence("not_contains", "holds", ["ci/used.yml"]));
-  for (const file of ["ci/ignored.yml", "node_modules/x/hidden.txt"]) {
-    assert.deepEqual(await check(root, "contains", [file, "needle"]), status("contains", "not built", [file]));
-  }
+  const reason = "ignored by Git (build output or local file); not checkable from the repository";
+  assert.deepEqual(await check(root, "contains", ["ci/ignored.yml", "needle"]),
+    status("contains", "unchecked", ["ci/ignored.yml: ignored"], reason));
+  assert.deepEqual(await check(root, "contains", ["node_modules/x/hidden.txt", "needle"]),
+    status("contains", "not built", ["node_modules/x/hidden.txt"]));
   assert.deepEqual(await check(root, "declares_dependency", ["app/", "example"]),
     status("declares_dependency", "unchecked", [], "no manifest"));
   assert.deepEqual(await check(root, "declares_dependency", ["ignored/", "example"]),
-    status("declares_dependency", "not built", ["ignored/"]));
+    status("declares_dependency", "unchecked", ["ignored/: ignored"], reason));
+});
+
+test("missing text operands use Git ignore rules before offering same-name hints", async t => {
+  const root = await fixture(t, {
+    "extensions/cli/.gitignore": "dist/\n",
+    "extensions/cli/src/index.ts": "export {}",
+    "binary/pkgJson/.gitignore": "ignored/check.txt\n",
+    "binary/pkgJson/ignored/another/check.txt": "needle",
+    "binary/pkgJson/linux/package.json": "{}",
+    "binary/pkgJson/windows/nested/package.json": "{}",
+  });
+  const reason = "ignored by Git (build output or local file); not checkable from the repository";
+  for (const [op, args, operand] of [
+    ["not_contains", ["extensions/cli/dist/", "needle"], "extensions/cli/dist/"],
+    ["tested_by", ["extensions/cli/src/", "extensions/cli/dist/app.test.ts::run"], "extensions/cli/dist/app.test.ts"],
+    ["tested_by", ["extensions/cli/dist/", "extensions/cli/src/index.ts"], "extensions/cli/dist/"],
+    ["contains", ["binary/pkgJson/ignored/check.txt", "needle"], "binary/pkgJson/ignored/check.txt"],
+  ]) {
+    assert.deepEqual(await check(root, op, args), status(op, "unchecked", [operand + ": ignored"], reason));
+  }
+  for (const [op, arg] of [["contains", "needle"], ["declares_dependency", "example"]]) {
+    const missing = "binary/pkgJson/package.json";
+    assert.deepEqual(await check(root, op, [missing, arg]), {
+      ...status(op, "not built", [missing]),
+      hints: ["same name at binary/pkgJson/linux/package.json", "same name at binary/pkgJson/windows/nested/package.json"],
+    });
+  }
+});
+
+test("tested_by reports incomplete evidence when the test file's language is not analyzed", async t => {
+  const file = "extensions/intellij/PluginTest.kt";
+  const root = await fixture(t, { [file]: "fun checkPlugin() {}", "core/index.ts": "export {}" });
+  const { snapshot } = require("../src/snapshot.cjs");
+  const graph = await snapshot(root, { loadFocus: false });
+  for (const testOperand of [file, file + "::checkPlugin"]) {
+    assert.deepEqual(await check(root, "tested_by", ["core/", testOperand], { graph }),
+      status("tested_by", "unchecked", [`1 files in languages not analyzed (e.g. ${file})`], "incomplete evidence"));
+  }
 });
 
 test("package.json looks up exact direct entries in each dependency group and reports their key lines", async t => {
