@@ -797,9 +797,41 @@ function workspaceYamlBlockList(source, mappingIndent) {
   return patterns;
 }
 
+// Real pnpm files carry other top-level keys (catalog, onlyBuiltDependencies). In a block mapping,
+// keep only the packages section: every other key must start at column 0 and its body must be
+// indented, so it cannot add to or override packages. A second packages key is still an error.
+function pnpmPackagesSection(text) {
+  const source = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  if (/^[ \t]*\{/.test(source.replace(/^(?:[ \t]*(?:#[^\n]*)?\n)*/, ""))) return source;
+  const lines = source.split("\n");
+  const keyLine = /^(?:"[^"\n]*"|'[^'\n]*'|[A-Za-z_][\w.-]*)[ \t]*:(?=[ \t]|$)/;
+  const packagesKey = /^(?:packages|'packages'|"packages")[ \t]*:(?=[ \t]|$)/;
+  const kept = [];
+  let inPackages = false;
+  let seen = 0;
+  for (const line of lines) {
+    if (/^(?:[ \t]*(?:#.*)?)$/.test(line) || /^[ \t]/.test(line)) {
+      if (inPackages || !/^[ \t]/.test(line)) kept.push(line);
+      continue;
+    }
+    // A column-0 line that is not a mapping key (a list item, a document marker...) stays with
+    // the packages section only if it belongs to it; elsewhere it is unsupported structure.
+    if (!keyLine.test(line)) {
+      if (inPackages) { kept.push(line); continue; }
+      throw new SyntaxError("Unsupported workspace YAML content");
+    }
+    inPackages = packagesKey.test(line);
+    if (inPackages) {
+      if (++seen > 1) throw new SyntaxError("Expected a single packages key");
+      kept.push(line);
+    }
+  }
+  return kept.join("\n");
+}
+
 // Accept only a single packages key and consume the entire document before using any patterns.
 function pnpmWorkspacePatterns(text) {
-  const source = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  const source = pnpmPackagesSection(text);
   if (/^(?:---|\.\.\.)(?=[ \t]|$)|[\x00-\x08\x0b-\x1f\x7f-\x84\x86-\x9f]/m.test(source)) {
     throw new SyntaxError("Unsupported workspace YAML content");
   }

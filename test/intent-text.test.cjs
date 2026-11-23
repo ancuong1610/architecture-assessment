@@ -148,6 +148,23 @@ test("v2.2d accepts a pnpm flow mapping", async t => {
     status("declares_dependency", "holds", ["apps/main/package.json:1"]));
 });
 
+test("v2.2e accepts real-world pnpm files with other top-level keys", async t => {
+  const yamls = [
+    "packages:\n  - \"apps/*\"\ncatalog:\n  react: ^18.3.1\nonlyBuiltDependencies:\n  - esbuild\n",
+    "# workspace\ncatalogs:\n  legacy:\n    react: ^17\npackages: ['apps/*']\n",
+    "packages: ['apps/*']\ncatalog: {}\n",
+  ];
+  for (const yaml of yamls) {
+    const root = await fixture(t, {
+      "package.json": "{}",
+      "pnpm-workspace.yaml": yaml,
+      "apps/main/package.json": '{"dependencies":{"wanted":"1"}}',
+    });
+    assert.deepEqual(await check(root, "declares_dependency", ["package.json", "wanted"]),
+      status("declares_dependency", "holds", ["apps/main/package.json:1"]), yaml);
+  }
+});
+
 test("v2.2d rejects unsupported pnpm syntax before checking members", async t => {
   const invalid = {
     "duplicate packages": "packages:\n  - apps/*\npackages:\n  - gone/*\n",
@@ -158,7 +175,8 @@ test("v2.2d rejects unsupported pnpm syntax before checking members", async t =>
     "second document": "packages: ['apps/*']\n---\npackages: ['gone/*']\n",
     "document marker in flow list": "packages: [\n---\n, apps/*]\n",
     "raw control character": "packages: [apps/*, foo\u0007bar]\n",
-    "extra key": "packages: ['apps/*']\ncatalog: {}\n",
+    "duplicate packages after another key": "packages:\n  - apps/*\ncatalog:\n  react: ^18\npackages:\n  - gone/*\n",
+    "unindented body of another key": "packages: ['apps/*']\ncatalog:\n- react\n",
     "non-string item": "packages: [true]\n",
     "empty mapping value": "packages:\n",
     "unindented flow value": "packages:\n[apps/*]\n",
