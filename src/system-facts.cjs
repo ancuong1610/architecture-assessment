@@ -17,15 +17,19 @@ const document = /\.(?:md|mdx|rst|adoc)$/i;
 const composeFile = /(?:^|\/)(?:docker-)?compose(?:\.[\w-]+)?\.ya?ml$/i;
 const envFile = /(?:^|\/)\.env(?:\.[\w-]+)*$/i;
 const isUI = /^(?:react|react-dom|react-router|next|vue|nuxt|svelte|@sveltejs\/kit)$/;
+const serverFramework = /^(?:koa|koa-router|@koa\/router|express|fastify|next\/server|fastapi|flask)$/;
+const configDirectory = name => /^(?:\.|__mocks__$|patches$)/i.test(name);
+const inConfigDirectory = file => file.split('/').slice(0, -1).some(configDirectory);
 const types = {
-  driver: { neo4j: 'neo4j', 'neo4j-driver': 'neo4j', pg: 'postgres', psycopg: 'postgres',
-    psycopg2: 'postgres', asyncpg: 'postgres', prisma: 'prisma', '@prisma/client': 'prisma',
+  driver: { neo4j: 'neo4j', 'neo4j-driver': 'neo4j', pg: 'postgres', postgres: 'postgres', sequelize: 'postgres',
+    knex: 'postgres', typeorm: 'postgres', psycopg: 'postgres', psycopg2: 'postgres', asyncpg: 'postgres',
+    prisma: 'postgres', '@prisma/client': 'postgres',
     sqlalchemy: 'sqlalchemy', sqlite3: 'sqlite', 'better-sqlite3': 'sqlite', mysql: 'mysql', mysql2: 'mysql',
     redis: 'redis', ioredis: 'redis', mongo: 'mongodb', mongodb: 'mongodb', mongoose: 'mongodb', pymongo: 'mongodb' },
   llm: { openai: 'openai', anthropic: 'anthropic', '@anthropic-ai/sdk': 'anthropic',
     ollama: 'ollama', langchain: 'langchain', langchain_openai: 'openai',
     langchain_ollama: 'ollama', '@langchain/openai': 'openai', '@langchain/anthropic': 'anthropic', '@langchain/ollama': 'ollama' },
-  queue: { pika: 'pika', amqplib: 'rabbitmq', bullmq: 'bullmq', kafka: 'kafka', kafkajs: 'kafka', celery: 'celery' }
+  queue: { pika: 'pika', amqplib: 'rabbitmq', bull: 'redis', bullmq: 'redis', kafka: 'kafka', kafkajs: 'kafka', celery: 'celery' }
 };
 
 const under = (file, directory) => directory === '.' || file === directory || file.startsWith(directory + '/');
@@ -39,7 +43,11 @@ function dependency(module) {
 }
 
 function classify(module) {
+  if (/^(?:aws-sdk\/clients\/s3|@aws-sdk\/(?:client-s3|s3-[\w-]+))$/.test(module)) {
+    return { kind: 'storage', target: 's3' };
+  }
   const name = dependency(module).split('.')[0];
+  if (serverFramework.test(module) || serverFramework.test(name)) return { kind: 'framework', target: name };
   for (const [kind, targets] of Object.entries(types)) {
     if (Object.hasOwn(targets, name)) return { kind, target: targets[name] };
   }
@@ -56,6 +64,9 @@ function pythonFacts(text, record, names) {
     const target = (prefixes.get(match[1]) ?? '') + match[3];
     if (target.startsWith('/')) record(match, { kind: 'route', target, detail: match[2].toUpperCase() });
   }
+  for (const match of code.matchAll(/^[ \t]*\w+\.(?:include_router|register_blueprint)\s*\([^)]*?\b(?:url_)?prefix\s*=\s*["'](\/[^"']*)["']/gm)) {
+    record(match, { kind: 'route', target: match[1], detail: 'ALL' });
+  }
   for (const match of code.matchAll(/^[ \t]*(?:from\s+([\w.]+)\s+import\b|import\s+([^\n#]+))/gm)) {
     const modules = match[1] ? [match[1]] : match[2].split(',').map(item => item.trim().split(/\s+/)[0]);
     for (const module of modules) {
@@ -71,13 +82,16 @@ function scriptFacts(file, text, add, names) {
   const record = (node, fact) => add(typeof node === 'number' ? node :
     parsed.getLineAndCharacterOfPosition(node.getStart(parsed)).line + 1, fact);
   const modules = new Map();
-  let express = false;
+  const awsImports = new Map();
+  const servers = new Set();
+  const routers = new Set();
+  const prefixes = new Map();
   let openapi = false;
   let reactRoutes = false;
   function addImport(module, node) {
     const fact = classify(module);
     if (fact) record(node, fact);
-    express ||= dependency(module) === 'express';
+    if (fact?.kind === 'framework') servers.add(fact.target);
     openapi ||= dependency(module) === 'openapi-fetch' || /(?:^|\/)api-client$/.test(module);
     reactRoutes ||= module === '@react-router/dev/routes';
   }
@@ -85,24 +99,88 @@ function scriptFacts(file, text, add, names) {
   function scanImports(node) {
     if (ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier) && !node.importClause?.isTypeOnly) {
       const module = node.moduleSpecifier.text;
-      addImport(module, node);
-      if (node.importClause?.name) modules.set(node.importClause.name.text, dependency(module));
       const bindings = node.importClause?.namedBindings;
-      if (bindings && ts.isNamespaceImport(bindings)) modules.set(bindings.name.text, dependency(module));
+      const named = bindings && ts.isNamedImports(bindings) ? bindings.elements.filter(item => !item.isTypeOnly) : [];
+      if (bindings && ts.isNamedImports(bindings) && bindings.elements.length && !named.length && !node.importClause.name) return;
+      addImport(module, node);
+      const binding = node.importClause?.name ?? (bindings && ts.isNamespaceImport(bindings) ? bindings.name : undefined);
+      if (binding) modules.set(binding.text, dependency(module));
+      if (serverFramework.test(dependency(module))) {
+        for (const item of named) modules.set(item.name.text, dependency(module));
+      }
+      if (module === 'aws-sdk') {
+        if (binding) awsImports.set(binding.text, node);
+        if (named.some(item => (item.propertyName ?? item.name).text === 'S3')) record(node, { kind: 'storage', target: 's3' });
+      }
     }
-    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'require' &&
-        node.arguments[0] && ts.isStringLiteralLike(node.arguments[0])) {
+    if (ts.isCallExpression(node) && node.arguments[0] && ts.isStringLiteralLike(node.arguments[0]) &&
+        (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+          ts.isIdentifier(node.expression) && node.expression.text === 'require')) {
       const module = node.arguments[0].text;
       addImport(module, node);
-      if (ts.isVariableDeclaration(node.parent) && ts.isIdentifier(node.parent.name)) {
-        modules.set(node.parent.name.text, dependency(module));
+      if (ts.isVariableDeclaration(node.parent)) {
+        const binding = node.parent.name;
+        if (ts.isIdentifier(binding)) {
+          modules.set(binding.text, dependency(module));
+          if (module === 'aws-sdk') awsImports.set(binding.text, node);
+        } else if (module === 'aws-sdk' && ts.isObjectBindingPattern(binding) &&
+            binding.elements.some(item => (item.propertyName ?? item.name).getText(parsed) === 'S3')) {
+          record(node, { kind: 'storage', target: 's3' });
+        } else if (serverFramework.test(dependency(module)) && ts.isObjectBindingPattern(binding)) {
+          for (const item of binding.elements) if (ts.isIdentifier(item.name)) modules.set(item.name.text, dependency(module));
+        }
       }
     }
     ts.forEachChild(node, scanImports);
   }
 
   const methods = /^(?:get|post|put|patch|delete|options|head|all)$/i;
+  const httpTarget = /^(?:\/(?!\/)|https?:\/\/)/i;
+  const literalProperty = (node, name) => node && ts.isObjectLiteralExpression(node) ?
+    node.properties.find(property => ts.isPropertyAssignment(property) && property.name.text === name &&
+      ts.isStringLiteralLike(property.initializer))?.initializer.text : undefined;
+  const declaresRoutes = receiver => routers.has(receiver) || servers.size && /^(?:app|server|router|fastify)\w*$/i.test(receiver);
+  function scanRouters(node) {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer &&
+        (ts.isNewExpression(node.initializer) || ts.isCallExpression(node.initializer))) {
+      const factory = node.initializer.expression.getText(parsed);
+      const module = modules.get(factory) ?? modules.get(factory.split('.')[0]);
+      if (module && serverFramework.test(module)) {
+        routers.add(node.name.text);
+        const prefix = literalProperty(node.initializer.arguments?.[0], 'prefix');
+        if (prefix?.startsWith('/')) prefixes.set(node.name.text, prefix);
+      }
+    }
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.name.text === 'prefix' && node.arguments[0] && ts.isStringLiteralLike(node.arguments[0])) {
+      const receiver = node.expression.expression.getText(parsed);
+      if (declaresRoutes(receiver) && node.arguments[0].text.startsWith('/')) prefixes.set(receiver, node.arguments[0].text);
+    }
+    ts.forEachChild(node, scanRouters);
+  }
+  function recordRoute(node, receiver, target, detail) {
+    const prefix = prefixes.get(receiver)?.replace(/\/$/, '') ?? '';
+    if (/^\/(?!\/)/.test(target)) record(node, { kind: 'route', target: prefix + target, detail });
+    else if (prefix && target && !target.includes('://')) record(node, { kind: 'route', target: prefix + '/' + target, detail });
+  }
+  function scanForm(node) {
+    const attributes = node.attributes.properties.filter(ts.isJsxAttribute);
+    const attribute = name => attributes.find(item => item.name.getText(parsed) === name)?.initializer;
+    const as = attribute('as');
+    const tag = as && ts.isJsxExpression(as) ? as.expression?.getText(parsed) : node.tagName.getText(parsed);
+    const action = attribute('action');
+    const method = attribute('method');
+    if (/^(?:form|Form)$/.test(tag) && action && ts.isStringLiteral(action) && httpTarget.test(action.text) &&
+        (!method || ts.isStringLiteral(method) && /^(?:GET|POST)$/i.test(method.text))) {
+      record(action, { kind: 'client', target: action.text, detail: method?.text.toUpperCase() ?? 'GET' });
+    }
+  }
   function scanCalls(node) {
+    if (ts.isPropertyAccessExpression(node) && node.name.text === 'S3') {
+      const imported = awsImports.get(node.expression.getText(parsed));
+      if (imported) record(imported, { kind: 'storage', target: 's3' });
+    }
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) scanForm(node);
     if (ts.isCallExpression(node) && node.arguments[0] && ts.isObjectLiteralExpression(node.arguments[0])) {
       const call = node.expression;
       const factory = ts.isIdentifier(call) && modules.get(call.text) === 'openapi-fetch';
@@ -113,6 +191,12 @@ function scriptFacts(file, text, add, names) {
           /^(?:baseUrl|baseURL)$/.test(property.name.text));
         const address = base && ts.isStringLiteralLike(base.initializer) && urlTarget(base.initializer.text);
         if (address) record(node, { kind: 'client', target: address.host, detail: { type: 'base-url', ...address } });
+      }
+      if (servers.has('fastify') && ts.isPropertyAccessExpression(call) && call.name.text === 'route' &&
+          declaresRoutes(call.expression.getText(parsed))) {
+        const target = literalProperty(node.arguments[0], 'url');
+        const method = literalProperty(node.arguments[0], 'method');
+        if (target) recordRoute(node, call.expression.getText(parsed), target, method?.toUpperCase());
       }
     }
     if (ts.isCallExpression(node) && node.arguments[0] && ts.isStringLiteralLike(node.arguments[0])) {
@@ -126,22 +210,35 @@ function scriptFacts(file, text, add, names) {
           /^(?:it|test|describe)$/.test(call.expression.getText(parsed)) && /^(?:only|skip|todo)$/.test(call.name.text))) {
         names.add(target);
       }
-      if (/^(?:\/[^/]|\/$|https?:\/\/)/i.test(target)) {
+      if (httpTarget.test(target)) {
         if (name === 'fetch' || modules.get(name) === 'axios') record(node, { kind: 'client', target, detail: name === 'fetch' ? undefined : 'GET' });
-        if (ts.isPropertyAccessExpression(call) && methods.test(call.name.text)) {
-          const method = call.name.text;
-          const receiver = call.expression.getText(parsed);
-          if (modules.get(receiver) === 'axios' || receiver === 'axios' || (openapi && method === method.toUpperCase())) {
-            record(node, { kind: 'client', target, detail: method.toUpperCase() });
-          } else if (express && target.startsWith('/') && /^(?:app|server|router)\w*$/i.test(receiver)) {
-            record(node, { kind: 'route', target, detail: method.toUpperCase() });
-          }
+        if (modules.get(name) === 'koa-mount' && node.arguments.length > 1 && target.startsWith('/')) {
+          record(node, { kind: 'route', target, detail: 'ALL' });
         }
       }
+      if (ts.isPropertyAccessExpression(call)) {
+        const method = call.name.text;
+        const receiver = call.expression.getText(parsed);
+        if (method === 'use' && target.startsWith('/') && node.arguments.length > 1 && declaresRoutes(receiver)) {
+          recordRoute(node, receiver, target, 'ALL');
+        } else if (methods.test(method) && httpTarget.test(target) && (modules.get(receiver) === 'axios' || receiver === 'axios' ||
+            openapi && method === method.toUpperCase())) {
+          record(node, { kind: 'client', target, detail: method.toUpperCase() });
+        } else if (methods.test(method) && declaresRoutes(receiver)) {
+          recordRoute(node, receiver, target, method.toUpperCase());
+        }
+      }
+    }
+    if (servers.has('fastify') && ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.name.text === 'register') {
+      const receiver = node.expression.expression.getText(parsed);
+      const prefix = literalProperty(node.arguments[1], 'prefix');
+      if (prefix?.startsWith('/') && declaresRoutes(receiver)) recordRoute(node, receiver, prefix, 'ALL');
     }
     ts.forEachChild(node, scanCalls);
   }
   scanImports(parsed);
+  if (servers.size) scanRouters(parsed);
   scanCalls(parsed);
   const next = file.match(/(?:^|\/)(app\/(?:api\/[^/].*\/route|api\/route)|pages\/api\/.*)\.[cm]?[jt]sx?$/);
   if (next) {
@@ -204,11 +301,12 @@ async function collectSystemFacts(root, graph, { repositoryFiles = listRepositor
   const listed = typeof repositoryFiles === 'function' ? await repositoryFiles(root) : repositoryFiles;
   const inventory = [...new Set(listed)].filter(file => localPath(file) && !under(file, '.architecture-assessment')).sort();
   const units = new Map();
-  const sources = inventory.filter(file => source.test(file));
+  const sources = inventory.filter(file => source.test(file) && !inConfigDirectory(file));
   const runtime = [];
   const hashes = new Map();
   const excerpts = new Map();
   const manifests = new Map();
+  const packageRoots = new Set();
   const documents = new Map();
   const texts = new Map();
   for (const file of inventory) {
@@ -250,11 +348,13 @@ async function collectSystemFacts(root, graph, { repositoryFiles = listRepositor
   for (const file of sources) addUnit(file.includes('/') ? file.split('/')[0] : '.', 'folder');
   const workspace = new Map((graph.coverage?.workspacePackageRoots ?? []).map(unit => [unit.directory, unit.name]));
   for (const [file, text] of texts) {
+    if (inConfigDirectory(file)) continue;
     const directory = parent(file);
     if (base(file) === 'package.json') {
       try {
         const manifest = JSON.parse(text);
         manifests.set(directory, manifest);
+        packageRoots.add(directory);
         const rootApp = directory === '.' && !manifest?.workspaces && !workspace.size && dependenciesOf(manifest).some(dep => isUI.test(dep));
         const containsCode = sources.some(file => directory === '.' ? !file.includes('/') ||
           rootApp && /^(?:src|app|pages|routes)\//.test(file) : under(file, directory));
@@ -265,6 +365,7 @@ async function collectSystemFacts(root, graph, { repositoryFiles = listRepositor
       }
     }
     if (base(file) === 'pyproject.toml') {
+      packageRoots.add(directory);
       addUnit(directory, 'package', base(directory), 'python');
     }
   }
@@ -310,8 +411,13 @@ async function collectSystemFacts(root, graph, { repositoryFiles = listRepositor
   }
 
   const testNames = new Map();
+  const serverFiles = new Set();
   const runtimeKeys = new Set();
   function addRuntime(unit, file, line, fact) {
+    if (fact.kind === 'framework') {
+      serverFiles.add(file);
+      return;
+    }
     const key = JSON.stringify([unit, file, line, fact.kind, fact.target]);
     if (runtimeKeys.has(key)) return;
     runtimeKeys.add(key);
@@ -325,6 +431,8 @@ async function collectSystemFacts(root, graph, { repositoryFiles = listRepositor
     if (document.test(file)) {
       documents.set(file, text);
       excerpts.set(file, text.slice(0, 1200));
+    } else if (inConfigDirectory(file)) {
+      continue;
     } else if (composeFile.test(file)) {
       composeFacts(file, text, units, runtime);
     } else if (unit && envFile.test(file)) {
@@ -332,11 +440,19 @@ async function collectSystemFacts(root, graph, { repositoryFiles = listRepositor
         const url = urlTarget(line.match(/^\s*(?:export\s+)?[A-Z_][\w]*\s*=\s*['"]?([^'"#\s]+)/i)?.[1]);
         if (url) addRuntime(unit, file, index + 1, { kind: 'compose', target: url.host, detail: { type: 'environment', ...url } });
       }
-    } else if (unit && script.test(file)) {
-      excerpts.set(file, text.slice(0, 1200));
-      scriptFacts(file, text, (line, fact) => {
+    } else if (unit && (script.test(file) || /\.(?:vue|svelte)$/i.test(file))) {
+      const record = (line, fact) => {
         if (!testFile.test(file)) addRuntime(unit, file, line, fact);
-      }, names);
+      };
+      if (script.test(file)) {
+        excerpts.set(file, text.slice(0, 1200));
+        scriptFacts(file, text, record, names);
+      } else {
+        for (const match of text.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\s*>/gdi)) {
+          const lineOffset = text.slice(0, match.indices[1][0]).split('\n').length - 1;
+          scriptFacts(file + '.ts', match[1], (line, fact) => record(line + lineOffset, fact), names);
+        }
+      }
     } else if (unit && python.test(file)) {
       excerpts.set(file, text.slice(0, 1200));
       pythonFacts(text, ({ index }, fact) => {
@@ -352,6 +468,7 @@ async function collectSystemFacts(root, graph, { repositoryFiles = listRepositor
   const manifestPath = file => /^(?:package\.json|pyproject\.toml)$/.test(base(file)) ? parent(file) : file;
   for (const edge of graph.edges ?? []) {
     if (!edge.file || !Number.isInteger(edge.line) || edge.line < 1) continue;
+    if (inConfigDirectory(edge.file)) continue;
     if (edge.kind === 'http' && edge.route && !testFile.test(edge.file)) {
       const unit = unitOf(edge.file);
       if (unit) addRuntime(unit, edge.file, edge.line, { kind: 'client', target: edge.route, detail: edge.method });
@@ -387,11 +504,35 @@ async function collectSystemFacts(root, graph, { repositoryFiles = listRepositor
       (parent(file) === directory && /^readme\./i.test(base(file))) || mention && mention.test(content)).map(([file]) => file)];
   }));
   const facts = { units: [...units.values()], runtime, imports: links, tests, docs };
+  let split;
+  if (packageRoots.size === 1 && !workspace.size) {
+    const [directory] = packageRoots;
+    const manifest = manifests.get(directory);
+    if (!manifest?.workspaces && dependenciesOf(manifest).some(dep => isUI.test(dep))) {
+      const folderOf = file => {
+        if (!under(file, directory)) return;
+        const [folder, child] = path.posix.relative(directory, file).split('/');
+        if (child && !/^(?:shared|plugins)$/i.test(folder)) return path.posix.join(directory, folder);
+      };
+      const routes = runtime.filter(fact => fact.kind === 'route' && fact.detail !== 'UI');
+      const services = new Set([...serverFiles, ...routes.map(fact => fact.file)].map(folderOf).filter(Boolean));
+      const ui = new Map();
+      for (const file of sources) {
+        if (!texts.has(file) || testFile.test(file) || !/\.(?:[jt]sx|vue|svelte)$/i.test(file)) continue;
+        const folder = folderOf(file);
+        if (!folder || services.has(folder)) continue;
+        const entry = /^(?:main|app|root|index|entry-client)\./i.test(base(file)) && parent(file) === folder;
+        if (!ui.has(folder) || entry) ui.set(folder, { file, line: 1 });
+      }
+      if (services.size && ui.size) split = { directory, name: manifest.name, services, apps: ui };
+    }
+  }
   // Keep local model inputs off the public facts payload.
   Object.defineProperties(facts, {
-    fileHashes: { value: hashes }, apps: { value: apps }, entries: { value: entries }, excerpts: { value: excerpts }
+    fileHashes: { value: hashes }, apps: { value: apps }, entries: { value: entries }, excerpts: { value: excerpts },
+    split: { value: split }
   });
   return facts;
 }
 
-module.exports = { collectSystemFacts, urlTarget };
+module.exports = { collectSystemFacts, urlTarget, configDirectory, inConfigDirectory };

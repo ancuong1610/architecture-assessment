@@ -6,13 +6,14 @@ const { createHash } = require('node:crypto');
 const ts = require('typescript');
 const { localFile, localPath, readJson } = require('./snapshot.cjs');
 const { assessmentTemporary } = require('./repository-hygiene.cjs');
-const { urlTarget } = require('./system-facts.cjs');
+const { urlTarget, configDirectory, inConfigDirectory } = require('./system-facts.cjs');
 
 const MODEL_PATH = '.architecture-assessment/model.json';
 const configGroupTitle = 'Config & docs';
 const runtimePrefix = 'box:@runtime/';
 const beneath = (file, directory) => directory === '.' || file === directory || file.startsWith(directory + '/');
-const display = { neo4j: 'Neo4j', ollama: 'Ollama', openai: 'OpenAI', mongodb: 'MongoDB', postgres: 'PostgreSQL', redis: 'Redis' };
+const display = { neo4j: 'Neo4j', ollama: 'Ollama', openai: 'OpenAI', mongodb: 'MongoDB', postgres: 'PostgreSQL',
+  redis: 'Redis', s3: 'S3 storage' };
 const providerRoles = new Map([
   ['neo4j', 'Graph database'],
   ['postgres', 'Relational database'],
@@ -21,8 +22,11 @@ const providerRoles = new Map([
   ['mongodb', 'Document database'],
   ['ollama', 'Local LLM runtime'],
   ['openai', 'OpenAI API'],
-  ['anthropic', 'Anthropic API']
+  ['anthropic', 'Anthropic API'],
+  ['s3', 'Object storage']
 ]);
+const providerKind = fact => fact.kind === 'driver' || fact.kind === 'queue' && fact.target === 'redis' ? 'store' :
+  ['llm', 'storage'].includes(fact.kind) ? 'external' : undefined;
 const titleFor = name => Object.hasOwn(display, name) ? display[name] :
   (name.replace(/[-_.]+/g, ' ').trim() || 'Project').replace(/^./, letter => letter.toUpperCase());
 const joinedTitle = (merged, id) => [...merged, id]
@@ -114,10 +118,15 @@ function compactFolder(item, configFiles, hasCode) {
 
 function structuralChildren(item, configFiles, boilerplateFiles, hasCode) {
   const config = item.children.filter(child => configFiles.has(child.path));
-  const grouped = config.length && (hasCode(item) || config.some(child => boilerplateFiles.has(child.path)));
+  const hidden = child => child.kind !== 'file' && configDirectory(path.posix.basename(child.path));
+  const hiddenFolders = new Set(item.children.filter(hidden));
+  const grouped = hiddenFolders.size || config.length && (hasCode(item) || config.some(child => boilerplateFiles.has(child.path)));
   const children = (grouped ? item.children.filter(child => !configFiles.has(child.path)) : item.children)
+    .filter(child => !hiddenFolders.has(child))
     .map(child => compactFolder(child, configFiles, hasCode));
   if (!grouped) return group(children, item.path);
+  const leaves = child => child.kind === 'file' ? [child] : child.children.flatMap(leaves);
+  config.push(...[...hiddenFolders].flatMap(leaves));
   const directory = item.path + '/@config';
   return [...group(children, item.path, 8), {
     path: directory, kind: 'folder', title: configGroupTitle, files: config.flatMap(child => child.files).sort(),
@@ -135,7 +144,9 @@ function matchingRoutes(client, routes) {
   for (const route of routes) {
     if (method && route.detail && !['ALL', 'ROUTE', 'API_ROUTE', method].includes(route.detail)) continue;
     const pattern = segments(route.target);
-    if ((!pattern.length && source.length) || pattern.length > source.length ||
+    const wildcard = pattern.at(-1) === '*';
+    if (wildcard) pattern.pop();
+    if ((!pattern.length && source.length && !wildcard) || pattern.length > source.length ||
         !pattern.every((part, index) => part === source[index] || variable.test(part))) continue;
     const rank = pattern.length * (source.length + 1) + pattern.filter(part => !variable.test(part)).length;
     if (rank < best) continue;
@@ -146,7 +157,52 @@ function matchingRoutes(client, routes) {
   return [...matches];
 }
 
-function runtimeTopology(facts, structural) {
+function partitionMonolith(split, structure, graph, hasCode) {
+  const root = split && structure.get(split.directory);
+  if (!root) return;
+  const children = new Map(root.children.map(child => [child.path, child]));
+  const runtime = new Map([...split.apps.keys(), ...split.services].map(directory => {
+    const item = children.get(directory);
+    return [directory, { ...item, files: [...item.files], children: [...item.children] }];
+  }));
+  const fileFolders = new Map(root.children.flatMap(child => child.files.map(file => [file, child.path])));
+  const nodeFiles = new Map((graph.nodes ?? []).map(node => [node.id, node.file]));
+  const imports = new Map();
+  for (const edge of graph.edges ?? []) {
+    if (edge.kind !== 'import' || !edge.file || inConfigDirectory(edge.file)) continue;
+    const from = fileFolders.get(edge.file);
+    const to = fileFolders.get(nodeFiles.get(edge.target));
+    if (!runtime.has(from) || !to || runtime.has(to)) continue;
+    if (!imports.has(to)) imports.set(to, new Map());
+    const counts = imports.get(to);
+    counts.set(from, (counts.get(from) ?? 0) + 1);
+  }
+  const shared = [];
+  const sharedOwners = new Map();
+  const services = [...split.services].sort();
+  for (const child of root.children) {
+    if (runtime.has(child.path)) continue;
+    const counts = imports.get(child.path) ?? new Map();
+    if (child.kind !== 'file' && !configDirectory(path.posix.basename(child.path)) && hasCode(child) &&
+        [...counts.keys()].some(directory => split.apps.has(directory)) &&
+        [...counts.keys()].some(directory => split.services.has(directory))) {
+      shared.push(child);
+      const [owner] = [...counts.keys()].sort((a, b) => counts.get(b) - counts.get(a) ||
+        Number(split.services.has(b)) - Number(split.services.has(a)) || a.localeCompare(b));
+      for (const file of child.files) sharedOwners.set(file, owner);
+    } else {
+      const owner = services.reduce((best, directory) =>
+        (counts.get(directory) ?? 0) > (counts.get(best) ?? 0) ? directory : best);
+      const service = runtime.get(owner);
+      service.children.push(child);
+      service.files.push(...child.files);
+    }
+  }
+  const owners = new Map([...runtime].flatMap(([directory, item]) => item.files.map(file => [file, directory])));
+  return { runtime, owners, shared, sharedOwners };
+}
+
+function runtimeTopology(facts, structural, partition) {
   const records = [];
   const links = [];
   const units = new Map(facts.units.map(unit => [unit.path, unit]));
@@ -168,20 +224,35 @@ function runtimeTopology(facts, structural) {
     records.push(record);
     return record;
   }
-  const sites = facts.runtime.filter(fact => fact.file && Number.isInteger(fact.line) && fact.line > 0);
-  const ui = facts.units.filter(unit => unit.entry && (facts.apps ? facts.apps.has(unit.path) :
+  const split = partition && facts.split;
+  const sites = facts.runtime.filter(fact => fact.file && Number.isInteger(fact.line) && fact.line > 0).flatMap(fact => {
+    if (!split) return [fact];
+    if (fact.detail?.type === 'build' && beneath(fact.target, split.directory)) {
+      const directory = [...partition.runtime.keys()].find(directory => beneath(fact.target, directory));
+      if (directory) return [{ ...fact, target: directory }];
+      return split.services.size === 1 ? [{ ...fact, target: [...split.services][0] }] : [];
+    }
+    if (fact.unit.startsWith('@compose/') || !beneath(fact.file, split.directory)) return [fact];
+    const owner = partition.owners.get(fact.file) ?? (providerKind(fact) && partition.sharedOwners.get(fact.file));
+    return owner ? [{ ...fact, unit: owner }] : [];
+  });
+  const ui = split ? [...split.apps].map(([directory, evidence]) => ({
+    path: directory, name: path.posix.basename(directory) === 'app' && typeof split.name === 'string' ? split.name :
+      path.posix.basename(directory), evidence
+  })) : facts.units.filter(unit => unit.entry && (facts.apps ? facts.apps.has(unit.path) :
     structural.get(unit.path)?.files.some(file => /\.[jt]sx$/i.test(file))));
   const compose = sites.filter(fact => fact.kind === 'compose');
   const builds = new Map(compose.filter(fact => fact.detail?.type === 'build').map(fact => [fact.unit, fact]));
   const routes = sites.filter(fact => fact.kind === 'route' && fact.detail !== 'UI');
-  const serverPaths = [...new Set([...routes.map(route => route.unit), ...[...builds.values()].map(build => build.target)])].sort();
+  const serverPaths = [...new Set([...(split?.services ?? []), ...routes.map(route => route.unit),
+    ...[...builds.values()].map(build => build.target)])].filter(directory => !split?.apps.has(directory)).sort();
   const services = new Map();
   const apps = new Map();
   for (const unit of ui) {
     const fallback = structural.get(unit.path)?.files.find(file => /\.[jt]sx$/i.test(file));
-    const evidence = facts.entries?.get(unit.path) ?? (fallback && { file: fallback, line: 1 });
+    const evidence = unit.evidence ?? facts.entries?.get(unit.path) ?? (fallback && { file: fallback, line: 1 });
     const actor = add('actor', 'user', 'User', undefined, evidence ? [evidence] : []);
-    const name = unit.path === '.' ? unit.name.split('/').at(-1) : path.posix.basename(unit.path);
+    const name = split || unit.path === '.' ? unit.name.split('/').at(-1) : path.posix.basename(unit.path);
     const title = titleFor(name);
     const app = add('app', unit.path, / app$/i.test(title) ? title : title + ' app', unit.path, evidence ? [evidence] : []);
     apps.set(unit.path, app);
@@ -192,11 +263,27 @@ function runtimeTopology(facts, structural) {
     const name = path.posix.basename(directory) || units.get(directory)?.name || 'Project';
     services.set(directory, add('service', directory, titleFor(name) + ' service', directory, evidence));
   }
+  if (partition?.shared.length) {
+    const children = partition.shared;
+    records.push({ id: runtimePrefix + '@shared', path: '@shared', kind: 'folder', title: 'Shared code',
+      files: children.flatMap(child => child.files).sort(), children });
+  }
 
-  const aliases = new Map([...builds].map(([unit, fact]) => [unit.slice('@compose/'.length), services.get(fact.target)]));
+  const runtimeOwner = unit => services.get(unit) ?? apps.get(unit);
+  const aliases = new Map([...builds].map(([unit, fact]) => [unit.slice('@compose/'.length), runtimeOwner(fact.target)]));
+  function sourceOwner(fact, allowStructural = false) {
+    if (fact.unit.startsWith('@compose/')) return aliases.get(fact.unit.slice('@compose/'.length));
+    const owner = runtimeOwner(fact.unit) ??
+      [...apps.values(), ...services.values()].filter(box => beneath(fact.file, box.path))
+        .sort((a, b) => b.path.length - a.path.length)[0];
+    if (owner || !allowStructural) return owner;
+    const item = structural.get(fact.unit);
+    if (item?.files.includes(fact.file)) return add(item.kind, item.path, item.title, item.path, []);
+  }
   const providers = new Map();
   for (const fact of sites) {
-    let kind = fact.kind === 'driver' ? 'store' : fact.kind === 'llm' ? 'external' : undefined;
+    let kind = providerKind(fact);
+    if (kind && !sourceOwner(fact, true)) continue;
     let name = fact.target;
     const image = fact.detail?.type === 'image';
     if (image) {
@@ -213,7 +300,6 @@ function runtimeTopology(facts, structural) {
     if (image) aliases.set(fact.unit.slice('@compose/'.length), provider);
   }
 
-  const sourceService = unit => services.get(unit) ?? aliases.get(unit.replace(/^@compose\//, ''));
   const clients = sites.filter(fact => fact.kind === 'client');
   const settings = [...compose.filter(fact => fact.detail?.type === 'environment'), ...clients.filter(fact => fact.detail?.type === 'base-url')];
   const loopback = host => ['localhost', '127.0.0.1', '[::1]'].includes(host);
@@ -221,7 +307,12 @@ function runtimeTopology(facts, structural) {
     const app = apps.get(client.unit);
     const address = urlTarget(client.target);
     if (address && address.host.includes('.') && !loopback(address.host) && !aliases.has(address.host) && !services.has(address.host)) {
-      add('external', address.host, address.host, undefined, [client]);
+      const owner = sourceOwner(client, true);
+      if (owner) {
+        const provider = add('external', address.host, address.host, undefined, [client]);
+        links.push({ from: owner.id, to: provider.id, kind: 'http', label: 'HTTP ' + address.path,
+          evidence: [{ file: client.file, line: client.line }] });
+      }
     }
     if (!app) continue;
     const targets = new Set();
@@ -241,7 +332,7 @@ function runtimeTopology(facts, structural) {
       }
     }
     if (targets.size !== 1 && (!address || loopback(address.host))) {
-      const matched = matchingRoutes(client, routes).map(unit => services.get(unit));
+      const matched = matchingRoutes(client, routes).map(unit => services.get(unit)).filter(Boolean);
       const candidates = targets.size ? matched.filter(service => targets.has(service)) : matched;
       targets.clear();
       for (const service of candidates) targets.add(service);
@@ -256,13 +347,16 @@ function runtimeTopology(facts, structural) {
   for (const fact of sites) {
     let provider = providers.get(fact);
     if (fact.detail?.type === 'depends_on' || fact.detail?.type === 'environment') provider = aliases.get(fact.target);
-    const service = sourceService(fact.unit);
-    if (service?.kind !== 'service' || !['store', 'external'].includes(provider?.kind)) continue;
-    const kind = provider.kind === 'store' ? 'db' : 'llm';
-    links.push({ from: service.id, to: provider.id, kind, label: kind === 'db' ? 'database' : 'LLM',
+    if (!['store', 'external'].includes(provider?.kind)) continue;
+    const owner = sourceOwner(fact, Boolean(providerKind(fact)));
+    if (!owner || owner === provider || ['store', 'external'].includes(owner.kind)) continue;
+    const kind = ['queue', 'storage'].includes(fact.kind) ? fact.kind : provider.kind === 'store' ? 'db' : 'llm';
+    const label = { db: 'database', llm: 'LLM', queue: 'queue', storage: 'object storage' }[kind];
+    links.push({ from: owner.id, to: provider.id, kind, label,
       evidence: [{ file: fact.file, line: fact.line }] });
   }
-  return { records, links };
+  const connected = new Set(links.map(link => link.to));
+  return { records: records.filter(record => !['store', 'external'].includes(record.kind) || connected.has(record.id)), links };
 }
 
 function projectRuntimeEdges(level, links) {
@@ -341,10 +435,12 @@ function buildSkeleton(facts, graph) {
   const files = [...new Set([...hashes.keys(), ...Object.keys(graph.sourceHashes ?? {})])].filter(localPath).sort();
   const boilerplateFiles = new Set(files.filter(file => boilerplate(file, facts.excerpts)));
   const configFiles = new Set(files.filter(file => boilerplateFiles.has(file) || configOrDoc(path.posix.basename(file))));
-  const hasCode = item => item.files.some(file => sourceFile.test(file) && !configFiles.has(file));
+  const hasCode = item => item.files.some(file => sourceFile.test(file) && !configFiles.has(file) && !inConfigDirectory(file));
   const packages = new Set(facts.units.filter(unit => unit.kind === 'package').map(unit => unit.path));
   const structure = tree(files, packages);
-  const { records, links } = runtimeTopology(facts, structure);
+  const partition = partitionMonolith(facts.split, structure, graph, hasCode);
+  const runtimeStructure = partition ? new Map([...structure, ...partition.runtime]) : structure;
+  const { records, links } = runtimeTopology(facts, runtimeStructure, partition);
   const runtimeDetected = records.length > 0;
   if (!runtimeDetected) {
     const paths = facts.units.filter(unit => unit.kind !== 'service' && structure.has(unit.path)).map(unit => unit.path);
@@ -354,7 +450,8 @@ function buildSkeleton(facts, graph) {
   }
 
   const root = group(records, '@runtime');
-  const runtimeEdges = projectRuntimeEdges(root, links);
+  // Keep the evidenced endpoints when the overview groups a runtime box under Supporting.
+  const runtimeEdges = [...projectRuntimeEdges(root, links), ...links];
   const identify = item => ({ ...item, id: item.id ?? 'box:' + item.path });
   const cohorts = runtimeDetected ? [] : [root.map(identify)];
   const nodes = new Map();

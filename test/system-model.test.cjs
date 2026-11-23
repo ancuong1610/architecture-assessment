@@ -6,6 +6,7 @@ const { createHash } = require('node:crypto');
 const { test } = require('node:test');
 const { buildSkeleton, changedNodes, loadModel, saveModel } = require('../src/system-model.cjs');
 const { collectSystemFacts } = require('../src/system-facts.cjs');
+const { buildSystemModel } = require('../src/architect.cjs');
 
 const customers = 'frontend/apps/customer';
 const client = customers + '/app.tsx';
@@ -22,6 +23,108 @@ function fixture(runtime = []) {
   return { units: [unit('frontend'), unit(customers, 'typescript', true), unit('backend', 'python', true)],
     runtime, imports: [], tests: [], docs: {} };
 }
+
+async function modelFixture(t, files) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'system-model-repo-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  for (const [file, content] of Object.entries(files)) {
+    const target = path.join(root, file);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, content);
+  }
+  return (await buildSystemModel(root, { llm: false, dryRun: true })).model;
+}
+
+test('splits a single-package React and Koa monolith and attributes Level 0 edges to source files', async t => {
+  const model = await modelFixture(t, {
+    'package.json': JSON.stringify({ name: 'example', dependencies: { react: '1', koa: '1', mysql: '1' } }),
+    'app/View.tsx': 'import "react";\nimport "../shared/value";\nimport "openai";\nfetch("/api/documents.list");',
+    'app/Setup.tsx': 'export const Setup = () => <form action="/setup/install" method="POST" />;',
+    'server/routes.ts': 'import Router from "@koa/router";\nimport mount from "koa-mount";\nimport "sequelize";\nimport "ioredis";\nimport "bull";\nimport "../shared/value";\nimport "../plugins/endpoint";\nconst router = new Router();\nrouter.all("/api/*", handler);\napp.use(mount("/setup", router));\nconst loadS3 = () => import("@aws-sdk/client-s3");',
+    'shared/value.ts': 'import "postgres";\nexport const value = 1;',
+    'plugins/endpoint.ts': 'import Router from "@koa/router";\nconst router = new Router();\nrouter.get("/plugin", handler);\nimport "@anthropic-ai/sdk";',
+    '.claude/skills/manage/index.ts': 'import "mysql";\nimport "express";',
+    '.github/workflows/test.yml': 'name: test',
+    'app/.vscode/settings.json': '{}',
+    '__mocks__/driver.ts': 'import "mongodb";',
+    'patches/module.patch': 'change',
+    'package-lock.json': '{"dependencies":{"neo4j-driver":{}}}',
+    'docker-compose.yml': 'services:\n  cache:\n    image: redis\n  db:\n    image: postgres\n  unused:\n    image: mongo\n'
+  });
+  const level = model.nodes.filter(node => node.level === 0);
+  assert.deepEqual(level.map(node => node.title).sort(),
+    ['Anthropic', 'Example app', 'OpenAI', 'PostgreSQL', 'Redis', 'S3 storage', 'Server service', 'Shared code', 'User'].sort());
+  const app = level.find(node => node.kind === 'app');
+  const service = level.find(node => node.kind === 'service');
+  const shared = level.find(node => node.title === 'Shared code');
+  assert.equal(app.id, 'box:@runtime/app');
+  assert.equal(service.id, 'box:@runtime/server');
+  assert.deepEqual(shared.children, ['box:shared']);
+  assert.ok(service.children.includes('box:plugins'));
+  const edge = (source, target, kind) => model.edges.find(item => item.from === source &&
+    item.to === level.find(node => node.title === target).id && item.kind === kind);
+  assert.deepEqual(edge(app.id, service.title, 'http').evidence, [site('app/Setup.tsx', 1), site('app/View.tsx', 4)]);
+  for (const [owner, title, kind, location] of [
+    [app, 'OpenAI', 'llm', site('app/View.tsx', 3)],
+    [service, 'PostgreSQL', 'db', site('server/routes.ts', 3)],
+    [service, 'PostgreSQL', 'db', site('shared/value.ts', 1)],
+    [service, 'Redis', 'db', site('server/routes.ts', 4)],
+    [service, 'Redis', 'queue', site('server/routes.ts', 5)],
+    [service, 'S3 storage', 'storage', site('server/routes.ts', 11)],
+    [service, 'Anthropic', 'llm', site('plugins/endpoint.ts', 4)]
+  ]) assert.ok(edge(owner.id, title, kind).evidence.some(item => item.file === location.file && item.line === location.line), title);
+
+  const config = model.nodes.filter(node => node.title === 'Config & docs').flatMap(node => node.code);
+  for (const file of ['.claude/skills/manage/index.ts', '.github/workflows/test.yml', 'app/.vscode/settings.json',
+    '__mocks__/driver.ts', 'patches/module.patch']) assert.ok(config.includes(file), file);
+  assert.ok(!model.nodes.some(node => /^(?:box:)?(?:app\/)?(?:\.claude|\.github|\.vscode|__mocks__|patches)(?:\/.*)?$/.test(node.id) &&
+    node.kind !== 'file'));
+});
+
+test('links import evidence from an unsplit monolith and excludes unused Compose images', async t => {
+  const model = await modelFixture(t, {
+    'package.json': '{"name":"processor"}',
+    'main.js': 'const pg = require("pg");\nconst AWS = require("aws-sdk");\nconst storage = new AWS.S3();',
+    'compose.yaml': 'services:\n  unused:\n    image: redis\n'
+  });
+  assert.deepEqual(model.nodes.filter(node => node.level === 0).map(node => node.title), ['Project', 'PostgreSQL', 'S3 storage']);
+  assert.deepEqual(model.edges.map(({ from, kind, evidence }) => [from, kind, evidence]), [
+    ['box:@runtime/.', 'db', [site('main.js', 1)]], ['box:@runtime/.', 'storage', [site('main.js', 2)]]
+  ]);
+});
+
+test('matches routes in distinct folders across supported server and UI source formats', async t => {
+  for (const [name, files, directory, clientSite] of [
+    ['Express mount', {
+      'web/View.vue': '<template><main /></template>\n<script setup lang="ts">\nfetch("/api/documents.list");\n</script>',
+      'server/main.js': 'const express = require("express");\nconst webServer = express();\nwebServer.use("/api", router);'
+    }, 'server', site('web/View.vue', 3)],
+    ['Fastify route', {
+      'web/Home.svelte': '<script>\nfetch("/api/documents.list");\n</script>',
+      'api/index.ts': 'import fastify from "fastify";\nconst http = fastify();\nhttp.route({ method: "GET", url: "/api/documents.list", handler });'
+    }, 'api', site('web/Home.svelte', 2)],
+    ['Next.js API route', {
+      'web/View.tsx': 'fetch("/api/documents.list");\nexport const View = () => <main />;',
+      'pages/api/documents.list.ts': 'export default function handler() {}'
+    }, 'pages', site('web/View.tsx', 1)],
+    ['Python API', {
+      'web/View.tsx': 'fetch("/api/documents.list");\nexport const View = () => <main />;',
+      'server/app.py': 'from flask import Blueprint\nrouter = Blueprint("documents", __name__, url_prefix="/api")\n@router.route("/documents.list")\ndef documents(): pass'
+    }, 'server', site('web/View.tsx', 1)]
+  ]) {
+    await t.test(name, async subtest => {
+      const model = await modelFixture(subtest, {
+        'package.json': '{"dependencies":{"react":"1","vue":"1","svelte":"1"}}',
+        ...files,
+        'compose.yaml': 'services:\n  project:\n    build: .\n'
+      });
+      const services = model.nodes.filter(node => node.level === 0 && node.kind === 'service');
+      assert.deepEqual(services.map(node => node.id), ['box:@runtime/' + directory]);
+      const { from, to, evidence } = model.edges.find(edge => edge.kind === 'http');
+      assert.deepEqual([from, to, evidence], ['box:@runtime/web', services[0].id, [clientSite]]);
+    });
+  }
+});
 
 test('level zero has the actor, app, backend, store and external with source evidence', () => {
   const facts = fixture([
@@ -70,6 +173,16 @@ test('describes runtime providers from detected targets, including unknown syste
     const name = kind === 'client' ? new URL(target).hostname : target;
     const node = model.nodes.find(item => item.id === 'box:@runtime/' + name);
     assert.deepEqual([node.role, node.tech, node.children], [role, [name], []], name);
+  }
+});
+
+test('keeps connections to providers grouped under Supporting', () => {
+  const names = Array.from({ length: 10 }, (_, index) => 'provider-' + index);
+  const facts = fixture(names.map((target, index) => ({ kind: 'driver', unit: 'backend', target, ...site(route, index + 1) })));
+  const model = buildSkeleton(facts, snapshot([client, route]));
+  assert.ok(model.nodes.some(node => node.kind === 'store' && node.level > 0));
+  for (const node of model.nodes.filter(node => node.kind === 'store')) {
+    assert.ok(model.edges.some(edge => edge.from === 'box:@runtime/backend' && edge.to === node.id), node.id);
   }
 });
 
@@ -164,6 +277,9 @@ test('HTTP evidence selects the most specific service and leaves ambiguous flows
   assert.deepEqual(flows().map(edge => edge.to), ['box:@runtime/backend']);
   other.target = '/api/advisor';
   assert.deepEqual(flows(), []);
+  other.target = '/*';
+  request.target = '/api/health';
+  assert.deepEqual(flows().map(edge => edge.to), ['box:@runtime/proxy']);
 });
 
 test('groups children beyond nine under Supporting and keeps evidence on grouped edges', () => {
