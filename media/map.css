@@ -472,6 +472,7 @@ details.review-card[open] { border-inline-start-color: var(--accent); }
 .intent-actions { margin-top: 8px; }
 .status.intent-attention { color: var(--modified); }
 .status.intent-mismatch { color: var(--deleted); }
+.status.intent-zero { color: var(--muted, var(--vscode-descriptionForeground)); }
 .status.intent-holds { color: var(--added); }
 .status.intent-unchecked { color: var(--quiet); }
 .intent-source { display: block; font-weight: 600; }

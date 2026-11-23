@@ -912,7 +912,7 @@ function renderIntent() {
     const count = claimsByGroup.get(value)?.length || 0
     if (!count && value !== 'mismatch') continue
     if (value !== 'mismatch') summary.append(element('span', 'muted', ' · '))
-    summary.append(element('span', 'status ' + color, `${count} ${label}`))
+    summary.append(element('span', 'status ' + (count ? color : 'intent-zero'), `${count} ${label}`))
   }
   app.append(summary)
 
