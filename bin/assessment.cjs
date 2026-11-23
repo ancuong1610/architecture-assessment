@@ -41,7 +41,7 @@ async function runTurn([action, directory, ...options]) {
 async function runExtract(directory, options) {
   if (!directory) throw new Error('Pass a repository folder to extract claims from.');
   const names = new Map([['--engine', 'engine'], ['--executable', 'executable'], ['--model', 'model'],
-    ['--docs', 'docs'], ['--max-claims', 'maxClaims'], ['--concurrency', 'concurrency'],
+    ['--docs', 'docs'], ['--max-docs', 'maxDocuments'], ['--max-claims', 'maxClaims'], ['--concurrency', 'concurrency'],
     ['--output', 'output'], ['--timeout', 'timeoutMs']]);
   const settings = {};
   for (let index = 0; index < options.length; index++) {
@@ -62,7 +62,10 @@ async function runExtract(directory, options) {
     if (name === 'concurrency' && !/^\d+$/.test(value)) throw new Error('Concurrency must be an integer from 1 to 4.');
     if (name === 'timeoutMs' && !/^\d+$/.test(value)) throw new Error('Pass the engine time limit in whole seconds (1..1800).');
     if (name === 'timeoutMs') settings[name] = Number(value) * 1000;
-    else if (name === 'maxClaims' || name === 'concurrency') settings[name] = Number(value);
+    else if (name === 'maxClaims' || name === 'concurrency' || name === 'maxDocuments') {
+      if (!/^\d+$/.test(value)) throw new Error('Pass a whole number for ' + flag + '.');
+      settings[name] = Number(value);
+    }
     else if (name === 'docs') settings[name] = value.split(',');
     else settings[name] = value;
   }
@@ -104,7 +107,7 @@ async function main(args) {
   if (!command || ['--help', '-h'].includes(command)) {
     process.stdout.write('architecture-assessment snapshot [folder] [--base ref] [--python path] [--codeboarding analysis.json | --revision sha [--parent sha]]\n' +
       'architecture-assessment intent <folder> --claims <file.json> [--python path]\n' +
-      'architecture-assessment extract <folder> [--engine codex|claude] [--executable path] [--model m] [--docs a.md,b.md] [--per-document|--single-call] [--max-claims n (1..1000, default 400)] [--concurrency n (1..4, default 3)] [--timeout seconds (default 600)] [--output file] [--dry-run]\n' +
+      'architecture-assessment extract <folder> [--engine codex|claude] [--executable path] [--model m] [--docs a.md,b.md | --max-docs n (default 15)] [--per-document|--single-call] [--max-claims n (1..1000, default 400)] [--concurrency n (1..4, default 3)] [--timeout seconds (default 600)] [--output file] [--dry-run]\n' +
       'architecture-assessment review [folder] [--base ref] [--format markdown|json] [--python path]\n' +
       'architecture-assessment render <analysis.json> --output-dir <parent-folder> [--format md|html|mdx|rst] [--executable path]\n' +
       'architecture-assessment upstream [folder] [--executable path] [--local-model model] [--depth-cap n]\n' +

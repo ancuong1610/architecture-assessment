@@ -134,13 +134,17 @@ test('extract deduplicates, prioritizes forward then structural, caps, and renum
 });
 
 test('extract discovers allowed documents in stable order with hashes and byte budget', async t => {
-  const files = { 'README.md': 'root', 'AGENTS.md': 'agent', 'ARCHITECTURE.md': 'arch',
-    'docs/architecture.md': 'nested', 'docs/z.md': 'z', 'pkg/README.md': 'pkg',
+  // Fresh-repository test (Continue, 2026-11-23): architecture lived in CONTRIBUTING.md and nested AGENTS.md, docs in .mdx.
+  const files = { 'README.md': 'root', 'AGENTS.md': 'agent', 'ARCHITECTURE.md': 'arch', 'CONTRIBUTING.md': 'contrib',
+    'LICENSE.md': 'no', 'CODE_OF_CONDUCT.md': 'no', 'tools/cli/AGENTS.md': 'cli agent', 'docs/guide.mdx': 'mdx',
+    'deep/a/b/README.md': 'no', 'docs/architecture.md': 'nested', 'docs/z.md': 'z', 'pkg/README.md': 'pkg',
     'docs/.hidden/x.md': 'no', 'docs/node_modules/x.md': 'no', 'node_modules/README.md': 'no',
-    'dist/README.md': 'no', 'vendor/README.md': 'no', '.architecture-assessment/README.md': 'no', 'other.md': 'no' };
+    'dist/README.md': 'no', 'vendor/README.md': 'no', '.architecture-assessment/README.md': 'no', 'other.md': 'other' };
   const root = await repo(t, files);
   const found = await discoverDocuments(root, {});
-  assert.deepEqual(found.documents.map(d => d.doc), ['ARCHITECTURE.md', 'docs/architecture.md', 'AGENTS.md', 'README.md', 'docs/z.md', 'pkg/README.md']);
+  assert.deepEqual(found.documents.map(d => d.doc), ['ARCHITECTURE.md', 'docs/architecture.md',
+    'AGENTS.md', 'CONTRIBUTING.md', 'tools/cli/AGENTS.md', 'README.md', 'other.md', 'pkg/README.md',
+    'docs/guide.mdx', 'docs/z.md']);
   for (const d of found.documents) {
     assert.equal(d.bytes, Buffer.byteLength(files[d.doc]));
     assert.equal(d.sha256, createHash('sha256').update(files[d.doc]).digest('hex'));
@@ -550,4 +554,17 @@ test('review 2026-11-22: a failed final rename keeps both the output and the old
   fsp.rename = rename;
   assert.equal(await fs.readFile(output, 'utf8'), 'current');
   assert.equal(await fs.readFile(path.join(folder, 'claims.previous.json'), 'utf8'), 'older');
+});
+
+test('discovery keeps the 15 highest-priority documents by default; explicit --docs are never capped', async t => {
+  const files = Object.fromEntries(Array.from({ length: 20 }, (_, index) => [`docs/p${String(index).padStart(2, '0')}.md`, 'x']));
+  files['CONTRIBUTING.md'] = 'contrib';
+  const root = await repo(t, files);
+  const found = await discoverDocuments(root, {});
+  assert.equal(found.documents.length, 15);
+  assert.equal(found.documents[0].doc, 'CONTRIBUTING.md');
+  assert.deepEqual(found.skippedDocuments, ['docs/p14.md', 'docs/p15.md', 'docs/p16.md', 'docs/p17.md', 'docs/p18.md', 'docs/p19.md']);
+  assert.equal((await discoverDocuments(root, { maxDocuments: 3 })).documents.length, 3);
+  const explicit = Object.keys(files).filter(name => name.startsWith('docs/'));
+  assert.equal((await discoverDocuments(root, { docs: explicit })).documents.length, 20);
 });

@@ -13,9 +13,8 @@ const { repositoryFiles } = require('./analyze.cjs');
 const { RESTRICTED_TOOLS, claudeEnvironment, runPrompt } = require('./codex-cli.cjs');
 const { ensureAssessmentIgnored } = require('./repository-hygiene.cjs');
 
-const ROOT_DOCS = ['README.md', 'AGENTS.md', 'CLAUDE.md', 'ARCHITECTURE.md'];
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'vendor']);
-const MARKDOWN = /\.(?:md|markdown)$/i;
+const MARKDOWN = /\.(?:md|mdx|markdown)$/i;
 const KINDS = ['structural', 'test-backed', 'descriptive'];
 const TIMES = ['current', 'forward'];
 const ARITY = new Map([
@@ -33,33 +32,34 @@ const DEFAULT_MAX_CLAIMS = 400;
 const BACKUP = 'claims.previous.json';
 const WRITE_LOCK = '.claims-write.lock';
 
-function isDocumentDirectory(entry) {
-  return entry.isDirectory() && !entry.name.startsWith('.') && !SKIP_DIRS.has(entry.name);
-}
 
-async function addMarkdownFiles(root, directory, documents) {
-  const entries = await fs.readdir(path.join(root, directory), { withFileTypes: true });
-  for (const entry of entries) {
-    const relative = `${directory}/${entry.name}`;
-    if (isDocumentDirectory(entry)) await addMarkdownFiles(root, relative, documents);
-    else if (entry.isFile() && /\.md$/i.test(entry.name)) documents.push(relative);
-  }
-}
+// Where projects keep architecture intent: root Markdown (not boilerplate), CONTRIBUTING/AGENTS/CLAUDE/
+// ARCHITECTURE files at any depth, docs/**, and one-level package READMEs. Found on a fresh repository
+// (Continue) whose architecture section lived in CONTRIBUTING.md and whose agent guide was nested.
+const ROOT_BOILERPLATE = /^(?:CODE_OF_CONDUCT|LICEN[CS]E|SECURITY|CHANGELOG|CHANGES|HISTORY|CLA|NOTICE|AUTHORS|CONTRIBUTORS|SUPPORT|FUNDING|GOVERNANCE|RELEASE|RELEASES)(?:[._-].*)?\.mdx?$/i;
+const INTENT_NAMES = /^(?:AGENTS|CLAUDE|ARCHITECTURE|CONTRIBUTING|DEVELOPMENT|DEVELOPING|HACKING)\.mdx?$/i;
 
 async function defaultDocuments(root) {
-  const entries = await fs.readdir(root, { withFileTypes: true });
-  const documents = entries.filter(entry => entry.isFile() && ROOT_DOCS.includes(entry.name)).map(entry => entry.name);
-  for (const entry of entries.filter(isDocumentDirectory)) {
-    if (entry.name === 'docs') await addMarkdownFiles(root, 'docs', documents);
-    else {
-      const readme = `${entry.name}/README.md`;
-      if ((await fs.lstat(path.join(root, readme)).catch(error => {
-        if (error.code !== 'ENOENT') throw error;
-      }))?.isFile()) documents.push(readme);
-    }
-  }
-  const rank = doc => /architecture/i.test(doc) ? 0 : doc.includes('/') ? 2 : 1;
-  return documents.sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0));
+  const inventory = await repositoryFiles(root);
+  const skipped = file => file.split('/').some((part, index, parts) =>
+    index < parts.length - 1 && (part.startsWith('.') || SKIP_DIRS.has(part)));
+  const documents = inventory.filter(file => MARKDOWN.test(file) && !skipped(file) && localPath(file)).filter(file => {
+    const parts = file.split('/');
+    const name = parts.at(-1);
+    if (parts.length === 1) return !ROOT_BOILERPLATE.test(name);
+    if (INTENT_NAMES.test(name)) return true;
+    if (parts[0] === 'docs') return true;
+    return parts.length === 2 && /^readme\.mdx?$/i.test(name);
+  });
+  const rank = doc => {
+    const name = doc.split('/').at(-1);
+    if (/architecture|design|internals/i.test(doc)) return 0;
+    if (INTENT_NAMES.test(name)) return 1;
+    if (!doc.includes('/')) return 2;
+    if (!doc.startsWith('docs/')) return 3;
+    return 4;
+  };
+  return [...new Set(documents)].sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0));
 }
 
 async function resolveDocument(root, name) {
@@ -79,8 +79,14 @@ async function resolveDocument(root, name) {
   return { name, doc, absolute, stat };
 }
 
-async function discoverDocuments(root, { docs, maxBytes = 200_000 } = {}) {
+// Discovered documents are capped (each one costs an engine request); documents the user names are not.
+const DEFAULT_MAX_DOCUMENTS = 15;
+
+async function discoverDocuments(root, { docs, maxBytes = 200_000, maxDocuments = DEFAULT_MAX_DOCUMENTS } = {}) {
   if (docs !== undefined && !Array.isArray(docs)) throw new Error('Pass a list of Markdown document paths.');
+  if (!Number.isSafeInteger(maxDocuments) || maxDocuments < 1 || maxDocuments > 500) {
+    throw new Error('The document limit must be an integer from 1 to 500.');
+  }
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) throw new Error('The document byte limit must be a non-negative integer.');
   root = await fs.realpath(root);
   const candidates = new Map();
@@ -91,11 +97,10 @@ async function discoverDocuments(root, { docs, maxBytes = 200_000 } = {}) {
   const documents = [];
   const skippedDocuments = [];
   let remaining = maxBytes;
-  let budgetExhausted = false;
+  // Documents come in priority order: an oversized one is skipped, smaller later ones may still fit.
   for (const { name, doc, absolute, stat: expected } of candidates.values()) {
     const { size } = expected;
-    if (budgetExhausted || size > remaining) {
-      budgetExhausted = true;
+    if (size > remaining || (docs === undefined && documents.length >= maxDocuments)) {
       skippedDocuments.push(name);
       continue;
     }
@@ -477,7 +482,7 @@ async function extractPerDocument(documents, { maxClaims, concurrency, signal, r
 }
 
 async function extractClaims(root, { engine = 'codex', executable, model, docs, maxClaims = DEFAULT_MAX_CLAIMS, maxBytes,
-  output, dryRun, signal, timeoutMs, discovered, onEngineStart, perDocument, concurrency = 3 } = {}) {
+  output, dryRun, signal, timeoutMs, discovered, onEngineStart, perDocument, concurrency = 3, maxDocuments } = {}) {
   validateMaxClaims(maxClaims);
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 4) {
     throw new Error('Concurrency must be an integer from 1 to 4.');
@@ -488,7 +493,7 @@ async function extractClaims(root, { engine = 'codex', executable, model, docs, 
   if ([BACKUP, WRITE_LOCK].includes(name.toLowerCase())) throw new Error(`${name} is reserved for claims publication.`);
   root = await fs.realpath(root);
   if (signal?.aborted) throw new Error('Claim extraction was cancelled.');
-  const { documents, skippedDocuments } = discovered ?? await discoverDocuments(root, { docs, maxBytes });
+  const { documents, skippedDocuments } = discovered ?? await discoverDocuments(root, { docs, maxBytes, maxDocuments });
   const inventory = await repositoryFiles(root);
   onEngineStart?.(engine, documents);
   const run = (sources, cap) => runEngine(engine, buildPrompt({ documents: sources, inventory, maxClaims: cap }),
