@@ -92,7 +92,7 @@ function operandResolver(files, { symlinks = [], truncated, unavailable } = {}) 
         candidates.push(operand.slice(0, index));
       }
     }
-    if (candidates.some(isExact)) return { operand };
+    const exact = candidates.find(isExact);
     const parent = localPath(doc) ? posix.dirname(doc) : ".";
     const directory = parent === "." ? "" : parent + "/";
     const relativePaths = [];
@@ -103,10 +103,16 @@ function operandResolver(files, { symlinks = [], truncated, unavailable } = {}) 
         const replacement = posix.join(directory, path);
         if (!localPath(replacement.replace(/\/$/, ""))) continue;
         if (exists(replacement)) {
-          return { operand: replacement + operand.slice(path.length), reason: `resolved relative to ${directory}` };
+          const relative = replacement + operand.slice(path.length);
+          if (!exact) return { operand: relative, reason: `resolved relative to ${directory}` };
+          return exists(exact) && relative !== operand ? { operand, alternate: relative } : { operand };
         }
         relativePaths.push(replacement);
       }
+    }
+    if (exact) return { operand };
+    const nearbyNames = new Map();
+    if (directory) {
       for (const path of candidates) {
         if (path.includes("/")) continue;
         const matches = basenames.get(path) ?? [];
@@ -116,6 +122,7 @@ function operandResolver(files, { symlinks = [], truncated, unavailable } = {}) 
           return { operand: nearby[0] + operand.slice(path.length),
             reason: `resolved bare name ${path} -> ${nearby[0]} (under ${directory})` };
         }
+        if (nearby.length > 1) nearbyNames.set(path, nearby);
       }
     }
     let hint;
@@ -124,7 +131,7 @@ function operandResolver(files, { symlinks = [], truncated, unavailable } = {}) 
       const suffix = operand.slice(path.length);
       const slash = path.indexOf("/");
       if (slash < 0) {
-        const matches = basenames.get(path) ?? [];
+        const matches = nearbyNames.get(path) ?? basenames.get(path) ?? [];
         if (matches.length === 1 && localPath(matches[0])) {
           return { operand: matches[0] + suffix, reason: `resolved bare name ${path} -> ${matches[0]}` };
         }

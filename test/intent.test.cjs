@@ -56,7 +56,7 @@ test("checks existence and expands directories to sorted file paths", async t =>
   assert.deepEqual(checkClaim(graph, structural("exists", "a/z.py")), status("holds"));
 });
 
-test("v2.2 resolves unique bare names and keeps ambiguous bare names missing", async t => {
+test("resolves unique bare names and leaves ambiguous bare names unchecked", async t => {
   const root = await makeRepo(t, {
     "backend/src/cct/entity_repository.py": "",
     "backend/src/cct/a/duplicate.py": "",
@@ -73,10 +73,65 @@ test("v2.2 resolves unique bare names and keeps ambiguous bare names missing", a
     resolvedArgs: ["backend/src/cct/entity_repository.py"],
   });
   assert.deepEqual(checkClaim(graph, structural("exists", "duplicate.py")), {
-    ...status("not built", { evidence: ["duplicate.py"] }),
+    ...status("unchecked", { reason: "ambiguous bare name" }),
     hints: ["ambiguous bare name: backend/src/cct/a/duplicate.py, backend/src/cct/b/duplicate.py, backend/src/cct/c/duplicate.py"]
   });
   assert.deepEqual(checkClaim(graph, structural("exists", "main.py")), status("holds"));
+});
+
+test("v2.2i leaves Continue's ambiguous workos.ts unchecked for graph predicates", async t => {
+  const doc = "extensions/cli/AGENTS.md";
+  const real = "extensions/cli/src/auth/workos.ts";
+  const mock = "extensions/cli/src/__mocks__/auth/workos.ts";
+  const root = await makeRepo(t, {
+    [doc]: "The CLI uses workos.ts.",
+    [real]: "export function login() {}",
+    [mock]: "export function login() {}",
+    "driver.ts": 'import { login } from "./extensions/cli/src/auth/workos";',
+  });
+  initGit(root);
+  const graph = await snapshot(root, { loadFocus: false });
+  const claims = [
+    structural("exists", "workos.ts"),
+    structural("defines", "workos.ts", "login"),
+    structural("depends_on", "driver.ts", "workos.ts#login"),
+    structural("not_depends_on", "workos.ts#login", "driver.ts"),
+    structural("exists", "missing.ts"),
+  ].map(claim => ({ ...claim, doc }));
+  const ambiguous = {
+    ...status("unchecked", { reason: "ambiguous bare name" }),
+    hints: [`ambiguous bare name: ${mock}, ${real}`],
+  };
+  const expected = [...Array(4).fill(ambiguous), status("not built", { evidence: ["missing.ts"] })];
+  assert.deepEqual(checkAll(graph, claims), expected);
+  const anchored = await checkAnchoredClaims(root, graph, claims);
+  assert.deepEqual(anchored.map(({ anchor, unanchored, staleReason, ...result }) => result), expected);
+});
+
+test("v2.2i compares definitions in both locations", async t => {
+  const doc = "extensions/cli/AGENTS.md";
+  const file = "src/exact.ts";
+  const relative = "extensions/cli/src/exact.ts";
+  const root = await makeRepo(t, {
+    [doc]: "Defines nested().",
+    [file]: "export {}",
+    [relative]: "export function nested() {}",
+  });
+  initGit(root);
+  const graph = await snapshot(root, { loadFocus: false });
+  const direct = structural("defines", file, "nested");
+  const nested = { ...direct, doc };
+  const reason = `two readings: ${file} gives contradicted, ${relative} gives holds`;
+  assert.deepEqual(checkClaim(graph, nested), status("unchecked", { reason }));
+  const fromRoot = checkClaim(graph, { ...direct, doc: "AGENTS.md" });
+  assert.equal(fromRoot.value, "contradicted");
+  assert.equal(fromRoot.reason, null);
+  const [checked] = await checkAnchoredClaims(root, graph, [nested]);
+  assert.equal(checked.value, "unchecked");
+  assert.equal(checked.reason, reason);
+
+  const exists = checkClaim(graph, { ...structural("exists", file), doc });
+  assert.deepEqual(exists, status("holds", { reason: `same result for ${file} and ${relative}` }));
 });
 
 test("v2.2h resolves graph operands from the claim document", async t => {
@@ -118,7 +173,7 @@ test("v2.2h resolves graph operands from the claim document", async t => {
     [nested("exists", "../../../outside"), "not built", null, undefined, ["../../../outside"]],
     [nested("exists", "/src/index.ts"), "not built", null, undefined, ["/src/index.ts"]],
     [{ ...nested("exists", "./core/x.ts"), doc: "AGENTS.md" }, "not built", null, undefined, ["./core/x.ts"]],
-    [{ ...nested("exists", "vitest.config.ts"), doc: "AGENTS.md" }, "not built", null, undefined, ["vitest.config.ts"]],
+    [{ ...nested("exists", "vitest.config.ts"), doc: "AGENTS.md" }, "unchecked", "ambiguous bare name"],
     [nested("defines", "src/exact.ts", "nested"), "contradicted", null],
     [nested("defines", "./src/continueSDK.ts", "init"), "holds", reason, [directory + "src/continueSDK.ts", "init"]],
     [nested("depends_on", "src/index.ts", "src/continueSDK.ts#init"), "holds", reason,

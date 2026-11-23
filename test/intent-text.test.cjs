@@ -390,7 +390,7 @@ test("v2.2d exact and competing symlink paths participate in shorthand resolutio
     await fs.mkdir(path.join(root, "legacy"));
     await fs.symlink("../lib/check.txt", path.join(root, "legacy/check.txt"));
     assert.deepEqual(await check(root, "contains", ["check.txt", "needle"]), {
-      ...status("contains", "not built", ["check.txt"]),
+      ...status("contains", "unchecked", [], "ambiguous bare name"),
       hints: ["ambiguous bare name: legacy/check.txt, lib/check.txt"],
     });
   });
@@ -438,7 +438,7 @@ test("v2.2 text predicates resolve shorthand paths including both named-test ope
     resolvedArgs: ["backend/src/cct/api/package.json", "react"],
   });
   assert.deepEqual(await check(root, "contains", ["duplicate.txt", "needle"]), {
-    ...status("contains", "not built", ["duplicate.txt"]),
+    ...status("contains", "unchecked", [], "ambiguous bare name"),
     hints: ["ambiguous bare name: a/duplicate.txt, b/duplicate.txt"]
   });
 });
@@ -480,6 +480,84 @@ test("v2.2h resolves document-relative paths for every text predicate", async t 
     assert.equal(staleReason, reason === "no predicate" ? undefined : "document is untracked");
     assert.deepEqual(result, { ...status(op, value, evidence, reason), ...(resolvedArgs && { resolvedArgs }) });
   }
+});
+
+test("v2.2i compares both readings of Excalidraw's vercel.json", async t => {
+  const needle = "https://plus.excalidraw.com/docs/sdk";
+  const root = await fixture(t, {
+    "README.md": "Deployment settings",
+    "dev-docs/README.md": "Deployment settings",
+    "vercel.json": "{}",
+    "dev-docs/vercel.json": JSON.stringify({ redirect: needle }),
+  });
+  const checkReadings = async (op, doc) => {
+    const [checked] = await checkAnchoredClaims(root, emptyGraph, [
+      { ...claim(op, "vercel.json", needle), doc },
+    ]);
+    return checked;
+  };
+  const nested = "dev-docs/README.md";
+  for (const [op, rootValue, nestedValue] of [["contains", "contradicted", "holds"],
+    ["not_contains", "holds", "contradicted"]]) {
+    const result = await checkReadings(op, nested);
+    assert.equal(result.value, "unchecked");
+    assert.equal(result.reason, `two readings: vercel.json gives ${rootValue}, dev-docs/vercel.json gives ${nestedValue}`);
+    const fromRoot = await checkReadings(op, "README.md");
+    assert.equal(fromRoot.value, rootValue);
+    assert.equal(fromRoot.reason, "not found in checked files");
+  }
+  await fs.writeFile(path.join(root, "vercel.json"), JSON.stringify({ redirect: needle }));
+  const same = await checkReadings("contains", nested);
+  assert.equal(same.value, "holds");
+  assert.match(same.reason, /same result for vercel\.json and dev-docs\/vercel\.json/);
+  assert.equal((await checkReadings("contains", "README.md")).reason, null);
+});
+
+test("v2.2i leaves ambiguous file names unchecked for every text predicate", async t => {
+  const root = await fixture(t, {
+    "doc/README.md": "Configuration",
+    "a/package.json": "{}",
+    "b/package.json": "{}",
+    "a/target.ts": "export function target() {}",
+    "b/target.ts": "export function target() {}",
+    "a/app.test.ts": 'test("runs", () => {});',
+    "b/app.test.ts": 'test("runs", () => {});',
+    "main.ts": "export function main() {}",
+    "main.test.ts": 'test("runs", () => {});',
+  });
+  const cases = [
+    ["contains", ["package.json", "needle"], "package.json"],
+    ["not_contains", ["package.json", "needle"], "package.json"],
+    ["declares_dependency", ["package.json", "needle"], "package.json"],
+    ["tested_by", ["target.ts#target", "main.test.ts::runs"], "target.ts"],
+    ["tested_by", ["main.ts#main", "app.test.ts::runs"], "app.test.ts"],
+  ];
+  const results = await checkAnchoredClaims(root, emptyGraph, cases.map(([op, args]) =>
+    ({ ...claim(op, ...args), doc: "doc/README.md" })));
+  for (const [index, [op, , bare]] of cases.entries()) {
+    const { anchor, unanchored, staleReason, ...result } = results[index];
+    assert.deepEqual(result, {
+      ...status(op, "unchecked", [], "ambiguous bare name"),
+      hints: [`ambiguous bare name: a/${bare}, b/${bare}`],
+    });
+  }
+});
+
+test("v2.2i compares independent path readings of a named-test claim", async t => {
+  const namedTest = 'import { run } from "./app";\ntest("runs", run);\n';
+  const root = await fixture(t, {
+    "doc/README.md": "The test covers the app.",
+    "app.ts": "export function run() {}",
+    "doc/app.ts": "export function run() {}",
+    "app.test.ts": namedTest,
+    "doc/app.test.ts": namedTest,
+  });
+  const graph = await require("../src/snapshot.cjs").snapshot(root, { loadFocus: false });
+  const [checked] = await checkAnchoredClaims(root, graph, [
+    { ...claim("tested_by", "app.ts#run", "app.test.ts::runs"), doc: "doc/README.md" },
+  ]);
+  assert.equal(checked.value, "unchecked");
+  assert.equal(checked.reason, "two readings: app.ts#run gives holds, doc/app.ts#run gives contradicted");
 });
 
 test("contains and not_contains use case-insensitive literal text within a line and exact inventory paths", async t => {

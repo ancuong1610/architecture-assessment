@@ -265,17 +265,58 @@ function resolveOperands(claim, resolve) {
 function resolveClaim(claim, operands) {
   const reasons = new Set(operands.map(result => result.reason).filter(Boolean));
   const hints = new Set(operands.map(result => result.hint).filter(Boolean));
-  const resolvedArgs = reasons.size ? operands.map(result => result.operand) : undefined;
+  const resolvedArgs = operands.some(({ operand }, index) => operand !== claim.predicate.args[index])
+    ? operands.map(result => result.operand) : undefined;
   return { claim: resolvedArgs ? { ...claim, predicate: { op: claim.predicate.op, args: resolvedArgs } } : claim,
     resolvedArgs, reasons, hints, ignored: operands.map(result => result.ignored).filter(Boolean) };
+}
+
+function claimReadings(claim, operands) {
+  const readings = [operands];
+  const comparisons = [];
+  if (!operands.some(result => result.hint)) {
+    for (const [index, { operand, alternate }] of operands.entries()) {
+      if (!alternate) continue;
+      // Compare each path with the other operands fixed, even when they also have alternatives.
+      for (const [root, reading] of readings.slice().entries()) {
+        comparisons.push({ operand, alternate, root, relative: readings.length });
+        readings.push(reading.map((result, position) => position === index ? { operand: alternate } : result));
+      }
+    }
+  }
+  return { readings: readings.map(reading => resolveClaim(claim, reading)), comparisons };
+}
+
+function compareReadings(statuses, comparisons) {
+  const [status] = statuses;
+  if (!comparisons.length || statuses.every(result => result.reason === "no predicate")) return status;
+  const notes = new Set();
+  for (const { operand, alternate, root, relative } of comparisons) {
+    const left = statuses[root].value;
+    const right = statuses[relative].value;
+    if (left !== right) {
+      status.value = "unchecked";
+      status.reason = `two readings: ${operand} gives ${left}, ${alternate} gives ${right}`;
+      status.evidence = [];
+      delete status.hints;
+      return status;
+    }
+    notes.add(`same result for ${operand} and ${alternate}`);
+  }
+  if (notes.size) status.reason = [...notes, status.reason].filter(Boolean).join("; ");
+  return status;
 }
 
 function applyResolution(status, { resolvedArgs, reasons, hints }) {
   if (status.reason === "no predicate") return status;
   if (resolvedArgs) status.resolvedArgs = resolvedArgs;
-  if (reasons?.size) status.reason = [...reasons, status.reason].filter(Boolean).join("; ");
-  if (hints?.size && status.value === "not built") {
-    status.hints = [...new Set([...hints, ...(status.hints ?? [])])];
+  if (hints.size) {
+    status.value = "unchecked";
+    status.reason = "ambiguous bare name";
+    status.evidence = [];
+    status.hints = [...hints];
+  } else if (reasons.size) {
+    status.reason = [...reasons, status.reason].filter(Boolean).join("; ");
   }
   return status;
 }
@@ -316,11 +357,12 @@ function checkResolvedClaim(graph, claim, { repositoryFiles } = {}, fallbackInve
   // The second argument to defines is a qualified name, so only the file must exist.
   const operands = op === "defines" ? args.slice(0, 1) : args;
   const files = filePaths(graph);
+  const existenceFiles = repositoryFiles ?? (fallbackInventory?.evidenceInventory?.git ? fallbackInventory : files);
   if (op === "defines" && args[0].includes("#") && !files.includes(args[0]) && !repositoryFiles?.includes(args[0])) {
     return status("unchecked", "no predicate");
   }
   const expansions = operands.map(operand => {
-    if (op === "exists") return expand(graph, operand, repositoryFiles ?? files);
+    if (op === "exists") return expand(graph, operand, existenceFiles);
     if (op === "defines" || repositoryFiles?.includes(operand)) return files.includes(operand) ? [operand] : null;
     return expand(graph, operand, files);
   });
@@ -401,14 +443,17 @@ function checkAll(graph, claims, options) {
   let files = options?.repositoryFiles;
   return claims.map(claim => {
     if (OPERATIONS.has(claim.predicate?.op)) return checkResolvedClaim(graph, claim, options);
-    const resolution = resolveClaim(claim, resolveOperands(claim, resolve));
-    const { missingOperands, ...status } = checkResolvedClaim(graph, resolution.claim, options);
-    applyResolution(status, resolution);
-    if (missingOperands) {
-      files ??= filePaths(graph);
-      addSameNameHints(status, missingPaths(missingOperands, files), files);
-    }
-    return status;
+    const { readings, comparisons } = claimReadings(claim, resolveOperands(claim, resolve));
+    const statuses = readings.map(resolution => {
+      const { missingOperands, ...status } = checkResolvedClaim(graph, resolution.claim, options);
+      applyResolution(status, resolution);
+      if (missingOperands && !resolution.hints.size) {
+        files ??= filePaths(graph);
+        addSameNameHints(status, missingPaths(missingOperands, files), files);
+      }
+      return status;
+    });
+    return compareReadings(statuses, comparisons);
   });
 }
 
@@ -579,7 +624,7 @@ async function ignoredPath({ path, symbolFile }, checkIgnored) {
 function guardResolution(resolve, checkIgnored) {
   return async (operand, separator, doc) => {
     const result = resolve(operand, separator, doc);
-    if (!result.reason && !result.relativePaths?.length) return result;
+    if (!result.reason && !result.hint && !result.relativePaths?.length) return result;
     const [original] = missingPaths([{
       path: separator === "::" ? operand.split("::", 1)[0] : operand,
       allowsSymbol: separator === "#",
@@ -594,7 +639,7 @@ function guardResolution(resolve, checkIgnored) {
   };
 }
 
-function stalenessCheck(root, options, runGit) {
+function stalenessCheck(root, options, runGit, loadInventory) {
   const uncommitted = { commit: null, time: Math.floor(Date.now() / 1000) };
   const tracked = new Map();
   const sections = new Map();
@@ -755,7 +800,7 @@ function stalenessCheck(root, options, runGit) {
     if (!revision) return { staleReason: "section revision unavailable" };
 
     try {
-      inventory ??= await require("./analyze.cjs").repositoryFiles(root);
+      inventory ??= await loadInventory();
       if (!specialPaths) {
         const index = await runGit(["ls-files", "--stage", "-z", "--", "."]);
         specialPaths = new Map();
@@ -796,26 +841,25 @@ async function checkAnchoredClaims(root, graph, claims, options) {
   const gitOptions = { env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", GIT_TERMINAL_PROMPT: "0" } };
   const runGit = (args, extra) => git(root, args, { ...gitOptions, ...extra });
   const checkIgnored = ignoredOperandCheck(runGit);
-  const checkStaleness = stalenessCheck(root, options, runGit);
-  const resolveGraph = guardResolution(graphResolver(graph, options), checkIgnored);
   let liveInventory;
-  const loadInventory = () => liveInventory ??= require("./analyze.cjs").repositoryFiles(root);
+  let inventoryRequest;
+  // Reuse successful Git inventories across claims and failed reads within a single claim.
+  async function loadInventory() {
+    if (liveInventory) return liveInventory;
+    inventoryRequest ??= require("./analyze.cjs").repositoryFiles(root);
+    liveInventory = await inventoryRequest;
+    return liveInventory;
+  }
+  const checkStaleness = stalenessCheck(root, options, runGit, loadInventory);
+  let resolveGraph;
+  let graphInventory;
   let inventory;
   let textFiles;
   let resolveText;
-  for (const input of claims) {
-    const textCheck = input.kind === "structural" && OPERATIONS.has(input.predicate?.op) && validPredicate(input.predicate);
-    if (textCheck && !inventory) {
-      inventory = textInventory(options?.textRepositoryFiles ?? options?.repositoryFiles ?? await loadInventory());
-      resolveText = guardResolution(operandResolver([...inventory.files, ...inventory.unsupported], inventory), checkIgnored);
-    }
-    const operands = await Promise.all(resolveOperands(input, textCheck ? resolveText : resolveGraph));
-    const resolution = resolveClaim(input, operands);
+
+  async function evaluate(resolution, textCheck, fallbackInventory) {
     const { claim } = resolution;
-    const { doc, quote, predicate } = claim;
-    const needsSourceInventory = !options?.repositoryFiles && claim.kind === "structural" &&
-      (predicate?.op === "depends_on" || predicate?.op === "not_depends_on") && validPredicate(predicate);
-    const fallbackInventory = needsSourceInventory ? await loadInventory().catch(() => undefined) : undefined;
+    const { predicate } = claim;
     let { missingOperands, ...status } = checkResolvedClaim(graph, claim, options, fallbackInventory);
     if (textCheck) {
       const { missingOperands: missingTextOperands, ...verdict } =
@@ -850,10 +894,36 @@ async function checkAnchoredClaims(root, graph, claims, options) {
         status.reason = "ignored by Git (build output or local file); not checkable from the repository";
         status.evidence = [...new Set(ignored)].map(path => path + ": ignored");
         delete status.hints;
-      } else {
+      } else if (!resolution.hints.size) {
         addSameNameHints(status, missing, files);
       }
     }
+    return status;
+  }
+
+  for (const input of claims) {
+    inventoryRequest = undefined;
+    const structural = input.kind === "structural" && validPredicate(input.predicate ?? undefined);
+    const op = input.predicate?.op;
+    const textCheck = structural && OPERATIONS.has(op);
+    let resolve = resolveGraph ?? (operand => ({ operand }));
+    if (textCheck && !resolveText) {
+      inventory = textInventory(options?.textRepositoryFiles ?? options?.repositoryFiles ?? await loadInventory());
+      resolveText = guardResolution(operandResolver([...inventory.files, ...inventory.unsupported], inventory), checkIgnored);
+    } else if (structural && !textCheck && !resolveGraph) {
+      graphInventory = options?.repositoryFiles ?? await loadInventory().catch(() => undefined);
+      if (graphInventory) {
+        resolveGraph = guardResolution(graphResolver(graph, { repositoryFiles: graphInventory }), checkIgnored);
+        resolve = resolveGraph;
+      }
+    }
+    const operands = await Promise.all(resolveOperands(input, textCheck ? resolveText : resolve));
+    const { readings, comparisons } = claimReadings(input, operands);
+    const checked = [];
+    for (const reading of readings) checked.push(await evaluate(reading, textCheck, graphInventory));
+    const status = compareReadings(checked, comparisons);
+    const { claim } = readings[0];
+    const { doc, quote } = claim;
     statuses.push(status);
     if (doc === undefined) continue;
     const text = typeof quote === "string" ? plainMarkdownLines(quote).filter(Boolean).join(" ") : "";
