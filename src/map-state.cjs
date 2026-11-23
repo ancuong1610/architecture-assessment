@@ -175,7 +175,8 @@ function groupIntentClaims({ claims, statuses, graph }) {
     groups.get(group).push({ ...status, time: status.time === undefined ? claim.time : status.time,
       id: claim.id, doc: claim.doc, quote: claim.quote, scope: claim.scope, predicate: claim.predicate,
       label, line: intentLine(claim, status), needsAttention: attention,
-      mapNode: showOnMap ? findMapNode(claim.predicate) : undefined });
+      mapNode: showOnMap ? findMapNode(status.resolvedArgs
+        ? { ...claim.predicate, args: status.resolvedArgs } : claim.predicate) : undefined });
   }
   return [...groups].filter(([, items]) => items.length).map(([value, items]) => ({
     value, claims: items.sort((a, b) => Number(b.time === 'forward') - Number(a.time === 'forward') ||

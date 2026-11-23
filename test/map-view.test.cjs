@@ -270,4 +270,16 @@ test('Intent renders an actionable summary, collapses secondary claims and sends
   assert.equal(buttons('Re-extract').length, 0);
   assert.match(app.textContent, /The claims file contains no claims\./);
   assert.equal(app.children.find(item => item.className === 'intent-summary').textContent, '0 mismatch');
+
+  const { checkClaim } = require('../src/intent.cjs');
+  const { groupIntentClaims } = require('../src/map-state.cjs');
+  const runNode = { id: 'file:src/run.ts', kind: 'file', file: 'src/run.ts' };
+  const graph = { nodes: [runNode], edges: [] };
+  const forward = { id: 'run', kind: 'structural', time: 'forward', predicate: { op: 'exists', args: ['run.ts'] } };
+  const intentGroups = groupIntentClaims({ claims: [forward], statuses: [checkClaim(graph, forward)], graph });
+  assert.deepEqual(intentGroups.map(group => group.value), ['outdated']);
+  events.message({ data: { type: 'snapshot', snapshot: { ...graph, intent: { available: true, groups: intentGroups } } } });
+  assert.equal(buttons('Show on map').length, 1);
+  buttons('Show on map')[0].click();
+  assert.deepEqual(messages.at(-1), { type: 'shown', id: runNode.id });
 });

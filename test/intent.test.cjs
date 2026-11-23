@@ -61,9 +61,10 @@ test("v2.2 resolves unique bare names and keeps ambiguous bare names missing", a
     "main.py": "",
     "backend/main.py": "",
   });
-  assert.deepEqual(checkClaim(graph, structural("exists", "entity_repository.py")), status("holds", {
-    reason: "resolved bare name entity_repository.py -> backend/src/cct/entity_repository.py"
-  }));
+  assert.deepEqual(checkClaim(graph, structural("exists", "entity_repository.py")), {
+    ...status("holds", { reason: "resolved bare name entity_repository.py -> backend/src/cct/entity_repository.py" }),
+    resolvedArgs: ["backend/src/cct/entity_repository.py"],
+  });
   assert.deepEqual(checkClaim(graph, structural("exists", "duplicate.py")), {
     ...status("not built", { evidence: ["duplicate.py"] }),
     hints: ["ambiguous bare name: backend/src/cct/a/duplicate.py, backend/src/cct/b/duplicate.py, backend/src/cct/c/duplicate.py"]

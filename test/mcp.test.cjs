@@ -164,6 +164,28 @@ test('serve exchanges MCP messages with a real client and runs all eight tools',
   await server.close();
 });
 
+test('v2.2d MCP exposes resolved operands for live and recorded claims', { timeout: 30000 }, async t => {
+  const { root, write } = fixture(t);
+  write('src/run.ts', 'export function run() {}');
+  const predicate = { op: 'exists', args: ['run.ts'] };
+  write('.architecture-assessment/claims.json', JSON.stringify({ claims: [
+    { id: 'run', kind: 'structural', time: 'forward', predicate }
+  ] }));
+  await beginTurn(root, 'resolved', 0);
+  await endTurn(root, 'resolved', 0);
+
+  const server = client(t, root);
+  for (const args of [{}, { session: 'resolved', index: 0 }]) {
+    const { claims: [claim] } = await server.call('get_intent', args);
+    assert.equal(claim.status, 'holds');
+    assert.deepEqual(claim.predicate, predicate);
+    assert.deepEqual(claim.resolvedArgs, ['src/run.ts']);
+    const { claims } = await server.call('get_intent', { ...args, element: 'file:src/run.ts' });
+    assert.deepEqual(claims.map(item => item.id), ['run']);
+  }
+  await server.close();
+});
+
 test('MCP reports the latest completed turn and keeps edited claims pending until refreshed', { timeout: 30000 }, async t => {
   const { root, write } = fixture(t);
   await beginTurn(root, 'first', 0);

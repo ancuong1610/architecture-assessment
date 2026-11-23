@@ -26,6 +26,29 @@ function fixture(t) {
   return { root, file, write, git };
 }
 
+test('v2.2d turn capture disables shorthand with a truncated inventory', async t => {
+  const { root, file, write } = fixture(t);
+  fs.mkdirSync(file('alpha'));
+  write('alpha/app.py', '');
+  const claim = { id: 'app', kind: 'structural', predicate: { op: 'exists', args: ['app.py'] } };
+  write('.architecture-assessment/claims.json', JSON.stringify({ claims: [claim] }));
+  // The retained prefix cannot establish that no other app.py occurs beyond the cutoff.
+  const inventory = ['alpha/app.py'];
+  Object.defineProperty(inventory, 'evidenceInventory', { value: { paths: [...inventory], truncated: true, git: true } });
+  const source = require('../src/analyze.cjs');
+  const mock = t.mock.method(source, 'repositoryFiles', async () => inventory);
+  const turnsPath = require.resolve('../src/turns.cjs');
+  const { readIntent, beginTurn, endTurn } = require(turnsPath);
+  t.after(() => { mock.mock.restore(); delete require.cache[turnsPath]; });
+
+  const graph = await require('../src/snapshot.cjs').snapshot(root, { loadFocus: false });
+  const live = await readIntent(root, graph);
+  assert.equal(live.statuses[0].value, 'not built');
+  await beginTurn(root, 'truncated', 0);
+  const turn = await endTurn(root, 'truncated', 0);
+  assert.deepEqual(turn.intent.statuses, live.statuses);
+});
+
 test('turn captures edits, additions, renames, removals, import changes and the intent delta', async t => {
   const { root, file, write, git } = fixture(t);
   const { beginTurn, endTurn, recordTouched } = require('../src/turns.cjs');

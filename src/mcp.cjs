@@ -247,7 +247,8 @@ async function changesSince(root, turns, sinceCommit) {
 
 function trimStatus(status) {
   if (!status) return status;
-  return { ...status, evidence: status.evidence?.slice(0, DETAIL_LIMIT).map(item => item.slice(0, 1000)) };
+  return { ...status, evidence: status.evidence?.slice(0, DETAIL_LIMIT).map(item => item.slice(0, 1000)),
+    resolvedArgs: status.resolvedArgs?.slice(0, DETAIL_LIMIT).map(arg => arg.slice(0, 1024)) };
 }
 
 function summarizeChanges(turns) {
@@ -317,16 +318,17 @@ function claimFilterForElement(context, node) {
     }
     return false;
   }
-  return claim => {
-    if (Array.isArray(claim.elements) && claim.elements.some(matches)) return true;
-    const predicate = claim.predicate;
+  function matchesPredicate(predicate) {
     if (!Array.isArray(predicate?.args)) return false;
     if (predicate.op === 'defines' && predicate.args.length === 2) {
       return matches(predicate.args[0]) || matches(predicate.args.join('#'));
     }
     if (OPERATIONS.has(predicate.op)) return textOperands(predicate).some(matches);
     return predicate.args.some(matches);
-  };
+  }
+  return (claim, resolvedArgs) => (Array.isArray(claim.elements) && claim.elements.some(matches)) ||
+    matchesPredicate(claim.predicate) ||
+    (resolvedArgs && matchesPredicate({ ...claim.predicate, args: resolvedArgs }));
 }
 
 async function getIntent(context, { element, document, status, time, session, index }) {
@@ -347,7 +349,7 @@ async function getIntent(context, { element, document, status, time, session, in
     const checked = statuses.get(claim.id);
     return (document === undefined || claim.doc === document) &&
       (status === undefined || checked.value === status) && (time === undefined || checked.time === time) &&
-      matchesElement(claim);
+      matchesElement(claim, checked.resolvedArgs);
   });
   const claims = matches.slice(0, LIMIT).map(claim => {
     const status = statuses.get(claim.id);
@@ -355,6 +357,7 @@ async function getIntent(context, { element, document, status, time, session, in
     return { id: claim.id, text: String(claim.text ?? claim.quote ?? '').slice(0, 2500), document: claim.doc,
       kind: claim.kind, predicate: claim.predicate && { op: claim.predicate.op, args: Array.isArray(claim.predicate.args)
         ? claim.predicate.args.slice(0, DETAIL_LIMIT).map(arg => String(arg).slice(0, 1024)) : undefined },
+      resolvedArgs: checked.resolvedArgs,
       lines: checked.lines, unanchored: checked.unanchored, status: checked.value, reason: checked.reason,
       stale: checked.stale ?? null, staleReason: checked.staleReason, staleEvidence: checked.staleEvidence,
       evidence: checked.evidence, time: checked.time, scope: claim.scope, hints: checked.hints,

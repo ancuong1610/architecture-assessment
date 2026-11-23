@@ -230,11 +230,14 @@ function resolveClaim(claim, resolve) {
     if (result.hint) hints.add(result.hint);
     return result.operand;
   });
-  return { claim: reasons.size ? { ...claim, predicate: { op, args: resolved } } : claim, reasons, hints };
+  const resolvedArgs = reasons.size ? resolved : undefined;
+  return { claim: resolvedArgs ? { ...claim, predicate: { op, args: resolvedArgs } } : claim,
+    resolvedArgs, reasons, hints };
 }
 
-function applyResolution(status, { reasons, hints }) {
+function applyResolution(status, { resolvedArgs, reasons, hints }) {
   if (status.reason === "no predicate") return status;
+  if (resolvedArgs) status.resolvedArgs = resolvedArgs;
   if (reasons?.size) status.reason = [...reasons, status.reason].filter(Boolean).join("; ");
   if (hints?.size && status.value === "not built") {
     status.hints = [...new Set([...hints, ...(status.hints ?? [])])];
@@ -246,7 +249,7 @@ function graphResolver(graph, { repositoryFiles } = {}) {
   const inventory = repositoryFiles?.evidenceInventory;
   let resolve;
   return (operand, separator) => {
-    resolve ??= operandResolver(repositoryFiles ?? filePaths(graph), {
+    resolve ??= operandResolver(inventory?.paths ?? repositoryFiles ?? filePaths(graph), {
       symlinks: inventory?.symlinks ?? graph.coverage?.symlinks,
       truncated: inventory?.truncated ?? (!repositoryFiles && graph.coverage?.truncated),
     });
@@ -706,7 +709,7 @@ async function checkAnchoredClaims(root, graph, claims, options) {
     if (textCheck && !inventory) {
       inventory = textInventory(options?.textRepositoryFiles ?? options?.repositoryFiles ??
         await require("./analyze.cjs").repositoryFiles(root));
-      resolveText = operandResolver(inventory.regular ?? inventory.files, inventory);
+      resolveText = operandResolver([...inventory.files, ...inventory.unsupported], inventory);
     }
     const resolution = resolveClaim(input, textCheck ? resolveText : resolveGraph);
     const { claim } = resolution;

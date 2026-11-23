@@ -195,7 +195,9 @@ async function capture(root) {
   const inventory = await repositoryFiles(root);
   const files = inventory.filter(workspaceFile).sort();
   const hashes = await fileHashes(root, files);
-  const intent = await readIntent(root, graph, { files: Object.keys(hashes), textRepositoryFiles: inventory });
+  const capturedFiles = Object.keys(hashes);
+  Object.defineProperty(capturedFiles, 'evidenceInventory', { value: inventory.evidenceInventory });
+  const intent = await readIntent(root, graph, { files: capturedFiles, textRepositoryFiles: inventory });
   return { fingerprint: graph.fingerprint, revision: graph.revision, hashes, intent,
     nodes: graph.nodes, imports: graph.edges.filter(edge => edge.kind === 'import') };
 }

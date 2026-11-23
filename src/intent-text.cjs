@@ -38,6 +38,7 @@ function textOperands({ op, args }) {
 }
 
 function operandResolver(files, { symlinks = [], truncated } = {}) {
+  if (truncated) return operand => ({ operand });
   const paths = new Set();
   const directories = new Set();
   const basenames = new Map();
@@ -47,8 +48,8 @@ function operandResolver(files, { symlinks = [], truncated } = {}) {
     if (!index.has(name)) index.set(name, []);
     index.get(name).push(path);
   }
-  for (const file of [...new Set(files)].sort()) {
-    if (!localPath(file) || file.split("/").includes("node_modules")) continue;
+  for (const file of [...new Set([...files, ...symlinks])].sort()) {
+    if (file.split("/").includes("node_modules")) continue;
     paths.add(file);
     add(basenames, posix.basename(file), file);
     for (let slash = file.lastIndexOf("/"); slash > 0; slash = file.lastIndexOf("/", slash - 1)) {
@@ -71,7 +72,8 @@ function operandResolver(files, { symlinks = [], truncated } = {}) {
     if (parent !== "." && !paths.has(parent + "/__init__.py") && sourceRoot(parent)) eligible.add(directory);
   }
   const links = new Set(symlinks);
-  const exists = path => path.endsWith("/") ? directories.has(path) : paths.has(path);
+  const exists = path => path.endsWith("/")
+    ? directories.has(path) || links.has(path.slice(0, -1)) : paths.has(path);
   const isExact = path => {
     if (exists(path)) return true;
     if (!links.size) return false;
@@ -89,7 +91,7 @@ function operandResolver(files, { symlinks = [], truncated } = {}) {
         candidates.push(operand.slice(0, index));
       }
     }
-    if (truncated || candidates.some(isExact)) return { operand };
+    if (candidates.some(isExact)) return { operand };
     let hint;
     for (const path of candidates) {
       if (!localPath(path.replace(/\/$/, ""))) continue;
@@ -97,7 +99,7 @@ function operandResolver(files, { symlinks = [], truncated } = {}) {
       const slash = path.indexOf("/");
       if (slash < 0) {
         const matches = basenames.get(path) ?? [];
-        if (matches.length === 1) {
+        if (matches.length === 1 && localPath(matches[0])) {
           return { operand: matches[0] + suffix, reason: `resolved bare name ${path} -> ${matches[0]}` };
         }
         if (matches.length > 1) hint = "ambiguous bare name: " + matches.slice(0, 3).join(", ");
@@ -108,7 +110,7 @@ function operandResolver(files, { symlinks = [], truncated } = {}) {
         const [directory] = matches;
         if (!eligible.has(directory)) continue;
         const replacement = directory + path.slice(slash);
-        if (exists(replacement)) {
+        if (localPath(replacement.replace(/\/$/, "")) && exists(replacement)) {
           return { operand: replacement + suffix, reason: `resolved package path ${name} -> ${directory}` };
         }
       }
@@ -130,7 +132,8 @@ function validOperands(op, [operand, arg]) {
 
 function textInventory(repositoryFiles) {
   const inventory = repositoryFiles.evidenceInventory;
-  const candidates = [...new Set(inventory?.paths ?? repositoryFiles)].filter(file =>
+  const symlinks = (inventory?.symlinks ?? []).filter(file => !file.split("/").includes("node_modules"));
+  const candidates = [...new Set([...(inventory?.paths ?? repositoryFiles), ...symlinks])].filter(file =>
     !file.split("/").includes("node_modules")).sort();
   const files = candidates.filter(localPath);
   return {
@@ -138,7 +141,7 @@ function textInventory(repositoryFiles) {
     paths: new Set(files),
     unsupported: candidates.filter(file => !localPath(file)),
     regular: inventory ? new Set(repositoryFiles) : undefined,
-    symlinks: inventory?.symlinks,
+    symlinks,
     truncated: inventory?.truncated,
     unavailable: inventory && !inventory.git
   };
@@ -730,44 +733,113 @@ function packageWorkspacePatterns(text) {
   return Array.isArray(patterns) ? patterns : [];
 }
 
-// Read the top-level pnpm packages sequence without interpreting other YAML settings.
+const YAML_QUOTED = /^(?:"(?:\\[\s\S]|[^"\\])*"|'(?:''|[^'])*')/;
+const YAML_NON_STRING = /^(?:~|null|true|false|[-+]?(?:0x[\da-f]+|0o[0-7]+|(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?|\.inf)|\.nan)$/i;
+const YAML_ESCAPES = { '0': '\0', a: '\x07', b: '\b', t: '\t', '\t': '\t', n: '\n', v: '\v',
+  f: '\f', r: '\r', e: '\x1b', ' ': ' ', '"': '"', '/': '/', '\\': '\\', N: '\x85', _: '\xa0',
+  L: '\u2028', P: '\u2029' };
+
+function yamlFlowSpace(value) {
+  return value.replace(/^[ \t\n]*(?:#[^\n]*(?:\n|$)[ \t\n]*)*/, "");
+}
+
+function workspaceYamlScalar(source, flow) {
+  const quoted = YAML_QUOTED.exec(source);
+  if (quoted) return quoted[0];
+  const plain = (flow ? /^[^,\[\]{}\n]*/ : /^[^\n]*/).exec(source)[0];
+  const comment = plain.search(/[ \t]#/);
+  return comment < 0 ? plain : plain.slice(0, comment);
+}
+
+function foldYamlBreaks(breaks) {
+  const lines = breaks.split("\n").length - 1;
+  return lines === 1 ? " " : "\n".repeat(lines - 1);
+}
+
+function workspaceYamlString(value) {
+  if (YAML_QUOTED.exec(value)?.[0] === value) {
+    const body = value.slice(1, -1);
+    if (value.startsWith("'")) return body.replace(/''/g, "'")
+      .replace(/(?<![ \t])[ \t]*\n(?:[ \t]*\n)*[ \t]*/g, foldYamlBreaks);
+    return body.replace(/\\(\n(?:[ \t]*\n)*[ \t]*|x[\da-fA-F]{2}|u[\da-fA-F]{4}|U[\da-fA-F]{8}|[^\n])|(?<![ \t])[ \t]*\n(?:[ \t]*\n)*[ \t]*/g,
+      (token, escape) => {
+        if (escape === undefined) return foldYamlBreaks(token);
+        if (escape.startsWith("\n")) return "\n".repeat(escape.split("\n").length - 2);
+        if (Object.hasOwn(YAML_ESCAPES, escape)) return YAML_ESCAPES[escape];
+        if (escape.length > 1 && /^[xuU]/.test(escape)) return String.fromCodePoint(parseInt(escape.slice(1), 16));
+        throw new SyntaxError("Invalid YAML escape");
+      });
+  }
+  if (!value || /^[,"'\[\]{}#&*!>|%@`]|^[-?:](?:\s|$)|:(?:\s|$)/.test(value) || YAML_NON_STRING.test(value)) {
+    throw new SyntaxError("Expected a workspace pattern string");
+  }
+  return value;
+}
+
+function workspaceYamlBlockList(source, mappingIndent) {
+  const patterns = [];
+  const endOfLine = /^[ \t]*(?:#[^\n]*)?(?:\n|$)/;
+  const blankLines = /^(?:[ \t]*(?:#[^\n]*)?\n)*/;
+  let rest = source.replace(blankLines, "");
+  const indent = rest.match(/^ */)[0].length;
+  if (rest === source || indent < mappingIndent) throw new SyntaxError("Invalid workspace list indentation");
+  while (yamlFlowSpace(rest)) {
+    const item = /^( *)-[ \t]+/.exec(rest);
+    if (!item || item[1].length !== indent) throw new SyntaxError("Invalid workspace block list");
+    const body = rest.slice(item[0].length);
+    const scalar = workspaceYamlScalar(body, false);
+    const end = endOfLine.exec(body.slice(scalar.length));
+    if (!end) throw new SyntaxError("Unexpected workspace YAML content");
+    patterns.push(workspaceYamlString(scalar.replace(/[ \t]+$/, "")));
+    rest = body.slice(scalar.length + end[0].length).replace(blankLines, "");
+  }
+  if (!patterns.length) throw new SyntaxError("Expected a workspace block list");
+  return patterns;
+}
+
+// Accept only a single packages key and consume the entire document before using any patterns.
 function pnpmWorkspacePatterns(text) {
-  const comment = /("(?:\\.|[^"\\])*"|'(?:''|[^'])*')|(?:^|[ \t])#.*$/g;
-  const lines = text.split(/\r\n?|\n/).map(line => line.replace(comment, "$1")).filter(line => line.trim());
-  const key = /^(?:packages|'packages'|"packages")\s*:\s*(.*)$/;
-  const index = lines.findIndex(line => key.test(line));
-  if (index < 0) return [];
-  const inline = lines[index].match(key)[1];
-  const scalars = [];
-  const scalar = /^(?:"(?:\\.|[^"\\])*"|'(?:''|[^'])*'|[^\s,'"[\]{}#&*!>|][^,\s[\]{}]*)/;
-  if (inline.startsWith("[")) {
-    let rest = [inline.slice(1), ...lines.slice(index + 1)].join("\n").trimStart();
-    while (!rest.startsWith("]")) {
-      const match = rest.match(scalar);
-      if (!match) throw new SyntaxError("Expected a workspace pattern");
-      scalars.push(match[0]);
-      rest = rest.slice(match[0].length).trimStart();
-      if (rest.startsWith(",")) rest = rest.slice(1).trimStart();
-      else if (!rest.startsWith("]")) throw new SyntaxError("Expected a workspace pattern separator");
-    }
-    if (!/^\][ \t]*(?:\n|$)/.test(rest)) throw new SyntaxError("Invalid workspace list");
-  } else {
-    if (inline) throw new SyntaxError("Expected a workspace list");
-    for (const line of lines.slice(index + 1)) {
-      const item = line.match(/^ *-\s+(.+)$/);
-      if (!item && /^\S/.test(line)) break;
-      const match = item?.[1].match(scalar);
-      if (!match || item[1].slice(match[0].length).trim()) {
-        throw new SyntaxError("Expected a workspace pattern");
-      }
-      scalars.push(match[0]);
+  const source = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  if (/^(?:---|\.\.\.)(?=[ \t]|$)|[\x00-\x08\x0b-\x1f\x7f-\x84\x86-\x9f]/m.test(source)) {
+    throw new SyntaxError("Unsupported workspace YAML content");
+  }
+  const top = yamlFlowSpace(source);
+  const flowMapping = top.startsWith("{");
+  const mapping = flowMapping ? yamlFlowSpace(top.slice(1)) : top;
+  const key = (flowMapping ? /^(?:(?:'packages'|"packages")[ \t]*:|packages[ \t]*:(?=[ \t\n]|$))/ :
+    /^(?:packages|'packages'|"packages")[ \t]*:(?=[ \t\n]|$)/).exec(mapping);
+  if (!key) throw new SyntaxError("Expected a single packages key");
+  const value = mapping.slice(key[0].length);
+  let rest = yamlFlowSpace(value);
+  if (!flowMapping) {
+    const beforeKey = source.slice(0, source.length - top.length).split("\n").at(-1);
+    if (beforeKey.includes("\t")) throw new SyntaxError("Invalid workspace YAML indentation");
+    if (!rest.startsWith("[")) return workspaceYamlBlockList(value, beforeKey.length);
+    const beforeList = value.slice(0, value.length - rest.length).split("\n");
+    const listIndent = beforeList.at(-1);
+    if (beforeList.length > 1 && (!/^ +$/.test(listIndent) || listIndent.length <= beforeKey.length)) {
+      throw new SyntaxError("Invalid workspace list indentation");
     }
   }
-  return scalars.map(value => {
-    if (value.startsWith('"')) return JSON.parse(value);
-    if (value.startsWith("'")) return value.slice(1, -1).replace(/''/g, "'");
-    return value;
-  });
+  if (!rest.startsWith("[")) throw new SyntaxError("Expected a workspace flow list");
+  const patterns = [];
+  rest = yamlFlowSpace(rest.slice(1));
+  while (!rest.startsWith("]")) {
+    const item = workspaceYamlScalar(rest, true);
+    if (!item) throw new SyntaxError("Expected a workspace pattern");
+    patterns.push(workspaceYamlString(item.replace(/[ \t]+$/, "")));
+    rest = yamlFlowSpace(rest.slice(item.length));
+    if (rest.startsWith(",")) rest = yamlFlowSpace(rest.slice(1));
+    else if (!rest.startsWith("]")) throw new SyntaxError("Expected a workspace pattern separator");
+  }
+  rest = yamlFlowSpace(rest.slice(1));
+  if (flowMapping) {
+    if (rest.startsWith(",")) rest = yamlFlowSpace(rest.slice(1));
+    if (!rest.startsWith("}")) throw new SyntaxError("Expected the end of the workspace mapping");
+    rest = yamlFlowSpace(rest.slice(1));
+  }
+  if (rest) throw new SyntaxError("Unexpected workspace YAML content");
+  return patterns;
 }
 
 function workspaceSegment(pattern) {
@@ -776,7 +848,7 @@ function workspaceSegment(pattern) {
   const prefix = parts[0], suffix = parts.at(-1);
   const middle = parts.slice(1, -1);
   return name => {
-    if (!name.startsWith(prefix) || !name.endsWith(suffix)) return false;
+    if (name.startsWith(".") || !name.startsWith(prefix) || !name.endsWith(suffix)) return false;
     let offset = prefix.length;
     for (const literal of middle) {
       const index = name.indexOf(literal, offset);
@@ -794,14 +866,20 @@ function workspaceMatcher(pattern) {
   if (!localPath(path)) throw new SyntaxError("Invalid workspace pattern");
   const parts = path.split("/").map(part => part === "**" ? null : workspaceSegment(part));
   return { exclude, matches(segments) {
-    let positions = [0];
+    let positions = new Set([0]);
     for (const part of parts) {
-      positions = part
-        ? positions.filter(index => index < segments.length && part(segments[index])).map(index => index + 1)
-        : Array.from({ length: segments.length - positions[0] + 1 }, (_, index) => positions[0] + index);
-      if (!positions.length) return false;
+      if (part) {
+        positions = new Set([...positions].filter(index => index < segments.length && part(segments[index]))
+          .map(index => index + 1));
+      } else {
+        // A globstar can consume zero segments or advance across visible segments.
+        for (const index of positions) {
+          if (index < segments.length && !segments[index].startsWith(".")) positions.add(index + 1);
+        }
+      }
+      if (!positions.size) return false;
     }
-    return positions.includes(segments.length);
+    return positions.has(segments.length);
   } };
 }
 
@@ -828,14 +906,18 @@ async function workspaceManifests(root, inventory, rootText, gaps) {
     exclude: matchers.filter(matcher => matcher.exclude),
   })).filter(({ include }) => include.length);
   if (!scopes.length) return [];
-  const member = file => {
-    if (!file.endsWith("/package.json")) return false;
-    const segments = posix.dirname(file).split("/");
+  const matchesMember = directory => {
+    const segments = directory.split("/");
     return scopes.some(({ include, exclude }) =>
       include.some(matcher => matcher.matches(segments)) && !exclude.some(matcher => matcher.matches(segments)));
   };
+  const member = file => file.endsWith("/package.json") && matchesMember(posix.dirname(file));
+  const links = new Set(inventory.symlinks);
+  for (const file of links) {
+    if (matchesMember(file) || member(file)) gaps.push(file + ": symlink");
+  }
   for (const file of inventory.unsupported.filter(member)) gaps.push(file + ": unsupported path");
-  const files = inventory.files.filter(member);
+  const files = inventory.files.filter(file => !links.has(file) && member(file));
   if (files.length >= MAX_FILES) gaps.push("scope truncated");
   return files.slice(0, MAX_FILES - 1);
 }
