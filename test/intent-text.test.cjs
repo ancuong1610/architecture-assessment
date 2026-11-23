@@ -32,6 +32,15 @@ function status(claimId, value, evidence = [], reason = null, time = "current") 
   return { claimId, value, reason, time, evidence };
 }
 
+function family(checked) {
+  return status("declares_dependency", "unchecked", checked.map(file => "checked: " + file),
+    "exact name not declared; similar packages are");
+}
+
+function absence(claimId, value, files) {
+  return status(claimId, value, files.map(file => "checked: " + file), "not found in checked files");
+}
+
 const emptyGraph = { nodes: [], edges: [] };
 
 async function check(root, op, args, { graph = emptyGraph, ...options } = {}) {
@@ -52,7 +61,7 @@ test("contains and not_contains use case-insensitive literal text within a line 
   for (const [op, match, miss] of [["contains", "holds", "contradicted"], ["not_contains", "contradicted", "holds"]]) {
     assert.deepEqual(await check(root, op, ["ci/", "oxfmt [CHECK]"]), status(op, match, ["ci/action.yml:2"]));
     for (const text of ["second\nline", "unrelated match"]) {
-      assert.deepEqual(await check(root, op, ["ci/", text]), status(op, miss));
+      assert.deepEqual(await check(root, op, ["ci/", text]), absence(op, miss, ["ci/action.yml"]));
     }
     for (const file of ["other/", "ci/missing.yml"]) {
       assert.deepEqual(await check(root, op, [file, "oxfmt"]), status(op, "not built", [file]));
@@ -122,7 +131,7 @@ test("Git-ignored files and all node_modules contents are excluded", async t => 
     "app/node_modules/x/package.json": '{"dependencies":{"example":"1"}}',
     "node_modules/x/hidden.txt": "needle", "app/README.md": "safe"
   });
-  assert.deepEqual(await check(root, "not_contains", ["ci/", "needle"]), status("not_contains", "holds"));
+  assert.deepEqual(await check(root, "not_contains", ["ci/", "needle"]), absence("not_contains", "holds", ["ci/used.yml"]));
   for (const file of ["ci/ignored.yml", "node_modules/x/hidden.txt"]) {
     assert.deepEqual(await check(root, "contains", [file, "needle"]), status("contains", "not built", [file]));
   }
@@ -149,11 +158,11 @@ test("package.json looks up exact direct entries in each dependency group and re
   }
   for (const name of ["wrong", "not-a-name", "toString"]) {
     assert.deepEqual(await check(root, "declares_dependency", ["app/package.json", name]),
-      status("declares_dependency", "contradicted", ["app/package.json"]));
+      absence("declares_dependency", "contradicted", ["app/package.json"]));
   }
+  // Same name up to case or scope: the document probably means it, so no verdict (dogfooding 2026-11-23).
   assert.deepEqual(await check(root, "declares_dependency", ["app/package.json", "ONE"]), {
-    ...status("declares_dependency", "contradicted", ["app/package.json"]),
-    hints: ["similar declared: one"],
+    ...family(["app/package.json"]), hints: ["similar declared: one"],
   });
   for (const [file, value, evidence, reason] of [
     ["app/setup.cfg", "unchecked", [], "no manifest"], ["app/missing.json", "not built", ["app/missing.json"], null]
@@ -182,11 +191,11 @@ test("Python manifests cover PEP 503 names, all specified tables, quoted keys an
       status("declares_dependency", "holds", [`pyproject.toml:${line}`]));
   }
   assert.deepEqual(await check(root, "declares_dependency", ["pyproject.toml", "build-only"]),
-    status("declares_dependency", "contradicted", ["pyproject.toml"]));
+    absence("declares_dependency", "contradicted", ["pyproject.toml"]));
   assert.deepEqual(await check(root, "declares_dependency", ["requirements-dev.txt", "DEV-dist"]),
     status("declares_dependency", "holds", ["requirements-dev.txt:4"]));
   assert.deepEqual(await check(root, "declares_dependency", ["requirements-dev.txt", "not-a-dependency.txt"]),
-    status("declares_dependency", "contradicted", ["requirements-dev.txt"]));
+    absence("declares_dependency", "contradicted", ["requirements-dev.txt"]));
 });
 
 test("manifest checks give verified matches precedence over parse and read gaps", async t => {
@@ -328,7 +337,7 @@ test("intent CLI evaluates all new ops with the real snapshot graph and never ru
   assert.deepEqual(output, { summary: { holds: 4 }, statuses: [
     status("declares_dependency", "holds", ["package.json:1"]),
     status("contains", "holds", [".github/workflows/ci.yml:1"]),
-    status("not_contains", "holds"),
+    absence("not_contains", "holds", [".github/workflows/ci.yml"]),
     status("tested_by", "holds", ["app.test.js:1 -> app.js"], "test present; not executed")
   ] });
 });
@@ -523,33 +532,148 @@ test("contradicted dependency claims hint at up to three similarly named declare
   const root = await fixture(t, {
     "package.json": '{"dependencies":{"prosemirror-state":"1","prosemirror-view":"1","prosemirror-model":"1","prosemirror-transform":"1","unrelated":"1"}}',
   });
+  // Outline: "based on Prosemirror" while only the prosemirror-* family is declared.
   assert.deepEqual(await check(root, "declares_dependency", ["package.json", "ProseMirror"]), {
-    ...status("declares_dependency", "contradicted", ["package.json"]),
-    hints: ["similar declared: prosemirror-state, prosemirror-view, prosemirror-model"],
+    ...family(["package.json"]), hints: ["similar declared: prosemirror-view, prosemirror-model, prosemirror-state"],
   });
 });
 
-test("CI text verdicts hint at matching root package scripts without changing the verdict", async t => {
-  const file = ".github/workflows/ci.yml";
-  const command = "OXFMT --check " + "a".repeat(100);
+test("dependency hints rank scoped exact names, delimiter prefixes and then substrings", async t => {
+  const packages = ["xfoo", "fooTail", "foo-longer", "foo_longer", "foo.bar", "foo-a", "@xyz/foo",
+    "@x/foo", "f", "vbar", "xbar", "barrier", "xybar", "@a/bar", "bar-pkg",
+    "fmtTail", "xfmt", "fmt_long", "fmt.bb", "fmt-aaa", "fmt.a"];
   const root = await fixture(t, {
-    [file]: ["steps:", "  - run: yarn format", "  - run: yarn run format", "  - run: npm run format",
-      "  - run: pnpm format", "  - run: pnpm run format", '  - run: echo "text && yarn format" && npm run format',
-      "  - run: yarn install # && npm run format", '  - run: "echo start && npm run format"',
-      "  - run: pnpm dlx some-package", "    env:", "      MESSAGE: |", "        yarn format",
-      "  - run: |", "      npm run format"].join("\n"),
-    "package.json": JSON.stringify({ scripts: { format: command, install: command, dlx: command } }),
-    "docs/readme": "run: yarn format",
-    ".gitlab-ci.yml": "format:\n  script:\n    - npm run format",
+    "package.json": JSON.stringify({ dependencies: Object.fromEntries(packages.map(name => [name, "1"])) }),
+    "app/package.json": '{"dependencies":{"@other/foo":"1","foo":"1","@abc/foo":"1"}}',
   });
-  const hint = (path, line) => `runs via script: ${path}:${line} -> package.json scripts.format = "${command.slice(0, 80)}"`;
-  for (const [op, value] of [["contains", "contradicted"], ["not_contains", "holds"]]) {
-    assert.deepEqual(await check(root, op, [".github/workflows/", "oxfmt"]), {
-      ...status(op, value), hints: [2, 3, 4, 5, 6, 7, 9, 15].map(line => hint(file, line)),
-    });
-    assert.deepEqual(await check(root, op, [".gitlab-ci.yml", "oxfmt"]), {
-      ...status(op, value), hints: [hint(".gitlab-ci.yml", 3)],
-    });
-    assert.deepEqual(await check(root, op, ["docs/", "oxfmt"]), status(op, value));
+  // Rank 1 (same name modulo scope) and rank 2 (name-delimiter family) give no verdict; a substring alone stays contradicted.
+  for (const [query, hints, verdict] of [["foo", "@x/foo, @xyz/foo, foo-a", "family"], ["bar", "@a/bar, bar-pkg, vbar", "family"],
+    ["fo", "xfoo, foo-a, @x/foo", "contradicted"], ["fmt", "fmt.a, fmt.bb, fmt-aaa", "family"]]) {
+    const base = verdict === "family" ? family(["package.json"]) : absence("declares_dependency", "contradicted", ["package.json"]);
+    assert.deepEqual(await check(root, "declares_dependency", ["package.json", query]), { ...base, hints: ["similar declared: " + hints] });
   }
+  assert.deepEqual(await check(root, "declares_dependency", ["app/package.json", "@y/foo"]), {
+    ...family(["app/package.json"]), hints: ["similar declared: foo, @abc/foo, @other/foo"],
+  });
+});
+
+test("CI predicates follow supported root package script invocations and report their workflow line", async t => {
+  const commands = ["yarn format", "yarn run format", "npm run format", "npm run-script format",
+    "pnpm format", "pnpm run format", "bun run format", "npm test", "yarn test",
+    'echo "yarn format" && npm run format', '"echo start && npm run format"', "|\n      npm run format"];
+  const workflows = Object.fromEntries(commands.map((command, index) => [
+    `.github/workflows/${String(index).padStart(2, "0")}.yml`, "steps:\n  - run: " + command,
+  ]));
+  Object.assign(workflows, {
+    ".gitlab-ci.yml": "format:\n  script:\n    - npm run format",
+    ".circleci/config.yml": "steps:\n  - run:\n      command: npm run format",
+    "azure-pipelines.yml": "steps:\n  - script: npm run format",
+  });
+  const root = await fixture(t, {
+    ...workflows,
+    "package.json": JSON.stringify({ scripts: { format: "OXFMT --check", test: "OXFMT --check" } }),
+  });
+  for (const [op, value] of [["contains", "holds"], ["not_contains", "contradicted"]]) {
+    for (const [file, contents] of Object.entries(workflows)) {
+      const line = contents.split("\n").length;
+      const name = contents.endsWith(" test") ? "test" : "format";
+      assert.deepEqual(await check(root, op, [file, "oxfmt"]),
+        status(op, value, [`${file}:${line} -> package.json scripts.${name}`], "via package script"));
+    }
+    for (const [scope, file, line] of [
+      [".github/workflows/", ".github/workflows/00.yml", 2], [".circleci/", ".circleci/config.yml", 3],
+    ]) {
+      assert.deepEqual(await check(root, op, [scope, "oxfmt"]),
+        status(op, value, [`${file}:${line} -> package.json scripts.format`], "via package script"));
+    }
+  }
+});
+
+test("CI script matching stays in the requested scope and follows only one level", async t => {
+  const workflow = ".github/workflows/nested/ci.yml";
+  const root = await fixture(t, {
+    [workflow]: [
+      "steps:", "  - run: npm test", "  - run: yarn test", "  - run: yarn install",
+      "  - run: pnpm dlx some-package", '  - run: echo "text && yarn format"',
+      "  - run: echo okay # && npm run format", "    env:", "      MESSAGE: |", "        yarn format",
+      "  - run: bun format", "  - run: pnpm outer", "  - run: npm run app-only",
+    ].join("\n"),
+    ".buildkite/pipeline.yml": "steps:\n  - command: npm run format",
+    "ci/action.yml": "run: npm run format",
+    "app/package.json": JSON.stringify({ scripts: { "app-only": "oxfmt" } }),
+    "package.json": JSON.stringify({ scripts: {
+      install: "oxfmt", dlx: "oxfmt", format: "oxfmt", outer: "npm run format",
+    } }),
+  });
+  for (const [op, value] of [["contains", "contradicted"], ["not_contains", "holds"]]) {
+    for (const [scope, file] of [
+      [".github/workflows/nested/", workflow], [".github/", workflow],
+      [".buildkite/", ".buildkite/pipeline.yml"], ["ci/", "ci/action.yml"],
+    ]) {
+      assert.deepEqual(await check(root, op, [scope, "oxfmt"]), absence(op, value, [file]));
+    }
+    assert.deepEqual(await check(root, op, [workflow, "toString"]), absence(op, value, [workflow]));
+  }
+});
+
+test("CI predicates handle folded commands, inline lists and explicit working directories", async t => {
+  const workflows = {
+    ".github/workflows/folded.yml": "steps:\n  - run: >\n      npm run\n      format",
+    ".gitlab-ci.yml": 'job:\n  script: ["echo very, ready", "npm run format"]',
+    ".github/workflows/subdir.yml": [
+      "steps:", "  - run: cd app && npm run format", "  - run: |", "      cd app",
+      "      npm run format", "  - run: npm run format", "    working-directory: app",
+      "  - working-directory: 'app'", "    run: npm run format", "  - run: npm run format",
+      "    working-directory: ./",
+    ].join("\n"),
+    "azure-pipelines.yml": "steps:\n  - script: npm run format\n    workingDirectory: app",
+  };
+  const root = await fixture(t, { ...workflows, "package.json": '{"scripts":{"format":"oxfmt"}}' });
+  for (const [file, line] of [
+    [".github/workflows/folded.yml", 3], [".gitlab-ci.yml", 2], [".github/workflows/subdir.yml", 10],
+  ]) {
+    assert.deepEqual(await check(root, "contains", [file, "oxfmt"]),
+      status("contains", "holds", [`${file}:${line} -> package.json scripts.format`], "via package script"));
+  }
+  assert.deepEqual(await check(root, "contains", ["azure-pipelines.yml", "oxfmt"]),
+    absence("contains", "contradicted", ["azure-pipelines.yml"]));
+  await fs.writeFile(path.join(root, ".gitlab-ci.yml"), [
+    "job:", "  script:", "    - cd app", "    - npm run format",
+  ].join("\n"));
+  assert.deepEqual(await check(root, "contains", [".gitlab-ci.yml", "oxfmt"]),
+    absence("contains", "contradicted", [".gitlab-ci.yml"]));
+});
+
+test("an unavailable root manifest leaves CI checks unchecked unless a literal match decides", async t => {
+  const file = ".github/workflows/ci.yml";
+  const literal = ".github/workflows/literal.yml";
+  const root = await fixture(t, {
+    [file]: "run: npm run format", [literal]: "run: oxfmt", ".circleci/config.yml": "steps: []",
+    "package.json": '{"scripts":',
+  });
+  const manifest = path.join(root, "package.json");
+  async function assertGap(evidence) {
+    for (const [op, value] of [["contains", "holds"], ["not_contains", "contradicted"]]) {
+      for (const scope of [file, ".circleci/"]) {
+        assert.deepEqual(await check(root, op, [scope, "oxfmt"]),
+          status(op, "unchecked", [evidence], "incomplete evidence"));
+      }
+      assert.deepEqual(await check(root, op, [".github/workflows/", "oxfmt"]), status(op, value, [literal + ":1"]));
+    }
+  }
+  await assertGap("package.json: parse error");
+  await fs.writeFile(manifest, '{"scripts":{"format":42}}');
+  await assertGap("package.json: parse error");
+  await fs.unlink(manifest);
+  await fs.symlink(file, manifest);
+  await assertGap("package.json: symlink");
+  await fs.unlink(manifest);
+  assert.deepEqual(await check(root, "contains", [file, "oxfmt"]), absence("contains", "contradicted", [file]));
+  await fs.writeFile(manifest, '{"scripts":{"format":"oxfmt"}}');
+  await fs.symlink(file, path.join(root, ".github/workflows/link.yml"));
+  assert.deepEqual(await check(root, "contains", [".github/workflows/", "oxfmt"]),
+    status("contains", "holds", [literal + ":1"]));
+  await fs.unlink(path.join(root, literal));
+  assert.deepEqual(await check(root, "contains", [".github/workflows/", "oxfmt"]),
+    status("contains", "holds", [file + ":1 -> package.json scripts.format"], "via package script"));
 });

@@ -482,88 +482,171 @@ function fold(value) {
   return value.normalize("NFC").toLocaleLowerCase("und").replaceAll("ς", "σ");
 }
 
-function ciConfig(file) {
-  return file.startsWith(".github/workflows/") ||
-    /^(?:\.github\/actions|\.circleci|\.buildkite|ci)\/.*\.ya?ml$/i.test(file) ||
-    /^(?:\.gitlab-ci\.ya?ml|\.travis\.ya?ml|azure-pipelines\.ya?ml|bitbucket-pipelines\.ya?ml|Jenkinsfile)$/i.test(file);
+function ciScope(operand) {
+  return operand.startsWith(".github/workflows/") || operand.startsWith(".circleci/") ||
+    operand === ".gitlab-ci.yml" || operand === "azure-pipelines.yml";
+}
+
+function unquoteWorkflowCommand(value) {
+  if (/^"(?:\\.|[^"\\])*"$/.test(value)) return value.slice(1, -1).replaceAll('\\"', '"');
+  if (/^'(?:''|[^'])*'$/.test(value)) return value.slice(1, -1).replaceAll("''", "'");
+  return value;
+}
+
+function nonRootWorkflowLines(lines, indents) {
+  const excluded = new Set();
+  for (const [index, line] of lines.entries()) {
+    const setting = /^(\s*)(-\s+)?(?:working-directory|workingDirectory|working_directory):\s*(.*?)\s*(?:\s+#.*)?$/.exec(line);
+    if (!setting || excluded.has(index)) continue;
+    const directory = unquoteWorkflowCommand(setting[3]);
+    if (/^(?:\.|\.\/|\$\{\{\s*github\.workspace\s*\}\}\/?|\$\(Build\.SourcesDirectory\)\/?)?$/.test(directory)) continue;
+
+    // The option belongs to its YAML mapping, which may start on a list item.
+    const indent = setting[1].length + (setting[2]?.length ?? 0);
+    if (!setting[2]) {
+      for (let start = index - 1; start >= 0; start--) {
+        if (!lines[start].trim()) continue;
+        if (indents[start] < indent) {
+          const marker = /^\s*-\s+/.exec(lines[start]);
+          if (marker?.[0].length === indent) excluded.add(start);
+          break;
+        }
+        excluded.add(start);
+      }
+    }
+    for (let end = index; end < lines.length; end++) {
+      if (!lines[end].trim()) continue;
+      if (end !== index && indents[end] < indent) break;
+      excluded.add(end);
+    }
+  }
+  return excluded;
 }
 
 function workflowScripts(file, lines) {
-  if (!ciConfig(file)) return [];
   const scripts = [];
   const scriptKeys = new Set(["run", "script", "before_script", "after_script", "command", "commands"]);
   const managerCommands = new Set(["add", "audit", "config", "dlx", "exec", "help", "init", "install", "link",
     "list", "outdated", "publish", "remove", "run", "unlink", "update", "upgrade", "why", "workspace", "workspaces"]);
-  const invocation = /^\s*(npm|yarn|pnpm)\s+(?:(run)\s+)?(?:"([^"]+)"|'([^']+)'|([\w.:-]+))(?=$|\s)/;
+  const invocation = /^\s*(npm|yarn|pnpm|bun)\s+(?:(run-script|run)\s+)?(?:"([^"]+)"|'([^']+)'|([\w.:-]+))(?=$|\s)/;
   // Keep quoted strings together when looking for shell command separators.
   const shellParts = /(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^"'\\;&|#]|(?<=[^\s;&|])#)+|#.*$/g;
+  const indents = lines.map(line => line.length - line.trimStart().length);
+  const nonRoot = nonRootWorkflowLines(lines, indents);
+  const yaml = /\.ya?ml$/i.test(file);
   let block;
-  for (const [index, line] of lines.entries()) {
-    let shell = line.trim();
-    if (!shell || shell.startsWith("#")) continue;
-    const indent = line.length - line.trimStart().length;
-    if (block && indent <= block.indent) block = undefined;
+  for (let index = 0; index < lines.length; index++) {
+    let shell = lines[index].trim();
+    if (!shell || shell.startsWith("#") || nonRoot.has(index)) continue;
+    const line = index + 1;
+    const indent = indents[index];
+    const listMarker = /^-\s+/.exec(shell)?.[0] ?? "";
+    let commands;
+    if (block && (block.sequence ? !listMarker || indent < block.indent : indent <= block.indent)) block = undefined;
     if (block) {
-      if (!block.runsCommands) continue;
+      if (!block.runsCommands || block.changedDirectory) continue;
+      if (block.sequence) shell = unquoteWorkflowCommand(shell.slice(listMarker.length));
+      if (block.folded) {
+        while (indents[index + 1] === indent && lines[index + 1].trim()) {
+          shell += " " + lines[++index].trim();
+        }
+      }
     } else {
-      const listMarker = /^-\s+/.exec(shell)?.[0] ?? "";
       shell = shell.slice(listMarker.length);
       const key = /^([\w-]+):(?:\s+|$)(.*)$/.exec(shell);
+      if (!key && yaml) continue;
       if (key) {
         const runsCommands = scriptKeys.has(key[1]);
         shell = key[2];
         if (/^[|>][1-9+-]{0,2}(?:\s*#.*)?$/.test(shell)) {
-          block = { indent: indent + listMarker.length, runsCommands };
+          block = { indent: indent + listMarker.length, runsCommands, folded: shell.startsWith(">") };
           continue;
         }
         if (!runsCommands) continue;
+        if (!shell) {
+          block = { indent: indent + listMarker.length, runsCommands, sequence: true };
+          continue;
+        }
+        if (shell.startsWith("[") && shell.endsWith("]")) {
+          // Quotes protect commas inside a command in a YAML flow sequence.
+          commands = [...shell.slice(1, -1).matchAll(/(?:"(?:\\.|[^"\\])*"|'(?:''|[^'])*'|[^,'"])+/g)]
+            .map(([command]) => unquoteWorkflowCommand(command.trim()));
+        }
       }
-      if (key || listMarker) {
-        if (/^"(?:\\.|[^"\\])*"$/.test(shell)) shell = shell.slice(1, -1).replaceAll('\\"', '"');
-        else if (/^'(?:''|[^'])*'$/.test(shell)) shell = shell.slice(1, -1).replaceAll("''", "'");
-      }
+      if (key || listMarker) shell = unquoteWorkflowCommand(shell);
     }
-    const jenkinsStep = file === "Jenkinsfile" && /^(?:sh|bat)\s+(['"])(.*)\1$/.exec(shell);
-    if (jenkinsStep) shell = jenkinsStep[2];
     const names = new Set();
-    for (const [part] of shell.matchAll(shellParts)) {
-      if (part.startsWith("#")) break;
-      const match = invocation.exec(part);
-      if (!match) continue;
-      const [, manager, explicitRun, doubleQuoted, singleQuoted, bare] = match;
-      const name = doubleQuoted ?? singleQuoted ?? bare;
-      if (!explicitRun && (manager === "npm" || managerCommands.has(name))) continue;
-      names.add(name);
+    for (const command of commands ?? [shell]) {
+      let changedDirectory = false;
+      for (const [part] of command.matchAll(shellParts)) {
+        if (part.startsWith("#")) break;
+        if (/^\s*cd(?=\s|$)/.test(part) && !/^\s*cd\s+\.\/?\s*$/.test(part)) {
+          changedDirectory = true;
+          break;
+        }
+        const match = invocation.exec(part);
+        if (!match) continue;
+        const [, manager, explicitRun, doubleQuoted, singleQuoted, bare] = match;
+        const name = doubleQuoted ?? singleQuoted ?? bare;
+        if (explicitRun === "run-script" && manager !== "npm") continue;
+        if (!explicitRun && (manager === "bun" || (manager === "npm" && name !== "test") || managerCommands.has(name))) continue;
+        names.add(name);
+      }
+      if (changedDirectory) {
+        if (block) block.changedDirectory = true;
+        break;
+      }
     }
-    for (const name of names) scripts.push({ path: file, line: index + 1, name });
+    for (const name of names) scripts.push({ path: file, line, name });
   }
   return scripts;
 }
 
-async function scriptHints(root, inventory, scripts, needle) {
+async function packageScriptMatch(root, inventory, scripts, needle) {
   const manifest = "package.json";
-  if (!scripts.length || !inventory.paths.has(manifest)) return [];
+  if (!inventory.paths.has(manifest)) return {};
   const entry = await inspect(root, manifest);
-  if (!entry.absolute) return [];
-  const { text } = await readText(root, entry, manifest);
-  if (text === undefined) return [];
+  if (!entry.absolute) return entry;
+  const { text, gap } = await readText(root, entry, manifest);
+  if (gap) return { gap };
   let commands;
   try {
-    ({ scripts: commands } = JSON.parse(text));
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new SyntaxError("Expected a package object");
+    if (!Object.hasOwn(parsed, "scripts")) return {};
+    commands = parsed.scripts;
+    if (!commands || typeof commands !== "object" || Array.isArray(commands) ||
+        Object.values(commands).some(command => typeof command !== "string")) {
+      throw new SyntaxError("Expected a package scripts object");
+    }
   } catch {
-    return [];
+    return { gap: manifest + ": parse error" };
   }
-  if (!commands || typeof commands !== "object" || Array.isArray(commands)) return [];
-  return scripts.flatMap(({ path, line, name }) => {
-    const command = Object.hasOwn(commands, name) && commands[name];
-    if (typeof command !== "string" || !fold(command).includes(needle)) return [];
-    const excerpt = [...command].slice(0, 80).join("");
-    return [`runs via script: ${path}:${line} -> package.json scripts.${name} = ${JSON.stringify(excerpt)}`];
-  });
+  for (const { path, line, name } of scripts) {
+    if (Object.hasOwn(commands, name) && fold(commands[name]).includes(needle)) {
+      return { evidence: `${path}:${line} -> ${manifest} scripts.${name}` };
+    }
+  }
+  return {};
+}
+
+function similarDependencyRank(name, query) {
+  if (name.slice(name.indexOf("/") + 1) === query.slice(query.indexOf("/") + 1)) return 1;
+  if (["-", ".", "_"].some(separator => name.startsWith(query + separator))) return 2;
+  return name.includes(query) ? 3 : 0;
+}
+
+function compareSimilarDependencies(left, right) {
+  return left.rank - right.rank ||
+    (left.rank === 1 ? 0 : left.name.length - right.name.length) ||
+    Number(left.name.startsWith("@")) - Number(right.name.startsWith("@")) ||
+    left.name.localeCompare(right.name, "und");
 }
 
 async function checkText(root, inventory, op, [operand, arg], getPython) {
   const manifest = op === "declares_dependency";
+  const followScripts = !manifest && ciScope(operand);
+  const found = op === "not_contains" ? "contradicted" : "holds";
   const supported = file => MANIFEST.test(posix.basename(file));
   const { files, gaps, otherFilesPresent } = await scope(root, inventory, operand, manifest ? supported : undefined);
   const needle = fold(arg);
@@ -593,31 +676,43 @@ async function checkText(root, inventory, op, [operand, arg], getPython) {
         const match = dependencies.find(({ name }) => matches(name));
         if (match) return verdict("holds", [match.line === undefined ? file : file + ":" + match.line]);
         for (const { name } of dependencies) {
-          if (similar.size >= 3) break;
           const folded = fold(name);
-          if (folded && !similar.has(folded) && (folded.includes(needle) || needle.includes(folded))) {
-            similar.set(folded, name);
-          }
+          const rank = similarDependencyRank(folded, needle);
+          if (rank && !similar.has(folded)) similar.set(folded, { name, rank });
         }
-        if (!malformed && checked.length < 5) checked.push(file);
+        if (malformed) continue;
       } catch {
         gaps.push(file + ": parse error");
+        continue;
       }
     } else {
       const lines = result.text.split(/\r\n?|\n/);
       const index = lines.findIndex(text => fold(text).includes(needle));
-      if (index >= 0) return verdict(op === "not_contains" ? "contradicted" : "holds", [file + ":" + (index + 1)]);
-      for (const script of workflowScripts(file, lines)) scripts.push(script);
+      if (index >= 0) return verdict(found, [file + ":" + (index + 1)]);
+      if (followScripts) for (const script of workflowScripts(file, lines)) scripts.push(script);
     }
+    if (checked.length < 5) checked.push(file);
   }
   if (await missingOperand(root, inventory, operand, present, gaps)) return verdict("not built", [operand]);
+  if (followScripts) {
+    const { evidence, gap } = await packageScriptMatch(root, inventory, scripts, needle);
+    if (evidence) return verdict(found, [evidence], "via package script");
+    if (gap) gaps.push(gap);
+  }
   if (inventory.truncated) gaps.unshift("scope truncated");
   if (gaps.length) return incomplete(gaps);
   if (manifest && !checked.length) return verdict("unchecked", [], "no manifest");
-  const result = verdict(op === "not_contains" ? "holds" : "contradicted", checked);
-  const hints = manifest ? (similar.size ? ["similar declared: " + [...similar.values()].join(", ")] : [])
-    : await scriptHints(root, inventory, scripts, needle);
-  if (hints.length) result.hints = hints;
+  // The same name up to case or scope, or a declared family (prosemirror-*), means the document most
+  // likely names this package loosely: report it without a verdict instead of a false mismatch.
+  const family = [...similar.values()].some(({ rank }) => rank <= 2);
+  const result = family
+    ? verdict("unchecked", checked.map(file => "checked: " + file), "exact name not declared; similar packages are")
+    : verdict(op === "not_contains" ? "holds" : "contradicted",
+      checked.map(file => "checked: " + file), "not found in checked files");
+  if (similar.size) {
+    const names = [...similar.values()].sort(compareSimilarDependencies).slice(0, 3).map(({ name }) => name);
+    result.hints = ["similar declared: " + names.join(", ")];
+  }
   return result;
 }
 

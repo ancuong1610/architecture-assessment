@@ -222,7 +222,9 @@ test('Intent renders an actionable summary, collapses secondary claims and sends
 
   const items = (id, label, extra) => ({ id, label, doc: 'design.md', line: 3, ...extra });
   render({ available: true, documentsChanged: 2, groups: [
-    { value: 'contradicted', claims: [items('mismatch', 'MISMATCH (contradicted)', { needsAttention: true, mapNode: fileNode.id })] },
+    { value: 'contradicted', claims: [items('mismatch', 'MISMATCH (contradicted)', {
+      needsAttention: true, mapNode: fileNode.id, evidence: ['checked: package.json', 'src/a.ts:1']
+    })] },
     { value: 'not built', claims: [items('planned', 'OPEN WORK (planned, not built yet)', { needsAttention: true })] },
     { value: 'holds', claims: [items('holds', 'HOLDS'),
       items('built', 'PLANNED, NOW BUILT (document out of date)', { needsAttention: true }),
@@ -240,6 +242,9 @@ test('Intent renders an actionable summary, collapses secondary claims and sends
     ['section', 'Needs attention', false], ['details', 'Holds', false], ['details', 'Unchecked', false]
   ]);
   assert.match(groups[0].textContent, /MISMATCH.+OPEN WORK.+PLANNED, NOW BUILT.+STALE DOCUMENT/);
+  assert.deepEqual(all(groups[0]).filter(item => item.tagName === 'p' &&
+    /^(?:Checked|Evidence) · /.test(item.textContent)).map(item => item.textContent),
+  ['Checked · package.json', 'Evidence · src/a.ts:1']);
   assert.match(groups[2].textContent, /Not checkable by static analysis \(descriptive\)A descriptive statement/);
   assert.match(groups[2].textContent, /Pending.*PENDING/);
   assert.equal(buttons('Open in document', groups[0]).length, 4);

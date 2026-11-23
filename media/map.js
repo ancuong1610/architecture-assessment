@@ -963,7 +963,9 @@ function intentClaimList(claims, descriptive = false) {
     const { op, args } = claim.predicate || {}
     if (op && Array.isArray(args)) item.append(element('code', 'intent-predicate', op + '(' + args.join(', ') + ')'))
     if (claim.reason && !descriptive) item.append(element('p', 'muted', claim.reason))
-    for (const evidence of claim.evidence || []) item.append(element('p', '', 'Evidence · ' + evidence))
+    const checked = (claim.evidence || []).filter(evidence => evidence.startsWith('checked: ')).map(evidence => evidence.slice('checked: '.length))
+    if (checked.length) item.append(element('p', '', 'Checked · ' + checked.join(', ')))
+    for (const evidence of claim.evidence || []) if (!evidence.startsWith('checked: ')) item.append(element('p', '', 'Evidence · ' + evidence))
     for (const hint of claim.hints || []) item.append(element('p', 'muted', hint))
     if (claim.stale) {
       const { section, element: newest } = claim.staleEvidence || {}
