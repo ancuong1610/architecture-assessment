@@ -1,0 +1,340 @@
+'use strict';
+
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const { localFile, localPath, readJson } = require('./snapshot.cjs');
+const { assessmentTemporary } = require('./repository-hygiene.cjs');
+const { urlTarget } = require('./system-facts.cjs');
+
+const MODEL_PATH = '.architecture-assessment/model.json';
+const beneath = (file, directory) => directory === '.' || file === directory || file.startsWith(directory + '/');
+const display = { neo4j: 'Neo4j', ollama: 'Ollama', openai: 'OpenAI', mongodb: 'MongoDB', postgres: 'PostgreSQL', redis: 'Redis' };
+const titleFor = name => Object.hasOwn(display, name) ? display[name] :
+  (name.replace(/[-_.]+/g, ' ').trim() || 'Project').replace(/^./, letter => letter.toUpperCase());
+
+function tree(files, packages) {
+  const nodes = new Map();
+  function add(file, kind) {
+    if (nodes.has(file)) return nodes.get(file);
+    const name = path.posix.basename(file);
+    const item = { path: file, kind, title: kind === 'file' ? name : titleFor(name),
+      files: [], children: [] };
+    nodes.set(file, item);
+    if (file !== '.') {
+      const directory = path.posix.dirname(file);
+      add(directory, packages.has(directory) ? 'package' : 'folder').children.push(item);
+    }
+    return item;
+  }
+  for (const file of files) {
+    add(file, 'file').files.push(file);
+    let directory = path.posix.dirname(file);
+    while (directory !== '.') {
+      nodes.get(directory).files.push(file);
+      directory = path.posix.dirname(directory);
+    }
+    nodes.get('.').files.push(file);
+  }
+  return nodes;
+}
+
+function group(children, parent) {
+  if (children.length <= 9) return children;
+  const order = [...children].sort((a, b) => b.files.length - a.files.length || a.path.localeCompare(b.path));
+  const rest = order.slice(8);
+  const supporting = parent + '/@supporting';
+  return [...order.slice(0, 8), {
+    path: supporting, id: 'box:' + supporting, kind: 'folder', title: 'Supporting',
+    files: [...new Set(rest.flatMap(item => item.files))].sort(), children: group(rest, supporting), grouped: true
+  }];
+}
+
+function matchingRoutes(client, routes) {
+  const method = typeof client.detail === 'string' ? client.detail : undefined;
+  const segments = value => value.split(/[?#]/, 1)[0].split('/').filter(Boolean);
+  const source = segments(urlTarget(client.target)?.path ?? client.target);
+  const variable = /^\{[^{}]+\}$|^:[\w-]+$/;
+  let best = -1;
+  const matches = new Set();
+  for (const route of routes) {
+    if (method && route.detail && !['ALL', 'ROUTE', 'API_ROUTE', method].includes(route.detail)) continue;
+    const pattern = segments(route.target);
+    if ((!pattern.length && source.length) || pattern.length > source.length ||
+        !pattern.every((part, index) => part === source[index] || variable.test(part))) continue;
+    const rank = pattern.length * (source.length + 1) + pattern.filter(part => !variable.test(part)).length;
+    if (rank < best) continue;
+    if (rank > best) matches.clear();
+    matches.add(route.unit);
+    best = rank;
+  }
+  return [...matches];
+}
+
+function runtimeTopology(facts, structural) {
+  const records = [];
+  const links = [];
+  const units = new Map(facts.units.map(unit => [unit.path, unit]));
+  const byKind = new Map();
+  const used = new Set();
+  function add(kind, key, title, unit, evidence) {
+    const files = [...new Set([...(structural.get(unit)?.files ?? []), ...evidence.map(site => site.file)])].sort();
+    const index = kind + ':' + key;
+    const existing = byKind.get(index);
+    if (existing) {
+      existing.files = [...new Set([...existing.files, ...files])].sort();
+      return existing;
+    }
+    let id = 'box:@runtime/' + key;
+    while (used.has(id)) id += '/' + kind;
+    used.add(id);
+    const record = { id, path: unit ?? key, kind, title, files, children: structural.get(unit)?.children ?? [] };
+    byKind.set(index, record);
+    records.push(record);
+    return record;
+  }
+  const sites = facts.runtime.filter(fact => fact.file && Number.isInteger(fact.line) && fact.line > 0);
+  const ui = facts.units.filter(unit => unit.entry && (facts.apps ? facts.apps.has(unit.path) :
+    structural.get(unit.path)?.files.some(file => /\.[jt]sx$/i.test(file))));
+  const compose = sites.filter(fact => fact.kind === 'compose');
+  const builds = new Map(compose.filter(fact => fact.detail?.type === 'build').map(fact => [fact.unit, fact]));
+  const routes = sites.filter(fact => fact.kind === 'route' && fact.detail !== 'UI');
+  const serverPaths = [...new Set([...routes.map(route => route.unit), ...[...builds.values()].map(build => build.target)])].sort();
+  const services = new Map();
+  const apps = new Map();
+  for (const unit of ui) {
+    const fallback = structural.get(unit.path)?.files.find(file => /\.[jt]sx$/i.test(file));
+    const evidence = facts.entries?.get(unit.path) ?? (fallback && { file: fallback, line: 1 });
+    const actor = add('actor', 'user', 'User', undefined, evidence ? [evidence] : []);
+    const name = unit.path === '.' ? unit.name.split('/').at(-1) : path.posix.basename(unit.path);
+    const title = titleFor(name);
+    const app = add('app', unit.path, / app$/i.test(title) ? title : title + ' app', unit.path, evidence ? [evidence] : []);
+    apps.set(unit.path, app);
+    if (evidence) links.push({ from: actor.id, to: app.id, kind: 'runs', label: 'uses', evidence: [evidence] });
+  }
+  for (const directory of serverPaths) {
+    const evidence = [...routes.filter(route => route.unit === directory), ...[...builds.values()].filter(build => build.target === directory)];
+    const name = path.posix.basename(directory) || units.get(directory)?.name || 'Project';
+    services.set(directory, add('service', directory, titleFor(name) + ' service', directory, evidence));
+  }
+
+  const aliases = new Map([...builds].map(([unit, fact]) => [unit.slice('@compose/'.length), services.get(fact.target)]));
+  const providers = new Map();
+  for (const fact of sites) {
+    let kind = fact.kind === 'driver' ? 'store' : fact.kind === 'llm' ? 'external' : undefined;
+    let name = fact.target;
+    const image = fact.detail?.type === 'image';
+    if (image) {
+      name = fact.target.split('/').at(-1).split(/[:@]/, 1)[0];
+      if (['neo4j', 'postgres', 'redis', 'mongo', 'mongodb', 'mysql', 'mariadb'].includes(name)) {
+        kind = 'store';
+        if (name === 'mongo') name = 'mongodb';
+      } else if (['ollama', 'localai'].includes(name)) kind = 'external';
+      else continue;
+    }
+    if (!kind) continue;
+    const provider = add(kind, name, titleFor(name), undefined, [fact]);
+    providers.set(fact, provider);
+    if (image) aliases.set(fact.unit.slice('@compose/'.length), provider);
+  }
+
+  const sourceService = unit => services.get(unit) ?? aliases.get(unit.replace(/^@compose\//, ''));
+  const clients = sites.filter(fact => fact.kind === 'client');
+  const settings = [...compose.filter(fact => fact.detail?.type === 'environment'), ...clients.filter(fact => fact.detail?.type === 'base-url')];
+  const loopback = host => ['localhost', '127.0.0.1', '[::1]'].includes(host);
+  for (const client of clients.filter(fact => fact.detail?.type !== 'base-url')) {
+    const app = apps.get(client.unit);
+    const address = urlTarget(client.target);
+    if (address && address.host.includes('.') && !loopback(address.host) && !aliases.has(address.host) && !services.has(address.host)) {
+      add('external', address.host, address.host, undefined, [client]);
+    }
+    if (!app) continue;
+    const targets = new Set();
+    const endpoints = address ? [address] : settings.filter(fact =>
+      (fact.unit === client.unit || builds.get(fact.unit)?.target === client.unit) &&
+      ['http:', 'https:'].includes(fact.detail.protocol)).map(fact => fact.detail);
+    for (const endpoint of endpoints) {
+      const service = aliases.get(endpoint.host);
+      if (service?.kind === 'service') targets.add(service);
+      for (const [serviceUnit, node] of services) {
+        if (endpoint.host === serviceUnit) targets.add(node);
+        if (loopback(endpoint.host) && endpoint.port &&
+            compose.some(fact => fact.detail?.type === 'port' && builds.get(fact.unit)?.target === serviceUnit &&
+              (fact.target === endpoint.port || fact.target.split(':').at(-2) === endpoint.port))) {
+          targets.add(node);
+        }
+      }
+    }
+    if (targets.size !== 1 && (!address || loopback(address.host))) {
+      const matched = matchingRoutes(client, routes).map(unit => services.get(unit));
+      const candidates = targets.size ? matched.filter(service => targets.has(service)) : matched;
+      targets.clear();
+      for (const service of candidates) targets.add(service);
+    }
+    if (targets.size === 1) {
+      const [service] = targets;
+      links.push({ from: app.id, to: service.id, kind: 'http', label: 'HTTP ' + (address?.path ?? client.target),
+        evidence: [{ file: client.file, line: client.line }] });
+    }
+  }
+
+  for (const fact of sites) {
+    let provider = providers.get(fact);
+    if (fact.detail?.type === 'depends_on' || fact.detail?.type === 'environment') provider = aliases.get(fact.target);
+    const service = sourceService(fact.unit);
+    if (service?.kind !== 'service' || !['store', 'external'].includes(provider?.kind)) continue;
+    const kind = provider.kind === 'store' ? 'db' : 'llm';
+    links.push({ from: service.id, to: provider.id, kind, label: kind === 'db' ? 'database' : 'LLM',
+      evidence: [{ file: fact.file, line: fact.line }] });
+  }
+  return { records, links };
+}
+
+function projectRuntimeEdges(level, links) {
+  if (!links.length) return [];
+  const members = box => box.grouped ? box.children.flatMap(members) : [box.id];
+  const owner = new Map(level.flatMap(box => members(box).map(id => [id, box.id])));
+  const edges = links.flatMap(edge => {
+    const from = owner.get(edge.from);
+    const to = owner.get(edge.to);
+    return from && to && from !== to ? [{ ...edge, from, to }] : [];
+  });
+  return [...edges, ...level.filter(box => box.grouped).flatMap(box => projectRuntimeEdges(box.children, links))];
+}
+
+function structuralEdges(facts, graph, cohorts) {
+  const fileByNode = new Map((graph.nodes ?? []).map(node => [node.id, node.file]));
+  const imports = new Map();
+  for (const edge of graph.edges ?? []) {
+    if (edge.kind !== 'import' || !edge.file || !Number.isInteger(edge.line) || edge.line < 1) continue;
+    if (!imports.has(edge.file)) imports.set(edge.file, []);
+    imports.get(edge.file).push(edge);
+  }
+  const result = [];
+  for (const siblings of cohorts) {
+    if (siblings.length < 2) continue;
+    const owner = new Map(siblings.flatMap(box => box.files.map(file => [file, box.id])));
+    const edges = new Map();
+    function add(from, to, evidence, count = evidence.length) {
+      if (!from || !to || from === to || !evidence.length) return;
+      const key = JSON.stringify([from, to]);
+      if (!edges.has(key)) edges.set(key, { from, to, kind: 'imports', count: 0, evidence: [] });
+      const link = edges.get(key);
+      link.count += count;
+      link.evidence.push(...evidence);
+    }
+    const dedup = new Set();
+    for (const [file, from] of owner) {
+      for (const { line, target } of imports.get(file) ?? []) {
+        const to = owner.get(fileByNode.get(target));
+        const key = JSON.stringify([from, to, file, line]);
+        if (!to || from === to || dedup.has(key)) continue;
+        dedup.add(key);
+        add(from, to, [{ file, line }]);
+      }
+    }
+    const graphPairs = new Set(edges.keys());
+    for (const link of facts.imports) {
+      const from = owner.get(link.examples[0]?.file) ?? siblings.find(box => box.path === link.from)?.id;
+      const to = siblings.find(box => box.path === link.to || beneath(link.to, box.path))?.id;
+      if (!graphPairs.has(JSON.stringify([from, to]))) add(from, to, link.examples, link.count);
+    }
+    for (const { count, ...edge } of edges.values()) result.push({ ...edge, label: 'imports (' + count + ')' });
+  }
+  return result;
+}
+
+function normalizeEdges(edges) {
+  const merged = new Map();
+  for (const edge of edges) {
+    const key = JSON.stringify([edge.from, edge.to, edge.kind]);
+    if (!merged.has(key)) merged.set(key, { ...edge, evidence: [] });
+    const target = merged.get(key);
+    if (edge.kind === 'http' && edge.label !== target.label) target.label = 'HTTP';
+    for (const site of edge.evidence) {
+      if (target.evidence.length === 3) break;
+      if (!target.evidence.some(other => other.file === site.file && other.line === site.line)) target.evidence.push(site);
+    }
+  }
+  return [...merged.values()];
+}
+
+function buildSkeleton(facts, graph) {
+  const hashes = facts.fileHashes ?? new Map((graph.nodes ?? []).filter(node => node.kind === 'file')
+    .map(node => [node.file, graph.sourceHashes?.[node.file] ?? node.hash ?? node.contentHash]));
+  const files = [...new Set([...hashes.keys(), ...Object.keys(graph.sourceHashes ?? {})])].filter(localPath).sort();
+  const packages = new Set(facts.units.filter(unit => unit.kind === 'package').map(unit => unit.path));
+  const structure = tree(files, packages);
+  const { records, links } = runtimeTopology(facts, structure);
+  const runtimeDetected = records.length > 0;
+  if (!runtimeDetected) {
+    const paths = facts.units.filter(unit => unit.kind !== 'service' && structure.has(unit.path)).map(unit => unit.path);
+    for (const directory of paths.filter(directory => !paths.some(other => other !== directory && beneath(directory, other)))) {
+      records.push({ ...structure.get(directory), id: 'box:@runtime/' + directory });
+    }
+  }
+
+  const root = group(records, '@runtime');
+  const runtimeEdges = projectRuntimeEdges(root, links);
+  const identify = item => ({ ...item, id: item.id ?? 'box:' + item.path });
+  const cohorts = runtimeDetected ? [] : [root.map(identify)];
+  const nodes = new Map();
+  const pending = root.map(item => ({ item: identify(item), level: 0 }));
+  for (let index = 0; index < pending.length; index++) {
+    const { item, level } = pending[index];
+    if (nodes.has(item.id)) continue;
+    const children = (item.grouped ? item.children : group(item.children, item.path)).map(identify);
+    cohorts.push(children.filter(child => !child.id.startsWith('box:@runtime/')));
+    pending.push(...children.map(child => ({ item: child, level: level + 1 })));
+    const docs = item.kind === 'file' ? [] : [...new Set([...item.files.filter(file => /\.(?:md|mdx|rst|adoc)$/i.test(file)),
+      ...Object.entries(facts.docs).filter(([directory]) => beneath(directory, item.path)).flatMap(([, docs]) => docs)])].sort();
+    const hash = createHash('sha256').update(item.files.map(file =>
+      file + ':' + (hashes.get(file) ?? graph.sourceHashes?.[file] ?? '')).join('\n')).digest('hex');
+    nodes.set(item.id, { id: item.id, level, kind: item.kind, title: item.title, role: '', responsibilities: [],
+      tech: [], code: item.files, docs, behaviours: [], children: children.map(child => child.id), hash });
+  }
+  return { nodes: [...nodes.values()], edges: normalizeEdges([...runtimeEdges, ...structuralEdges(facts, graph, cohorts)]),
+    meta: { runtimeDetected, builtAt: new Date().toISOString(),
+      ...(runtimeDetected ? {} : { note: 'runtime flows not detected; showing structure' }) } };
+}
+
+async function loadModel(root) {
+  root = await fs.realpath(root);
+  const file = await localFile(root, MODEL_PATH);
+  if (!file) return null;
+  const model = await readJson(file).catch(() => null);
+  return Array.isArray(model?.nodes) && Array.isArray(model?.edges) && model.meta ? model : null;
+}
+
+async function saveModel(root, model) {
+  root = await fs.realpath(root);
+  const target = path.join(root, MODEL_PATH);
+  const directory = path.dirname(target);
+  await fs.mkdir(directory).catch(error => { if (error.code !== 'EEXIST') throw error; });
+  if (!(await fs.lstat(directory)).isDirectory() || await fs.realpath(directory) !== directory) {
+    throw new Error('The model cache directory must be a regular directory inside the repository.');
+  }
+  const temporary = assessmentTemporary(directory, 'model');
+  try {
+    await fs.writeFile(temporary, JSON.stringify(model) + '\n', { flag: 'wx', mode: 0o600 });
+    await fs.rename(temporary, target);
+  } finally {
+    await fs.rm(temporary, { force: true });
+  }
+}
+
+function changedNodes(oldModel, newModel) {
+  const old = new Map((oldModel?.nodes ?? []).map(node => [node.id, node.hash]));
+  const parents = new Map();
+  for (const node of newModel.nodes) {
+    for (const child of node.children) {
+      if (!parents.has(child)) parents.set(child, []);
+      parents.get(child).push(node.id);
+    }
+  }
+  const changed = new Set(newModel.nodes.filter(node => old.get(node.id) !== node.hash).map(node => node.id));
+  for (const id of changed) for (const parent of parents.get(id) ?? []) changed.add(parent);
+  return newModel.nodes.filter(node => changed.has(node.id)).map(node => node.id);
+}
+
+module.exports = { buildSkeleton, loadModel, saveModel, changedNodes, MODEL_PATH };

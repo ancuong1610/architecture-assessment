@@ -90,9 +90,46 @@ async function runExtract(directory, options) {
   }
 }
 
+async function runModel(directory, options) {
+  if (!directory) throw new Error('Pass a repository folder to build an architecture model.');
+  const settings = { llm: true };
+  for (let index = 0; index < options.length; index++) {
+    const flag = options[index];
+    if (flag === '--no-llm') settings.llm = false;
+    else if (flag === '--dry-run') settings.dryRun = true;
+    else if (flag === '--engine' || flag === '--executable') {
+      const value = options[++index];
+      if (!value || value.startsWith('--')) throw new Error('Pass a value for ' + flag + '.');
+      settings[flag.slice(2)] = value;
+    } else throw new Error('Unexpected model option: ' + flag);
+  }
+  if (settings.engine && !['codex', 'claude'].includes(settings.engine)) throw new Error('Choose the codex or claude engine.');
+  const root = await fs.realpath(directory);
+  if (!(await fs.stat(root)).isDirectory()) throw new Error('Select a repository directory.');
+  const { buildSystemModel } = require('../src/architect.cjs');
+  const { MODEL_PATH } = require('../src/system-model.cjs');
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  process.once('SIGINT', cancel);
+  process.once('SIGTERM', cancel);
+  try {
+    const { model, report } = await buildSystemModel(root, { ...settings, signal: controller.signal,
+      onConsent({ engine, requests }) {
+        process.stderr.write(`Building with ${engine} (${requests} ${requests === 1 ? 'request' : 'requests'})\n`);
+        return true;
+      }
+    });
+    const levels = model.nodes.filter(node => node.level === 0).map(({ title, kind }) => ({ title, kind }));
+    print({ output: path.join(root, MODEL_PATH), report, levels });
+  } finally {
+    process.removeListener('SIGINT', cancel);
+    process.removeListener('SIGTERM', cancel);
+  }
+}
+
 async function main(args) {
   const [command, ...options] = args;
-  if (command === 'turn' || command === 'serve') {
+  if (['turn', 'serve', 'model'].includes(command)) {
     // Analysis of local Git objects must not trigger a partial-clone fetch.
     Object.assign(process.env, { GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '', GIT_TERMINAL_PROMPT: '0' });
   }
@@ -108,6 +145,7 @@ async function main(args) {
     process.stdout.write('architecture-assessment snapshot [folder] [--base ref] [--python path] [--codeboarding analysis.json | --revision sha [--parent sha]]\n' +
       'architecture-assessment intent <folder> --claims <file.json> [--python path]\n' +
       'architecture-assessment extract <folder> [--engine codex|claude] [--executable path] [--model m] [--docs a.md,b.md | --max-docs n (default 15)] [--per-document|--single-call] [--max-claims n (1..1000, default 400)] [--concurrency n (1..4, default 3)] [--timeout seconds (default 600)] [--output file] [--dry-run]\n' +
+      'architecture-assessment model <repo> [--engine codex|claude] [--executable path] [--no-llm] [--dry-run]\n' +
       'architecture-assessment review [folder] [--base ref] [--format markdown|json] [--python path]\n' +
       'architecture-assessment render <analysis.json> --output-dir <parent-folder> [--format md|html|mdx|rst] [--executable path]\n' +
       'architecture-assessment upstream [folder] [--executable path] [--local-model model] [--depth-cap n]\n' +
@@ -117,6 +155,7 @@ async function main(args) {
     return;
   }
   if (command === 'extract') return runExtract(directory, options);
+  if (command === 'model') return runModel(directory, options);
   if (!['snapshot', 'focus', 'upstream', 'review', 'render', 'intent'].includes(command)) {
     throw new Error('Unknown command. Run architecture-assessment --help.');
   }
