@@ -443,6 +443,45 @@ test("v2.2 text predicates resolve shorthand paths including both named-test ope
   });
 });
 
+test("v2.2h resolves document-relative paths for every text predicate", async t => {
+  const dir = "extensions/cli/";
+  const doc = dir + "AGENTS.md";
+  const target = dir + "src/continueSDK.ts";
+  const testFile = dir + "test/continueSDK.test.ts";
+  const root = await fixture(t, {
+    [doc]: "CLI architecture.",
+    [target]: "export function init() {}",
+    [testFile]: 'import { init } from "../src/continueSDK";\ntest("initializes", init);',
+    [dir + "config/package.json"]: '{"dependencies":{"example":"1"}}',
+    [dir + "src/ignored.ts"]: "export function init() {}",
+    ".gitignore": "/src/ignored.ts\n/test/continueSDK.test.ts\n",
+  });
+  const graph = await require("../src/snapshot.cjs").snapshot(root, { loadFocus: false });
+  const reason = "resolved relative to " + dir;
+  const cases = [
+    ["contains", ["src/continueSDK.ts", "function init"], "holds", [target, "function init"], [target + ":1"], reason],
+    ["not_contains", ["./src/continueSDK.ts", "function init"], "contradicted", [target, "function init"], [target + ":1"], reason],
+    ["declares_dependency", ["config/", "example"], "holds", [dir + "config/", "example"],
+      [dir + "config/package.json:1"], reason],
+    ["tested_by", ["src/continueSDK.ts#init", "./test/continueSDK.test.ts::initializes"], "holds",
+      [target + "#init", testFile + "::initializes"], [testFile + ":1 -> " + target], reason + "; test present; not executed"],
+    ["tested_by", [target + "#init", "test/continueSDK.test.ts::initializes"], "unchecked", undefined,
+      ["test/continueSDK.test.ts: ignored"], "ignored by Git (build output or local file); not checkable from the repository"],
+    ["contains", ["src/ignored.ts", "function init"], "unchecked", undefined, ["src/ignored.ts: ignored"],
+      "ignored by Git (build output or local file); not checkable from the repository"],
+    ["contains", ["src/ignored.ts", "x"], "unchecked", undefined, [], "no predicate"],
+  ];
+  const checked = await checkAnchoredClaims(root, graph,
+    cases.map(([op, args]) => ({ ...claim(op, ...args), doc, quote: "CLI architecture." })));
+  for (const [index, [op, , value, resolvedArgs, evidence, reason]] of cases.entries()) {
+    const { anchor, lines, staleReason, ...result } = checked[index];
+    assert.deepEqual(anchor, { line: 1 });
+    assert.deepEqual(lines, [1, 1]);
+    assert.equal(staleReason, reason === "no predicate" ? undefined : "document is untracked");
+    assert.deepEqual(result, { ...status(op, value, evidence, reason), ...(resolvedArgs && { resolvedArgs }) });
+  }
+});
+
 test("contains and not_contains use case-insensitive literal text within a line and exact inventory paths", async t => {
   const root = await fixture(t, { "ci/action.yml": "steps:\r\n- run: OXFMT [check]\r\nsecond\nline",
     "ci-extra/other.md": "unrelated match" });

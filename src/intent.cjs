@@ -250,24 +250,24 @@ function validPredicate({ op, args } = {}) {
     args.every(arg => typeof arg === "string");
 }
 
-function resolveClaim(claim, resolve) {
+function resolveOperands(claim, resolve) {
   const { predicate } = claim;
-  if (claim.kind !== "structural" || !predicate || !validPredicate(predicate)) return { claim };
+  if (claim.kind !== "structural" || !predicate || !validPredicate(predicate)) return [];
   const { op, args } = predicate;
-  const reasons = new Set();
-  const hints = new Set();
   const symbolOperands = op === "tested_by" || (!OPERATIONS.has(op) && op !== "defines");
-  const resolved = args.map((arg, index) => {
-    if (index > 0 && !["depends_on", "not_depends_on", "tested_by"].includes(op)) return arg;
+  return args.map((arg, index) => {
+    if (index > 0 && !["depends_on", "not_depends_on", "tested_by"].includes(op)) return { operand: arg };
     const separator = op === "tested_by" && index === 1 ? "::" : symbolOperands ? "#" : undefined;
-    const result = resolve(arg, separator);
-    if (result.reason) reasons.add(result.reason);
-    if (result.hint) hints.add(result.hint);
-    return result.operand;
+    return resolve(arg, separator, claim.doc);
   });
-  const resolvedArgs = reasons.size ? resolved : undefined;
-  return { claim: resolvedArgs ? { ...claim, predicate: { op, args: resolvedArgs } } : claim,
-    resolvedArgs, reasons, hints };
+}
+
+function resolveClaim(claim, operands) {
+  const reasons = new Set(operands.map(result => result.reason).filter(Boolean));
+  const hints = new Set(operands.map(result => result.hint).filter(Boolean));
+  const resolvedArgs = reasons.size ? operands.map(result => result.operand) : undefined;
+  return { claim: resolvedArgs ? { ...claim, predicate: { op: claim.predicate.op, args: resolvedArgs } } : claim,
+    resolvedArgs, reasons, hints, ignored: operands.map(result => result.ignored).filter(Boolean) };
 }
 
 function applyResolution(status, { resolvedArgs, reasons, hints }) {
@@ -283,13 +283,13 @@ function applyResolution(status, { resolvedArgs, reasons, hints }) {
 function graphResolver(graph, { repositoryFiles } = {}) {
   const inventory = repositoryFiles?.evidenceInventory;
   let resolve;
-  return (operand, separator) => {
+  return (operand, separator, doc) => {
     resolve ??= operandResolver(inventory?.paths ?? repositoryFiles ?? filePaths(graph), {
       symlinks: inventory?.symlinks ?? graph.coverage?.symlinks,
       truncated: inventory?.truncated ?? (!repositoryFiles && graph.coverage?.truncated),
       unavailable: inventory ? !inventory.git : graph.coverage?.inventoryUnavailable,
     });
-    return resolve(operand, separator);
+    return resolve(operand, separator, doc);
   };
 }
 
@@ -401,7 +401,7 @@ function checkAll(graph, claims, options) {
   let files = options?.repositoryFiles;
   return claims.map(claim => {
     if (OPERATIONS.has(claim.predicate?.op)) return checkResolvedClaim(graph, claim, options);
-    const resolution = resolveClaim(claim, resolve);
+    const resolution = resolveClaim(claim, resolveOperands(claim, resolve));
     const { missingOperands, ...status } = checkResolvedClaim(graph, resolution.claim, options);
     applyResolution(status, resolution);
     if (missingOperands) {
@@ -568,6 +568,29 @@ function ignoredOperandCheck(runGit) {
     if (file === operand) return check(file);
     const [ignored, childIgnored] = await Promise.all([check(file), check(file + "/x")]);
     return ignored || childIgnored;
+  };
+}
+
+async function ignoredPath({ path, symbolFile }, checkIgnored) {
+  if (await checkIgnored(path)) return path;
+  if (symbolFile && await checkIgnored(symbolFile)) return symbolFile;
+}
+
+function guardResolution(resolve, checkIgnored) {
+  return async (operand, separator, doc) => {
+    const result = resolve(operand, separator, doc);
+    if (!result.reason && !result.relativePaths?.length) return result;
+    const [original] = missingPaths([{
+      path: separator === "::" ? operand.split("::", 1)[0] : operand,
+      allowsSymbol: separator === "#",
+    }], []);
+    const ignored = await ignoredPath(original, checkIgnored);
+    if (ignored) return { operand, ignored };
+    // If no shorthand matched, an ignored document-relative path explains the miss.
+    for (const path of result.relativePaths ?? []) {
+      if (await checkIgnored(path)) return { operand, ignored: path };
+    }
+    return result;
   };
 }
 
@@ -774,7 +797,7 @@ async function checkAnchoredClaims(root, graph, claims, options) {
   const runGit = (args, extra) => git(root, args, { ...gitOptions, ...extra });
   const checkIgnored = ignoredOperandCheck(runGit);
   const checkStaleness = stalenessCheck(root, options, runGit);
-  const resolveGraph = graphResolver(graph, options);
+  const resolveGraph = guardResolution(graphResolver(graph, options), checkIgnored);
   let liveInventory;
   const loadInventory = () => liveInventory ??= require("./analyze.cjs").repositoryFiles(root);
   let inventory;
@@ -784,9 +807,10 @@ async function checkAnchoredClaims(root, graph, claims, options) {
     const textCheck = input.kind === "structural" && OPERATIONS.has(input.predicate?.op) && validPredicate(input.predicate);
     if (textCheck && !inventory) {
       inventory = textInventory(options?.textRepositoryFiles ?? options?.repositoryFiles ?? await loadInventory());
-      resolveText = operandResolver([...inventory.files, ...inventory.unsupported], inventory);
+      resolveText = guardResolution(operandResolver([...inventory.files, ...inventory.unsupported], inventory), checkIgnored);
     }
-    const resolution = resolveClaim(input, textCheck ? resolveText : resolveGraph);
+    const operands = await Promise.all(resolveOperands(input, textCheck ? resolveText : resolveGraph));
+    const resolution = resolveClaim(input, operands);
     const { claim } = resolution;
     const { doc, quote, predicate } = claim;
     const needsSourceInventory = !options?.repositoryFiles && claim.kind === "structural" &&
@@ -810,16 +834,16 @@ async function checkAnchoredClaims(root, graph, claims, options) {
       delete status.hints;
     }
     applyResolution(status, resolution);
-    if (missingOperands?.length) {
+    if (status.reason !== "no predicate" && (missingOperands?.length || resolution.ignored.length)) {
       if (textCheck) textFiles ??= inventory.regular
         ? inventory.files.filter(file => inventory.regular.has(file)) : inventory.files;
       const files = textCheck ? textFiles : options?.repositoryFiles ??
         await loadInventory().catch(() => filePaths(graph));
-      const missing = missingPaths(missingOperands, files);
-      const ignored = [];
-      for (const { path, symbolFile } of missing) {
-        if (await checkIgnored(path)) ignored.push(path);
-        else if (symbolFile && await checkIgnored(symbolFile)) ignored.push(symbolFile);
+      const missing = missingPaths(missingOperands ?? [], files);
+      const ignored = [...resolution.ignored];
+      for (const path of missing) {
+        const file = await ignoredPath(path, checkIgnored);
+        if (file) ignored.push(file);
       }
       if (ignored.length) {
         status.value = "unchecked";

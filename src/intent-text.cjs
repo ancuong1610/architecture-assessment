@@ -83,7 +83,7 @@ function operandResolver(files, { symlinks = [], truncated, unavailable } = {}) 
     }
     return false;
   };
-  return (operand, separator) => {
+  return (operand, separator, doc) => {
     const candidates = [operand];
     if (separator === "::") {
       candidates[0] = testOperand(operand).file;
@@ -93,6 +93,31 @@ function operandResolver(files, { symlinks = [], truncated, unavailable } = {}) 
       }
     }
     if (candidates.some(isExact)) return { operand };
+    const parent = localPath(doc) ? posix.dirname(doc) : ".";
+    const directory = parent === "." ? "" : parent + "/";
+    const relativePaths = [];
+    if (directory) {
+      for (const path of candidates) {
+        if (!path || /^(?:\/|[A-Za-z]:)|[\\\u0000]/.test(path) ||
+            path.split("/").some(part => part.toLowerCase() === ".git")) continue;
+        const replacement = posix.join(directory, path);
+        if (!localPath(replacement.replace(/\/$/, ""))) continue;
+        if (exists(replacement)) {
+          return { operand: replacement + operand.slice(path.length), reason: `resolved relative to ${directory}` };
+        }
+        relativePaths.push(replacement);
+      }
+      for (const path of candidates) {
+        if (path.includes("/")) continue;
+        const matches = basenames.get(path) ?? [];
+        if (matches.length < 2) continue;
+        const nearby = matches.filter(file => file.startsWith(directory));
+        if (nearby.length === 1 && localPath(nearby[0])) {
+          return { operand: nearby[0] + operand.slice(path.length),
+            reason: `resolved bare name ${path} -> ${nearby[0]} (under ${directory})` };
+        }
+      }
+    }
     let hint;
     for (const path of candidates) {
       if (!localPath(path.replace(/\/$/, ""))) continue;
@@ -116,7 +141,7 @@ function operandResolver(files, { symlinks = [], truncated, unavailable } = {}) 
         }
       }
     }
-    return { operand, hint };
+    return { operand, hint, relativePaths };
   };
 }
 

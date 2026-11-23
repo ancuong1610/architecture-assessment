@@ -79,6 +79,83 @@ test("v2.2 resolves unique bare names and keeps ambiguous bare names missing", a
   assert.deepEqual(checkClaim(graph, structural("exists", "main.py")), status("holds"));
 });
 
+test("v2.2h resolves graph operands from the claim document", async t => {
+  const directory = "extensions/cli/";
+  const doc = directory + "AGENTS.md";
+  const reason = "resolved relative to " + directory;
+  const root = await makeRepo(t, {
+    "AGENTS.md": "CLI architecture.",
+    [doc]: "CLI architecture.",
+    [directory + "src/index.ts"]: 'import { init } from "./continueSDK";\ninit();',
+    [directory + "src/continueSDK.ts"]: "export function init() {}",
+    [directory + "src/auth/login.ts"]: "export {}",
+    [directory + "test/vitest.config.ts"]: "export {}",
+    [directory + "src/exact.ts"]: "export function nested() {}",
+    [directory + "src/ignored.ts"]: "export {}",
+    [directory + ".gitignore"]: "/local/\n",
+    [directory + "local/config.ts"]: "export {}",
+    ["extensions/cli-other/vitest.config.ts"]: "export {}",
+    "src/exact.ts": "export {}",
+    "core/x.ts": "export {}",
+    "outside": "A repository file with the same name as the escaping operand.",
+    ".gitignore": "/src/ignored.ts\n/ignored.config.ts\n",
+    "src/ignored.ts": "export {}",
+    [directory + "ignored.config.ts"]: "export {}",
+  });
+  initGit(root);
+  const graph = await snapshot(root, { loadFocus: false });
+  const options = { repositoryFiles: await repositoryFiles(root) };
+  const nested = (op, ...args) => ({ ...structural(op, ...args), doc });
+  const cases = [
+    [nested("exists", "src/index.ts"), "holds", reason, [directory + "src/index.ts"]],
+    [nested("exists", "src/auth/"), "holds", reason, [directory + "src/auth/"]],
+    [nested("exists", "src/continueSDK.ts#init"), "holds", reason, [directory + "src/continueSDK.ts#init"]],
+    [nested("exists", "vitest.config.ts"), "holds",
+      `resolved bare name vitest.config.ts -> ${directory}test/vitest.config.ts (under ${directory})`,
+      [directory + "test/vitest.config.ts"]],
+    [nested("exists", "src/mcp.ts"), "not built", null, undefined, ["src/mcp.ts"]],
+    [nested("exists", "../../core/x.ts"), "holds", reason, ["core/x.ts"]],
+    [nested("exists", "../../../outside"), "not built", null, undefined, ["../../../outside"]],
+    [nested("exists", "/src/index.ts"), "not built", null, undefined, ["/src/index.ts"]],
+    [{ ...nested("exists", "./core/x.ts"), doc: "AGENTS.md" }, "not built", null, undefined, ["./core/x.ts"]],
+    [{ ...nested("exists", "vitest.config.ts"), doc: "AGENTS.md" }, "not built", null, undefined, ["vitest.config.ts"]],
+    [nested("defines", "src/exact.ts", "nested"), "contradicted", null],
+    [nested("defines", "./src/continueSDK.ts", "init"), "holds", reason, [directory + "src/continueSDK.ts", "init"]],
+    [nested("depends_on", "src/index.ts", "src/continueSDK.ts#init"), "holds", reason,
+      [directory + "src/index.ts", directory + "src/continueSDK.ts#init"],
+      [directory + "src/index.ts:1 -> " + directory + "src/continueSDK.ts"]],
+    [nested("not_depends_on", "src/index.ts", "../../core/x.ts"), "holds", reason,
+      [directory + "src/index.ts", "core/x.ts"]],
+  ];
+  const resultOf = ({ value, reason, resolvedArgs, evidence }) => ({ value, reason, resolvedArgs, evidence });
+  for (const [claim, value, reason, resolvedArgs, evidence = []] of cases) {
+    const expected = { value, reason, resolvedArgs, evidence };
+    assert.deepEqual(resultOf(checkClaim(graph, claim, options)), expected, JSON.stringify(claim.predicate));
+    const [anchored] = await checkAnchoredClaims(root, graph, [claim], options);
+    assert.deepEqual(resultOf(anchored), expected, JSON.stringify(claim.predicate));
+  }
+  for (const guard of [{ git: true, truncated: true }, { git: false }]) {
+    const files = [...options.repositoryFiles];
+    Object.defineProperty(files, "evidenceInventory", { value: { paths: files, ...guard } });
+    const claim = nested("exists", "src/index.ts");
+    const expected = status("not built", { evidence: ["src/index.ts"] });
+    assert.deepEqual(checkClaim(graph, claim, { repositoryFiles: files }), expected);
+    const [anchored] = await checkAnchoredClaims(root, graph, [claim], { repositoryFiles: files });
+    assert.equal(anchored.value, expected.value);
+    assert.equal(anchored.resolvedArgs, undefined);
+  }
+  const ignored = [["src/ignored.ts#init", "src/ignored.ts"], ["ignored.config.ts", "ignored.config.ts"],
+    ["./local/config.ts", directory + "local/config.ts"]];
+  const ignoredClaims = ignored.map(([path]) => nested("exists", path));
+  for (const [index, result] of (await checkAnchoredClaims(root, graph, ignoredClaims, options)).entries()) {
+    const [, operand] = ignored[index];
+    assert.equal(result.value, "unchecked", operand);
+    assert.equal(result.reason, "ignored by Git (build output or local file); not checkable from the repository");
+    assert.deepEqual(result.evidence, [operand + ": ignored"]);
+    assert.equal(result.resolvedArgs, undefined);
+  }
+});
+
 test("v2.2 resolves Python package paths in graph operands and preserves exact or merely moved paths", async t => {
   const root = await makeRepo(t, {
     "backend/src/cct/__init__.py": "",
