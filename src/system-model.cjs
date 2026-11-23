@@ -10,8 +10,19 @@ const { urlTarget } = require('./system-facts.cjs');
 
 const MODEL_PATH = '.architecture-assessment/model.json';
 const configGroupTitle = 'Config & docs';
+const runtimePrefix = 'box:@runtime/';
 const beneath = (file, directory) => directory === '.' || file === directory || file.startsWith(directory + '/');
 const display = { neo4j: 'Neo4j', ollama: 'Ollama', openai: 'OpenAI', mongodb: 'MongoDB', postgres: 'PostgreSQL', redis: 'Redis' };
+const providerRoles = new Map([
+  ['neo4j', 'Graph database'],
+  ['postgres', 'Relational database'],
+  ['pg', 'Relational database'],
+  ['redis', 'Cache / key-value store'],
+  ['mongodb', 'Document database'],
+  ['ollama', 'Local LLM runtime'],
+  ['openai', 'OpenAI API'],
+  ['anthropic', 'Anthropic API']
+]);
 const titleFor = name => Object.hasOwn(display, name) ? display[name] :
   (name.replace(/[-_.]+/g, ' ').trim() || 'Project').replace(/^./, letter => letter.toUpperCase());
 const joinedTitle = (merged, id) => [...merged, id]
@@ -22,6 +33,15 @@ const configOrDoc = name =>
   /^(?:test[-_.]setup|vitest[-_.]setup|setup[-_.]vitest|setupTests)(?:[.-]|$)/i.test(name) ||
   /\.config\.|\.(?:md|mdx|rst|adoc|lockb?)$|(?:^|[-.])lock\.[^.]+$/i.test(name);
 const sourceFile = /\.(?:[cm]?[jt]sx?|py[iw]?|rb|go|rs|java|kts?|scala|swift|php|cs|c|cpp|cc|h|hpp|vue|svelte|astro|sh|lua|exs?|erl|hrl|clj[cs]?|html?|css|scss|sass|less|sql)$/i;
+
+function annotateRuntimeLeaf(node) {
+  if (node?.children?.length !== 0 || typeof node.id !== 'string' || !node.id.startsWith(runtimePrefix)) return node;
+  if (node.kind === 'actor') return { ...node, role: 'People using the apps', tech: [] };
+  if (node.kind !== 'store' && node.kind !== 'external') return node;
+  // Runtime provider IDs start with the detected target and may end in a kind suffix.
+  const target = node.id.slice(runtimePrefix.length).split('/', 1)[0];
+  return { ...node, role: providerRoles.get(target.toLowerCase()) ?? 'External system', tech: [target] };
+}
 
 function boilerplate(file, excerpts) {
   const name = path.posix.basename(file);
@@ -140,7 +160,7 @@ function runtimeTopology(facts, structural) {
       existing.files = [...new Set([...existing.files, ...files])].sort();
       return existing;
     }
-    let id = 'box:@runtime/' + key;
+    let id = runtimePrefix + key;
     while (used.has(id)) id += '/' + kind;
     used.add(id);
     const record = { id, path: unit ?? key, kind, title, files, children: structural.get(unit)?.children ?? [] };
@@ -329,7 +349,7 @@ function buildSkeleton(facts, graph) {
   if (!runtimeDetected) {
     const paths = facts.units.filter(unit => unit.kind !== 'service' && structure.has(unit.path)).map(unit => unit.path);
     for (const directory of paths.filter(directory => !paths.some(other => other !== directory && beneath(directory, other)))) {
-      records.push({ ...structure.get(directory), id: 'box:@runtime/' + directory });
+      records.push({ ...structure.get(directory), id: runtimePrefix + directory });
     }
   }
 
@@ -343,15 +363,15 @@ function buildSkeleton(facts, graph) {
     const { item, level } = pending[index];
     if (nodes.has(item.id)) continue;
     const children = (item.grouped ? item.children : structuralChildren(item, configFiles, boilerplateFiles, hasCode)).map(identify);
-    cohorts.push(children.filter(child => !child.id.startsWith('box:@runtime/')));
+    cohorts.push(children.filter(child => !child.id.startsWith(runtimePrefix)));
     pending.push(...children.map(child => ({ item: child, level: level + 1 })));
     const docs = item.kind === 'file' ? [] : [...new Set([...item.files.filter(file => /\.(?:md|mdx|rst|adoc)$/i.test(file)),
       ...Object.entries(facts.docs).filter(([directory]) => beneath(directory, item.scopePath ?? item.path)).flatMap(([, docs]) => docs)])].sort();
     const hash = createHash('sha256').update(item.files.map(file =>
       file + ':' + (hashes.get(file) ?? graph.sourceHashes?.[file] ?? '')).join('\n')).digest('hex');
-    nodes.set(item.id, { id: item.id, level, kind: item.kind, title: item.title, role: '', responsibilities: [],
+    nodes.set(item.id, annotateRuntimeLeaf({ id: item.id, level, kind: item.kind, title: item.title, role: '', responsibilities: [],
       tech: [], code: item.files, docs, behaviours: [], children: children.map(child => child.id), hash,
-      ...(item.merged ? { merged: item.merged } : {}) });
+      ...(item.merged ? { merged: item.merged } : {}) }));
   }
   return { nodes: [...nodes.values()], edges: normalizeEdges([...runtimeEdges, ...structuralEdges(facts, graph, cohorts)]),
     meta: { runtimeDetected, builtAt: new Date().toISOString(),
@@ -363,7 +383,9 @@ async function loadModel(root) {
   const file = await localFile(root, MODEL_PATH);
   if (!file) return null;
   const model = await readJson(file).catch(() => null);
-  return Array.isArray(model?.nodes) && Array.isArray(model?.edges) && model.meta ? model : null;
+  if (!Array.isArray(model?.nodes) || !Array.isArray(model?.edges) || !model.meta) return null;
+  return { ...model, nodes: model.nodes.map(node =>
+    typeof node?.role === 'string' && node.role.trim() ? node : annotateRuntimeLeaf(node)) };
 }
 
 async function saveModel(root, model) {

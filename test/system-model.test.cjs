@@ -34,6 +34,14 @@ test('level zero has the actor, app, backend, store and external with source evi
   assert.equal(model.meta.runtimeDetected, true);
   const level = model.nodes.filter(node => node.level === 0).map(({ title, kind }) => [title, kind]);
   assert.deepEqual(level, [['User', 'actor'], ['Customer app', 'app'], ['Backend service', 'service'], ['Neo4j', 'store'], ['Ollama', 'external']]);
+  const annotations = kind => {
+    const { role, tech } = model.nodes.find(node => node.kind === kind);
+    return [role, tech];
+  };
+  assert.deepEqual(annotations('actor'), ['People using the apps', []]);
+  assert.deepEqual(annotations('store'), ['Graph database', ['neo4j']]);
+  assert.deepEqual(annotations('external'), ['Local LLM runtime', ['ollama']]);
+  assert.deepEqual(annotations('app'), ['', []]);
   assert.deepEqual(model.nodes.find(node => node.kind === 'app').children, ['box:' + client, 'box:' + customers + '/lib']);
   assert.deepEqual(model.edges.map(({ kind, evidence }) => [kind, evidence]), [
     ['runs', [site(client, 1)]],
@@ -41,6 +49,28 @@ test('level zero has the actor, app, backend, store and external with source evi
     ['db', [site(route, 1)]],
     ['llm', [site(route, 2)]]
   ]);
+});
+
+test('describes runtime providers from detected targets, including unknown systems', () => {
+  const providers = [
+    ['driver', 'postgres', 'Relational database'],
+    ['driver', 'pg', 'Relational database'],
+    ['driver', 'redis', 'Cache / key-value store'],
+    ['driver', 'mongodb', 'Document database'],
+    ['llm', 'openai', 'OpenAI API'],
+    ['llm', 'anthropic', 'Anthropic API'],
+    ['driver', 'mysql', 'External system'],
+    ['client', 'https://catalog.example.com/v1', 'External system']
+  ];
+  const facts = fixture(providers.map(([kind, target], index) => ({
+    kind, target, unit: 'backend', ...site(route, index + 1)
+  })));
+  const model = buildSkeleton(facts, snapshot([client, route]));
+  for (const [kind, target, role] of providers) {
+    const name = kind === 'client' ? new URL(target).hostname : target;
+    const node = model.nodes.find(item => item.id === 'box:@runtime/' + name);
+    assert.deepEqual([node.role, node.tech, node.children], [role, [name], []], name);
+  }
 });
 
 test('falls back to top-level units and aggregates sibling imports', () => {
@@ -191,6 +221,35 @@ test('saves and loads the same model from the repository cache', async t => {
   await saveModel(root, model);
   assert.deepEqual(await loadModel(root), model);
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(root, '.architecture-assessment/model.json'), 'utf8')), model);
+});
+
+test('fills blank roles in legacy models and preserves explicitly saved annotations', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'system-model-runtime-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const facts = fixture([
+    { kind: 'driver', unit: 'backend', target: 'neo4j', ...site(route, 1) },
+    { kind: 'llm', unit: 'backend', target: 'ollama', ...site(route, 2) }
+  ]);
+  const model = buildSkeleton(facts, snapshot([client, route]));
+  const { nodes } = structuredClone(model);
+  for (const node of nodes) {
+    if (['actor', 'store', 'external'].includes(node.kind)) {
+      node.role = '';
+      node.tech = [];
+    }
+    if (node.kind === 'app') node.role = 'Application role';
+  }
+  const expected = structuredClone(model);
+  expected.nodes.find(node => node.kind === 'app').role = 'Application role';
+  const file = path.join(root, '.architecture-assessment/model.json');
+  await fs.mkdir(path.dirname(file));
+  await fs.writeFile(file, JSON.stringify({ ...model, nodes }));
+  assert.deepEqual(await loadModel(root), expected);
+  const store = expected.nodes.find(node => node.kind === 'store');
+  store.role = 'Stores application records';
+  store.tech = [];
+  await saveModel(root, expected);
+  assert.deepEqual(await loadModel(root), expected);
 });
 
 test('preserves structural titles when saving an enriched model', async t => {

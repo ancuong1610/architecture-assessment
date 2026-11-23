@@ -22,6 +22,7 @@ class Element {
   setAttribute(name, value) { this.attributes[name] = String(value); }
   addEventListener(name, listener) { this.listeners[name] = listener; }
   getBoundingClientRect() { return { top: 160 }; }
+  getComputedTextLength() { return [...this.textContent].reduce((width, char) => width + (char === 'W' ? 12 : 5), 0); }
   get clientHeight() { return Math.max(420, parseFloat(this.style.height) || 0) - 2; }
   click() { if (!this.disabled) this.listeners.click?.({ currentTarget: this }); }
   focus() {}
@@ -36,7 +37,7 @@ function box(id, level, kind, title, fields = {}) {
     docs: [], responsibilities: [], behaviours: [], children: [], ...fields };
 }
 const frontend = box('@runtime/frontend', 0, 'app', 'Frontend', {
-  role: 'Serves the dashboard', tech: ['React', 'Vite', 'TypeScript', 'CSS'],
+  role: 'Serves the dashboard', tech: ['React', 'Vite', 'TypeScript', 'CSS', 'TanStack React Query'],
   code: ['frontend/apps/customer/main.ts'], children: ['box:frontend/apps'],
   docs: ['frontend/README.md'], responsibilities: ['Render customer routes'],
   behaviours: [{ text: 'Opens the dashboard', test: 'frontend/dashboard.test.ts::opens' }]
@@ -126,12 +127,59 @@ test('level 0 renders one card per node with title, role and tech badges, and a 
   const first = card(frontend.id);
   const label = byClass('architecture-edge-label')[0];
   assert.match(first.textContent, /Frontend.*Serves the dashboard.*React.*Vite.*TypeScript/);
+  assert.match(first.textContent, /\+2/);
   assert.doesNotMatch(first.textContent, /CSS/);
   assert.equal(all(first).filter(item => item.tagName === 'svg').length, 1);
   assert.equal(byClass('architecture-edge-label').length, 1);
   assert.equal(label.textContent, 'Requests customer data');
   assert.equal(byClass('architecture-edge')[0].attributes['marker-end'], 'url(#architecture-arrow)');
-  assert.ok(parseFloat(first.style.left) < parseFloat(card(api.id).style.left));
+  assert.ok(parseFloat(card(api.id).style.left) - parseFloat(first.style.left) - parseFloat(first.style.width) >= 180);
+});
+
+test('connection labels and badges stay compact while the inspector and tooltip show full evidence', async () => {
+  const longLabel = 'Calls backend APIs over HTTP for catalogue, stock, customer records, and orders';
+  const legacyEdge = { ...system.edges[0], label: longLabel };
+  const summarizedEdge = { ...legacyEdge, label: 'Calls backend APIs over', detail: longLabel };
+  const technology = 'TanStack React Query';
+  const withEdge = edge => ({ ...system, edges: [edge], nodes: [{ ...frontend, tech: [technology, ...frontend.tech] }, ...system.nodes.slice(1)] });
+  const { byClass, btn, card, messages, snapshot } = await mount({ system: withEdge(legacyEdge) });
+  assert.equal(byClass('architecture-edge-label')[0].textContent, longLabel.slice(0, 27) + '…');
+  const badges = byClass('architecture-badge');
+  assert.deepEqual(badges.map(item => item.textContent), ['TanStack Re…', 'React', 'Vite', '+3']);
+  assert.equal(badges[0].title, technology);
+  const connection = byClass('architecture-edge-control')[0];
+  const path = byClass('architecture-edge-hit')[0];
+  const location = main.code[0] + ':4';
+  for (const target of [connection, path]) {
+    assert.ok(target.children.some(child => child.tagName === 'title' && child.textContent === longLabel + '\n' + location));
+  }
+  path.click();
+  assert.equal(connection.attributes['aria-pressed'], 'true');
+  assert.match(byClass('architecture-details')[0].textContent, /Calls backend APIs over HTTP/);
+  btn(location).click();
+  assert.deepEqual(messages.at(-1), { type: 'open-code', path: main.code[0], line: 4 });
+  snapshot({ system: withEdge(summarizedEdge) });
+  assert.equal(byClass('architecture-edge-control')[0].attributes['aria-pressed'], 'true');
+  assert.match(byClass('architecture-details')[0].textContent, /Calls backend APIs over HTTP/);
+  card(frontend.id).click();
+  assert.equal(byClass('architecture-edge-control')[0].attributes['aria-pressed'], 'false');
+  byClass('architecture-edge-control')[0].listeners.keydown({ key: 'Enter', preventDefault() {} });
+  assert.equal(card(frontend.id).attributes['aria-pressed'], 'false');
+  assert.match(byClass('architecture-details')[0].textContent, /Calls backend APIs over HTTP/);
+  assert.deepEqual(messages.at(-1), { type: 'map-selection', ids: [], fingerprint: 'revision' });
+});
+
+test('wide edge text fits inside the visible gap between cards', async () => {
+  const { byClass, card } = await mount({
+    system: { ...system, edges: [{ ...system.edges[0], label: 'W'.repeat(28) }] }
+  });
+  const label = byClass('architecture-edge-label')[0];
+  const x = Number(label.attributes.x);
+  const width = label.getComputedTextLength();
+  const source = card(frontend.id);
+  assert.match(label.textContent, /…$/);
+  assert.ok(x - width / 2 >= parseFloat(source.style.left) + parseFloat(source.style.width));
+  assert.ok(x + width / 2 <= parseFloat(card(api.id).style.left));
 });
 
 test('the canvas uses remaining viewport height and fits the diagram after resizing', async () => {
@@ -165,7 +213,7 @@ test('outgoing and parallel edges stagger labels and paint themed backgrounds ab
   assert.equal(new Set(labels.map(label => label.attributes.x)).size, edges.length);
   assert.equal(background.tagName, 'feFlood');
   assert.ok(labels.every(label => label.attributes.filter === 'url(#architecture-label-background)'));
-  assert.deepEqual(svg.children.slice(-edges.length), labels);
+  assert.deepEqual(svg.children.slice(-edges.length), byClass('architecture-edge-control'));
   const css = await fs.readFile(path.join(__dirname, '../media/architecture.css'), 'utf8');
   assert.match(css, /\.architecture-label-background\s*\{\s*flood-color:\s*var\(--paper\)/);
 

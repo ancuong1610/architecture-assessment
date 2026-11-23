@@ -14,9 +14,21 @@ const iconPaths = {
 const cardWidth = 158
 const cardHeight = 96
 const columnGap = 78
+const systemColumnGap = 180
 const rowGap = 24
 const inset = 20
-const labelLimit = 24
+const labelLimit = 28
+const badgeCount = 3
+const badgeLimit = 12
+
+const architectureEdgeId = ({ from, to, kind }) => JSON.stringify([from, to, kind])
+const fullEdgeLabel = edge => edge.detail || edge.label || edge.kind
+const evidenceLocation = ({ file, line }) => line ? `${file}:${line}` : file
+
+function abbreviate(text, limit) {
+  const characters = Array.from(text)
+  return characters.length > limit ? characters.slice(0, limit - 1).join('') + '…' : text
+}
 
 function svgElement(tag, attributes = {}) {
   const node = document.createElementNS(svgNamespace, tag)
@@ -30,7 +42,7 @@ function kindIcon(kind) {
   return icon
 }
 
-function layoutArchitecture(nodes, edges) {
+function layoutArchitecture(nodes, edges, gap) {
   const incoming = new Map(nodes.map(node => [node.id, new Set()]))
   for (const { from, to } of edges) incoming.get(to).add(from)
   const positions = new Map()
@@ -48,18 +60,19 @@ function layoutArchitecture(nodes, edges) {
   const rows = Math.max(1, ...columns.map(column => column.length))
   for (const [column, group] of columns.entries()) {
     group.forEach((node, row) => positions.set(node.id, {
-      x: inset + column * (cardWidth + columnGap),
+      x: inset + column * (cardWidth + gap),
       y: inset + (row + (rows - group.length) / 2) * (cardHeight + rowGap),
       row, column
     }))
   }
-  return { positions, width: columns.length * (cardWidth + columnGap) - columnGap + inset * 2,
+  return { positions, gap, width: columns.length * (cardWidth + gap) - gap + inset * 2,
     height: rows * (cardHeight + rowGap) - rowGap + inset * 2 }
 }
 
-function architectureEdges(edges, { positions, width, height }, nodes) {
+function architectureEdges(stage, edges, { positions, gap, width, height }, nodes, onSelect) {
   const svg = svgElement('svg', { width, height, viewBox: `0 0 ${width} ${height}`, class: 'architecture-connections',
-    role: 'img', 'aria-label': edges.map(edge => `${nodes.get(edge.from).title} to ${nodes.get(edge.to).title}: ${edge.label || edge.kind}`).join('; ') || 'No connections' })
+    role: 'group', 'aria-label': edges.length ? 'Connections' : 'No connections' })
+  stage.append(svg)
   const defs = svgElement('defs')
   const arrow = svgElement('marker', { id: 'architecture-arrow', markerWidth: 8, markerHeight: 8,
     refX: 7, refY: 4, orient: 'auto', viewBox: '0 0 8 8' })
@@ -86,27 +99,39 @@ function architectureEdges(edges, { positions, width, height }, nodes) {
       const startY = from.y + cardHeight / 2 + offset
       const endY = to.y + cardHeight / 2 + offset
       const bend = sameColumn ? Math.min(width - 2, startX + 24 + index * 8) : startX + (endX - startX) / 2
-      const route = svgElement('path', { d: `M ${startX} ${startY} C ${bend} ${startY} ${bend} ${endY} ${endX} ${endY}`,
-        class: 'architecture-edge', 'marker-end': 'url(#architecture-arrow)' })
-      const title = svgElement('title')
-      title.textContent = [edge.label || edge.kind, ...(edge.evidence || []).map(({ file, line }) => `${file}:${line}`)].join('\n')
-      route.append(title)
-      svg.append(route)
+      const d = `M ${startX} ${startY} C ${bend} ${startY} ${bend} ${endY} ${endX} ${endY}`
+      const route = svgElement('path', { d, class: 'architecture-edge', 'marker-end': 'url(#architecture-arrow)', 'aria-hidden': 'true' })
+      const hit = svgElement('path', { d, class: 'architecture-edge-hit', 'aria-hidden': 'true' })
+      const tooltip = [fullEdgeLabel(edge), ...(edge.evidence || []).map(evidenceLocation)].join('\n')
+      const labelTitle = svgElement('title')
+      const pathTitle = svgElement('title')
+      labelTitle.textContent = pathTitle.textContent = tooltip
+      hit.append(pathTitle)
+      hit.addEventListener('click', () => onSelect(edge))
+      svg.append(route, hit)
       // Stagger labels from a shared source and keep them in the first gap of long routes.
       const peers = outgoing.get(edge.from)
       const fraction = peers.length === 1 ? 0.5 : 0.35 + 0.3 * peers.indexOf(edge) / (peers.length - 1)
-      const t = fraction * Math.min(1, columnGap / (Math.abs(endX - startX) || columnGap))
+      const t = fraction * Math.min(1, gap / (Math.abs(endX - startX) || gap))
       const u = 1 - t
       const x = u ** 3 * startX + 3 * u * t * bend + t ** 3 * endX
       const y = startY + (endY - startY) * t ** 2 * (3 - 2 * t)
-      const label = svgElement('text', { x, 'text-anchor': sameColumn ? 'end' : 'middle',
+      const label = svgElement('text', { 'text-anchor': 'middle',
         class: 'architecture-edge-label', filter: 'url(#architecture-label-background)' })
-      const text = edge.label || edge.kind
-      label.textContent = text.length > labelLimit ? text.slice(0, labelLimit - 1) + '…' : text
-      labels.push({ label, from: edge.from, y: y - 7 })
+      const control = svgElement('g', { class: 'architecture-edge-control', tabindex: 0, role: 'button',
+        'aria-label': `${nodes.get(edge.from).title} to ${nodes.get(edge.to).title}: ${fullEdgeLabel(edge)}` })
+      control.append(labelTitle, label)
+      control.addEventListener('click', () => onSelect(edge))
+      control.addEventListener('keydown', event => {
+        if (event.key !== 'Enter' && event.key !== ' ') return
+        event.preventDefault()
+        onSelect(edge)
+      })
+      const gapStart = forward || sameColumn ? startX : startX - gap
+      labels.push({ edge, label, control, route, gapStart, x, y: y - 7 })
     }
   }
-  for (const peers of Map.groupBy(labels, placement => placement.from).values()) {
+  for (const peers of Map.groupBy(labels, placement => placement.edge.from).values()) {
     if (peers.length < 2) continue
     peers.sort((a, b) => a.y - b.y)
     // Long routes can still cluster in the first gap. Leave room for each label's background.
@@ -118,11 +143,23 @@ function architectureEdges(edges, { positions, width, height }, nodes) {
       next = placement.y + spacing
     }
   }
-  for (const { label, y } of labels) {
+  for (const { edge, control, label, gapStart, x, y } of labels) {
+    svg.append(control)
+    const text = edge.label || edge.kind
+    let limit = Math.min(Array.from(text).length, labelLimit)
+    label.textContent = abbreviate(text, limit)
+    const padding = 8
+    let textWidth = label.getComputedTextLength()
+    while (limit > 1 && textWidth > gap - 2 * padding) {
+      label.textContent = abbreviate(text, --limit)
+      textWidth = label.getComputedTextLength()
+    }
+    const left = gapStart + padding + textWidth / 2
+    const right = gapStart + gap - padding - textWidth / 2
+    label.setAttribute('x', Math.max(left, Math.min(right, x)))
     label.setAttribute('y', y)
-    svg.append(label)
   }
-  return svg
+  return labels
 }
 
 function createArchitectureView({ send, redraw, rememberTurn }) {
@@ -135,6 +172,7 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
   let path = [null]
   let historyIndex = 0
   let selected
+  let selectedEdge
   let lastTurnVisible = false
   let fitCanvas
   let heading
@@ -144,6 +182,7 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
       path = [null]
       historyIndex = 0
       selected = undefined
+      selectedEdge = undefined
     }
     snapshot = next
     sourceNodes = graphNodes
@@ -176,6 +215,7 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
     if (scope() === id) return
     path = [...path.slice(0, historyIndex + 1), id]
     historyIndex++
+    selectedEdge = undefined
     if (selected) {
       selected = undefined
       publish()
@@ -188,6 +228,7 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
     const index = historyIndex + offset
     if (index < 0 || index >= path.length) return false
     historyIndex = index
+    selectedEdge = undefined
     if (selected) {
       selected = undefined
       publish()
@@ -244,6 +285,7 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
       historyIndex++
     }
     selected = node.id
+    selectedEdge = undefined
     if (publishSelection) publish()
     return true
   }
@@ -280,7 +322,8 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
 
   function renderDetails(panel, node) {
     if (!node) {
-      panel.replaceChildren(element('h3', '', 'Box details'), element('p', 'muted', 'Select a box to inspect its role and code.'))
+      panel.replaceChildren(element('h3', '', 'Architecture details'),
+        element('p', 'muted', 'Select a box or connection to inspect its details.'))
       return
     }
     const header = element('div', 'architecture-detail-heading')
@@ -302,6 +345,13 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
     section(panel, 'Docs', node.docs.map(doc => button(doc, () => openCode(doc), 'source')))
     section(panel, 'Children', node.children.map(id => nodes.get(id)).filter(Boolean).map(child =>
       button(child.title, () => { if (reveal(child.id, true)) { redraw(); heading?.focus() } }, 'relation-target')))
+  }
+
+  function renderEdgeDetails(panel, edge) {
+    panel.replaceChildren(element('h3', '', fullEdgeLabel(edge)),
+      element('p', 'muted', `${nodes.get(edge.from).title} → ${nodes.get(edge.to).title}`))
+    section(panel, 'Evidence', (edge.evidence || []).map(site =>
+      button(evidenceLocation(site), () => openCode(site.file, site.line), 'source')))
   }
 
   function makeCard(node, { x, y }, highlight, turn, select) {
@@ -328,7 +378,14 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
     if (node.role) card.append(element('span', 'architecture-card-role', node.role))
     if (node.tech.length) {
       const badges = element('span', 'architecture-badges')
-      for (const tech of node.tech.slice(0, 3)) badges.append(element('span', 'architecture-badge', tech))
+      for (const tech of node.tech.slice(0, badgeCount)) {
+        const badge = element('span', 'architecture-badge', abbreviate(tech, badgeLimit))
+        badge.title = tech
+        badges.append(badge)
+      }
+      if (node.tech.length > badgeCount) {
+        badges.append(element('span', 'architecture-badge architecture-badge-overflow', '+' + (node.tech.length - badgeCount)))
+      }
       card.append(badges)
     }
     card.addEventListener('dblclick', () => activate(node))
@@ -419,7 +476,7 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
     viewport.setAttribute('aria-label', 'Architecture diagram')
     viewport.setAttribute('role', 'region')
     const panel = element('aside', 'inspector architecture-details')
-    panel.setAttribute('aria-label', 'Box details')
+    panel.setAttribute('aria-label', 'Architecture details')
     layout.append(viewport, panel)
     view.append(layout)
 
@@ -430,9 +487,10 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
     }
 
     const boxes = visible()
-    renderDetails(panel, nodes.get(selected))
     fit.disabled = !boxes.length
     if (!boxes.length) {
+      selectedEdge = undefined
+      renderDetails(panel, undefined)
       viewport.append(element('p', 'empty', 'No boxes in this view.'))
       fitCanvas = sizeViewport
       fitCanvas()
@@ -440,14 +498,14 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
     }
     const ids = new Set(boxes.map(node => node.id))
     const edges = snapshot.system.edges.filter(edge => ids.has(edge.from) && ids.has(edge.to) && edge.from !== edge.to)
-    const geometry = layoutArchitecture(boxes, edges)
+    const geometry = layoutArchitecture(boxes, edges, scope() === null ? systemColumnGap : columnGap)
     const frame = element('div', 'architecture-frame')
     const stage = element('div', 'architecture-stage')
     stage.style.width = geometry.width + 'px'
     stage.style.height = geometry.height + 'px'
-    stage.append(architectureEdges(edges, geometry, nodes))
     viewport.append(frame)
     frame.append(stage)
+    const connections = architectureEdges(stage, edges, geometry, nodes, selectEdge)
 
     const highlights = new Set(focus?.nodes || [])
     const files = highlightFiles(highlights)
@@ -465,10 +523,34 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
     }
 
     const cards = new Map()
+    function updateDetails() {
+      let activeEdge
+      for (const { edge, control, route } of connections) {
+        const active = architectureEdgeId(edge) === selectedEdge
+        control.setAttribute('aria-pressed', String(active))
+        route.classList.toggle('is-selected', active)
+        if (active) activeEdge = edge
+      }
+      for (const [id, card] of cards) card.setAttribute('aria-pressed', String(id === selected))
+      if (activeEdge) renderEdgeDetails(panel, activeEdge)
+      else {
+        selectedEdge = undefined
+        renderDetails(panel, nodes.get(selected))
+      }
+    }
+
+    function selectEdge(edge) {
+      const hadBox = selected !== undefined
+      selected = undefined
+      selectedEdge = architectureEdgeId(edge)
+      updateDetails()
+      if (hadBox) publish()
+    }
+
     function select(node) {
       selected = node.id
-      for (const [id, card] of cards) card.setAttribute('aria-pressed', String(id === selected))
-      renderDetails(panel, node)
+      selectedEdge = undefined
+      updateDetails()
       publish()
     }
     for (const box of boxes) {
@@ -478,12 +560,15 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
       cards.set(box.id, card)
       stage.append(card)
     }
+    updateDetails()
     let fitted = false
     fitCanvas = mode => {
       if (viewport.isConnected === false) return
       sizeViewport()
       const naturalZoom = Math.min(1, viewport.clientWidth / geometry.width, viewport.clientHeight / geometry.height)
       if (mode === 'resize') fitted = true
+      // Open fitted when the whole level stays readable, so Level 0 fits on one screen.
+      if (mode === 'initial') fitted = naturalZoom >= 0.55
       if (mode === 'toggle' && naturalZoom < 0.78) fitted = !fitted
       fit.textContent = fitted && naturalZoom < 0.78 ? 'Actual size' : 'Fit'
       const zoom = fitted ? naturalZoom : Math.max(0.78, naturalZoom)
@@ -492,7 +577,7 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
       frame.style.height = Math.round(geometry.height * zoom) + 'px'
       if (mode === 'toggle') viewport.scrollTo?.(0, 0)
     }
-    fitCanvas()
+    fitCanvas('initial')
   }
 
   function key(event) {
