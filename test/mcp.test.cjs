@@ -8,6 +8,7 @@ const { once } = require('node:events');
 const test = require('node:test');
 const { snapshot, validateFocus, VIEW } = require('../src/snapshot.cjs');
 const { beginTurn, endTurn, recordTouched } = require('../src/turns.cjs');
+const { saveModel } = require('../src/system-model.cjs');
 
 function fixture(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'assessment-mcp-')));
@@ -77,6 +78,90 @@ function client(t, root) {
   }
   return { child, send, read, request, call, close };
 }
+
+const apiBox = {
+  id: 'box:@runtime/api', level: 0, title: 'API', kind: 'service', role: 'Serves requests',
+  tech: ['TypeScript'], code: ['api/main.ts'], behaviours: [{ name: 'serves a request', file: 'api/main.test.ts', line: 4 }],
+  responsibilities: ['Read the store'], docs: ['design.md'], children: ['box:api/main.ts'], hash: 'api'
+};
+const dbBox = {
+  id: 'box:@runtime/db', level: 0, title: 'Store', kind: 'store', role: 'Stores records',
+  tech: [], code: ['db/store.ts'], behaviours: [], responsibilities: [], docs: [], children: [], hash: 'db'
+};
+const leafBox = {
+  id: 'box:api/main.ts', level: 1, title: 'main.ts', kind: 'file', role: 'Entry point',
+  tech: [], code: ['api/main.ts'], behaviours: [], responsibilities: [], docs: [], children: [], hash: 'main'
+};
+const semanticEdge = { from: apiBox.id, to: dbBox.id, kind: 'db', label: 'reads records' };
+const semanticModel = {
+  nodes: [apiBox, dbBox, leafBox],
+  edges: [{ ...semanticEdge, evidence: [{ file: 'api/main.ts', line: 2 }] }],
+  meta: { runtimeDetected: true }
+};
+
+test('semantic overview returns level-0 boxes with roles and labels', async t => {
+  const { root } = fixture(t);
+  await saveModel(root, semanticModel);
+  const server = client(t, root);
+  const summary = ({ id, title, kind, role, tech }) => ({ id, title, kind, role, tech });
+  const overview = await server.call('get_overview');
+  assert.equal(overview.level, 'semantic');
+  assert.deepEqual(overview.nodes, [apiBox, dbBox].map(summary));
+  assert.deepEqual(overview.edges, [semanticEdge]);
+  const drill = await server.call('get_overview', { level: 'semantic', id: apiBox.id });
+  assert.deepEqual(drill.nodes, [summary(leafBox)]);
+  assert.deepEqual(drill.edges, []);
+  await server.close();
+});
+
+test('get_element returns a box with code paths and behaviours', async t => {
+  const { root } = fixture(t);
+  await saveModel(root, semanticModel);
+  const server = client(t, root);
+  assert.deepEqual((await server.call('get_element', { id: apiBox.id })).element, apiBox);
+  const missing = await server.call('get_element', { id: 'box:api/man.ts' }, true);
+  assert.ok(missing.suggestions.includes(leafBox.id));
+  await server.close();
+});
+
+test('focus and highlight accept box IDs and old node IDs', async t => {
+  const { root, write } = fixture(t);
+  await saveModel(root, semanticModel);
+  const graph = await snapshot(root);
+  write('.architecture-assessment/selection.json', JSON.stringify({ fingerprint: graph.fingerprint, nodes: [apiBox.id] }));
+  const server = client(t, root);
+  await server.call('focus_view', { id: apiBox.id, level: 'semantic', note: 'Inspect API responsibilities.' });
+  const persisted = JSON.parse(fs.readFileSync(path.join(root, VIEW), 'utf8'));
+  assert.equal(persisted.action, 'focus');
+  assert.deepEqual(persisted.nodes, [apiBox.id]);
+  const view = await server.call('get_view_state');
+  assert.deepEqual(view.focus.nodes, [apiBox.id]);
+  assert.deepEqual(view.selection, [{ id: apiBox.id, label: 'API', file: 'api/main.ts' }]);
+  const ids = [apiBox.id, 'file:db/store.ts'];
+  await server.call('highlight', { nodes: [...ids, apiBox.id] });
+  assert.deepEqual((await server.call('get_view_state')).highlights, ids);
+  await server.call('highlight', { nodes: [...ids, 'box:missing'] }, true);
+  assert.deepEqual((await server.call('get_view_state')).highlights, ids);
+  await server.close();
+});
+
+test('system/component/file/symbol levels are unchanged when a semantic model exists', async t => {
+  const { root } = fixture(t);
+  const server = client(t, root);
+  const levels = ['system', 'component', 'file', 'symbol'];
+  const legacy = [];
+  for (const level of levels) legacy.push(await server.call('get_overview', { level }));
+  const fallback = await server.call('get_overview');
+  assert.match(fallback.note, /build architecture map/i);
+  assert.deepEqual(fallback.nodes, legacy[0].nodes);
+  assert.deepEqual(fallback.relations, legacy[0].relations);
+  assert.deepEqual(await server.call('get_overview', { id: apiBox.id }), fallback);
+  await saveModel(root, semanticModel);
+  for (const [index, level] of levels.entries()) {
+    assert.deepEqual(await server.call('get_overview', { level }), legacy[index]);
+  }
+  await server.close();
+});
 
 test('serve exchanges MCP messages with a real client and runs all eight tools', { timeout: 30000 }, async t => {
   const { root, write, git, beforeInstallation } = fixture(t);

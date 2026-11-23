@@ -97,6 +97,27 @@ test('returns changed boxes and their ancestors, with hashes computed from the s
   assert.deepEqual(changedNodes(oldModel, model).sort(), ['box:@runtime/frontend', 'box:frontend/apps', 'box:' + customers, 'box:' + file].sort());
 });
 
+test('groups config and docs last beside code while preserving their files and the card limit', () => {
+  const names = ['README', 'guide.md', 'package.json', 'tsconfig.build.json', 'vite.config.ts', 'Dockerfile',
+    'pyproject.toml', 'pnpm-lock.yaml', 'test-setup.ts', 'vitest.setup.ts', '.gitignore'];
+  const config = names.map(name => 'frontend/' + name).sort();
+  const code = Array.from({ length: 9 }, (_, index) => 'frontend/p' + index + '/index.ts');
+  const graph = snapshot([...config, ...code, 'backend/README.md', 'backend/guides/intro.md']);
+  const model = buildSkeleton(fixture(), graph);
+  const node = id => model.nodes.find(item => item.id === id);
+  const frontend = node('box:@runtime/frontend');
+  const group = node('box:frontend/@config');
+  assert.equal(frontend.children.length, 9);
+  assert.deepEqual(frontend.children.slice(-2), ['box:frontend/@supporting', group.id]);
+  assert.equal(group.title, 'Config & docs');
+  assert.equal(group.kind, 'folder');
+  assert.deepEqual(group.code, config);
+  assert.deepEqual(group.docs, ['frontend/guide.md']);
+  assert.ok(config.every(file => node('box:' + file)?.kind === 'file'));
+  assert.ok(model.nodes.every(item => item.children.length <= 9));
+  assert.deepEqual(node('box:@runtime/backend').children, ['box:backend/README.md', 'box:backend/guides']);
+});
+
 test('saves and loads the same model from the repository cache', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'system-model-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -105,4 +126,15 @@ test('saves and loads the same model from the repository cache', async t => {
   await saveModel(root, model);
   assert.deepEqual(await loadModel(root), model);
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(root, '.architecture-assessment/model.json'), 'utf8')), model);
+});
+
+test('preserves the Config & docs title when saving an enriched model', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'system-model-config-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const graph = snapshot(['frontend/apps/index.ts', 'frontend/vite.config.ts']);
+  const model = buildSkeleton(fixture(), graph);
+  model.nodes.find(node => node.id === 'box:frontend/@config').title = 'Build configuration';
+  await saveModel(root, model);
+  const loaded = await loadModel(root);
+  assert.equal(loaded.nodes.find(node => node.id === 'box:frontend/@config').title, 'Config & docs');
 });

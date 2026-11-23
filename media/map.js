@@ -1,11 +1,15 @@
-/* global acquireVsCodeApi, cytoscape */
+/* global acquireVsCodeApi, cytoscape, createArchitectureView */
 'use strict'
 
 const vscode = acquireVsCodeApi()
 const app = document.querySelector('#app')
 const remembered = vscode.getState() || {}
+const startView = app?.dataset.startView
+const tabs = [['overview', 'Project'], ['architecture', 'Architecture'], ['agent', 'Ask Codex']]
+const availableViews = new Set(tabs.map(([id]) => id))
+if (['assessment', 'review'].includes(startView)) availableViews.add(startView)
 const state = {
-  tab: remembered.tab || app?.dataset.startView || 'architecture',
+  tab: [remembered.tab, startView].find(tab => availableViews.has(tab)) || 'architecture',
   scope: remembered.scope || null,
   selected: remembered.selected || null,
   selectedIds: new Set(remembered.selectedIds || [remembered.selected].filter(Boolean)),
@@ -23,6 +27,7 @@ const state = {
   error: null,
   notice: null,
   refreshing: true,
+  buildingSystem: false,
   graphFrame: null,
   fitGraph: null,
 }
@@ -45,6 +50,10 @@ function send(type, data = {}) {
   vscode.postMessage({ type, ...data })
 }
 
+const architecture = createArchitectureView({
+  send, redraw: render, rememberTurn: value => { state.lastTurnVisible = value }
+})
+
 function persist() {
   vscode.setState({ tab: state.tab, scope: state.scope, selected: state.selected,
     selectedIds: [...state.selectedIds], lastTurnVisible: state.lastTurnVisible })
@@ -52,7 +61,6 @@ function persist() {
 
 function updateSnapshot(snapshot) {
   if (!snapshot || !Array.isArray(snapshot.nodes) || !Array.isArray(snapshot.edges)) return
-  const firstLoad = state.snapshot === null
   const priorProject = state.snapshot?.project
   if (priorProject && priorProject !== snapshot.project) {
     state.scope = null
@@ -81,11 +89,14 @@ function updateSnapshot(snapshot) {
   if (!state.nodes.has(state.scope)) state.scope = null
   for (const id of state.selectedIds) if (!state.nodes.has(id)) state.selectedIds.delete(id)
   if (!state.nodes.has(state.selected)) state.selected = [...state.selectedIds].at(-1) || null
-  if (state.tab === 'focus' && !snapshot.focus) state.tab = 'architecture'
-  if (state.tab === 'intent' && !snapshot.intent) state.tab = 'architecture'
+  architecture.setSnapshot(snapshot, state.nodes, state.children)
   const focusKey = snapshot.focus ? JSON.stringify(snapshot.focus) : null
-  const explicitEntry = ['overview', 'assessment', 'review', 'agent'].includes(app.dataset.startView)
-  if (focusKey && focusKey !== state.previousFocus && (!firstLoad || !explicitEntry)) state.tab = 'focus'
+  const openFocus = snapshot.focus && focusKey !== state.previousFocus &&
+    (snapshot.focus.action === 'focus' || !snapshot.focus.action)
+  if (openFocus && snapshot.focus.nodes?.[0] && (snapshot.system || legacyArchitecture())) {
+    architecture.reveal(snapshot.focus.nodes[0])
+    state.tab = 'architecture'
+  }
   state.previousFocus = focusKey
   render()
 }
@@ -173,6 +184,12 @@ function diffButton(position) {
 }
 
 function showNode(id) {
+  if (!legacyArchitecture()) {
+    state.tab = 'architecture'
+    architecture.reveal(id, true)
+    render()
+    return
+  }
   chooseNode(id, true)
   document.querySelector('#scope-heading')?.focus()
 }
@@ -185,6 +202,10 @@ function destroyGraph() {
   state.graphObserver = null
   state.graph?.destroy()
   state.graph = null
+}
+
+function legacyArchitecture() {
+  return !state.snapshot?.system && state.snapshot?.origin?.startsWith('CodeBoarding')
 }
 
 function render() {
@@ -213,12 +234,11 @@ function render() {
   const copy = button(snapshot?.origin === 'CodeBoarding provider analysis' ? 'Copy map context' : 'Copy agent prompt', () => send('copy'))
   copy.disabled = !snapshot
   actions.append(refresh, importMap)
-  if (app.dataset.startView !== 'review') actions.append(button('Review changes', () => send('open-review')))
   actions.append(button('Architecture history', () => send('open-history')))
   if (snapshot?.origin?.startsWith('CodeBoarding')) {
     actions.append(button('Use local map', () => send('local')))
   }
-  if (state.tab !== 'review') actions.append(copy)
+  actions.append(copy)
   header.append(title, actions)
   app.append(header)
 
@@ -231,16 +251,6 @@ function render() {
   if (!snapshot) return
   const nav = element('nav', 'perspectives')
   nav.setAttribute('aria-label', 'Architecture perspectives')
-  const tabs = [
-    ['overview', 'Project'],
-    ['architecture', 'Map'],
-    ['changes', 'Git paths'],
-    ['assessment', 'Assessment'],
-    ['agent', 'Ask Codex'],
-  ]
-  if (snapshot.intent) tabs.splice(3, 0, ['intent', 'Intent'])
-  if (snapshot.review || app.dataset.startView === 'review') tabs.splice(2, 0, ['review', 'Review'])
-  if (snapshot.focus) tabs.push(['focus', 'Agent view'])
   for (const [id, name] of tabs) {
     const tab = button(name, () => {
       state.tab = id
@@ -258,20 +268,14 @@ function render() {
       renderProject()
       break
     case 'architecture':
-    case 'focus':
-      renderMap()
-      break
-    case 'changes':
-      renderChanges()
+      if (legacyArchitecture()) renderMap()
+      else architecture.render(app, { showLastTurn: state.lastTurnVisible, building: state.buildingSystem })
       break
     case 'review':
       renderReview()
       break
     case 'assessment':
       renderAssessment()
-      break
-    case 'intent':
-      renderIntent()
       break
     case 'agent':
       renderAgent()
@@ -281,17 +285,15 @@ function render() {
 
 function renderAgent() {
   const actions = element('div', 'actions')
+  const box = architecture.selection()
   actions.append(button('Enter a question', () => send('ask-codex'), 'button primary'),
     button('Continue Codex chat', () => send('continue-codex')),
     button('Draft for coding agent', () => send('draft-in-harness', {
-      nodeIds: state.selectedIds.size ? [...state.selectedIds] : [state.scope].filter(Boolean)
+      nodeIds: box ? [box]
+        : state.selectedIds.size ? [...state.selectedIds] : [state.scope].filter(Boolean)
     })),
     button('Codex sidebar', () => send('open-codex-sidebar')))
   app.append(panelHeading('Ask Codex', 'Ask a question about the current architecture. Codex returns an explanation alongside a focused map.', actions))
-  if (state.snapshot.focus) app.append(button('Open agent view', () => {
-    state.tab = 'focus'
-    render()
-  }))
 }
 
 function renderProject() {
@@ -490,7 +492,7 @@ function renderLastTurn(turn) {
 }
 
 function renderMap() {
-  const focus = state.tab === 'focus' ? state.snapshot.focus : null
+  const focus = state.snapshot.focus
   const scope = state.nodes.get(state.scope)
   const heading = element('div', 'view-header')
   if (!focus) heading.append(renderBreadcrumb())
@@ -882,147 +884,6 @@ function panelHeading(title, description, action) {
   return header
 }
 
-const intentSections = [
-  ['mismatch', 'Mismatch', 'mismatch', 'intent-mismatch', true],
-  ['outdated', 'Document out of date', 'outdated', 'intent-attention', true],
-  ['open-plans', 'Open plans', 'open plans', 'intent-unchecked', false],
-  ['re-read', 'Re-read: code changed after the document', 'to re-read', 'intent-attention', false],
-  ['holds', 'Holds', 'hold', 'intent-holds', false],
-  ['unchecked', 'Unchecked', 'not checkable', 'intent-unchecked', false]
-]
-
-function renderIntent() {
-  const intent = state.snapshot.intent
-  const extract = () => send('extract-claims')
-  app.append(panelHeading('Intent'))
-  if (intent?.error) {
-    app.append(element('p', 'empty', 'Could not check intent. ' + intent.error))
-    return
-  }
-  if (!intent?.available) {
-    const empty = element('div', 'empty intent-banner')
-    empty.append(element('p', '', 'No document claims yet.'), button('Extract claims from docs', extract, 'button primary'))
-    app.append(empty)
-    return
-  }
-
-  const claimsByGroup = new Map(intent.groups.map(({ value, claims }) => [value, claims]))
-  const summary = element('p', 'intent-summary')
-  for (const [value, , label, color] of intentSections) {
-    const count = claimsByGroup.get(value)?.length || 0
-    if (!count && value !== 'mismatch') continue
-    if (value !== 'mismatch') summary.append(element('span', 'muted', ' · '))
-    summary.append(element('span', 'status ' + (count ? color : 'intent-zero'), `${count} ${label}`))
-  }
-  app.append(summary)
-
-  if (intent.documentsChanged > 0) {
-    const banner = element('div', 'notice intent-banner')
-    banner.append(element('p', '', `${intent.documentsChanged} ${intent.documentsChanged === 1 ? 'document changed' : 'documents changed'} since claims were extracted`),
-      button('Re-extract', extract))
-    app.append(banner)
-  }
-  if (!intent.groups.length) app.append(element('p', 'empty', 'The claims file contains no claims.'))
-  for (const [value, title, , color, open] of intentSections) {
-    const claims = claimsByGroup.get(value)
-    if (!claims?.length) continue
-    const group = element('details', 'intent-group')
-    group.open = open
-    group.append(element('summary', '', title))
-    if (value === 'unchecked') {
-      const unchecked = claims.filter(claim => claim.value !== 'pending' && claim.reason !== 'not structural')
-      const descriptive = claims.filter(claim => claim.value !== 'pending' && claim.reason === 'not structural')
-      const pending = claims.filter(claim => claim.value === 'pending')
-      if (unchecked.length) group.append(intentClaimList(unchecked, color))
-      if (descriptive.length) group.append(element('h4', '', 'Not checkable by static analysis (descriptive)'), intentClaimList(descriptive, color, true))
-      if (pending.length) group.append(element('h4', '', 'Pending'), intentClaimList(pending, color))
-    } else {
-      group.append(intentClaimList(claims, color))
-    }
-    app.append(group)
-  }
-}
-
-function intentClaimList(claims, color, descriptive = false) {
-  const list = element('ul', 'requirement-list')
-  for (const claim of claims) {
-    const item = element('li', 'requirement intent-claim')
-    const open = () => send('open-claim', { id: claim.id })
-    if (!descriptive) {
-      const labels = element('div', 'intent-labels')
-      if (claim.stale) labels.append(element('span', 'status intent-attention', 'STALE DOCUMENT'))
-      labels.append(element('span', 'status ' + color, claim.label))
-      item.append(labels)
-    }
-    if (claim.doc) {
-      const source = claim.needsAttention ? element('p', 'intent-source', claim.quote || claim.doc)
-        : button(claim.quote || claim.doc, open, 'source intent-source')
-      if (claim.quote) source.append(element('code', '', locationLabel({ file: claim.doc, line: claim.line })))
-      item.append(source)
-      if (claim.unanchored) item.append(element('p', 'muted', 'Quote not found in the document.'))
-    } else if (claim.quote) item.append(element('p', '', claim.quote))
-    const { op, args } = claim.predicate || {}
-    if (op && Array.isArray(args)) item.append(element('code', 'intent-predicate', op + '(' + args.join(', ') + ')'))
-    if (claim.reason && !descriptive) item.append(element('p', 'muted', claim.reason))
-    const checked = (claim.evidence || []).filter(evidence => evidence.startsWith('checked: ')).map(evidence => evidence.slice('checked: '.length))
-    if (checked.length) item.append(element('p', '', 'Checked · ' + checked.join(', ')))
-    for (const evidence of claim.evidence || []) if (!evidence.startsWith('checked: ')) item.append(element('p', '', 'Evidence · ' + evidence))
-    for (const hint of claim.hints || []) item.append(element('p', 'muted', hint))
-    if (claim.stale) {
-      const { section, element: newest } = claim.staleEvidence || {}
-      const revision = commit => commit ? commit.slice(0, 12) : 'working tree'
-      if (section) item.append(element('p', 'muted',
-        `Document section · ${section.doc}${claim.unanchored ? '' : ':' + section.start + '–' + section.end} · ${revision(section.commit)}`))
-      if (newest) item.append(element('p', 'muted', `Newer element · ${newest.path} · ${revision(newest.commit)}`))
-    }
-    const canShowOnMap = state.nodes.has(claim.mapNode)
-    if (claim.needsAttention || canShowOnMap) {
-      const actions = element('div', 'actions intent-actions')
-      if (claim.doc && claim.needsAttention) actions.append(button('Open in document', open))
-      if (canShowOnMap) actions.append(button('Show on map', () => showNode(claim.mapNode)))
-      if (claim.needsAttention) actions.append(button('Copy fix prompt', () => send('copy-fix-prompt', { id: claim.id })))
-      item.append(actions)
-    }
-    list.append(item)
-  }
-  return list
-}
-
-function renderChanges() {
-  const changes = state.snapshot.changes
-  const files = changes?.files || []
-  const title = panelHeading('Git paths', changes?.base && `Working tree compared with ${changes.base}`, button('Choose baseline', () => send('compare'), 'button primary'))
-  app.append(title)
-  if (!changes || !files.length) {
-    app.append(element('p', 'empty', changes ? 'No changed files in this comparison.' : 'Choose a Git baseline to inspect the affected files.'))
-    return
-  }
-
-  const list = element('ul', 'change-list')
-  const statusLabels = { A: 'Added', M: 'Modified', D: 'Deleted', R: 'Renamed', C: 'Copied', T: 'Type changed', U: 'Unmerged', '?': 'Untracked' }
-  const fileNodes = new Map()
-  for (const node of state.nodes.values()) {
-    if (!node.file || fileNodes.has(node.file)) continue
-    fileNodes.set(node.file, node)
-  }
-  for (const change of files) {
-    const item = element('li', 'change')
-    const code = String(change.status || '')
-    item.append(element('span', 'status', statusLabels[code[0]] || code || 'Changed'))
-    const path = element('div', 'change-path')
-    path.append(code[0] === 'D' ? element('code', '', change.file) : locationButton(change))
-    if (change.oldFile) path.append(element('small', '', `From ${change.oldFile}`))
-    item.append(path)
-    const actions = element('div', 'change-actions')
-    if (changes.commit) actions.append(diffButton(change))
-    const fileNode = fileNodes.get(change.file)
-    if (fileNode) actions.append(button('Show on map', () => showNode(fileNode.id)))
-    if (actions.childElementCount) item.append(actions)
-    list.append(item)
-  }
-  app.append(list)
-}
-
 const changeLabels = {
   A: 'Added', M: 'Modified', D: 'Deleted', R: 'Renamed', C: 'Copied', T: 'Type changed', U: 'Unmerged', '?': 'Untracked'
 }
@@ -1210,8 +1071,11 @@ window.addEventListener('message', ({ data }) => {
     state.notice = null
     updateSnapshot(data.snapshot)
   } else if (data?.type === 'agent-focus' && state.snapshot && data.focus) {
-    state.tab = 'focus'
+    state.tab = 'architecture'
     updateSnapshot({ ...state.snapshot, focus: data.focus })
+  } else if (data?.type === 'system-building') {
+    state.buildingSystem = !!data.active
+    render()
   } else if (data?.type === 'error') {
     state.refreshing = false
     state.error = data.message || 'The analysis could not be completed.'
@@ -1225,6 +1089,13 @@ window.addEventListener('message', ({ data }) => {
     state.notice = data.message
     render()
   }
+})
+
+window.addEventListener('keydown', event => {
+  if (state.tab === 'architecture' && state.snapshot?.system) architecture.key(event)
+})
+window.addEventListener('resize', () => {
+  if (state.tab === 'architecture' && state.snapshot?.system) architecture.fit()
 })
 
 render()

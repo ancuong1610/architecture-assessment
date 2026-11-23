@@ -15,11 +15,21 @@ const { openPullRequestDashboard } = require('./pr-dashboard.cjs');
 const { renderBoardingDocs } = require('./boarding-docs.cjs');
 const { openHistoryPanel } = require('./history-view.cjs');
 const { askArchitecture, draftArchitecture, openCodexSidebar } = require('./codex-view.cjs');
+const { buildSystemModel } = require('./architect.cjs');
+const { MODEL_PATH } = require('./system-model.cjs');
 
 const DIFF_SCHEME = 'architecture-assessment-git';
 const historyDocuments = new Map();
 const selectionWrites = new Map();
 const selectionOwners = new Map();
+const systemBuilds = new Set();
+
+function mapSelection(graph, ids) {
+  const boxes = (graph.system?.nodes ?? []).map(box => ({
+    id: box.id, label: box.title, file: box.code?.[0]
+  }));
+  return selectionPayload({ ...graph, nodes: [...graph.nodes, ...boxes] }, ids);
+}
 
 function publishSelection(root, payload) {
   const pending = (selectionWrites.get(root) ?? Promise.resolve()).catch(() => {})
@@ -48,10 +58,12 @@ function page(webview, extensionUri, startView = 'architecture') {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${csp}; style-src ${csp} 'unsafe-inline'; img-src ${csp} data:">
 <title>Architecture Assessment</title>
 <link rel="stylesheet" href="${resource('media', 'map.css')}">
+<link rel="stylesheet" href="${resource('media', 'architecture.css')}">
 </head>
 <body>
 <main id="app" data-start-view="${startView}"></main>
 <script src="${resource('node_modules', 'cytoscape', 'dist', 'cytoscape.min.js')}"></script>
+<script src="${resource('media', 'architecture-view.js')}"></script>
 <script src="${resource('media', 'map.js')}"></script>
 </body>
 </html>`;
@@ -232,6 +244,7 @@ async function openPanel(context, mode, selectedFolder, initialBase) {
   let scheduled;
   let officialRun;
   let agentRun;
+  let systemRun;
   let harnessDraftOpen = false;
   let analysisDocument;
   let useUpstream = mode === 'generated';
@@ -321,6 +334,60 @@ async function openPanel(context, mode, selectedFolder, initialBase) {
     }
   }
 
+  async function buildArchitecture() {
+    if (!current || active || agentRun || systemBuilds.has(root)) return;
+    if (!vscode.workspace.isTrusted) throw new Error('Trust the workspace before building its architecture map.');
+    const controller = new AbortController();
+    const title = current.system ? 'Update architecture map' : 'Build architecture map';
+    const config = vscode.workspace.getConfiguration('architectureAssessment', folder.uri);
+    const engine = config.get('claimsEngine', 'codex');
+    const executable = config.get(engine === 'claude' ? 'claudeExecutable' : 'codexExecutable', engine);
+    systemRun = controller;
+    systemBuilds.add(root);
+    panel.webview.postMessage({ type: 'system-building', active: true });
+    try {
+      await vscode.window.withProgress({
+        location: vscode.ProgressLocation.Notification, title, cancellable: true
+      }, async (progress, cancellation) => {
+        const stop = cancellation.onCancellationRequested(() => controller.abort());
+        try {
+          if (cancellation.isCancellationRequested) controller.abort();
+          progress.report({ message: 'Reading workspace structure' });
+          await buildSystemModel(root, { engine, executable, signal: controller.signal,
+            onConsent: async ({ requests, units }) => {
+              const unitNames = units.slice(0, 8).map(unit => unit.name.replace(/[\u0000-\u001f\u007f]/g, ' '));
+              if (units.length > 8) unitNames.push(`+${units.length - 8} more`);
+              const detail = [
+                `Engine: ${engine}`,
+                `${requests} ${requests === 1 ? 'request' : 'requests'} · ${units.length} ${units.length === 1 ? 'unit' : 'units'}`,
+                ...unitNames,
+                '',
+                requests ? `Document and code excerpts are sent to ${engine} when you choose Build.` : 'This build sends no requests.'
+              ].join('\n');
+              const build = { title: 'Build' };
+              const local = { title: 'Build without AI' };
+              const cancel = { title: 'Cancel', isCloseAffordance: true };
+              const approval = await vscode.window.showWarningMessage(title, { modal: true, detail }, build, local, cancel);
+              if (approval !== build && approval !== local) controller.abort();
+              controller.signal.throwIfAborted();
+              progress.report({ message: approval === build && requests ? 'Building with ' + engine : 'Saving architecture map' });
+              return approval === build;
+            }
+          });
+        } finally {
+          stop.dispose();
+        }
+      });
+      if (ready && !controller.signal.aborted) refresh();
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+    } finally {
+      systemBuilds.delete(root);
+      systemRun = undefined;
+      if (ready) panel.webview.postMessage({ type: 'system-building', active: false });
+    }
+  }
+
   function refresh(regenerate = false) {
     if (officialRun) return;
     agentRun?.abort();
@@ -355,13 +422,16 @@ async function openPanel(context, mode, selectedFolder, initialBase) {
         } else if (!result.intent || !current?.intent) {
           previousMapFingerprint = undefined;
         }
-        if (current?.intent && selection?.panel === panel && (!result.intent || current.fingerprint !== result.fingerprint)) {
-          const payload = selectionPayload(result, result.intent ? selection.ids : []);
-          selection.ids = payload.nodes.map(node => node.id);
-          if (!selection.ids.length) selectionOwners.delete(root);
-          publishSelection(root, payload).catch(error => {
-            if (ready) vscode.window.showErrorMessage('Architecture Assessment: ' + error.message);
-          });
+        if (current?.intent && selection?.panel === panel) {
+          const payload = mapSelection(result, result.intent ? selection.ids : []);
+          const previous = mapSelection(current, selection.ids);
+          if (JSON.stringify(payload) !== JSON.stringify(previous)) {
+            selection.ids = payload.nodes.map(node => node.id);
+            if (!selection.ids.length) selectionOwners.delete(root);
+            publishSelection(root, payload).catch(error => {
+              if (ready) vscode.window.showErrorMessage('Architecture Assessment: ' + error.message);
+            });
+          }
         }
         current = result;
         reviewReady = !!result.review?.baseCommit;
@@ -373,7 +443,7 @@ async function openPanel(context, mode, selectedFolder, initialBase) {
     worker.once('exit', () => complete({ error: 'Analysis worker closed before returning a result.' }));
   }
 
-  const watched = bridge ? [VIEW, INTENT] : [VIEW, INTENT, CLAIMS, STATE + '/turn-*.json'];
+  const watched = bridge ? [VIEW, INTENT] : [VIEW, INTENT, CLAIMS, MODEL_PATH, STATE + '/turn-*.json'];
   const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, '{' + watched.join(',') + '}'));
   const changed = () => {
     agentRun?.abort();
@@ -510,12 +580,18 @@ async function openPanel(context, mode, selectedFolder, initialBase) {
         case 'open':
           await openSource(message.file, message.line);
           break;
+        case 'open-code':
+          await openSource(message.path, message.line, message.line !== undefined);
+          break;
+        case 'build-system':
+          await buildArchitecture();
+          break;
         case 'map-selection': {
           if (!current?.intent || typeof message.fingerprint !== 'string' ||
               (current.fingerprint !== message.fingerprint && previousMapFingerprint !== message.fingerprint) ||
               !Array.isArray(message.ids) ||
               message.ids.some(id => typeof id !== 'string')) break;
-          const payload = selectionPayload(current, message.ids);
+          const payload = mapSelection(current, message.ids);
           if (message.fingerprint === current.fingerprint && message.ids.length && !payload.nodes.length) break;
           if (payload.nodes.length) selectionOwners.set(root, { panel, ids: payload.nodes.map(node => node.id) });
           else selectionOwners.delete(root);
@@ -555,24 +631,41 @@ async function openPanel(context, mode, selectedFolder, initialBase) {
           if (!current || active || officialRun || harnessDraftOpen) break;
           if (analysisDocument) throw new Error('Import the saved CodeBoarding export before drafting for the coding agent.');
           const selected = current;
+          const fileNodes = new Map(selected.nodes.filter(node => node.kind === 'file').map(node => [node.file, node.id]));
+          const nodeIds = (Array.isArray(message.nodeIds) ? message.nodeIds : []).flatMap(id => {
+            const box = selected.system?.nodes.find(node => node.id === id);
+            return box ? [...new Set(box.code.map(file => fileNodes.get(file)).filter(Boolean))].slice(0, 12) : [id];
+          });
           harnessDraftOpen = true;
           try {
             await draftArchitecture(vscode, selected, { root, base, importFile,
               cliPath: path.join(context.extensionPath, 'bin', 'assessment.cjs'), storageDirectory: context.globalStorageUri.fsPath,
-              nodeIds: Array.isArray(message.nodeIds) ? message.nodeIds : [], isCurrent: () => ready && !active && current === selected });
+              nodeIds, isCurrent: () => ready && !active && current === selected });
           } finally {
             harnessDraftOpen = false;
           }
           break;
         }
         case 'ask-codex':
-        case 'continue-codex': {
-          if (!current || active || officialRun || agentRun) break;
+        case 'continue-codex':
+        case 'explain': {
+          if (!current || active || officialRun || agentRun || systemRun) break;
+          const graph = current;
+          const box = message.type === 'explain' && graph.system?.nodes.find(node => node.id === message.id);
+          if (message.type === 'explain' && !box) break;
+          let api = vscode;
+          if (box) {
+            const file = box.code?.[0];
+            const subject = (file && file !== box.title ? `${box.title} (${file})` : box.title).slice(0, 250);
+            const value = `Explain ${subject}. What does it do, and how does it connect to the rest of the architecture? Cite relevant source locations.`;
+            api = { ...vscode, window: {
+              ...vscode.window, showInputBox: options => vscode.window.showInputBox({ ...options, value })
+            } };
+          }
           const controller = new AbortController();
           agentRun = controller;
-          const graph = current;
           try {
-            const focus = await askArchitecture(vscode, graph, controller, undefined, undefined, message.type === 'continue-codex' ? root : undefined);
+            const focus = await askArchitecture(api, graph, controller, undefined, undefined, message.type === 'continue-codex' ? root : undefined);
             if (focus && !controller.signal.aborted && !active && graph.fingerprint === current?.fingerprint) {
               current = { ...current, focus };
               await panel.webview.postMessage({ type: 'agent-focus', focus });
@@ -638,6 +731,7 @@ async function openPanel(context, mode, selectedFolder, initialBase) {
     officialRun = undefined;
     controller?.abort();
     agentRun?.abort();
+    systemRun?.abort();
     worker?.terminate();
   });
   const startView = { guide: 'overview', assessment: 'assessment', review: 'review', agent: 'agent' }[mode] ?? 'architecture';
@@ -655,7 +749,7 @@ function activate(context) {
   const entry = vscode.window.createStatusBarItem?.(vscode.StatusBarAlignment?.Left, 100);
   if (entry) {
     entry.text = '$(type-hierarchy) Architecture';
-    entry.tooltip = 'Open the architecture map and the document claims checked against the code';
+    entry.tooltip = 'Open the architecture map';
     entry.command = 'architectureAssessment.open';
     entry.show();
     context.subscriptions.push(entry);

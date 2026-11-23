@@ -8,10 +8,17 @@ const { assessmentTemporary } = require('./repository-hygiene.cjs');
 const { urlTarget } = require('./system-facts.cjs');
 
 const MODEL_PATH = '.architecture-assessment/model.json';
+const configGroupTitle = 'Config & docs';
 const beneath = (file, directory) => directory === '.' || file === directory || file.startsWith(directory + '/');
 const display = { neo4j: 'Neo4j', ollama: 'Ollama', openai: 'OpenAI', mongodb: 'MongoDB', postgres: 'PostgreSQL', redis: 'Redis' };
 const titleFor = name => Object.hasOwn(display, name) ? display[name] :
   (name.replace(/[-_.]+/g, ' ').trim() || 'Project').replace(/^./, letter => letter.toUpperCase());
+const configOrDoc = name =>
+  /^(?:\.|readme|tsconfig|dockerfile(?:[.-]|$))/i.test(name) ||
+  /^(?:package\.json|npm-shrinkwrap\.json|pyproject\.toml|pipfile|(?:docker-)?compose(?:[.-].*)?\.ya?ml)$/i.test(name) ||
+  /^(?:test[-_.]setup|vitest[-_.]setup|setup[-_.]vitest|setupTests)(?:[.-]|$)/i.test(name) ||
+  /\.config\.|\.(?:md|mdx|rst|adoc|lockb?)$|(?:^|[-.])lock\.[^.]+$/i.test(name);
+const sourceFile = /\.(?:[cm]?[jt]sx?|py[iw]?|rb|go|rs|java|kts?|scala|swift|php|cs|c|cpp|cc|h|hpp|vue|svelte|astro|sh|lua|exs?|erl|hrl|clj[cs]?|html?|css|scss|sass|less|sql)$/i;
 
 function tree(files, packages) {
   const nodes = new Map();
@@ -39,14 +46,28 @@ function tree(files, packages) {
   return nodes;
 }
 
-function group(children, parent) {
-  if (children.length <= 9) return children;
+function group(children, parent, limit = 9) {
+  if (children.length <= limit) return children;
   const order = [...children].sort((a, b) => b.files.length - a.files.length || a.path.localeCompare(b.path));
-  const rest = order.slice(8);
+  const rest = order.slice(limit - 1);
   const supporting = parent + '/@supporting';
-  return [...order.slice(0, 8), {
+  return [...order.slice(0, limit - 1), {
     path: supporting, id: 'box:' + supporting, kind: 'folder', title: 'Supporting',
     files: [...new Set(rest.flatMap(item => item.files))].sort(), children: group(rest, supporting), grouped: true
+  }];
+}
+
+function structuralChildren(item) {
+  const config = item.children.filter(child => child.kind === 'file' && configOrDoc(path.posix.basename(child.path)));
+  const hasCode = item.children.some(child => child.files.some(file => {
+    const name = path.posix.basename(file);
+    return sourceFile.test(name) && !configOrDoc(name);
+  }));
+  if (!config.length || !hasCode) return group(item.children, item.path);
+  const directory = item.path + '/@config';
+  return [...group(item.children.filter(child => !config.includes(child)), item.path, 8), {
+    path: directory, kind: 'folder', title: configGroupTitle, files: config.flatMap(child => child.files),
+    children: group(config, directory), grouped: true
   }];
 }
 
@@ -283,7 +304,7 @@ function buildSkeleton(facts, graph) {
   for (let index = 0; index < pending.length; index++) {
     const { item, level } = pending[index];
     if (nodes.has(item.id)) continue;
-    const children = (item.grouped ? item.children : group(item.children, item.path)).map(identify);
+    const children = (item.grouped ? item.children : structuralChildren(item)).map(identify);
     cohorts.push(children.filter(child => !child.id.startsWith('box:@runtime/')));
     pending.push(...children.map(child => ({ item: child, level: level + 1 })));
     const docs = item.kind === 'file' ? [] : [...new Set([...item.files.filter(file => /\.(?:md|mdx|rst|adoc)$/i.test(file)),
@@ -315,8 +336,10 @@ async function saveModel(root, model) {
     throw new Error('The model cache directory must be a regular directory inside the repository.');
   }
   const temporary = assessmentTemporary(directory, 'model');
+  const nodes = model.nodes.map(node => node.kind === 'folder' && node.id.endsWith('/@config')
+    ? { ...node, title: configGroupTitle } : node);
   try {
-    await fs.writeFile(temporary, JSON.stringify(model) + '\n', { flag: 'wx', mode: 0o600 });
+    await fs.writeFile(temporary, JSON.stringify({ ...model, nodes }) + '\n', { flag: 'wx', mode: 0o600 });
     await fs.rename(temporary, target);
   } finally {
     await fs.rm(temporary, { force: true });

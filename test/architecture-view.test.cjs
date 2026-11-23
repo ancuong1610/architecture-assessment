@@ -1,0 +1,214 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+class Element {
+  constructor(tagName) {
+    Object.assign(this, { tagName, children: [], attributes: {}, listeners: {}, dataset: {}, style: {}, clientWidth: 1200 });
+    this.classList = {
+      add: (...names) => { this.className = [this.className, ...names].filter(Boolean).join(' '); },
+      toggle: (name, force) => {
+        const classes = new Set(this.className?.split(' ') || []);
+        if (force) classes.add(name);
+        else classes.delete(name);
+        this.className = [...classes].join(' ');
+      }
+    };
+  }
+  append(...children) { this.children.push(...children); }
+  replaceChildren(...children) { this.children = children; }
+  setAttribute(name, value) { this.attributes[name] = String(value); }
+  addEventListener(name, listener) { this.listeners[name] = listener; }
+  click() { if (!this.disabled) this.listeners.click?.({ currentTarget: this }); }
+  focus() {}
+  set textContent(value) { this.text = value; this.children = []; }
+  get textContent() { return (this.text ?? '') + this.children.map(child => child.textContent).join(''); }
+}
+
+const all = node => [node, ...node.children.flatMap(all)];
+
+function box(id, level, kind, title, fields = {}) {
+  return { id: 'box:' + id, level, kind, title, role: '', tech: [], code: [],
+    docs: [], responsibilities: [], behaviours: [], children: [], ...fields };
+}
+const frontend = box('@runtime/frontend', 0, 'app', 'Frontend', {
+  role: 'Serves the dashboard', tech: ['React', 'Vite', 'TypeScript', 'CSS'],
+  code: ['frontend/apps/customer/main.ts'], children: ['box:frontend/apps'],
+  docs: ['frontend/README.md'], responsibilities: ['Render customer routes'],
+  behaviours: [{ text: 'Opens the dashboard', test: 'frontend/dashboard.test.ts::opens' }]
+});
+const api = box('@runtime/api', 0, 'service', 'API', { code: ['api/main.ts'] });
+const apps = box('frontend/apps', 1, 'folder', 'Apps', {
+  code: frontend.code, children: ['box:frontend/apps/customer']
+});
+const customer = box('frontend/apps/customer', 2, 'folder', 'Customer', {
+  code: frontend.code, children: ['box:frontend/apps/customer/main.ts']
+});
+const main = box('frontend/apps/customer/main.ts', 3, 'file', 'main.ts', { code: frontend.code });
+const system = {
+  nodes: [frontend, api, apps, customer, main],
+  edges: [{ from: frontend.id, to: api.id, kind: 'http', label: 'Requests customer data',
+    evidence: [{ file: main.code[0], line: 4 }] }],
+  meta: { runtimeDetected: true }
+};
+
+async function mount(fields = {}, { remembered = {}, startView = 'architecture' } = {}) {
+  const app = new Element('main');
+  app.dataset.startView = startView;
+  const messages = [];
+  const events = {};
+  const byClass = name => all(app).filter(node => (node.className || node.attributes.class)?.split(' ').includes(name));
+  const btn = name => all(app).find(node => node.tagName === 'button' && node.textContent === name);
+  const card = id => byClass('architecture-card').find(node => node.dataset.node === id);
+  const context = vm.createContext({
+    acquireVsCodeApi: () => ({
+      getState: () => remembered, setState() {}, postMessage: message => messages.push(JSON.parse(JSON.stringify(message)))
+    }),
+    document: {
+      querySelector: selector => selector === '#app' ? app
+        : selector === '.tab[aria-current]' ? byClass('tab').find(item => item.attributes['aria-current'])
+          : null,
+      createElement: tag => new Element(tag),
+      createElementNS: (_, tag) => new Element(tag)
+    },
+    window: { addEventListener: (name, listener) => { events[name] = listener; } }
+  });
+  for (const name of ['architecture-view.js', 'map.js']) {
+    const file = path.join(__dirname, '../media', name);
+    vm.runInContext(await fs.readFile(file, 'utf8'), context, { filename: file });
+  }
+  const snapshot = extra => events.message({ data: { type: 'snapshot', snapshot: {
+    nodes: [
+      { id: 'component:api', kind: 'component' },
+      { id: 'file:api/main.ts', kind: 'file', file: 'api/main.ts', parent: 'component:api' }
+    ], edges: [],
+    project: 'Example', fingerprint: 'revision', system, ...extra
+  } } });
+  snapshot(fields);
+  const doubleClick = id => card(id).listeners.dblclick();
+  const key = (key, { altKey = false, tagName = 'BUTTON' } = {}) => events.keydown({
+    key, altKey, target: { tagName }, preventDefault() {}
+  });
+  return { app, messages, byClass, btn, card, doubleClick, key, snapshot };
+}
+
+test('tabs are Project, Architecture, Ask Codex and History link and omit retired perspectives', async () => {
+  const { app, btn, byClass, messages } = await mount({ intent: {}, review: {}, focus: { nodes: [frontend.id] } },
+    { remembered: { tab: 'focus' } });
+  assert.deepEqual(byClass('tab').map(tab => tab.textContent), ['Project', 'Architecture', 'Ask Codex']);
+  assert.equal(btn('Architecture').attributes['aria-current'], 'page');
+  btn('Architecture history').click();
+  assert.equal(messages.at(-1).type, 'open-history');
+  for (const label of ['Map', 'Agent view', 'Open agent view', 'Intent', 'Assessment', 'Review', 'Review changes', 'Git paths']) {
+    assert.equal(btn(label), undefined, label);
+  }
+  assert.doesNotMatch(app.textContent, /Change Review/);
+});
+
+test('level 0 renders one card per node with title, role and tech badges, and a labelled edge', async () => {
+  const { byClass, card } = await mount();
+  assert.deepEqual(byClass('architecture-card').map(item => item.dataset.node), [frontend.id, api.id]);
+  const first = card(frontend.id);
+  const label = byClass('architecture-edge-label')[0];
+  assert.match(first.textContent, /Frontend.*Serves the dashboard.*React.*Vite.*TypeScript/);
+  assert.doesNotMatch(first.textContent, /CSS/);
+  assert.equal(all(first).filter(item => item.tagName === 'svg').length, 1);
+  assert.equal(byClass('architecture-edge-label').length, 1);
+  assert.equal(label.textContent, 'Requests customer data');
+  assert.equal(byClass('architecture-edge')[0].attributes['marker-end'], 'url(#architecture-arrow)');
+  assert.ok(parseFloat(first.style.left) < parseFloat(card(api.id).style.left));
+});
+
+test('double-click drills into children and Back, Forward, breadcrumb and keyboard restore levels', async () => {
+  const { btn, card, doubleClick, key, messages } = await mount();
+  assert.equal(btn('Back').disabled, true);
+  doubleClick(frontend.id);
+  assert.ok(card(apps.id));
+  btn('Back').click();
+  assert.ok(card(frontend.id));
+  btn('Forward').click();
+  assert.ok(card(apps.id));
+  doubleClick(apps.id);
+  key('Backspace', { tagName: 'INPUT' });
+  assert.ok(card(customer.id));
+  key('Backspace');
+  assert.ok(card(apps.id));
+  key('ArrowRight', { altKey: true });
+  assert.ok(card(customer.id));
+  key('ArrowLeft', { altKey: true });
+  assert.ok(card(apps.id));
+  btn('System').click();
+  assert.ok(card(frontend.id));
+  doubleClick(frontend.id);
+  doubleClick(apps.id);
+  doubleClick(customer.id);
+  doubleClick(main.id);
+  assert.deepEqual(messages.at(-1), { type: 'open-code', path: main.code[0] });
+});
+
+test('Back and Forward preserve a three-level drill across Project and Ask Codex tabs', async () => {
+  const { btn, card, doubleClick, snapshot } = await mount();
+  for (const node of [frontend, apps, customer]) doubleClick(node.id);
+  assert.ok(card(main.id));
+  btn('Project').click();
+  snapshot({});
+  btn('Ask Codex').click();
+  btn('Architecture').click();
+  assert.ok(card(main.id));
+  btn('Back').click();
+  assert.ok(card(customer.id));
+  btn('Project').click();
+  btn('Architecture').click();
+  btn('Forward').click();
+  assert.ok(card(main.id));
+  btn('Frontend').click();
+  assert.ok(card(apps.id));
+});
+
+test('side panel shows role, responsibilities, tech, behaviours, docs, children and code actions', async () => {
+  const { btn, byClass, card, messages } = await mount();
+  card(frontend.id).click();
+  assert.deepEqual(messages.at(-1), { type: 'map-selection', ids: [frontend.id], fingerprint: 'revision' });
+  const inspector = byClass('architecture-details')[0];
+  for (const text of [frontend.role, frontend.responsibilities[0], 'CSS', frontend.behaviours[0].text,
+    frontend.behaviours[0].test, frontend.docs[0], apps.title]) assert.ok(inspector.textContent.includes(text), text);
+  btn(frontend.behaviours[0].test).click();
+  assert.deepEqual(messages.at(-1), { type: 'open-code', path: 'frontend/dashboard.test.ts' });
+  btn('Open code').click();
+  assert.deepEqual(messages.at(-1), { type: 'open-code', path: main.code[0], line: 4 });
+  btn('Explain').click();
+  assert.deepEqual(messages.at(-1), { type: 'explain', id: frontend.id });
+});
+
+test('no model shows Build architecture map and a stale model shows Code changed: update N boxes', async () => {
+  const { app, btn, messages, snapshot } = await mount({ system: null });
+  btn('Build architecture map').click();
+  assert.deepEqual(messages.at(-1), { type: 'build-system' });
+  snapshot({ system: { ...system, meta: { runtimeDetected: false } }, systemStale: 2 });
+  assert.match(app.textContent, /Code changed: update 2 boxes/);
+  assert.match(app.textContent, /runtime flows not detected; showing structure/);
+  btn('Update').click();
+  assert.deepEqual(messages.at(-1), { type: 'build-system' });
+});
+
+test('agent highlight and Last turn overlays mark boxes by box id', async () => {
+  const { btn, card, doubleClick, snapshot } = await mount({
+    focus: { nodes: ['component:api', 'file:api/main.ts', frontend.id] },
+    lastTurn: { index: 1, nodes: [{ change: 'changed', source: 'agent', node: { file: main.code[0] } }], files: [] }
+  });
+  assert.match(card(frontend.id).className, /is-highlighted/);
+  assert.match(card(api.id).className, /is-highlighted/);
+  assert.doesNotMatch(card(frontend.id).className, /turn-change-changed/);
+  btn('Last turn').click();
+  assert.match(card(frontend.id).className, /turn-change-changed/);
+  assert.doesNotMatch(card(api.id).className, /turn-change-changed/);
+  doubleClick(frontend.id);
+  assert.match(card(apps.id).className, /is-highlighted.*turn-change-changed/);
+  btn('Back').click();
+  snapshot({ focus: { action: 'highlight', nodes: ['component:api'] } });
+  assert.match(card(api.id).className, /is-highlighted/);
+  snapshot({ focus: { action: 'focus', nodes: [main.id] } });
+  assert.equal(card(main.id).attributes['aria-pressed'], 'true');
+});

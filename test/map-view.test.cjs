@@ -6,10 +6,9 @@ const Module = require('node:module');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const vm = require('node:vm');
 const { setTimeout: delay } = require('node:timers/promises');
 
-test('Open Map handles selection, file updates, the latest turn and claim navigation', { timeout: 15000 }, async t => {
+test('Open Map handles model builds, selection, file updates, the latest turn and claim navigation', { timeout: 15000 }, async t => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'assessment-map-test-')));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const extensionUri = { fsPath: path.resolve(__dirname, '..') };
@@ -20,6 +19,9 @@ test('Open Map handles selection, file updates, the latest turn and claim naviga
   const notices = [];
   const executed = [];
   const errors = [];
+  const consent = [];
+  const question = [];
+  let approval;
   const events = new EventEmitter();
   const disposables = { dispose() {} };
   const watchers = [];
@@ -31,16 +33,18 @@ test('Open Map handles selection, file updates, the latest turn and claim naviga
     Position: class { constructor(line, character) { Object.assign(this, { line, character }); } },
     Range: class { constructor(start, end) { Object.assign(this, { start, end }); } },
     ViewColumn: { Active: 1, Beside: 2 },
+    ProgressLocation: { Notification: 15 },
     Uri: { file: fsPath => ({ fsPath }), joinPath: (uri, ...parts) => ({ fsPath: path.join(uri.fsPath, ...parts) }) },
     extensions: { getExtension: () => ({ packageJSON: { version: '0.14.3' }, extensionUri }) },
     commands: { registerCommand: (id, fn) => commands.set(id, fn), executeCommand: (...args) => executed.push(args) },
     env: { clipboard: { writeText: text => clipboard.push(text) } },
     workspace: {
       workspaceFolders: [folder],
+      isTrusted: true,
       registerTextDocumentContentProvider: () => disposables,
       onDidCloseTextDocument: () => disposables,
       onDidSaveTextDocument: () => disposables,
-      getConfiguration: () => ({ get: () => undefined }),
+      getConfiguration: () => ({ get: (_, fallback) => fallback }),
       openTextDocument: async uri => ({ uri, lineCount: (await fs.readFile(uri.fsPath, 'utf8')).split('\n').length }),
       createFileSystemWatcher: ({ pattern }) => {
         const watcher = { pattern, onDidCreate: fn => { watcher.create = fn; }, onDidChange() {}, onDidDelete() {}, dispose() {} };
@@ -61,7 +65,15 @@ test('Open Map handles selection, file updates, the latest turn and claim naviga
       showOpenDialog: () => [{ fsPath: path.join(root, 'analysis.json'), scheme: 'file' }],
       showErrorMessage: message => errors.push(message),
       showInformationMessage: message => notices.push(message),
-      showWarningMessage: message => errors.push(message),
+      showWarningMessage: (message, options, ...buttons) => {
+        if (!options?.modal) return errors.push(message);
+        consent.push({ message, options, buttons });
+        return buttons.find(button => button.title === approval);
+      },
+      showInputBox: options => { question.push(options); },
+      withProgress: (_options, task) => task({ report() {} }, {
+        onCancellationRequested: () => disposables
+      }),
       showTextDocument: (doc, options) => documents.push({ doc, options })
     }
   };
@@ -93,10 +105,14 @@ test('Open Map handles selection, file updates, the latest turn and claim naviga
   t.after(() => disposePanel?.());
   await commands.get('architectureAssessment.open')();
   assert.match(panel.webview.html, /media\/map\.js/);
+  assert.match(panel.webview.html, /media\/architecture-view\.js/);
+  assert.match(panel.webview.html, /media\/architecture\.css/);
   const ready = once(events, 'snapshot');
   await receive({ type: 'ready' });
   const [{ snapshot }] = await ready;
   assert.equal(snapshot.lastTurn.index, 1);
+  assert.equal(snapshot.system, null);
+  assert.equal(snapshot.systemStale, 0);
   assert.equal(snapshot.intent.documentsChanged, undefined);
   const node = snapshot.nodes.find(item => item.file === 'main.js' && item.label === 'start');
   const removed = snapshot.nodes.find(item => item.file === 'main.js' && item.label === 'retired');
@@ -171,7 +187,52 @@ test('Open Map handles selection, file updates, the latest turn and claim naviga
   await receive({ type: 'map-selection', fingerprint: updated.fingerprint, ids: [removed.id] });
   await assert.rejects(fs.stat(selection), { code: 'ENOENT' });
 
-  await receive({ type: 'map-selection', fingerprint: next.fingerprint, ids: [node.id] });
+  const modelFile = path.join(root, '.architecture-assessment/model.json');
+  await receive({ type: 'build-system' });
+  assert.equal(consent[0].message, 'Build architecture map');
+  assert.deepEqual(consent[0].buttons.map(button => button.title), ['Build', 'Build without AI', 'Cancel']);
+  assert.equal(consent[0].buttons.at(-1).isCloseAffordance, true);
+  assert.match(consent[0].options.detail, /Engine: codex\n\d+ requests? · \d+ units?/);
+  assert.match(consent[0].options.detail, /Document and code excerpts are sent/);
+  await assert.rejects(fs.stat(modelFile), { code: 'ENOENT' });
+
+  approval = 'Build without AI';
+  const builtMap = once(events, 'snapshot');
+  await receive({ type: 'build-system' });
+  const [{ snapshot: architected }] = await builtMap;
+  assert.equal(consent.length, 2);
+  assert.equal(architected.systemStale, 0);
+  const mainBox = architected.system.nodes.find(box => box.kind === 'file' && box.code.includes('main.js'));
+  assert.ok(mainBox);
+  await receive({ type: 'map-selection', fingerprint: architected.fingerprint, ids: [mainBox.id] });
+  assert.deepEqual(JSON.parse(await fs.readFile(selection, 'utf8')).nodes,
+    [{ id: mainBox.id, label: mainBox.title, file: 'main.js' }]);
+  await receive({ type: 'open-code', path: 'main.js', line: 2 });
+  assert.equal(documents.at(-1).doc.uri.fsPath, path.join(root, 'main.js'));
+  assert.equal(documents.at(-1).options.selection.start.line, 1);
+  await receive({ type: 'explain', id: mainBox.id });
+  assert.match(question[0].value, /Explain main\.js\./);
+
+  await write('.architecture-assessment/view.json', { version: 1, fingerprint: architected.fingerprint,
+    title: 'Focus on main', nodes: [mainBox.id], action: 'focus' });
+  const focusedMap = once(events, 'snapshot');
+  await receive({ type: 'refresh' });
+  const [{ snapshot: focused }] = await focusedMap;
+  assert.deepEqual(focused.focus.nodes, [mainBox.id]);
+  assert.equal(focused.focus.action, 'focus');
+
+  const staleMap = once(events, 'snapshot');
+  await fs.appendFile(path.join(root, 'main.js'), 'export const changed = true;\n');
+  await receive({ type: 'refresh' });
+  const [{ snapshot: stale }] = await staleMap;
+  assert.ok(stale.systemStale > 0);
+  assert.equal(stale.focus, undefined);
+  approval = undefined;
+  await receive({ type: 'build-system' });
+  assert.equal(consent[2].message, 'Update architecture map');
+  assert.equal(JSON.parse(await fs.readFile(modelFile, 'utf8')).meta.builtAt, architected.system.meta.builtAt);
+
+  await receive({ type: 'map-selection', fingerprint: stale.fingerprint, ids: [node.id] });
   await write('analysis.json', { components: [{ component_id: 'imported', name: 'Imported component' }] });
   const importReady = once(events, 'snapshot');
   await receive({ type: 'import' });
@@ -184,102 +245,4 @@ test('Open Map handles selection, file updates, the latest turn and claim naviga
   await receive({ type: 'map-selection', fingerprint: imported.fingerprint, ids: [imported.nodes[0].id] });
   await assert.rejects(fs.stat(selection), { code: 'ENOENT' });
   assert.deepEqual(errors, []);
-});
-
-test('Intent renders an actionable summary, collapses secondary claims and sends actions', async () => {
-  class Element {
-    constructor(tagName) { Object.assign(this, { tagName, children: [], attributes: {}, listeners: {}, open: false }); }
-    append(...children) { this.children.push(...children); }
-    replaceChildren() { this.children = []; }
-    setAttribute(name, value) { this.attributes[name] = value; }
-    addEventListener(name, listener) { this.listeners[name] = listener; }
-    click() { this.listeners.click(); }
-    set textContent(value) { this.text = value; }
-    get textContent() { return (this.text ?? '') + this.children.map(child => child.textContent).join(''); }
-  }
-  const app = new Element('main');
-  app.dataset = { startView: 'intent' };
-  const messages = [];
-  const events = {};
-  const context = vm.createContext({
-    acquireVsCodeApi: () => ({ getState() {}, setState() {}, postMessage: message => messages.push({ ...message }) }),
-    document: { querySelector: selector => selector === '#app' ? app : null, createElement: tag => new Element(tag) },
-    window: { addEventListener: (name, listener) => { events[name] = listener; } }
-  });
-  const code = await fs.readFile(path.join(__dirname, '../media/map.js'), 'utf8');
-  vm.runInContext(code, context);
-  vm.runInContext('showNode = id => send("shown", { id })', context);
-  const fileNode = { id: 'file:src/a.ts', kind: 'file', file: 'src/a.ts' };
-  const render = intent => events.message({ data: { type: 'snapshot', snapshot: { nodes: [fileNode], edges: [], intent } } });
-  const all = (node = app) => [node, ...node.children.flatMap(all)];
-  const buttons = (label, node) => all(node).filter(item => item.tagName === 'button' && item.textContent === label);
-
-  render({ available: false, groups: [] });
-  assert.match(app.textContent, /No document claims yet\./);
-  assert.match(buttons('Extract claims from docs')[0].className, /\bprimary\b/);
-  buttons('Extract claims from docs')[0].click();
-  assert.deepEqual(messages.at(-1), { type: 'extract-claims' });
-
-  const items = (id, label, extra) => ({ id, label, doc: 'design.md', line: 3, ...extra });
-  render({ available: true, documentsChanged: 2, groups: [
-    { value: 'mismatch', claims: [items('mismatch', 'MISMATCH (contradicted)', {
-      needsAttention: true, mapNode: fileNode.id, evidence: ['checked: package.json', 'src/a.ts:1']
-    })] },
-    { value: 'outdated', claims: [
-      items('built', 'PLANNED, NOW BUILT (document out of date)', { needsAttention: true }),
-      items('artifact', 'PLANNED, ARTIFACT EXISTS (plan itself not verified)', { needsAttention: true })
-    ] },
-    { value: 'open-plans', claims: [items('planned', 'OPEN WORK (planned, not built yet)')] },
-    { value: 're-read', claims: [items('stale', 'HOLDS', { stale: true })] },
-    { value: 'holds', claims: [items('holds', 'HOLDS')] },
-    { value: 'unchecked', claims: [items('unchecked', 'UNCHECKED', { reason: 'import not resolved' }),
-      items('descriptive', 'UNCHECKED', { reason: 'not structural', quote: 'A descriptive statement' }),
-      items('pending', 'PENDING', { value: 'pending' })] }
-  ] });
-  assert.match(app.textContent, /1 mismatch · 2 outdated · 1 open plans · 1 to re-read · 1 hold · 3 not checkable/);
-  assert.match(app.textContent, /2 documents changed since claims were extracted/);
-  buttons('Re-extract')[0].click();
-  assert.deepEqual(messages.at(-1), { type: 'extract-claims' });
-  const groups = app.children.filter(item => item.className === 'intent-group');
-  assert.deepEqual(groups.map(item => [item.tagName, item.children[0].textContent, item.open]), [
-    ['details', 'Mismatch', true], ['details', 'Document out of date', true],
-    ['details', 'Open plans', false], ['details', 'Re-read: code changed after the document', false],
-    ['details', 'Holds', false], ['details', 'Unchecked', false]
-  ]);
-  assert.match(groups[0].textContent, /MISMATCH/);
-  assert.match(groups[1].textContent, /PLANNED, NOW BUILT.+PLANNED, ARTIFACT EXISTS/);
-  assert.match(groups[2].textContent, /OPEN WORK/);
-  assert.match(groups[3].textContent, /STALE DOCUMENT/);
-  assert.deepEqual(all(groups[0]).filter(item => item.tagName === 'p' &&
-    /^(?:Checked|Evidence) · /.test(item.textContent)).map(item => item.textContent),
-  ['Checked · package.json', 'Evidence · src/a.ts:1']);
-  assert.match(groups[5].textContent, /Not checkable by static analysis \(descriptive\)A descriptive statement/);
-  assert.match(groups[5].textContent, /Pending.*PENDING/);
-  assert.equal(buttons('Open in document', groups[0]).length, 1);
-  assert.equal(buttons('Show on map', groups[0]).length, 1);
-  assert.equal(buttons('Copy fix prompt', groups[0]).length, 1);
-  assert.equal(buttons('Copy fix prompt', groups[1]).length, 2);
-  assert.equal(buttons('Copy fix prompt').length, 3);
-  buttons('Open in document', groups[0])[0].click();
-  buttons('Show on map', groups[0])[0].click();
-  buttons('Copy fix prompt', groups[0])[0].click();
-  assert.deepEqual(messages.slice(-3), [{ type: 'open-claim', id: 'mismatch' },
-    { type: 'shown', id: fileNode.id }, { type: 'copy-fix-prompt', id: 'mismatch' }]);
-
-  render({ available: true, documentsChanged: 0, groups: [] });
-  assert.equal(buttons('Re-extract').length, 0);
-  assert.match(app.textContent, /The claims file contains no claims\./);
-  assert.equal(app.children.find(item => item.className === 'intent-summary').textContent, '0 mismatch');
-
-  const { checkClaim } = require('../src/intent.cjs');
-  const { groupIntentClaims } = require('../src/map-state.cjs');
-  const runNode = { id: 'file:src/run.ts', kind: 'file', file: 'src/run.ts' };
-  const graph = { nodes: [runNode], edges: [] };
-  const forward = { id: 'run', kind: 'structural', time: 'forward', predicate: { op: 'exists', args: ['run.ts'] } };
-  const intentGroups = groupIntentClaims({ claims: [forward], statuses: [checkClaim(graph, forward)], graph });
-  assert.deepEqual(intentGroups.map(group => group.value), ['outdated']);
-  events.message({ data: { type: 'snapshot', snapshot: { ...graph, intent: { available: true, groups: intentGroups } } } });
-  assert.equal(buttons('Show on map').length, 1);
-  buttons('Show on map')[0].click();
-  assert.deepEqual(messages.at(-1), { type: 'shown', id: runNode.id });
 });

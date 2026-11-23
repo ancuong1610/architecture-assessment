@@ -1,0 +1,155 @@
+.architecture-view { margin-block-start: 14px; }
+
+.architecture-toolbar, .architecture-navigation, .architecture-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.architecture-toolbar { margin-block-end: 10px; }
+.architecture-toolbar .breadcrumbs { flex: 1 1 160px; }
+.architecture-toolbar:focus-visible { outline: 2px solid var(--vscode-focusBorder, var(--accent)); }
+
+.architecture-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(235px, 23%);
+  align-items: start;
+  gap: 12px;
+}
+.architecture-viewport {
+  min-height: 300px;
+  overflow: auto;
+  display: grid;
+  align-items: center;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background-color: var(--paper);
+  background-image: radial-gradient(circle, var(--speckle) .65px, transparent .8px);
+  background-size: 16px 16px;
+}
+.architecture-viewport:focus-visible { outline: 2px solid var(--vscode-focusBorder, var(--accent)); }
+.architecture-frame { position: relative; margin-inline: auto; overflow: hidden; }
+.architecture-stage { position: absolute; transform-origin: top left; }
+.architecture-connections { position: absolute; top: 0; left: 0; }
+.architecture-edge { fill: none; stroke: var(--edge); stroke-width: 1.5; }
+.architecture-arrow { fill: var(--edge); }
+.architecture-edge-label {
+  font: 600 12px var(--sans);
+  fill: var(--ink);
+  stroke: var(--paper);
+  stroke-width: 5;
+  stroke-linejoin: round;
+  paint-order: stroke;
+}
+
+.architecture-card {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px;
+  text-align: start;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--node-border);
+  border-radius: 6px;
+  box-shadow: 0 1px 3px #0002;
+}
+.architecture-card:hover, .architecture-card[aria-pressed="true"] { border-color: var(--accent); }
+.architecture-card[aria-pressed="true"] {
+  background: var(--selected);
+  color: var(--vscode-list-activeSelectionForeground, var(--ink));
+}
+.architecture-card.is-highlighted { box-shadow: 0 0 0 2px var(--accent); }
+.architecture-card[class*="turn-change-"] { border-inline-start: 3px var(--turn-line) var(--turn-change); }
+.architecture-kind {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--quiet);
+  font-size: 11px;
+  line-height: 16px;
+  text-transform: capitalize;
+}
+.architecture-card[aria-pressed="true"] .architecture-kind,
+.architecture-card[aria-pressed="true"] .architecture-card-role { color: inherit; }
+.architecture-kind svg, .architecture-detail-heading svg {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  color: var(--accent);
+}
+.architecture-card-title, .architecture-card-role, .architecture-badge {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.architecture-card-title { font-size: 14px; font-weight: 700; line-height: 18px; }
+.architecture-card-role { color: var(--quiet); font-size: 12px; line-height: 16px; }
+.architecture-badges { display: flex; gap: 3px; }
+.architecture-badge {
+  display: inline-block;
+  max-width: 100%;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  padding-inline: 3px;
+  font-size: 10px;
+  line-height: 14px;
+}
+.architecture-card-flags {
+  display: flex;
+  gap: 3px;
+  position: absolute;
+  inset-block-start: 9px;
+  inset-inline-end: 7px;
+}
+.architecture-card-flags span {
+  font-size: 10px;
+  line-height: 15px;
+  padding-inline: 3px;
+  background: var(--paper);
+  border: 1px solid currentColor;
+  border-radius: 3px;
+}
+.architecture-highlight-mark { color: var(--accent); }
+.architecture-turn-mark { color: var(--turn-change); }
+
+.architecture-empty {
+  min-height: 180px;
+  display: grid;
+  gap: 10px;
+  justify-items: center;
+  align-content: center;
+}
+.architecture-empty h2 { color: var(--ink); }
+.architecture-banner {
+  background: var(--surface);
+  border-inline-start: 3px solid var(--modified);
+  padding: 5px 10px;
+  margin-bottom: 10px;
+}
+.architecture-banner p, .architecture-note p { margin-block: 4px; }
+.architecture-note { overflow-wrap: anywhere; margin-block: 8px; }
+
+.architecture-details { overflow-wrap: anywhere; }
+.architecture-detail-heading { display: flex; align-items: center; gap: 7px; margin-block-end: 6px; }
+.architecture-detail-heading h3 { margin: 0; }
+.architecture-detail-group { margin-block-start: 12px; }
+.architecture-detail-group h4 { margin-block: 0 4px; font-size: 12px; }
+.architecture-detail-group ul { padding-inline-start: 17px; margin: 0; }
+.architecture-detail-group li { margin-block: 2px; }
+.architecture-behaviour > span { display: block; }
+
+@media (max-width: 760px) {
+  .architecture-layout { grid-template-columns: minmax(0, 1fr); }
+}

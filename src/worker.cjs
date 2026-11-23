@@ -1,7 +1,9 @@
 const { parentPort, workerData } = require('node:worker_threads');
-const { snapshot } = require('./snapshot.cjs');
+const { snapshot, localFile, readJson, validateFocus, VIEW } = require('./snapshot.cjs');
 const { readTurns, latestTurn, readIntent, carryPending } = require('./turns.cjs');
 const { turnOverlay, groupIntentClaims } = require('./map-state.cjs');
+const { collectSystemFacts } = require('./system-facts.cjs');
+const { buildSkeleton, changedNodes, loadModel } = require('./system-model.cjs');
 
 async function mapIntent(root, graph, latest) {
   const [checked, turn] = await Promise.all([
@@ -18,13 +20,31 @@ async function mapIntent(root, graph, latest) {
 }
 
 async function analyze({ root, options, includeMapState }) {
-  const graph = await snapshot(root, options);
+  const graph = await snapshot(root, includeMapState ? { ...options, loadFocus: false } : options);
   if (includeMapState) {
     const latest = readTurns(root).then(latestTurn);
-    [graph.lastTurn, graph.intent] = await Promise.all([
+    [graph.lastTurn, graph.intent, graph.system] = await Promise.all([
       latest.then(turn => turnOverlay(turn, graph)).catch(error => ({ error: error.message })),
-      mapIntent(root, graph, latest).catch(error => ({ error: error.message }))
+      mapIntent(root, graph, latest).catch(error => ({ error: error.message })),
+      loadModel(root)
     ]);
+    graph.systemStale = 0;
+    if (graph.system) {
+      const facts = await collectSystemFacts(root, graph);
+      graph.systemStale = changedNodes(graph.system, buildSkeleton(facts, graph)).length;
+    }
+    const view = await localFile(root, VIEW);
+    if (view) {
+      try {
+        const report = await readJson(view, 128 * 1024);
+        if (!report?.fingerprint) throw new Error('Publish the focus view with the CLI to bind it to this analysis.');
+        const focusGraph = { ...graph, nodes: [...graph.nodes, ...(graph.system?.nodes ?? [])] };
+        graph.focus = validateFocus(report, focusGraph);
+        if (['focus', 'highlight'].includes(report.action)) graph.focus.action = report.action;
+      } catch (error) {
+        graph.warnings.push('Cannot load focus view. ' + error.message);
+      }
+    }
   }
   return graph;
 }
