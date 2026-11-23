@@ -55,6 +55,91 @@ test("sync checks defer each new predicate to the repository-backed checker", ()
   }
 });
 
+test("v2.2 checks A3SE-style npm workspace manifests and reports the declaring member line", async t => {
+  const root = await fixture(t, {
+    "package.json": '{"workspaces":["frontend/apps/*","frontend/packages/*"]}',
+    "frontend/apps/customer/package.json": '{\n  "dependencies": {\n    "react": "19"\n  },\n  "devDependencies": {"vite": "6"}\n}',
+    "frontend/packages/ui/package.json": '{"dependencies":{"typescript":"5"}}',
+    "frontend/apps/customer/nested/package.json": '{"dependencies":{"deep-dependency":"1"}}',
+    "tools/package.json": '{"dependencies":{"tool-dependency":"1"}}',
+  });
+  for (const [name, location] of [["react", "frontend/apps/customer/package.json:3"],
+    ["vite", "frontend/apps/customer/package.json:5"], ["typescript", "frontend/packages/ui/package.json:1"]]) {
+    assert.deepEqual(await check(root, "declares_dependency", ["package.json", name]),
+      status("declares_dependency", "holds", [location]));
+  }
+  for (const name of ["deep-dependency", "tool-dependency"]) {
+    assert.equal((await check(root, "declares_dependency", ["package.json", name])).value, "contradicted");
+  }
+  assert.equal((await check(root, "declares_dependency", ["tools/package.json", "react"])).value, "contradicted");
+});
+
+test("v2.2 includes object and pnpm workspaces from the inventory and retains member gaps", async t => {
+  const root = await fixture(t, {
+    ".gitignore": "ignored/\n",
+    "package.json": '{"workspaces":{"packages":["./plugins/**/widget/","ignored/*"]}}',
+    "pnpm-workspace.yaml": "packages:\n  - 'apps/*' # apps\n  - \"packages/**\"\n",
+    "plugins/widget/package.json": '{"dependencies":{"direct":"1"}}',
+    "plugins/nested/widget/package.json": '{"dependencies":{"nested":"1"}}',
+    "apps/mobile/package.json": '{"dependencies":{"mobile":"1"}}',
+    "packages/deep/leaf/package.json": '{"dependencies":{"leaf":"1"}}',
+    "packages/broken/package.json": "{",
+    "ignored/one/package.json": '{"dependencies":{"hidden":"1"}}',
+    "node_modules/ignored/package.json": '{"dependencies":{"hidden":"1"}}',
+  });
+  for (const [name, file] of [["direct", "plugins/widget"], ["nested", "plugins/nested/widget"],
+    ["mobile", "apps/mobile"], ["leaf", "packages/deep/leaf"]]) {
+    assert.deepEqual(await check(root, "declares_dependency", ["package.json", name]),
+      status("declares_dependency", "holds", [file + "/package.json:1"]));
+  }
+  assert.deepEqual(await check(root, "declares_dependency", ["package.json", "hidden"]),
+    status("declares_dependency", "unchecked", ["packages/broken/package.json: parse error"], "incomplete evidence"));
+});
+
+test("v2.2 accepts pnpm flow lists and leaves unreadable members as gaps", async t => {
+  const root = await fixture(t, {
+    "package.json": "{}",
+    "pnpm-workspace.yaml": "packages: [\n  'apps/*', # include apps\n  '!apps/demo',\n]\ncatalog: {}\n",
+    "apps/mobile/package.json": '{"dependencies":{"mobile":"1"}}',
+    "apps/demo/package.json": '{"dependencies":{"demo":"1"}}',
+  });
+  await fs.mkdir(path.join(root, "apps/link"));
+  await fs.symlink("../mobile/package.json", path.join(root, "apps/link/package.json"));
+  assert.deepEqual(await check(root, "declares_dependency", ["package.json", "mobile"]),
+    status("declares_dependency", "holds", ["apps/mobile/package.json:1"]));
+  assert.deepEqual(await check(root, "declares_dependency", ["package.json", "demo"]),
+    status("declares_dependency", "unchecked", ["apps/link/package.json: symlink"], "incomplete evidence"));
+});
+
+test("v2.2 text predicates resolve shorthand paths including both named-test operands", async t => {
+  const root = await fixture(t, {
+    "backend/src/cct/__init__.py": "",
+    "backend/src/cct/api/__init__.py": "",
+    "backend/src/cct/api/dependencies.py": "def get_current_actor():\n    return None\n",
+    "backend/src/cct/api/test_actor.py": "from .dependencies import get_current_actor\ndef test_actor():\n    assert get_current_actor() is None\n",
+    "backend/src/cct/api/package.json": '{"dependencies":{"react":"19"}}',
+    "a/duplicate.txt": "needle",
+    "b/duplicate.txt": "needle",
+  });
+  const graph = await require("../src/snapshot.cjs").snapshot(root, { loadFocus: false });
+  const reason = "resolved package path cct -> backend/src/cct";
+  const target = "backend/src/cct/api/dependencies.py";
+  assert.deepEqual(await check(root, "tested_by", [
+    "cct/api/dependencies.py#get_current_actor", "test_actor.py::test_actor"
+  ], { graph }), status("tested_by", "holds", ["backend/src/cct/api/test_actor.py:1 -> " + target],
+    reason + "; resolved bare name test_actor.py -> backend/src/cct/api/test_actor.py; test present; not executed"));
+  assert.deepEqual(await check(root, "contains", ["cct/api/dependencies.py", "return None"]),
+    status("contains", "holds", [target + ":2"], reason));
+  assert.deepEqual(await check(root, "not_contains", ["dependencies.py", "return None"]),
+    status("not_contains", "contradicted", [target + ":2"], "resolved bare name dependencies.py -> " + target));
+  assert.deepEqual(await check(root, "declares_dependency", ["cct/api/package.json", "react"]),
+    status("declares_dependency", "holds", ["backend/src/cct/api/package.json:1"], reason));
+  assert.deepEqual(await check(root, "contains", ["duplicate.txt", "needle"]), {
+    ...status("contains", "not built", ["duplicate.txt"]),
+    hints: ["ambiguous bare name: a/duplicate.txt, b/duplicate.txt"]
+  });
+});
+
 test("contains and not_contains use case-insensitive literal text within a line and exact inventory paths", async t => {
   const root = await fixture(t, { "ci/action.yml": "steps:\r\n- run: OXFMT [check]\r\nsecond\nline",
     "ci-extra/other.md": "unrelated match" });

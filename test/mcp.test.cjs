@@ -190,27 +190,35 @@ test('MCP reports the latest completed turn and keeps edited claims pending unti
 
 test('MCP exposes the same actionable fix prompt for live and recorded claims', { timeout: 30000 }, async t => {
   const { root, write } = fixture(t);
-  write('design.md', '# Design\n\nThe API exists.\nThe UI is planned.\nThere is a search module.\n');
+  write('design.md', '# Design\n\nThe API exists.\nThe UI is planned.\nThere is a search module.\nAn export module is planned.\nA store rewrite is planned.\n');
   write('.architecture-assessment/claims.json', JSON.stringify({ claims: [
     { id: 'holds', doc: 'design.md', quote: 'The API exists.', kind: 'structural',
       predicate: { op: 'exists', args: ['api/main.ts'] } },
     { id: 'built', doc: 'design.md', quote: 'The UI is planned.', kind: 'structural', time: 'forward',
       predicate: { op: 'exists', args: ['api/main.ts'] } },
     { id: 'missing', doc: 'design.md', quote: 'There is a search module.', kind: 'structural',
-      predicate: { op: 'exists', args: ['api/search.ts'] } }
+      predicate: { op: 'exists', args: ['api/search.ts'] } },
+    { id: 'open', doc: 'design.md', quote: 'An export module is planned.', kind: 'structural', time: 'forward',
+      predicate: { op: 'exists', args: ['api/export.ts'] } },
+    { id: 'artifact', doc: 'design.md', quote: 'A store rewrite is planned.', kind: 'structural', time: 'forward', scope: 'part',
+      predicate: { op: 'exists', args: ['db/store.ts'] } }
   ] }));
   await beginTurn(root, 'prompts', 0);
   await endTurn(root, 'prompts', 0);
   const server = client(t, root);
   const resolution = 'Decide whether the document or the code is out of date. Make the smaller correct change to one of them, explain which and why, and do not change anything else.';
   const { claims } = await server.call('get_intent');
-  const [holds, built, missing] = claims;
+  const [holds, built, missing, open, artifact] = claims;
+  const documentUpdate = 'Update the project document to reflect the verified state of the code. Explain what changed in the document and why.';
+  assert.equal(Object.hasOwn(open, 'fixPrompt'), false);
+  assert.match(artifact.fixPrompt, /PLANNED, ARTIFACT EXISTS/);
+  assert.ok(artifact.fixPrompt.endsWith(documentUpdate));
   assert.equal(Object.hasOwn(holds, 'fixPrompt'), false);
   assert.equal(built.fixPrompt, [
     'The project document design.md:4 says: "The UI is planned.".',
     'The architecture check exists(api/main.ts) returned PLANNED, NOW BUILT (document out of date).',
     ...(built.evidence.length ? [`Evidence: ${built.evidence.join('; ')}`] : []),
-    resolution
+    documentUpdate
   ].join('\n'));
   assert.equal(missing.fixPrompt, [
     'The project document design.md:5 says: "There is a search module.".',

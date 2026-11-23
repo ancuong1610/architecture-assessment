@@ -37,6 +37,86 @@ function textOperands({ op, args }) {
   return op === "tested_by" && typeof args[1] === "string" ? [args[0], testOperand(args[1]).file] : args.slice(0, 1);
 }
 
+function operandResolver(files, { symlinks = [], truncated } = {}) {
+  const paths = new Set();
+  const directories = new Set();
+  const basenames = new Map();
+  const packages = new Map();
+  const initDirectories = [];
+  function add(index, name, path) {
+    if (!index.has(name)) index.set(name, []);
+    index.get(name).push(path);
+  }
+  for (const file of [...new Set(files)].sort()) {
+    if (!localPath(file) || file.split("/").includes("node_modules")) continue;
+    paths.add(file);
+    add(basenames, posix.basename(file), file);
+    for (let slash = file.lastIndexOf("/"); slash > 0; slash = file.lastIndexOf("/", slash - 1)) {
+      const directory = file.slice(0, slash + 1);
+      if (directories.has(directory)) break;
+      directories.add(directory);
+    }
+    if (file.endsWith("/__init__.py")) initDirectories.push(posix.dirname(file));
+  }
+  // Only a top-level import package under a source root (src/, lib/, or a folder with Python project
+  // metadata) makes a package-relative path unambiguous. A package moved under another folder
+  // (infra/repo_utils) must stay a drift, not be resolved away.
+  const sourceRoot = parent => ["src", "lib"].includes(posix.basename(parent)) ||
+    ["pyproject.toml", "setup.py", "setup.cfg"].some(name => paths.has(parent + "/" + name));
+  // Every same-named package counts toward ambiguity; only one under a source root may be resolved to.
+  const eligible = new Set();
+  for (const directory of initDirectories) {
+    add(packages, posix.basename(directory), directory);
+    const parent = posix.dirname(directory);
+    if (parent !== "." && !paths.has(parent + "/__init__.py") && sourceRoot(parent)) eligible.add(directory);
+  }
+  const links = new Set(symlinks);
+  const exists = path => path.endsWith("/") ? directories.has(path) : paths.has(path);
+  const isExact = path => {
+    if (exists(path)) return true;
+    if (!links.size) return false;
+    for (let end = path.length; end > 0; end = path.lastIndexOf("/", end - 1)) {
+      if (links.has(path.slice(0, end))) return true;
+    }
+    return false;
+  };
+  return (operand, separator) => {
+    const candidates = [operand];
+    if (separator === "::") {
+      candidates[0] = testOperand(operand).file;
+    } else if (separator === "#" && !operand.endsWith("/")) {
+      for (let index = operand.lastIndexOf("#"); index > 0; index = operand.lastIndexOf("#", index - 1)) {
+        candidates.push(operand.slice(0, index));
+      }
+    }
+    if (truncated || candidates.some(isExact)) return { operand };
+    let hint;
+    for (const path of candidates) {
+      if (!localPath(path.replace(/\/$/, ""))) continue;
+      const suffix = operand.slice(path.length);
+      const slash = path.indexOf("/");
+      if (slash < 0) {
+        const matches = basenames.get(path) ?? [];
+        if (matches.length === 1) {
+          return { operand: matches[0] + suffix, reason: `resolved bare name ${path} -> ${matches[0]}` };
+        }
+        if (matches.length > 1) hint = "ambiguous bare name: " + matches.slice(0, 3).join(", ");
+      } else {
+        const name = path.slice(0, slash);
+        const matches = packages.get(name) ?? [];
+        if (matches.length !== 1) continue;
+        const [directory] = matches;
+        if (!eligible.has(directory)) continue;
+        const replacement = directory + path.slice(slash);
+        if (exists(replacement)) {
+          return { operand: replacement + suffix, reason: `resolved package path ${name} -> ${directory}` };
+        }
+      }
+    }
+    return { operand, hint };
+  };
+}
+
 function validOperands(op, [operand, arg]) {
   if (!localPath(operand.replace(/\/$/, ""))) return false;
   if (op === "declares_dependency") return PACKAGE_NAME.test(arg);
@@ -58,6 +138,7 @@ function textInventory(repositoryFiles) {
     paths: new Set(files),
     unsupported: candidates.filter(file => !localPath(file)),
     regular: inventory ? new Set(repositoryFiles) : undefined,
+    symlinks: inventory?.symlinks,
     truncated: inventory?.truncated,
     unavailable: inventory && !inventory.git
   };
@@ -643,6 +724,122 @@ function compareSimilarDependencies(left, right) {
     left.name.localeCompare(right.name, "und");
 }
 
+function packageWorkspacePatterns(text) {
+  const { workspaces } = JSON.parse(text);
+  const patterns = Array.isArray(workspaces) ? workspaces : workspaces?.packages;
+  return Array.isArray(patterns) ? patterns : [];
+}
+
+// Read the top-level pnpm packages sequence without interpreting other YAML settings.
+function pnpmWorkspacePatterns(text) {
+  const comment = /("(?:\\.|[^"\\])*"|'(?:''|[^'])*')|(?:^|[ \t])#.*$/g;
+  const lines = text.split(/\r\n?|\n/).map(line => line.replace(comment, "$1")).filter(line => line.trim());
+  const key = /^(?:packages|'packages'|"packages")\s*:\s*(.*)$/;
+  const index = lines.findIndex(line => key.test(line));
+  if (index < 0) return [];
+  const inline = lines[index].match(key)[1];
+  const scalars = [];
+  const scalar = /^(?:"(?:\\.|[^"\\])*"|'(?:''|[^'])*'|[^\s,'"[\]{}#&*!>|][^,\s[\]{}]*)/;
+  if (inline.startsWith("[")) {
+    let rest = [inline.slice(1), ...lines.slice(index + 1)].join("\n").trimStart();
+    while (!rest.startsWith("]")) {
+      const match = rest.match(scalar);
+      if (!match) throw new SyntaxError("Expected a workspace pattern");
+      scalars.push(match[0]);
+      rest = rest.slice(match[0].length).trimStart();
+      if (rest.startsWith(",")) rest = rest.slice(1).trimStart();
+      else if (!rest.startsWith("]")) throw new SyntaxError("Expected a workspace pattern separator");
+    }
+    if (!/^\][ \t]*(?:\n|$)/.test(rest)) throw new SyntaxError("Invalid workspace list");
+  } else {
+    if (inline) throw new SyntaxError("Expected a workspace list");
+    for (const line of lines.slice(index + 1)) {
+      const item = line.match(/^ *-\s+(.+)$/);
+      if (!item && /^\S/.test(line)) break;
+      const match = item?.[1].match(scalar);
+      if (!match || item[1].slice(match[0].length).trim()) {
+        throw new SyntaxError("Expected a workspace pattern");
+      }
+      scalars.push(match[0]);
+    }
+  }
+  return scalars.map(value => {
+    if (value.startsWith('"')) return JSON.parse(value);
+    if (value.startsWith("'")) return value.slice(1, -1).replace(/''/g, "'");
+    return value;
+  });
+}
+
+function workspaceSegment(pattern) {
+  const parts = pattern.split(/\*+/);
+  if (parts.length === 1) return name => name === pattern;
+  const prefix = parts[0], suffix = parts.at(-1);
+  const middle = parts.slice(1, -1);
+  return name => {
+    if (!name.startsWith(prefix) || !name.endsWith(suffix)) return false;
+    let offset = prefix.length;
+    for (const literal of middle) {
+      const index = name.indexOf(literal, offset);
+      if (index < 0) return false;
+      offset = index + literal.length;
+    }
+    return offset <= name.length - suffix.length;
+  };
+}
+
+function workspaceMatcher(pattern) {
+  if (typeof pattern !== "string") throw new SyntaxError("Expected a workspace pattern");
+  const exclude = pattern.startsWith("!");
+  const path = (exclude ? pattern.slice(1) : pattern).replace(/^\.\//, "").replace(/\/$/, "");
+  if (!localPath(path)) throw new SyntaxError("Invalid workspace pattern");
+  const parts = path.split("/").map(part => part === "**" ? null : workspaceSegment(part));
+  return { exclude, matches(segments) {
+    let positions = [0];
+    for (const part of parts) {
+      positions = part
+        ? positions.filter(index => index < segments.length && part(segments[index])).map(index => index + 1)
+        : Array.from({ length: segments.length - positions[0] + 1 }, (_, index) => positions[0] + index);
+      if (!positions.length) return false;
+    }
+    return positions.includes(segments.length);
+  } };
+}
+
+async function workspaceManifests(root, inventory, rootText, gaps) {
+  function readPatterns(file, parse, text) {
+    if (text === undefined) return [];
+    try {
+      return parse(text).map(workspaceMatcher);
+    } catch {
+      gaps.push(file + ": parse error");
+      return [];
+    }
+  }
+  const workspaces = [readPatterns("package.json", packageWorkspacePatterns, rootText)];
+  const pnpm = "pnpm-workspace.yaml";
+  if (inventory.paths.has(pnpm)) {
+    const entry = await inspect(root, pnpm);
+    const result = entry.absolute ? await readText(root, entry, pnpm) : entry;
+    if (result.gap) gaps.push(result.gap);
+    workspaces.push(readPatterns(pnpm, pnpmWorkspacePatterns, result.text));
+  }
+  const scopes = workspaces.map(matchers => ({
+    include: matchers.filter(matcher => !matcher.exclude),
+    exclude: matchers.filter(matcher => matcher.exclude),
+  })).filter(({ include }) => include.length);
+  if (!scopes.length) return [];
+  const member = file => {
+    if (!file.endsWith("/package.json")) return false;
+    const segments = posix.dirname(file).split("/");
+    return scopes.some(({ include, exclude }) =>
+      include.some(matcher => matcher.matches(segments)) && !exclude.some(matcher => matcher.matches(segments)));
+  };
+  for (const file of inventory.unsupported.filter(member)) gaps.push(file + ": unsupported path");
+  const files = inventory.files.filter(member);
+  if (files.length >= MAX_FILES) gaps.push("scope truncated");
+  return files.slice(0, MAX_FILES - 1);
+}
+
 async function checkText(root, inventory, op, [operand, arg], getPython) {
   const manifest = op === "declares_dependency";
   const followScripts = !manifest && ciScope(operand);
@@ -654,13 +851,18 @@ async function checkText(root, inventory, op, [operand, arg], getPython) {
   const similar = new Map();
   const scripts = [];
   let present = otherFilesPresent;
+  const workspaceRoot = manifest && operand === "package.json" && files.length > 0;
   for (const file of files) {
     const entry = await inspect(root, file);
     if (entry.gap) gaps.push(entry.gap);
+    const readable = entry.absolute && (!manifest || supported(file));
+    const result = readable ? await readText(root, entry, file) : {};
+    if (workspaceRoot && file === operand && (entry.absolute || entry.gap)) {
+      files.push(...await workspaceManifests(root, inventory, result.text, gaps));
+    }
     if (!entry.absolute) continue;
     present = true;
-    if (manifest && !supported(file)) continue;
-    const result = await readText(root, entry, file);
+    if (!readable) continue;
     if (result.gap) {
       gaps.push(result.gap);
       continue;
@@ -861,4 +1063,4 @@ async function checkTextPredicate(root, graph, { op, args }, inventory, coverage
     : checkText(root, inventory, op, args, getPython);
 }
 
-module.exports = { OPERATIONS, checkTextPredicate, textInventory, textOperands };
+module.exports = { OPERATIONS, checkTextPredicate, operandResolver, textInventory, textOperands };

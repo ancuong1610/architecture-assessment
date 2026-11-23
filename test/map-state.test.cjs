@@ -71,7 +71,7 @@ test('intent groups preserve scope labels, document anchors, moved hints and sta
     { claimId: 'b', value: 'holds', anchor: { line: 20 } },
     { claimId: 'a', value: 'contradicted', unanchored: true, anchor: { line: 6 }, stale: true, staleEvidence, hints }
   ] });
-  assert.deepEqual(groups.map(group => group.value), ['contradicted', 'holds']);
+  assert.deepEqual(groups.map(group => group.value), ['mismatch', 'outdated']);
   const [unanchored] = groups[0].claims;
   assert.equal(unanchored.line, undefined);
   assert.equal(unanchored.unanchored, true);
@@ -89,14 +89,16 @@ test('intent groups flag attention once and link actual predicate operands to th
   ] };
   const cases = [
     ['mismatch', 'contradicted', { op: 'depends_on', args: ['missing.ts', 'src/'] }, {}, true, 'component:src'],
-    ['planned', 'not built', { op: 'exists', args: ['missing.ts'] }, { time: 'forward' }, true],
+    ['planned', 'not built', { op: 'exists', args: ['missing.ts'] }, { time: 'forward', stale: true }, false],
     ['built', 'holds', { op: 'defines', args: ['src/a.ts', 'run'] }, { time: 'forward' }, true, 'typescript:src/a.ts#run'],
-    ['stale', 'holds', { op: 'exists', args: ['src/a.ts#run'] }, { stale: true }, true, 'typescript:src/a.ts#run'],
+    ['stale', 'holds', { op: 'exists', args: ['src/a.ts#run'] }, { stale: true }, false, 'typescript:src/a.ts#run'],
     ['stale-mismatch', 'contradicted', { op: 'exists', args: ['missing.ts'] }, { stale: true }, true],
+    ['artifact', 'holds', { op: 'exists', args: ['src/a.ts'] }, { time: 'forward', reason: 'location only', stale: true }, true, 'file:src/a.ts'],
     ['partial', 'holds', { op: 'exists', args: ['src/a.ts'] }, { time: 'forward', reason: 'partial: location only' }, false],
     ['literal', 'contradicted', { op: 'contains', args: ['missing.ts', 'src/a.ts'] }, {}, true],
     ['file', 'contradicted', { op: 'defines', args: ['src/a.ts', 'retired'] }, {}, true, 'file:src/a.ts'],
     ['test', 'contradicted', { op: 'tested_by', args: ['missing.ts', 'src/a.ts::test name'] }, {}, true, 'file:src/a.ts'],
+    ['stale-unchecked', 'unchecked', undefined, { stale: true }, false],
     ['description', 'unchecked', undefined, { reason: 'not structural' }, false],
     ['pending', 'pending', undefined, {}, false]
   ];
@@ -104,6 +106,14 @@ test('intent groups flag attention once and link actual predicate operands to th
     claims: cases.map(([id, , predicate]) => ({ id, predicate })),
     statuses: cases.map(([claimId, value, , details]) => ({ claimId, value, ...details }))
   });
+  assert.deepEqual(groups.map(group => [group.value, group.claims.map(item => item.id)]), [
+    ['mismatch', ['mismatch', 'stale-mismatch', 'literal', 'file', 'test']],
+    ['outdated', ['built', 'artifact']],
+    ['open-plans', ['planned']],
+    ['re-read', ['stale', 'stale-unchecked']],
+    ['holds', ['partial']],
+    ['unchecked', ['description', 'pending']]
+  ]);
   const items = new Map(groups.flatMap(group => group.claims.map(item => [item.id, item])));
   for (const [id, , , , needsAttention, mapNode] of cases) {
     assert.equal(items.get(id).needsAttention, needsAttention, id);
@@ -123,6 +133,13 @@ test('a fix prompt includes all evidence and hints without using an unverified l
     'Hints: first suggestion; second suggestion',
     'Decide whether the document or the code is out of date. Make the smaller correct change to one of them, explain which and why, and do not change anything else.'
   ].join('\n'));
+});
+
+test('a shorthand resolution preserves partial verification and its prompt eligibility', () => {
+  const claim = { time: 'forward', scope: 'part', predicate: { op: 'contains', args: ['ci.yml', 'check'] } };
+  const status = { value: 'holds', reason: 'resolved bare name ci.yml -> config/ci.yml; partial: predicate holds' };
+  assert.equal(intentLabel(status, claim), 'PLANNED, PARTIALLY VERIFIED');
+  assert.equal(intentFixPrompt(claim, status), undefined);
 });
 
 const evaluation = path.resolve(__dirname, '../../../Master Thesis/evaluation');
@@ -150,7 +167,17 @@ for (const [pilot, claimsFile, resultFile] of pilots) {
       const { statuses } = JSON.parse(readFileSync(resultPath, 'utf8'));
       const markdown = execFileSync('python3', ['-I', report, pilot, claimsPath, resultPath], { encoding: 'utf8' });
       const expected = [...markdown.matchAll(/^- \*\*(.+?)\*\* /gm)].map(match => match[1]);
-      const actual = groupIntentClaims({ claims, statuses }).flatMap(group => group.claims.map(claim => claim.label));
+      const items = new Map(groupIntentClaims({ claims, statuses })
+        .flatMap(group => group.claims.map(claim => [claim.id, claim])));
+      const valueOrder = ['contradicted', 'not built', 'holds', 'unchecked'];
+      // Compare the labels in the standalone report's status order.
+      const actual = [...statuses].sort((a, b) => {
+        const left = items.get(a.claimId).doc;
+        const right = items.get(b.claimId).doc;
+        return valueOrder.indexOf(a.value) - valueOrder.indexOf(b.value) ||
+          Number(b.time === 'forward') - Number(a.time === 'forward') ||
+          (left < right ? -1 : left > right ? 1 : 0);
+      }).map(status => items.get(status.claimId).label);
       assert.equal(expected.length, statuses.length);
       assert.deepEqual(actual, expected);
     });

@@ -77,24 +77,38 @@ function turnOverlay(turn, graph) {
 }
 
 const BUILT_PLAN = 'PLANNED, NOW BUILT (document out of date)';
+const PLAN_ARTIFACT = 'PLANNED, ARTIFACT EXISTS (plan itself not verified)';
+const OPEN_WORK = 'OPEN WORK (planned, not built yet)';
+const INTENT_GROUPS = ['mismatch', 'outdated', 'open-plans', 're-read', 'holds', 'unchecked'];
 
 function intentLabel(status, claim) {
   const { value, reason } = status;
   const forward = (status.time === undefined ? claim.time : status.time) === 'forward';
   const partial = reason?.includes('location only');
-  if (value === 'holds' && reason?.startsWith('partial: ')) return forward
+  const partialCheck = reason?.startsWith('partial: ') ||
+    (claim.scope === 'part' && OPERATIONS.has(claim.predicate?.op));
+  if (value === 'holds' && partialCheck) return forward
     ? 'PLANNED, PARTIALLY VERIFIED' : 'HOLDS (partial claim)';
   if (value === 'holds' && forward) return partial
-    ? 'PLANNED, ARTIFACT EXISTS (plan itself not verified)'
+    ? PLAN_ARTIFACT
     : BUILT_PLAN;
   if (value === 'not built' || value === 'contradicted') return forward
-    ? 'OPEN WORK (planned, not built yet)' : 'MISMATCH (' + value + ')';
+    ? OPEN_WORK : 'MISMATCH (' + value + ')';
   if (value === 'holds' && partial) return 'HOLDS (location only, behaviour unchecked)';
   return value.toUpperCase();
 }
 
-function needsAttention(status, label) {
-  return status.value === 'contradicted' || status.value === 'not built' || label === BUILT_PLAN || status.stale === true;
+function intentGroup(status, label) {
+  if (status.value === 'contradicted' || status.value === 'not built') {
+    return label === OPEN_WORK ? 'open-plans' : 'mismatch';
+  }
+  if (label === BUILT_PLAN || label === PLAN_ARTIFACT) return 'outdated';
+  if (status.stale === true) return 're-read';
+  return status.value === 'holds' ? 'holds' : 'unchecked';
+}
+
+function needsAttention(group) {
+  return group === 'mismatch' || group === 'outdated';
 }
 
 function intentLine(claim, status) {
@@ -105,7 +119,8 @@ function intentLine(claim, status) {
 function intentFixPrompt(claim, status) {
   if (!status) return;
   const label = intentLabel(status, claim);
-  if (!needsAttention(status, label)) return;
+  const group = intentGroup(status, label);
+  if (!needsAttention(group)) return;
   const line = intentLine(claim, status);
   const location = claim.doc && (line === undefined ? claim.doc : `${claim.doc}:${line}`);
   const { op, args } = claim.predicate ?? {};
@@ -114,7 +129,9 @@ function intentFixPrompt(claim, status) {
     op && Array.isArray(args) && `The architecture check ${op}(${args.join(', ')}) returned ${label}.`,
     status.evidence?.length && `Evidence: ${status.evidence.join('; ')}`,
     status.hints?.length && `Hints: ${status.hints.join('; ')}`,
-    'Decide whether the document or the code is out of date. Make the smaller correct change to one of them, explain which and why, and do not change anything else.'
+    group === 'outdated'
+      ? 'Update the project document to reflect the verified state of the code. Explain what changed in the document and why.'
+      : 'Decide whether the document or the code is out of date. Make the smaller correct change to one of them, explain which and why, and do not change anything else.'
   ].filter(Boolean).join('\n');
 }
 
@@ -147,16 +164,18 @@ function intentNodeLookup(graph) {
 function groupIntentClaims({ claims, statuses, graph }) {
   const byId = new Map(claims.map(claim => [claim.id, claim]));
   const findMapNode = intentNodeLookup(graph);
-  const groups = new Map(['contradicted', 'not built', 'holds', 'unchecked', 'pending'].map(value => [value, []]));
+  const groups = new Map(INTENT_GROUPS.map(value => [value, []]));
   for (const status of statuses) {
     const claim = byId.get(status.claimId);
-    const group = groups.get(status.value);
-    if (!claim || !group) continue;
+    if (!claim) continue;
     const label = intentLabel(status, claim);
-    const attention = needsAttention(status, label);
-    group.push({ ...status, id: claim.id, doc: claim.doc, quote: claim.quote, predicate: claim.predicate,
+    const group = intentGroup(status, label);
+    const attention = needsAttention(group);
+    const showOnMap = attention || group === 'open-plans' || group === 're-read';
+    groups.get(group).push({ ...status, time: status.time === undefined ? claim.time : status.time,
+      id: claim.id, doc: claim.doc, quote: claim.quote, scope: claim.scope, predicate: claim.predicate,
       label, line: intentLine(claim, status), needsAttention: attention,
-      mapNode: attention ? findMapNode(claim.predicate) : undefined });
+      mapNode: showOnMap ? findMapNode(claim.predicate) : undefined });
   }
   return [...groups].filter(([, items]) => items.length).map(([value, items]) => ({
     value, claims: items.sort((a, b) => Number(b.time === 'forward') - Number(a.time === 'forward') ||

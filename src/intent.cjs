@@ -4,7 +4,7 @@ const fs = require("node:fs/promises");
 const { posix } = require("node:path");
 const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = require("node:fs").constants;
 const { git, localFile, localPath, localStat: elementStat } = require("./snapshot.cjs");
-const { OPERATIONS, checkTextPredicate, textInventory, textOperands } = require("./intent-text.cjs");
+const { OPERATIONS, checkTextPredicate, operandResolver, textInventory, textOperands } = require("./intent-text.cjs");
 
 const ARITY = new Map([["exists", 1], ["defines", 2], ["depends_on", 2], ["not_depends_on", 2],
   ...[...OPERATIONS].map(op => [op, 2])]);
@@ -210,7 +210,51 @@ function isTestLocation(location) {
     /^test_|_test\.py$|\.(test|spec)\.[cm]?[jt]sx?$/.test(name);
 }
 
-function checkClaim(graph, claim, { repositoryFiles } = {}) {
+function validPredicate({ op, args } = {}) {
+  return ARITY.has(op) && Array.isArray(args) && args.length === ARITY.get(op) &&
+    args.every(arg => typeof arg === "string");
+}
+
+function resolveClaim(claim, resolve) {
+  const { predicate } = claim;
+  if (claim.kind !== "structural" || !predicate || !validPredicate(predicate)) return { claim };
+  const { op, args } = predicate;
+  const reasons = new Set();
+  const hints = new Set();
+  const symbolOperands = op === "tested_by" || (!OPERATIONS.has(op) && op !== "defines");
+  const resolved = args.map((arg, index) => {
+    if (index > 0 && !["depends_on", "not_depends_on", "tested_by"].includes(op)) return arg;
+    const separator = op === "tested_by" && index === 1 ? "::" : symbolOperands ? "#" : undefined;
+    const result = resolve(arg, separator);
+    if (result.reason) reasons.add(result.reason);
+    if (result.hint) hints.add(result.hint);
+    return result.operand;
+  });
+  return { claim: reasons.size ? { ...claim, predicate: { op, args: resolved } } : claim, reasons, hints };
+}
+
+function applyResolution(status, { reasons, hints }) {
+  if (status.reason === "no predicate") return status;
+  if (reasons?.size) status.reason = [...reasons, status.reason].filter(Boolean).join("; ");
+  if (hints?.size && status.value === "not built") {
+    status.hints = [...new Set([...hints, ...(status.hints ?? [])])];
+  }
+  return status;
+}
+
+function graphResolver(graph, { repositoryFiles } = {}) {
+  const inventory = repositoryFiles?.evidenceInventory;
+  let resolve;
+  return (operand, separator) => {
+    resolve ??= operandResolver(repositoryFiles ?? filePaths(graph), {
+      symlinks: inventory?.symlinks ?? graph.coverage?.symlinks,
+      truncated: inventory?.truncated ?? (!repositoryFiles && graph.coverage?.truncated),
+    });
+    return resolve(operand, separator);
+  };
+}
+
+function checkResolvedClaim(graph, claim, { repositoryFiles } = {}) {
   const status = (value, reason = null, evidence = []) => {
     const result = { claimId: claim.id, value, reason, time: claim.time ?? "current", evidence };
     if (value === "holds" && claim.scope === "part") result.reason = "location only; behaviour unchecked";
@@ -222,8 +266,7 @@ function checkClaim(graph, claim, { repositoryFiles } = {}) {
   };
   if (claim.kind !== "structural") return status("unchecked", "not structural");
   const { op, args } = claim.predicate ?? {};
-  if (!ARITY.has(op) || !Array.isArray(args) || args.length !== ARITY.get(op) ||
-      args.some(arg => typeof arg !== "string")) {
+  if (!validPredicate(claim.predicate ?? undefined)) {
     return status("unchecked", "no predicate");
   }
   if (OPERATIONS.has(op)) return status("unchecked", "needs repository");
@@ -301,8 +344,17 @@ function checkClaim(graph, claim, { repositoryFiles } = {}) {
   return status(op === "depends_on" ? "contradicted" : "holds");
 }
 
+function checkClaim(graph, claim, options) {
+  return checkAll(graph, [claim], options)[0];
+}
+
 function checkAll(graph, claims, options) {
-  return claims.map(claim => checkClaim(graph, claim, options));
+  const resolve = graphResolver(graph, options);
+  return claims.map(claim => {
+    if (OPERATIONS.has(claim.predicate?.op)) return checkResolvedClaim(graph, claim, options);
+    const resolution = resolveClaim(claim, resolve);
+    return applyResolution(checkResolvedClaim(graph, resolution.claim, options), resolution);
+  });
 }
 
 function plainMarkdownLines(text) {
@@ -643,16 +695,25 @@ function stalenessCheck(root, options) {
 }
 
 async function checkAnchoredClaims(root, graph, claims, options) {
-  const statuses = checkAll(graph, claims, options);
+  const statuses = [];
   const documents = new Map();
   const checkStaleness = stalenessCheck(root, options);
+  const resolveGraph = graphResolver(graph, options);
   let inventory;
-  for (const [index, claim] of claims.entries()) {
-    const { doc, quote, predicate } = claim;
-    const status = statuses[index];
-    if (status.reason === "needs repository") {
-      inventory ??= textInventory(options?.textRepositoryFiles ?? options?.repositoryFiles ??
+  let resolveText;
+  for (const input of claims) {
+    const textCheck = input.kind === "structural" && OPERATIONS.has(input.predicate?.op) && validPredicate(input.predicate);
+    if (textCheck && !inventory) {
+      inventory = textInventory(options?.textRepositoryFiles ?? options?.repositoryFiles ??
         await require("./analyze.cjs").repositoryFiles(root));
+      resolveText = operandResolver(inventory.regular ?? inventory.files, inventory);
+    }
+    const resolution = resolveClaim(input, textCheck ? resolveText : resolveGraph);
+    const { claim } = resolution;
+    const { doc, quote, predicate } = claim;
+    const status = checkResolvedClaim(graph, claim, options);
+    statuses.push(status);
+    if (textCheck) {
       Object.assign(status, await checkTextPredicate(root, graph, predicate, inventory, testCoverageGaps, expand));
       if (status.value === "holds" && claim.scope === "part") {
         status.reason = "partial: " + (status.reason ?? "predicate holds");
@@ -665,6 +726,7 @@ async function checkAnchoredClaims(root, graph, claims, options) {
       status.reason = "name present but not an indexed symbol";
       delete status.hints;
     }
+    applyResolution(status, resolution);
     if (doc === undefined) continue;
     const text = typeof quote === "string" ? plainMarkdownLines(quote).filter(Boolean).join(" ") : "";
     if (!documents.has(doc)) documents.set(doc, await claimDocument(root, doc));

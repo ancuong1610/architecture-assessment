@@ -121,12 +121,12 @@ test('Open Map handles selection, file updates, the latest turn and claim naviga
   await receive({ type: 'copy-fix-prompt', id: 'unknown', text: 'forged' });
   assert.deepEqual(clipboard, []);
   await receive({ type: 'copy-fix-prompt', id: 'built', text: 'forged' });
-  const [built] = snapshot.intent.groups.find(group => group.value === 'holds').claims;
+  const [built] = snapshot.intent.groups.find(group => group.value === 'outdated').claims;
   assert.deepEqual(clipboard, [[
     'The project document design.md:3 says: "The entry point is main.js.".',
     'The architecture check exists(main.js) returned PLANNED, NOW BUILT (document out of date).',
     ...(built.evidence.length ? [`Evidence: ${built.evidence.join('; ')}`] : []),
-    'Decide whether the document or the code is out of date. Make the smaller correct change to one of them, explain which and why, and do not change anything else.'
+    'Update the project document to reflect the verified state of the code. Explain what changed in the document and why.'
   ].join('\n')]);
   assert.deepEqual(notices, ['Fix prompt copied']);
   await receive({ type: 'extract-claims' });
@@ -150,7 +150,7 @@ test('Open Map handles selection, file updates, the latest turn and claim naviga
   assert.deepEqual(updated.focus.nodes, [node.id]);
   assert.equal(updated.lastTurn.index, 2);
   assert.equal(updated.lastTurn.nodes[0].source, 'agent');
-  const [pending] = updated.intent.groups.find(group => group.value === 'pending').claims;
+  const [pending] = updated.intent.groups.find(group => group.value === 'unchecked').claims.filter(claim => claim.value === 'pending');
   assert.equal(pending.id, 'anchored');
   assert.equal(pending.line, 3);
 
@@ -164,7 +164,7 @@ test('Open Map handles selection, file updates, the latest turn and claim naviga
   watchers[0].create();
   const [{ snapshot: next }] = await refreshed;
   assert.notEqual(next.fingerprint, updated.fingerprint);
-  assert.equal(next.intent.groups.some(group => group.value === 'pending'), false);
+  assert.equal(next.intent.groups.some(group => group.claims.some(claim => claim.value === 'pending')), false);
   assert.equal(next.intent.documentsChanged, 2);
   await receive({ type: 'map-selection', fingerprint: updated.fingerprint, ids: [node.id] });
   assert.equal(JSON.parse(await fs.readFile(selection, 'utf8')).fingerprint, next.fingerprint);
@@ -222,35 +222,44 @@ test('Intent renders an actionable summary, collapses secondary claims and sends
 
   const items = (id, label, extra) => ({ id, label, doc: 'design.md', line: 3, ...extra });
   render({ available: true, documentsChanged: 2, groups: [
-    { value: 'contradicted', claims: [items('mismatch', 'MISMATCH (contradicted)', {
+    { value: 'mismatch', claims: [items('mismatch', 'MISMATCH (contradicted)', {
       needsAttention: true, mapNode: fileNode.id, evidence: ['checked: package.json', 'src/a.ts:1']
     })] },
-    { value: 'not built', claims: [items('planned', 'OPEN WORK (planned, not built yet)', { needsAttention: true })] },
-    { value: 'holds', claims: [items('holds', 'HOLDS'),
+    { value: 'outdated', claims: [
       items('built', 'PLANNED, NOW BUILT (document out of date)', { needsAttention: true }),
-      items('stale', 'HOLDS', { stale: true, needsAttention: true })] },
+      items('artifact', 'PLANNED, ARTIFACT EXISTS (plan itself not verified)', { needsAttention: true })
+    ] },
+    { value: 'open-plans', claims: [items('planned', 'OPEN WORK (planned, not built yet)')] },
+    { value: 're-read', claims: [items('stale', 'HOLDS', { stale: true })] },
+    { value: 'holds', claims: [items('holds', 'HOLDS')] },
     { value: 'unchecked', claims: [items('unchecked', 'UNCHECKED', { reason: 'import not resolved' }),
-      items('descriptive', 'UNCHECKED', { reason: 'not structural', quote: 'A descriptive statement' })] },
-    { value: 'pending', claims: [items('pending', 'PENDING')] }
+      items('descriptive', 'UNCHECKED', { reason: 'not structural', quote: 'A descriptive statement' }),
+      items('pending', 'PENDING', { value: 'pending' })] }
   ] });
-  assert.match(app.textContent, /4 need attention · 1 hold · 3 not checkable/);
+  assert.match(app.textContent, /1 mismatch · 2 outdated · 1 open plans · 1 to re-read · 1 hold · 3 not checkable/);
   assert.match(app.textContent, /2 documents changed since claims were extracted/);
   buttons('Re-extract')[0].click();
   assert.deepEqual(messages.at(-1), { type: 'extract-claims' });
   const groups = app.children.filter(item => item.className === 'intent-group');
   assert.deepEqual(groups.map(item => [item.tagName, item.children[0].textContent, item.open]), [
-    ['section', 'Needs attention', false], ['details', 'Holds', false], ['details', 'Unchecked', false]
+    ['details', 'Mismatch', true], ['details', 'Document out of date', true],
+    ['details', 'Open plans', false], ['details', 'Re-read: code changed after the document', false],
+    ['details', 'Holds', false], ['details', 'Unchecked', false]
   ]);
-  assert.match(groups[0].textContent, /MISMATCH.+OPEN WORK.+PLANNED, NOW BUILT.+STALE DOCUMENT/);
+  assert.match(groups[0].textContent, /MISMATCH/);
+  assert.match(groups[1].textContent, /PLANNED, NOW BUILT.+PLANNED, ARTIFACT EXISTS/);
+  assert.match(groups[2].textContent, /OPEN WORK/);
+  assert.match(groups[3].textContent, /STALE DOCUMENT/);
   assert.deepEqual(all(groups[0]).filter(item => item.tagName === 'p' &&
     /^(?:Checked|Evidence) · /.test(item.textContent)).map(item => item.textContent),
   ['Checked · package.json', 'Evidence · src/a.ts:1']);
-  assert.match(groups[2].textContent, /Not checkable by static analysis \(descriptive\)A descriptive statement/);
-  assert.match(groups[2].textContent, /Pending.*PENDING/);
-  assert.equal(buttons('Open in document', groups[0]).length, 4);
+  assert.match(groups[5].textContent, /Not checkable by static analysis \(descriptive\)A descriptive statement/);
+  assert.match(groups[5].textContent, /Pending.*PENDING/);
+  assert.equal(buttons('Open in document', groups[0]).length, 1);
   assert.equal(buttons('Show on map', groups[0]).length, 1);
-  assert.equal(buttons('Copy fix prompt', groups[0]).length, 4);
-  assert.equal(buttons('Copy fix prompt', groups[1]).length, 0);
+  assert.equal(buttons('Copy fix prompt', groups[0]).length, 1);
+  assert.equal(buttons('Copy fix prompt', groups[1]).length, 2);
+  assert.equal(buttons('Copy fix prompt').length, 3);
   buttons('Open in document', groups[0])[0].click();
   buttons('Show on map', groups[0])[0].click();
   buttons('Copy fix prompt', groups[0])[0].click();
@@ -260,4 +269,5 @@ test('Intent renders an actionable summary, collapses secondary claims and sends
   render({ available: true, documentsChanged: 0, groups: [] });
   assert.equal(buttons('Re-extract').length, 0);
   assert.match(app.textContent, /The claims file contains no claims\./);
+  assert.equal(app.children.find(item => item.className === 'intent-summary').textContent, '0 mismatch');
 });

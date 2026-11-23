@@ -51,6 +51,65 @@ test("checks existence and expands directories to sorted file paths", async t =>
   assert.deepEqual(checkClaim(graph, structural("exists", "a/z.py")), status("holds"));
 });
 
+test("v2.2 resolves unique bare names and keeps ambiguous bare names missing", async t => {
+  const graph = await graphFrom(t, {
+    "backend/src/cct/entity_repository.py": "",
+    "backend/src/cct/a/duplicate.py": "",
+    "backend/src/cct/b/duplicate.py": "",
+    "backend/src/cct/c/duplicate.py": "",
+    "backend/src/cct/d/duplicate.py": "",
+    "main.py": "",
+    "backend/main.py": "",
+  });
+  assert.deepEqual(checkClaim(graph, structural("exists", "entity_repository.py")), status("holds", {
+    reason: "resolved bare name entity_repository.py -> backend/src/cct/entity_repository.py"
+  }));
+  assert.deepEqual(checkClaim(graph, structural("exists", "duplicate.py")), {
+    ...status("not built", { evidence: ["duplicate.py"] }),
+    hints: ["ambiguous bare name: backend/src/cct/a/duplicate.py, backend/src/cct/b/duplicate.py, backend/src/cct/c/duplicate.py"]
+  });
+  assert.deepEqual(checkClaim(graph, structural("exists", "main.py")), status("holds"));
+});
+
+test("v2.2 resolves Python package paths in graph operands and preserves exact or merely moved paths", async t => {
+  const root = await makeRepo(t, {
+    "backend/src/cct/__init__.py": "",
+    "backend/src/cct/api/__init__.py": "",
+    "backend/src/cct/api/dependencies.py": "def get_current_actor():\n    return None\n",
+    "backend/src/cct/api/routes.py": "from .dependencies import get_current_actor\n",
+    "cct/exact.py": "",
+    "backend/src/cct/exact.py": "def get_current_actor():\n    return None\n",
+    "infra/repo_utils/helpers.py": "",
+    "src/dup/__init__.py": "",
+    "src/dup/module.py": "",
+    "vendor_copy/dup/__init__.py": "",
+    // A unique package that was moved under a non-source-root folder must stay a drift (CodeBoarding repo_utils case).
+    "infra/moved_pkg/__init__.py": "",
+    "infra/moved_pkg/x.py": "",
+  });
+  const graph = await snapshot(root, { loadFocus: false });
+  const name = "get_current_actor";
+  const reason = "resolved package path cct -> backend/src/cct";
+  const statuses = checkAll(graph, [
+    structural("defines", "cct/api/dependencies.py", name),
+    structural("depends_on", "cct/api/routes.py", "cct/api/dependencies.py#" + name),
+    structural("not_depends_on", "cct/api/routes.py", "cct/api/dependencies.py#" + name),
+    structural("exists", "cct/api/"),
+    structural("exists", "cct/"),
+    structural("defines", "cct/exact.py", name),
+    structural("exists", "repo_utils/"),
+    structural("exists", "dup/module.py"),
+    structural("exists", "moved_pkg/x.py"),
+  ]);
+  assert.deepEqual(statuses.map(({value, reason}) => [value, reason]), [
+    ["holds", reason], ["holds", reason], ["contradicted", reason], ["holds", reason],
+    ["holds", null], ["contradicted", null], ["not built", null], ["not built", null], ["not built", null],
+  ]);
+  assert.deepEqual(statuses[1].evidence,
+    ["backend/src/cct/api/routes.py:1 -> backend/src/cct/api/dependencies.py"]);
+  assert.deepEqual(statuses[6].hints, ["possibly moved to infra/repo_utils/"]);
+});
+
 test("checks qualified definitions and strips duplicate suffixes in Python and TypeScript", async t => {
   const graph = await graphFrom(t, {
     "a.py": "def run(): pass\nclass C: pass\nclass C:\n    def m(self): pass\n",

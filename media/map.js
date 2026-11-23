@@ -882,6 +882,15 @@ function panelHeading(title, description, action) {
   return header
 }
 
+const intentSections = [
+  ['mismatch', 'Mismatch', 'mismatch', 'intent-mismatch', true],
+  ['outdated', 'Document out of date', 'outdated', 'intent-attention', true],
+  ['open-plans', 'Open plans', 'open plans', 'intent-unchecked', false],
+  ['re-read', 'Re-read: code changed after the document', 'to re-read', 'intent-attention', false],
+  ['holds', 'Holds', 'hold', 'intent-holds', false],
+  ['unchecked', 'Unchecked', 'not checkable', 'intent-unchecked', false]
+]
+
 function renderIntent() {
   const intent = state.snapshot.intent
   const extract = () => send('extract-claims')
@@ -897,20 +906,14 @@ function renderIntent() {
     return
   }
 
-  const attention = [], holds = [], unchecked = [], descriptive = [], pending = []
-  for (const { value, claims } of intent.groups) {
-    for (const claim of claims) {
-      if (claim.needsAttention) attention.push(claim)
-      else if (value === 'holds') holds.push(claim)
-      else if (value === 'pending') pending.push(claim)
-      else if (claim.reason === 'not structural') descriptive.push(claim)
-      else unchecked.push(claim)
-    }
-  }
+  const claimsByGroup = new Map(intent.groups.map(({ value, claims }) => [value, claims]))
   const summary = element('p', 'intent-summary')
-  summary.append(element('span', 'status intent-attention', `${attention.length} need attention`), element('span', 'muted', ' · '),
-    element('span', 'status intent-holds', `${holds.length} hold`), element('span', 'muted', ' · '),
-    element('span', 'status intent-unchecked', `${unchecked.length + descriptive.length + pending.length} not checkable`))
+  for (const [value, , label, color] of intentSections) {
+    const count = claimsByGroup.get(value)?.length || 0
+    if (!count && value !== 'mismatch') continue
+    if (value !== 'mismatch') summary.append(element('span', 'muted', ' · '))
+    summary.append(element('span', 'status ' + color, `${count} ${label}`))
+  }
   app.append(summary)
 
   if (intent.documentsChanged > 0) {
@@ -920,34 +923,32 @@ function renderIntent() {
     app.append(banner)
   }
   if (!intent.groups.length) app.append(element('p', 'empty', 'The claims file contains no claims.'))
-  if (attention.length) {
-    const group = element('section', 'intent-group')
-    group.append(element('h3', '', 'Needs attention'), intentClaimList(attention))
-    app.append(group)
-  }
-  if (holds.length) {
+  for (const [value, title, , color, open] of intentSections) {
+    const claims = claimsByGroup.get(value)
+    if (!claims?.length) continue
     const group = element('details', 'intent-group')
-    group.append(element('summary', '', 'Holds'), intentClaimList(holds))
-    app.append(group)
-  }
-  if (unchecked.length || descriptive.length || pending.length) {
-    const group = element('details', 'intent-group')
-    group.append(element('summary', '', 'Unchecked'))
-    if (unchecked.length) group.append(intentClaimList(unchecked))
-    if (descriptive.length) group.append(element('h4', '', 'Not checkable by static analysis (descriptive)'), intentClaimList(descriptive, true))
-    if (pending.length) group.append(element('h4', '', 'Pending'), intentClaimList(pending))
+    group.open = open
+    group.append(element('summary', '', title))
+    if (value === 'unchecked') {
+      const unchecked = claims.filter(claim => claim.value !== 'pending' && claim.reason !== 'not structural')
+      const descriptive = claims.filter(claim => claim.value !== 'pending' && claim.reason === 'not structural')
+      const pending = claims.filter(claim => claim.value === 'pending')
+      if (unchecked.length) group.append(intentClaimList(unchecked, color))
+      if (descriptive.length) group.append(element('h4', '', 'Not checkable by static analysis (descriptive)'), intentClaimList(descriptive, color, true))
+      if (pending.length) group.append(element('h4', '', 'Pending'), intentClaimList(pending, color))
+    } else {
+      group.append(intentClaimList(claims, color))
+    }
     app.append(group)
   }
 }
 
-function intentClaimList(claims, descriptive = false) {
+function intentClaimList(claims, color, descriptive = false) {
   const list = element('ul', 'requirement-list')
   for (const claim of claims) {
     const item = element('li', 'requirement intent-claim')
     const open = () => send('open-claim', { id: claim.id })
     if (!descriptive) {
-      const color = claim.value === 'contradicted' ? 'intent-mismatch'
-        : claim.needsAttention ? 'intent-attention' : claim.value === 'holds' ? 'intent-holds' : 'intent-unchecked'
       const labels = element('div', 'intent-labels')
       if (claim.stale) labels.append(element('span', 'status intent-attention', 'STALE DOCUMENT'))
       labels.append(element('span', 'status ' + color, claim.label))
@@ -974,11 +975,12 @@ function intentClaimList(claims, descriptive = false) {
         `Document section · ${section.doc}${claim.unanchored ? '' : ':' + section.start + '–' + section.end} · ${revision(section.commit)}`))
       if (newest) item.append(element('p', 'muted', `Newer element · ${newest.path} · ${revision(newest.commit)}`))
     }
-    if (claim.needsAttention) {
+    const canShowOnMap = state.nodes.has(claim.mapNode)
+    if (claim.needsAttention || canShowOnMap) {
       const actions = element('div', 'actions intent-actions')
-      if (claim.doc) actions.append(button('Open in document', open))
-      if (state.nodes.has(claim.mapNode)) actions.append(button('Show on map', () => showNode(claim.mapNode)))
-      actions.append(button('Copy fix prompt', () => send('copy-fix-prompt', { id: claim.id })))
+      if (claim.doc && claim.needsAttention) actions.append(button('Open in document', open))
+      if (canShowOnMap) actions.append(button('Show on map', () => showNode(claim.mapNode)))
+      if (claim.needsAttention) actions.append(button('Copy fix prompt', () => send('copy-fix-prompt', { id: claim.id })))
       item.append(actions)
     }
     list.append(item)
