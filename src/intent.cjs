@@ -252,6 +252,7 @@ function graphResolver(graph, { repositoryFiles } = {}) {
     resolve ??= operandResolver(inventory?.paths ?? repositoryFiles ?? filePaths(graph), {
       symlinks: inventory?.symlinks ?? graph.coverage?.symlinks,
       truncated: inventory?.truncated ?? (!repositoryFiles && graph.coverage?.truncated),
+      unavailable: inventory ? !inventory.git : graph.coverage?.inventoryUnavailable,
     });
     return resolve(operand, separator);
   };

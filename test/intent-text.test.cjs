@@ -153,6 +153,8 @@ test("v2.2e accepts real-world pnpm files with other top-level keys", async t =>
     "packages:\n  - \"apps/*\"\ncatalog:\n  react: ^18.3.1\nonlyBuiltDependencies:\n  - esbuild\n",
     "# workspace\ncatalogs:\n  legacy:\n    react: ^17\npackages: ['apps/*']\n",
     "packages: ['apps/*']\ncatalog: {}\n",
+    "'packages': ['apps/*']\ncatalog:\n  '@types/node': ^20\n",
+    `"packages": ['apps/*']\ncatalog:\n  note: [a 'quoted', {"react":"^18"}]\n`,
   ];
   for (const yaml of yamls) {
     const root = await fixture(t, {
@@ -192,6 +194,51 @@ test("v2.2d rejects unsupported pnpm syntax before checking members", async t =>
         status("declares_dependency", "unchecked", ["pnpm-workspace.yaml: parse error"], "incomplete evidence"));
       assert.deepEqual(await check(root, "declares_dependency", ["package.json", "root-only"]),
         status("declares_dependency", "holds", ["package.json:1"]));
+    });
+  }
+});
+
+test("v2.2f rejects unsupported pnpm keys and values before checking members", async t => {
+  const invalid = {
+    "multiline catalog scalar from review": String.raw`catalog: 'description
+packages: ["apps/\
+  *"] # end'`,
+    "quoted body scalar hidden by plain apostrophe": String.raw`catalog:
+  note: [a', 'description]
+packages: ["apps/\
+  *"] # end']`,
+    "quoted body scalar hidden by apostrophe after plain whitespace": String.raw`catalog:
+  note: [a ', 'description]
+packages: ["apps/\
+  *"] # end']`,
+    "escaped duplicate key from review": String.raw`packages: ['apps/*']
+"pack\x61ges": ['gone/*']`,
+    "literal quoted duplicate key": `"packages": ['apps/*']\n'packages': ['gone/*']`,
+    "inline quoted scalar": "catalog: 'description'\npackages: ['apps/*']",
+    "inline flow collection": "catalog: { react: 18 }\npackages: ['apps/*']",
+    "inline sequence indicator": "catalog: - value\npackages: ['apps/*']",
+    "inline explicit key indicator": "catalog: ? value\npackages: ['apps/*']",
+    "inline explicit value indicator": "catalog: : value\npackages: ['apps/*']",
+    "multiline body scalar": `catalog:\n  react: "open\\\n  close"\npackages: ['apps/*']`,
+    "multiline body sequence": "catalog:\n  react: [a,\n    b]\npackages: ['apps/*']",
+    "multiline body mapping": "catalog:\n  react: {a:\n    b}\npackages: ['apps/*']",
+    "inline block scalar": "catalog: |\n  description\npackages: ['apps/*']",
+    "nested block scalar": "catalog:\n  react: >-\n    description\npackages: ['apps/*']",
+    "block scalar list item": "catalog:\n  - |+2 # description\n    value\npackages: ['apps/*']",
+  };
+  const root = await fixture(t, {
+    "package.json": "{}",
+    "apps/main/package.json": '{"dependencies":{"wanted":"1"}}',
+    "gone/main/package.json": '{"dependencies":{"other":"1"}}',
+  });
+  const expected = status("declares_dependency", "unchecked", ["pnpm-workspace.yaml: parse error"], "incomplete evidence");
+  for (const [name, yaml] of Object.entries(invalid)) {
+    await t.test(name, async () => {
+      await fs.writeFile(path.join(root, "pnpm-workspace.yaml"), yaml);
+      assert.deepEqual(await check(root, "declares_dependency", ["package.json", "wanted"]), expected);
+      if (name === "escaped duplicate key from review") {
+        assert.deepEqual(await check(root, "declares_dependency", ["package.json", "other"]), expected);
+      }
     });
   }
 });

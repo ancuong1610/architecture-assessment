@@ -186,6 +186,40 @@ test('v2.2d MCP exposes resolved operands for live and recorded claims', { timeo
   await server.close();
 });
 
+test('v2.2f MCP omits an oversized resolved operand and flags the claim', { timeout: 30000 }, async t => {
+  const { root, write } = fixture(t);
+  const file = 'long-source-prefix/a.ts';
+  // Build a qualified name longer than the response limit using ordinary symbol segments.
+  const scopes = Array.from({ length: 9 }, (_, index) => `scope${index}`.padEnd(110, 'x'));
+  const leaf = 'x'.repeat(11);
+  const symbol = [...scopes, leaf].join('.');
+  const operand = `a.ts#${symbol}`;
+  const boundarySymbol = symbol.slice(0, 1024 - file.length - 1);
+  const boundaryOperand = `a.ts#${boundarySymbol}`;
+  const nestedFunctions = scopes.map(name => `function ${name}() {`).join('\n');
+  write(file, `${nestedFunctions}\nfunction ${leaf}() {}\nfunction x() {}\n${'}'.repeat(scopes.length)}`);
+  write('.architecture-assessment/claims.json', JSON.stringify({ claims: [
+    { id: 'oversized', kind: 'structural', predicate: { op: 'exists', args: [operand] } },
+    { id: 'boundary', kind: 'structural', predicate: { op: 'exists', args: [boundaryOperand] } },
+  ] }));
+  await beginTurn(root, 'resolution-size', 0);
+  await endTurn(root, 'resolution-size', 0);
+
+  const server = client(t, root);
+  for (const args of [{}, { session: 'resolution-size', index: 0 }]) {
+    const { claims, truncated } = await server.call('get_intent', { ...args, element: `file:${file}` });
+    assert.equal(truncated, false);
+    assert.deepEqual(claims.map(claim => [claim.id, claim.status]), [['oversized', 'holds'], ['boundary', 'holds']]);
+    const [oversized, boundary] = claims;
+    assert.equal(oversized.truncated, true);
+    assert.equal(Object.hasOwn(oversized, 'resolvedArgs'), false);
+    assert.deepEqual(oversized.predicate.args, [operand]);
+    assert.equal(Object.hasOwn(boundary, 'truncated'), false);
+    assert.deepEqual(boundary.resolvedArgs, [`${file}#${boundarySymbol}`]);
+  }
+  await server.close();
+});
+
 test('MCP reports the latest completed turn and keeps edited claims pending until refreshed', { timeout: 30000 }, async t => {
   const { root, write } = fixture(t);
   await beginTurn(root, 'first', 0);

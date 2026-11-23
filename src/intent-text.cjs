@@ -37,8 +37,8 @@ function textOperands({ op, args }) {
   return op === "tested_by" && typeof args[1] === "string" ? [args[0], testOperand(args[1]).file] : args.slice(0, 1);
 }
 
-function operandResolver(files, { symlinks = [], truncated } = {}) {
-  if (truncated) return operand => ({ operand });
+function operandResolver(files, { symlinks = [], truncated, unavailable } = {}) {
+  if (truncated || unavailable) return operand => ({ operand });
   const paths = new Set();
   const directories = new Set();
   const basenames = new Map();
@@ -797,33 +797,106 @@ function workspaceYamlBlockList(source, mappingIndent) {
   return patterns;
 }
 
-// Real pnpm files carry other top-level keys (catalog, onlyBuiltDependencies). In a block mapping,
-// keep only the packages section: every other key must start at column 0 and its body must be
-// indented, so it cannot add to or override packages. A second packages key is still an error.
+function checkIgnoredPnpmValue(value) {
+  const plain = value.split(/[ \t]#/, 1)[0].trim();
+  if (plain === "" || plain === "{}" || plain === "[]") return;
+  if (/["'\[\]{}&*!|>]|^[-?:](?:[ \t]|$)/.test(plain)) {
+    throw new SyntaxError("Unsupported inline workspace YAML value");
+  }
+}
+
+function checkIgnoredPnpmBody(line) {
+  const brackets = [];
+  let node = "start";
+  let end = 0;
+  for (; end < line.length; end++) {
+    const char = line[end];
+    if (char === " " || char === "\t") continue;
+    if (char === "#" && /[ \t]/.test(line[end - 1])) break;
+    const next = line[end + 1] ?? " ";
+    const separated = next === " " || next === "\t";
+    const mapping = char === ":" && (separated ||
+      (brackets.length && (node === "quoted" || /[,\[\]{}]/.test(next))));
+    if (mapping || (brackets.length && char === ",") ||
+        (node === "start" && separated && (char === "-" || char === "?"))) {
+      node = "start";
+      continue;
+    }
+    if (brackets.length && (char === "]" || char === "}")) {
+      if (brackets.pop() !== (char === "]" ? "[" : "{")) throw new SyntaxError("Mismatched workspace YAML brackets");
+      node = "plain";
+      continue;
+    }
+    if (node === "start") {
+      if (char === "[" || char === "{") {
+        brackets.push(char);
+        continue;
+      }
+      if (char === '"' || char === "'") {
+        const quoted = YAML_QUOTED.exec(line.slice(end));
+        if (!quoted) throw new SyntaxError("Unclosed workspace YAML quote");
+        end += quoted[0].length - 1;
+        node = "quoted";
+        continue;
+      }
+      if (char === "!" || char === "&") {
+        const property = /^[!&][^ \t,\[\]{}]*/.exec(line.slice(end))[0];
+        end += property.length - 1;
+        continue;
+      }
+      if ((char === "|" || char === ">") && /^[|>](?:[+-]?[1-9]?|[1-9][+-])(?=[ \t]|$)/.test(line.slice(end))) {
+        throw new SyntaxError("Unsupported workspace YAML block scalar");
+      }
+    }
+    // A space inside a plain scalar does not start a new quoted scalar.
+    node = "plain";
+  }
+  const body = line.slice(0, end);
+  const count = pattern => (body.match(pattern) ?? []).length;
+  // Check the whole line as well as its syntax. Punctuation in a plain or quoted scalar
+  // cannot close a flow collection or a quoted value opened elsewhere on the line.
+  if (brackets.length || count(/(?<!\\)(?:\\\\)*"/g) % 2 ||
+      (body.replace(/''/g, "").match(/'/g) ?? []).length % 2 ||
+      count(/\[/g) !== count(/\]/g) || count(/\{/g) !== count(/\}/g)) {
+    throw new SyntaxError("Unbalanced workspace YAML body");
+  }
+}
+
+// Validate ignored keys and their bodies so they cannot hide a top-level packages-looking line.
 function pnpmPackagesSection(text) {
   const source = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
   if (/^[ \t]*\{/.test(source.replace(/^(?:[ \t]*(?:#[^\n]*)?\n)*/, ""))) return source;
   const lines = source.split("\n");
-  const keyLine = /^(?:"[^"\n]*"|'[^'\n]*'|[A-Za-z_][\w.-]*)[ \t]*:(?=[ \t]|$)/;
-  const packagesKey = /^(?:packages|'packages'|"packages")[ \t]*:(?=[ \t]|$)/;
   const kept = [];
   let inPackages = false;
-  let seen = 0;
+  let seen = false;
   for (const line of lines) {
-    if (/^(?:[ \t]*(?:#.*)?)$/.test(line) || /^[ \t]/.test(line)) {
+    if (/^[ \t]*(?:#.*)?$/.test(line)) {
       if (inPackages || !/^[ \t]/.test(line)) kept.push(line);
       continue;
     }
+    if (/^[ \t]/.test(line)) {
+      if (inPackages) kept.push(line);
+      else checkIgnoredPnpmBody(line);
+      continue;
+    }
+    const quoted = YAML_QUOTED.exec(line)?.[0];
+    const key = quoted ?? /^[A-Za-z_][\w.-]*/.exec(line)?.[0];
+    const separator = key && /^[ \t]*:(?=[ \t]|$)/.exec(line.slice(key.length));
     // A column-0 line that is not a mapping key (a list item, a document marker...) stays with
     // the packages section only if it belongs to it; elsewhere it is unsupported structure.
-    if (!keyLine.test(line)) {
+    if (!separator) {
       if (inPackages) { kept.push(line); continue; }
       throw new SyntaxError("Unsupported workspace YAML content");
     }
-    inPackages = packagesKey.test(line);
+    if (quoted?.includes("\\")) throw new SyntaxError("Unsupported workspace YAML key escape");
+    inPackages = (quoted ? quoted.slice(1, -1) : key) === "packages";
     if (inPackages) {
-      if (++seen > 1) throw new SyntaxError("Expected a single packages key");
+      if (seen) throw new SyntaxError("Expected a single packages key");
+      seen = true;
       kept.push(line);
+    } else {
+      checkIgnoredPnpmValue(line.slice(key.length + separator[0].length));
     }
   }
   return kept.join("\n");

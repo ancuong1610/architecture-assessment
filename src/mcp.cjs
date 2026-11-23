@@ -10,6 +10,7 @@ const { OPERATIONS, textOperands } = require('./intent-text.cjs');
 
 const LIMIT = 200;
 const DETAIL_LIMIT = 12;
+const OPERAND_LIMIT = 1024;
 const LEVELS = ['system', 'component', 'file', 'symbol'];
 const SYMBOLS = new Set(['function', 'class', 'method']);
 
@@ -247,8 +248,12 @@ async function changesSince(root, turns, sinceCommit) {
 
 function trimStatus(status) {
   if (!status) return status;
-  return { ...status, evidence: status.evidence?.slice(0, DETAIL_LIMIT).map(item => item.slice(0, 1000)),
-    resolvedArgs: status.resolvedArgs?.slice(0, DETAIL_LIMIT).map(arg => arg.slice(0, 1024)) };
+  const result = { ...status, evidence: status.evidence?.slice(0, DETAIL_LIMIT).map(item => item.slice(0, 1000)) };
+  if (status.resolvedArgs?.length > DETAIL_LIMIT || status.resolvedArgs?.some(arg => arg.length > OPERAND_LIMIT)) {
+    delete result.resolvedArgs;
+    result.truncated = true;
+  }
+  return result;
 }
 
 function summarizeChanges(turns) {
@@ -356,8 +361,8 @@ async function getIntent(context, { element, document, status, time, session, in
     const checked = trimStatus(status);
     return { id: claim.id, text: String(claim.text ?? claim.quote ?? '').slice(0, 2500), document: claim.doc,
       kind: claim.kind, predicate: claim.predicate && { op: claim.predicate.op, args: Array.isArray(claim.predicate.args)
-        ? claim.predicate.args.slice(0, DETAIL_LIMIT).map(arg => String(arg).slice(0, 1024)) : undefined },
-      resolvedArgs: checked.resolvedArgs,
+        ? claim.predicate.args.slice(0, DETAIL_LIMIT).map(arg => String(arg).slice(0, OPERAND_LIMIT)) : undefined },
+      resolvedArgs: checked.resolvedArgs, truncated: checked.truncated,
       lines: checked.lines, unanchored: checked.unanchored, status: checked.value, reason: checked.reason,
       stale: checked.stale ?? null, staleReason: checked.staleReason, staleEvidence: checked.staleEvidence,
       evidence: checked.evidence, time: checked.time, scope: claim.scope, hints: checked.hints,

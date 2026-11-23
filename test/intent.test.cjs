@@ -25,6 +25,11 @@ async function graphFrom(t, files) {
   return snapshot(await makeRepo(t, files), { loadFocus: false });
 }
 
+function initGit(root) {
+  const result = spawnSync("git", ["init", "--quiet"], { cwd: root });
+  assert.equal(result.status, 0, result.stderr?.toString());
+}
+
 function structural(op, ...args) {
   return { id: "claim", kind: "structural", predicate: { op, args } };
 }
@@ -52,7 +57,7 @@ test("checks existence and expands directories to sorted file paths", async t =>
 });
 
 test("v2.2 resolves unique bare names and keeps ambiguous bare names missing", async t => {
-  const graph = await graphFrom(t, {
+  const root = await makeRepo(t, {
     "backend/src/cct/entity_repository.py": "",
     "backend/src/cct/a/duplicate.py": "",
     "backend/src/cct/b/duplicate.py": "",
@@ -61,6 +66,8 @@ test("v2.2 resolves unique bare names and keeps ambiguous bare names missing", a
     "main.py": "",
     "backend/main.py": "",
   });
+  initGit(root);
+  const graph = await snapshot(root, { loadFocus: false });
   assert.deepEqual(checkClaim(graph, structural("exists", "entity_repository.py")), {
     ...status("holds", { reason: "resolved bare name entity_repository.py -> backend/src/cct/entity_repository.py" }),
     resolvedArgs: ["backend/src/cct/entity_repository.py"],
@@ -88,6 +95,7 @@ test("v2.2 resolves Python package paths in graph operands and preserves exact o
     "infra/moved_pkg/__init__.py": "",
     "infra/moved_pkg/x.py": "",
   });
+  initGit(root);
   const graph = await snapshot(root, { loadFocus: false });
   const name = "get_current_actor";
   const reason = "resolved package path cct -> backend/src/cct";
@@ -109,6 +117,32 @@ test("v2.2 resolves Python package paths in graph operands and preserves exact o
   assert.deepEqual(statuses[1].evidence,
     ["backend/src/cct/api/routes.py:1 -> backend/src/cct/api/dependencies.py"]);
   assert.deepEqual(statuses[6].hints, ["possibly moved to infra/repo_utils/"]);
+});
+
+test("v2.2f disables structural and text shorthand on a fallback inventory", async t => {
+  const root = await realpath(await makeRepo(t, { "src/run.ts": "export function run() {}" }));
+  const graph = await snapshot(root, { loadFocus: false });
+  const files = await repositoryFiles(root);
+  assert.equal(files.evidenceInventory.git === true, false);
+  assert.deepEqual([...files], ["src/run.ts"]);
+  const exists = structural("exists", "run.ts");
+  const missing = status("not built", { evidence: ["run.ts"] });
+  const contains = { ...structural("contains", "run.ts", "function run"), id: "text" };
+  const unchecked = status("unchecked", {
+    reason: "incomplete evidence", evidence: ["Git inventory unavailable"], claimId: "text",
+  });
+  await t.test("structural checks with and without an explicit inventory", async () => {
+    for (const options of [undefined, { repositoryFiles: files }]) {
+      assert.deepEqual(checkClaim(graph, exists, options), missing);
+      assert.deepEqual(checkClaim(graph, structural("exists", "src/run.ts"), options), status("holds"));
+      assert.deepEqual(await checkAnchoredClaims(root, graph, [exists], options), [missing]);
+    }
+  });
+  await t.test("text checks with and without an explicit inventory", async () => {
+    for (const options of [undefined, { repositoryFiles: files }]) {
+      assert.deepEqual(await checkAnchoredClaims(root, graph, [contains], options), [unchecked]);
+    }
+  });
 });
 
 test("checks qualified definitions and strips duplicate suffixes in Python and TypeScript", async t => {

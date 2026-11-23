@@ -396,6 +396,7 @@ async function analyze(inputRoot) {
     unresolvedImportSites: [], parseFailures: [],
     truncated: discovered.truncated, languages: [],
   };
+  if (!discovered.git) coverage.inventoryUnavailable = true;
   if (discovered.symlinks.length) coverage.symlinks = discovered.symlinks.sort();
   const files = new Map();
   const sourceHash = createHash("sha256");
