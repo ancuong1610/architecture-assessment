@@ -148,13 +148,28 @@ test("v2.2d accepts a pnpm flow mapping", async t => {
     status("declares_dependency", "holds", ["apps/main/package.json:1"]));
 });
 
-test("v2.2e accepts real-world pnpm files with other top-level keys", async t => {
+test("v2.2g accepts real-world pnpm files with other top-level keys", async t => {
+  const combined = [
+    '"packages": [apps/*]',
+    "'catalog':",
+    "  catalog-only: ^18",
+    '"catalogs":',
+    "  legacy:",
+    "    react: ^17",
+    "'onlyBuiltDependencies': [esbuild]",
+    '"overrides": {react: ^18}',
+    "'patchedDependencies':",
+    "  react@18.3.1: patches/react.patch",
+    "",
+  ].join("\n");
   const yamls = [
     "packages:\n  - \"apps/*\"\ncatalog:\n  react: ^18.3.1\nonlyBuiltDependencies:\n  - esbuild\n",
     "# workspace\ncatalogs:\n  legacy:\n    react: ^17\npackages: ['apps/*']\n",
     "packages: ['apps/*']\ncatalog: {}\n",
     "'packages': ['apps/*']\ncatalog:\n  '@types/node': ^20\n",
     `"packages": ['apps/*']\ncatalog:\n  note: [a 'quoted', {"react":"^18"}]\n`,
+    combined,
+    "\uFEFF" + combined.replaceAll("\n", "\r\n"),
   ];
   for (const yaml of yamls) {
     const root = await fixture(t, {
@@ -164,21 +179,26 @@ test("v2.2e accepts real-world pnpm files with other top-level keys", async t =>
     });
     assert.deepEqual(await check(root, "declares_dependency", ["package.json", "wanted"]),
       status("declares_dependency", "holds", ["apps/main/package.json:1"]), yaml);
+    assert.deepEqual(await check(root, "declares_dependency", ["package.json", "catalog-only"]),
+      absence("declares_dependency", "contradicted", ["package.json", "apps/main/package.json"]), yaml);
   }
 });
 
-test("v2.2d rejects unsupported pnpm syntax before checking members", async t => {
+test("v2.2g rejects malformed pnpm workspaces before checking members", async t => {
   const invalid = {
     "duplicate packages": "packages:\n  - apps/*\npackages:\n  - gone/*\n",
     "duplicate flow packages": "{packages: ['apps/*'], packages: ['gone/*']}",
-    "anchor": "packages: &members ['apps/*']\n",
-    "alias": "packages: [*members]\n",
-    "tag": "packages: [!!str 'apps/*']\n",
+    "unresolved alias": "packages: [*members]\n",
+    "tag warning": "catalog: !unknown value\npackages: [apps/*]\n",
     "second document": "packages: ['apps/*']\n---\npackages: ['gone/*']\n",
     "document marker in flow list": "packages: [\n---\n, apps/*]\n",
     "raw control character": "packages: [apps/*, foo\u0007bar]\n",
     "duplicate packages after another key": "packages:\n  - apps/*\ncatalog:\n  react: ^18\npackages:\n  - gone/*\n",
-    "unindented body of another key": "packages: ['apps/*']\ncatalog:\n- react\n",
+    "empty stream": "# no document\n",
+    "sequence at the root": "- apps/*\n",
+    "scalar packages": "packages: apps/*\n",
+    "mapping packages": "packages: {app: apps/*}\n",
+    "empty packages": "packages: []\n",
     "non-string item": "packages: [true]\n",
     "empty mapping value": "packages:\n",
     "unindented flow value": "packages:\n[apps/*]\n",
@@ -198,7 +218,7 @@ test("v2.2d rejects unsupported pnpm syntax before checking members", async t =>
   }
 });
 
-test("v2.2f rejects unsupported pnpm keys and values before checking members", async t => {
+test("v2.2g rejects invalid YAML and duplicate decoded keys", async t => {
   const invalid = {
     "multiline catalog scalar from review": String.raw`catalog: 'description
 packages: ["apps/\
@@ -214,17 +234,12 @@ packages: ["apps/\
     "escaped duplicate key from review": String.raw`packages: ['apps/*']
 "pack\x61ges": ['gone/*']`,
     "literal quoted duplicate key": `"packages": ['apps/*']\n'packages': ['gone/*']`,
-    "inline quoted scalar": "catalog: 'description'\npackages: ['apps/*']",
-    "inline flow collection": "catalog: { react: 18 }\npackages: ['apps/*']",
+    "duplicate nested key": "catalog: { react: 17, react: 18 }\npackages: ['apps/*']",
+    "duplicate alias key": "key: &key packages\n*key : [apps/*]\npackages: [gone/*]",
     "inline sequence indicator": "catalog: - value\npackages: ['apps/*']",
     "inline explicit key indicator": "catalog: ? value\npackages: ['apps/*']",
     "inline explicit value indicator": "catalog: : value\npackages: ['apps/*']",
     "multiline body scalar": `catalog:\n  react: "open\\\n  close"\npackages: ['apps/*']`,
-    "multiline body sequence": "catalog:\n  react: [a,\n    b]\npackages: ['apps/*']",
-    "multiline body mapping": "catalog:\n  react: {a:\n    b}\npackages: ['apps/*']",
-    "inline block scalar": "catalog: |\n  description\npackages: ['apps/*']",
-    "nested block scalar": "catalog:\n  react: >-\n    description\npackages: ['apps/*']",
-    "block scalar list item": "catalog:\n  - |+2 # description\n    value\npackages: ['apps/*']",
   };
   const root = await fixture(t, {
     "package.json": "{}",
@@ -240,6 +255,102 @@ packages: ["apps/\
         assert.deepEqual(await check(root, "declares_dependency", ["package.json", "other"]), expected);
       }
     });
+  }
+});
+
+test("v2.2g handles the v2.2f review reproductions", async t => {
+  const root = await fixture(t, {
+    "package.json": "{}",
+    "pnpm-workspace.yaml": "",
+    "apps/main/package.json": '{"dependencies":{"wanted":"1"}}',
+  });
+  const gap = status("declares_dependency", "unchecked", ["pnpm-workspace.yaml: parse error"], "incomplete evidence");
+  const packages = "packages: [apps/*]";
+  const invalid = {
+    "dedented compact flow scalar": 'catalog:\n  {[a"]:"open}\npackages: [apps/*] # end"}',
+    "invalid plain scalar start": "catalog: @bad\n" + packages,
+    "tab indentation": "catalog:\n\treact: ^18\n" + packages,
+    "invalid quoted escape": 'catalog:\n  react: "\\q"\n' + packages,
+    "raw control character in an ignored value": "catalog:\n  react: ^18\u0007\n" + packages,
+    "two leading BOMs": "\uFEFF\uFEFF{packages: [apps/*]}",
+  };
+  for (const [name, yaml] of Object.entries(invalid)) {
+    await t.test(name, async () => {
+      await fs.writeFile(path.join(root, "pnpm-workspace.yaml"), yaml);
+      for (const dependency of ["wanted", "missing"]) {
+        assert.deepEqual(await check(root, "declares_dependency", ["package.json", dependency]), gap);
+      }
+    });
+  }
+  const valid = {
+    "indented compact flow scalar": 'catalog:\n  {[a"]:"open}\n    #"}\n' + packages,
+    "verbatim tag on a literal scalar": "catalog:\n  note: !<tag:yaml.org,2002:str> |\n    text\n" + packages,
+    "verbatim tag on a folded scalar": "catalog:\n  note: !<tag:yaml.org,2002:str> >-\n    text\n" + packages,
+    "nonbreaking space in a plain scalar": "example: \u00A0[]\n" + packages,
+    "pipe in a plain continuation": "catalog:\n  note: hello\n    |\n" + packages,
+    "brackets in a plain continuation": "catalog:\n  note: hello\n    [} {]\n" + packages,
+  };
+  for (const [name, yaml] of Object.entries(valid)) {
+    await t.test(name, async () => {
+      await fs.writeFile(path.join(root, "pnpm-workspace.yaml"), yaml);
+      assert.deepEqual(await check(root, "declares_dependency", ["package.json", "wanted"]),
+        status("declares_dependency", "holds", ["apps/main/package.json:1"]));
+      assert.deepEqual(await check(root, "declares_dependency", ["package.json", "missing"]),
+        absence("declares_dependency", "contradicted", ["package.json", "apps/main/package.json"]));
+    });
+  }
+  for (const directory of ["apps #", "apps ignored: scalar #"]) {
+    await t.test("dedented multiline pattern with member in " + directory, async t => {
+      const root = await fixture(t, {
+        "package.json": "{}",
+        "pnpm-workspace.yaml": 'packages: ["apps\nignored: scalar\n#"]',
+        [directory + "/package.json"]: '{"dependencies":{"wanted":"1"}}',
+      });
+      for (const dependency of ["wanted", "missing"]) {
+        assert.deepEqual(await check(root, "declares_dependency", ["package.json", dependency]), gap);
+      }
+    });
+  }
+});
+
+test("v2.2g permits a mapping without packages and a marked document with resolved aliases", async t => {
+  const root = await fixture(t, {
+    "package.json": "{}",
+    "pnpm-workspace.yaml": "catalog:\n- react\n",
+    "apps/main/package.json": '{"dependencies":{"wanted":"1"}}',
+  });
+  assert.deepEqual(await check(root, "declares_dependency", ["package.json", "wanted"]),
+    absence("declares_dependency", "contradicted", ["package.json"]));
+
+  await fs.writeFile(path.join(root, "pnpm-workspace.yaml"),
+    "---\npattern: &app !!str apps/*\nexample: &members [*app]\npackages: *members\n...\n");
+  assert.deepEqual(await check(root, "declares_dependency", ["package.json", "wanted"]),
+    status("declares_dependency", "holds", ["apps/main/package.json:1"]));
+});
+
+test("v2.2g caps alias count and expansion even under ignored keys", async t => {
+  const root = await fixture(t, {
+    "package.json": "{}",
+    "pnpm-workspace.yaml": "",
+    "apps/main/package.json": '{"dependencies":{"wanted":"1"}}',
+  });
+  const separateAliases = count => Array.from({ length: count }, (_, index) =>
+    "  - [&a" + index + " value, *a" + index + "]\n").join("");
+  const expansion = [
+    "  - &a [value, value]",
+    "  - &b [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a]",
+    "  - &c [*b, *b, *b, *b, *b, *b, *b, *b, *b, *b]",
+    "  - [*c, *c, *c, *c, *c, *c, *c, *c, *c, *c]",
+  ].join("\n");
+  const file = path.join(root, "pnpm-workspace.yaml");
+  const workspace = "packages: [apps/*]\nexample:\n";
+  await fs.writeFile(file, workspace + separateAliases(100));
+  assert.deepEqual(await check(root, "declares_dependency", ["package.json", "wanted"]),
+    status("declares_dependency", "holds", ["apps/main/package.json:1"]));
+  for (const example of [separateAliases(101), expansion]) {
+    await fs.writeFile(file, workspace + example);
+    assert.deepEqual(await check(root, "declares_dependency", ["package.json", "wanted"]),
+      status("declares_dependency", "unchecked", ["pnpm-workspace.yaml: parse error"], "incomplete evidence"));
   }
 });
 

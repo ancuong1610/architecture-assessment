@@ -5,6 +5,7 @@ const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = require("node:fs").constants;
 const { createHash } = require("node:crypto");
 const { posix } = require("node:path");
 const ts = require("typescript");
+const { isAlias, isMap, isScalar, parseAllDocuments, visit } = require("yaml");
 const { localFile, localPath, localStat } = require("./snapshot.cjs");
 const { interpreter, pythonJson } = require("./polyglot.cjs");
 
@@ -733,217 +734,48 @@ function packageWorkspacePatterns(text) {
   return Array.isArray(patterns) ? patterns : [];
 }
 
-const YAML_QUOTED = /^(?:"(?:\\[\s\S]|[^"\\])*"|'(?:''|[^'])*')/;
-const YAML_NON_STRING = /^(?:~|null|true|false|[-+]?(?:0x[\da-f]+|0o[0-7]+|(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?|\.inf)|\.nan)$/i;
-const YAML_ESCAPES = { '0': '\0', a: '\x07', b: '\b', t: '\t', '\t': '\t', n: '\n', v: '\v',
-  f: '\f', r: '\r', e: '\x1b', ' ': ' ', '"': '"', '/': '/', '\\': '\\', N: '\x85', _: '\xa0',
-  L: '\u2028', P: '\u2029' };
-
-function yamlFlowSpace(value) {
-  return value.replace(/^[ \t\n]*(?:#[^\n]*(?:\n|$)[ \t\n]*)*/, "");
-}
-
-function workspaceYamlScalar(source, flow) {
-  const quoted = YAML_QUOTED.exec(source);
-  if (quoted) return quoted[0];
-  const plain = (flow ? /^[^,\[\]{}\n]*/ : /^[^\n]*/).exec(source)[0];
-  const comment = plain.search(/[ \t]#/);
-  return comment < 0 ? plain : plain.slice(0, comment);
-}
-
-function foldYamlBreaks(breaks) {
-  const lines = breaks.split("\n").length - 1;
-  return lines === 1 ? " " : "\n".repeat(lines - 1);
-}
-
-function workspaceYamlString(value) {
-  if (YAML_QUOTED.exec(value)?.[0] === value) {
-    const body = value.slice(1, -1);
-    if (value.startsWith("'")) return body.replace(/''/g, "'")
-      .replace(/(?<![ \t])[ \t]*\n(?:[ \t]*\n)*[ \t]*/g, foldYamlBreaks);
-    return body.replace(/\\(\n(?:[ \t]*\n)*[ \t]*|x[\da-fA-F]{2}|u[\da-fA-F]{4}|U[\da-fA-F]{8}|[^\n])|(?<![ \t])[ \t]*\n(?:[ \t]*\n)*[ \t]*/g,
-      (token, escape) => {
-        if (escape === undefined) return foldYamlBreaks(token);
-        if (escape.startsWith("\n")) return "\n".repeat(escape.split("\n").length - 2);
-        if (Object.hasOwn(YAML_ESCAPES, escape)) return YAML_ESCAPES[escape];
-        if (escape.length > 1 && /^[xuU]/.test(escape)) return String.fromCodePoint(parseInt(escape.slice(1), 16));
-        throw new SyntaxError("Invalid YAML escape");
-      });
-  }
-  if (!value || /^[,"'\[\]{}#&*!>|%@`]|^[-?:](?:\s|$)|:(?:\s|$)/.test(value) || YAML_NON_STRING.test(value)) {
-    throw new SyntaxError("Expected a workspace pattern string");
-  }
-  return value;
-}
-
-function workspaceYamlBlockList(source, mappingIndent) {
-  const patterns = [];
-  const endOfLine = /^[ \t]*(?:#[^\n]*)?(?:\n|$)/;
-  const blankLines = /^(?:[ \t]*(?:#[^\n]*)?\n)*/;
-  let rest = source.replace(blankLines, "");
-  const indent = rest.match(/^ */)[0].length;
-  if (rest === source || indent < mappingIndent) throw new SyntaxError("Invalid workspace list indentation");
-  while (yamlFlowSpace(rest)) {
-    const item = /^( *)-[ \t]+/.exec(rest);
-    if (!item || item[1].length !== indent) throw new SyntaxError("Invalid workspace block list");
-    const body = rest.slice(item[0].length);
-    const scalar = workspaceYamlScalar(body, false);
-    const end = endOfLine.exec(body.slice(scalar.length));
-    if (!end) throw new SyntaxError("Unexpected workspace YAML content");
-    patterns.push(workspaceYamlString(scalar.replace(/[ \t]+$/, "")));
-    rest = body.slice(scalar.length + end[0].length).replace(blankLines, "");
-  }
-  if (!patterns.length) throw new SyntaxError("Expected a workspace block list");
-  return patterns;
-}
-
-function checkIgnoredPnpmValue(value) {
-  const plain = value.split(/[ \t]#/, 1)[0].trim();
-  if (plain === "" || plain === "{}" || plain === "[]") return;
-  if (/["'\[\]{}&*!|>]|^[-?:](?:[ \t]|$)/.test(plain)) {
-    throw new SyntaxError("Unsupported inline workspace YAML value");
-  }
-}
-
-function checkIgnoredPnpmBody(line) {
-  const brackets = [];
-  let node = "start";
-  let end = 0;
-  for (; end < line.length; end++) {
-    const char = line[end];
-    if (char === " " || char === "\t") continue;
-    if (char === "#" && /[ \t]/.test(line[end - 1])) break;
-    const next = line[end + 1] ?? " ";
-    const separated = next === " " || next === "\t";
-    const mapping = char === ":" && (separated ||
-      (brackets.length && (node === "quoted" || /[,\[\]{}]/.test(next))));
-    if (mapping || (brackets.length && char === ",") ||
-        (node === "start" && separated && (char === "-" || char === "?"))) {
-      node = "start";
-      continue;
-    }
-    if (brackets.length && (char === "]" || char === "}")) {
-      if (brackets.pop() !== (char === "]" ? "[" : "{")) throw new SyntaxError("Mismatched workspace YAML brackets");
-      node = "plain";
-      continue;
-    }
-    if (node === "start") {
-      if (char === "[" || char === "{") {
-        brackets.push(char);
-        continue;
-      }
-      if (char === '"' || char === "'") {
-        const quoted = YAML_QUOTED.exec(line.slice(end));
-        if (!quoted) throw new SyntaxError("Unclosed workspace YAML quote");
-        end += quoted[0].length - 1;
-        node = "quoted";
-        continue;
-      }
-      if (char === "!" || char === "&") {
-        const property = /^[!&][^ \t,\[\]{}]*/.exec(line.slice(end))[0];
-        end += property.length - 1;
-        continue;
-      }
-      if ((char === "|" || char === ">") && /^[|>](?:[+-]?[1-9]?|[1-9][+-])(?=[ \t]|$)/.test(line.slice(end))) {
-        throw new SyntaxError("Unsupported workspace YAML block scalar");
-      }
-    }
-    // A space inside a plain scalar does not start a new quoted scalar.
-    node = "plain";
-  }
-  const body = line.slice(0, end);
-  const count = pattern => (body.match(pattern) ?? []).length;
-  // Check the whole line as well as its syntax. Punctuation in a plain or quoted scalar
-  // cannot close a flow collection or a quoted value opened elsewhere on the line.
-  if (brackets.length || count(/(?<!\\)(?:\\\\)*"/g) % 2 ||
-      (body.replace(/''/g, "").match(/'/g) ?? []).length % 2 ||
-      count(/\[/g) !== count(/\]/g) || count(/\{/g) !== count(/\}/g)) {
-    throw new SyntaxError("Unbalanced workspace YAML body");
-  }
-}
-
-// Validate ignored keys and their bodies so they cannot hide a top-level packages-looking line.
-function pnpmPackagesSection(text) {
-  const source = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
-  if (/^[ \t]*\{/.test(source.replace(/^(?:[ \t]*(?:#[^\n]*)?\n)*/, ""))) return source;
-  const lines = source.split("\n");
-  const kept = [];
-  let inPackages = false;
-  let seen = false;
-  for (const line of lines) {
-    if (/^[ \t]*(?:#.*)?$/.test(line)) {
-      if (inPackages || !/^[ \t]/.test(line)) kept.push(line);
-      continue;
-    }
-    if (/^[ \t]/.test(line)) {
-      if (inPackages) kept.push(line);
-      else checkIgnoredPnpmBody(line);
-      continue;
-    }
-    const quoted = YAML_QUOTED.exec(line)?.[0];
-    const key = quoted ?? /^[A-Za-z_][\w.-]*/.exec(line)?.[0];
-    const separator = key && /^[ \t]*:(?=[ \t]|$)/.exec(line.slice(key.length));
-    // A column-0 line that is not a mapping key (a list item, a document marker...) stays with
-    // the packages section only if it belongs to it; elsewhere it is unsupported structure.
-    if (!separator) {
-      if (inPackages) { kept.push(line); continue; }
-      throw new SyntaxError("Unsupported workspace YAML content");
-    }
-    if (quoted?.includes("\\")) throw new SyntaxError("Unsupported workspace YAML key escape");
-    inPackages = (quoted ? quoted.slice(1, -1) : key) === "packages";
-    if (inPackages) {
-      if (seen) throw new SyntaxError("Expected a single packages key");
-      seen = true;
-      kept.push(line);
-    } else {
-      checkIgnoredPnpmValue(line.slice(key.length + separator[0].length));
-    }
-  }
-  return kept.join("\n");
-}
-
-// Accept only a single packages key and consume the entire document before using any patterns.
 function pnpmWorkspacePatterns(text) {
-  const source = pnpmPackagesSection(text);
-  if (/^(?:---|\.\.\.)(?=[ \t]|$)|[\x00-\x08\x0b-\x1f\x7f-\x84\x86-\x9f]/m.test(source)) {
-    throw new SyntaxError("Unsupported workspace YAML content");
+  // The UTF-8 decoder already removes one leading BOM. The YAML lexer also
+  // tolerates a leading BOM and raw control characters, so reject them here.
+  if (text.startsWith("\uFEFF") || /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x84\x86-\x9F\uFFFE\uFFFF]/.test(text)) {
+    throw new SyntaxError("Invalid workspace YAML character");
   }
-  const top = yamlFlowSpace(source);
-  const flowMapping = top.startsWith("{");
-  const mapping = flowMapping ? yamlFlowSpace(top.slice(1)) : top;
-  const key = (flowMapping ? /^(?:(?:'packages'|"packages")[ \t]*:|packages[ \t]*:(?=[ \t\n]|$))/ :
-    /^(?:packages|'packages'|"packages")[ \t]*:(?=[ \t\n]|$)/).exec(mapping);
-  if (!key) throw new SyntaxError("Expected a single packages key");
-  const value = mapping.slice(key[0].length);
-  let rest = yamlFlowSpace(value);
-  if (!flowMapping) {
-    const beforeKey = source.slice(0, source.length - top.length).split("\n").at(-1);
-    if (beforeKey.includes("\t")) throw new SyntaxError("Invalid workspace YAML indentation");
-    if (!rest.startsWith("[")) return workspaceYamlBlockList(value, beforeKey.length);
-    const beforeList = value.slice(0, value.length - rest.length).split("\n");
-    const listIndent = beforeList.at(-1);
-    if (beforeList.length > 1 && (!/^ +$/.test(listIndent) || listIndent.length <= beforeKey.length)) {
-      throw new SyntaxError("Invalid workspace list indentation");
-    }
+
+  const maxAliasCount = 100;
+  const documents = parseAllDocuments(text, { uniqueKeys: true, strict: true, maxAliasCount, prettyErrors: false });
+  const [document] = documents;
+  if (documents.length !== 1 || document.errors.length || document.warnings.length || !isMap(document.contents)) {
+    throw new SyntaxError("Expected a single valid workspace YAML mapping");
   }
-  if (!rest.startsWith("[")) throw new SyntaxError("Expected a workspace flow list");
-  const patterns = [];
-  rest = yamlFlowSpace(rest.slice(1));
-  while (!rest.startsWith("]")) {
-    const item = workspaceYamlScalar(rest, true);
-    if (!item) throw new SyntaxError("Expected a workspace pattern");
-    patterns.push(workspaceYamlString(item.replace(/[ \t]+$/, "")));
-    rest = yamlFlowSpace(rest.slice(item.length));
-    if (rest.startsWith(",")) rest = yamlFlowSpace(rest.slice(1));
-    else if (!rest.startsWith("]")) throw new SyntaxError("Expected a workspace pattern separator");
+
+  // The parser's expansion limit applies during conversion and is per anchor.
+  let aliases = 0;
+  visit(document, {
+    Alias() {
+      if (++aliases > maxAliasCount) throw new SyntaxError("Too many workspace YAML aliases");
+    },
+  });
+  if (aliases) {
+    // uniqueKeys compares keys before resolving aliases.
+    visit(document, {
+      Map(_index, mapping) {
+        if (!mapping.items.some(({ key }) => isAlias(key))) return;
+        const keys = new Set();
+        for (const { key } of mapping.items) {
+          const node = isAlias(key) ? key.resolve(document) : key;
+          const value = isScalar(node) ? node.value : node;
+          if (keys.has(value)) throw new SyntaxError("Duplicate workspace YAML key");
+          keys.add(value);
+        }
+      },
+    });
   }
-  rest = yamlFlowSpace(rest.slice(1));
-  if (flowMapping) {
-    if (rest.startsWith(",")) rest = yamlFlowSpace(rest.slice(1));
-    if (!rest.startsWith("}")) throw new SyntaxError("Expected the end of the workspace mapping");
-    rest = yamlFlowSpace(rest.slice(1));
+  const workspace = document.toJS({ mapAsMap: true, maxAliasCount });
+  if (!workspace.has("packages")) return [];
+  const patterns = workspace.get?.("packages");
+  if (!Array.isArray(patterns) || !patterns.length || patterns.some(pattern => typeof pattern !== "string")) {
+    throw new SyntaxError("Expected a non-empty sequence of workspace pattern strings");
   }
-  if (rest) throw new SyntaxError("Unexpected workspace YAML content");
   return patterns;
 }
 
