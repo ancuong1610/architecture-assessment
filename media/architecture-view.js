@@ -64,9 +64,15 @@ function architectureEdges(edges, { positions, width, height }, nodes) {
   const arrow = svgElement('marker', { id: 'architecture-arrow', markerWidth: 8, markerHeight: 8,
     refX: 7, refY: 4, orient: 'auto', viewBox: '0 0 8 8' })
   arrow.append(svgElement('path', { d: 'M0,0 L8,4 L0,8 L2,4 Z', class: 'architecture-arrow' }))
-  defs.append(arrow)
+  const labelBackground = svgElement('filter', { id: 'architecture-label-background', x: '-4%', y: '-16%',
+    width: '108%', height: '132%' })
+  const layers = svgElement('feMerge')
+  layers.append(svgElement('feMergeNode'), svgElement('feMergeNode', { in: 'SourceGraphic' }))
+  labelBackground.append(svgElement('feFlood', { class: 'architecture-label-background' }), layers)
+  defs.append(arrow, labelBackground)
   svg.append(defs)
   const groups = Map.groupBy(edges, ({ from, to }) => [from, to].sort().join('\0'))
+  const outgoing = Map.groupBy(edges, edge => edge.from)
   const labels = []
   for (const group of groups.values()) {
     for (const [index, edge] of group.entries()) {
@@ -86,18 +92,36 @@ function architectureEdges(edges, { positions, width, height }, nodes) {
       title.textContent = [edge.label || edge.kind, ...(edge.evidence || []).map(({ file, line }) => `${file}:${line}`)].join('\n')
       route.append(title)
       svg.append(route)
-      // Place the label in the first gap for a connection spanning several columns.
-      const direction = forward ? 1 : -1
-      const x = sameColumn ? startX + 9 : startX + direction * columnGap / 2
-      const y = Math.abs(from.column - to.column) > 1 ? startY : (startY + endY) / 2
-      const label = svgElement('text', { x, y: y - 7, 'text-anchor': sameColumn ? 'end' : 'middle',
-        class: 'architecture-edge-label' })
+      // Stagger labels from a shared source and keep them in the first gap of long routes.
+      const peers = outgoing.get(edge.from)
+      const fraction = peers.length === 1 ? 0.5 : 0.35 + 0.3 * peers.indexOf(edge) / (peers.length - 1)
+      const t = fraction * Math.min(1, columnGap / (Math.abs(endX - startX) || columnGap))
+      const u = 1 - t
+      const x = u ** 3 * startX + 3 * u * t * bend + t ** 3 * endX
+      const y = startY + (endY - startY) * t ** 2 * (3 - 2 * t)
+      const label = svgElement('text', { x, 'text-anchor': sameColumn ? 'end' : 'middle',
+        class: 'architecture-edge-label', filter: 'url(#architecture-label-background)' })
       const text = edge.label || edge.kind
       label.textContent = text.length > labelLimit ? text.slice(0, labelLimit - 1) + '…' : text
-      labels.push(label)
+      labels.push({ label, from: edge.from, y: y - 7 })
     }
   }
-  svg.append(...labels)
+  for (const peers of Map.groupBy(labels, placement => placement.from).values()) {
+    if (peers.length < 2) continue
+    peers.sort((a, b) => a.y - b.y)
+    // Long routes can still cluster in the first gap. Leave room for each label's background.
+    const spacing = Math.min(20, (height - 32) / (peers.length - 1))
+    let next = 20
+    for (const [index, placement] of peers.entries()) {
+      const last = height - 12 - (peers.length - 1 - index) * spacing
+      placement.y = Math.max(next, Math.min(placement.y, last))
+      next = placement.y + spacing
+    }
+  }
+  for (const { label, y } of labels) {
+    label.setAttribute('y', y)
+    svg.append(label)
+  }
   return svg
 }
 
@@ -106,6 +130,7 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
   let sourceNodes
   let sourceChildren
   let nodes = new Map()
+  let mergedIds = new Map()
   let parents = new Map()
   let path = [null]
   let historyIndex = 0
@@ -124,6 +149,8 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
     sourceNodes = graphNodes
     sourceChildren = graphChildren
     nodes = new Map((next.system?.nodes || []).map(node => [node.id, node]))
+    mergedIds = new Map([...nodes.values()].flatMap(node =>
+      Array.isArray(node.merged) ? node.merged.map(id => [id, node.id]) : []))
     parents = new Map()
     for (const node of nodes.values()) {
       for (const child of node.children) if (!parents.has(child)) parents.set(child, node.id)
@@ -204,11 +231,12 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
     const legacy = sourceNodes.get(id)
     const prefix = 'component:'
     const componentPath = legacy?.kind === 'component' && id.startsWith(prefix) ? id.slice(prefix.length) : null
-    const component = componentPath && (nodes.get('box:' + componentPath) || nodes.get('box:@runtime/' + componentPath))
+    const componentId = 'box:' + componentPath
+    const component = componentPath && (nodes.get(mergedIds.get(componentId) || componentId) || nodes.get('box:@runtime/' + componentPath))
     const candidates = legacy?.file
       ? [...nodes.values()].filter(box => box.code.includes(legacy.file))
       : []
-    const node = nodes.get(id) || component || candidates.sort((a, b) => b.level - a.level)[0]
+    const node = nodes.get(mergedIds.get(id) || id) || component || candidates.sort((a, b) => b.level - a.level)[0]
     if (!node) return false
     const parent = parents.get(node.id) ?? null
     if (parent !== scope()) {
@@ -230,7 +258,7 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
       seen.add(id)
       const file = sourceNodes.get(id)?.file
       if (file) paths.add(file)
-      for (const known of nodes.get(id)?.code || []) paths.add(known)
+      for (const known of nodes.get(mergedIds.get(id) || id)?.code || []) paths.add(known)
       for (const child of sourceChildren.get(id) || []) pending.push(child.id)
     }
     return paths
@@ -341,7 +369,7 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
     const forward = button('Forward', () => step(1))
     back.disabled = historyIndex === 0
     forward.disabled = historyIndex === path.length - 1
-    const fit = button('Fit', () => fitCanvas?.(true))
+    const fit = button('Fit', () => fitCanvas?.('toggle'))
     const trailNav = element('nav', 'breadcrumbs')
     trailNav.setAttribute('aria-label', 'Architecture location')
     const items = trail()
@@ -395,11 +423,19 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
     layout.append(viewport, panel)
     view.append(layout)
 
+    function sizeViewport() {
+      const top = viewport.getBoundingClientRect().top + window.scrollY
+      const bottomPadding = parseFloat(window.getComputedStyle(container).paddingBottom) || 0
+      viewport.style.height = Math.max(420, Math.floor(window.innerHeight - top - bottomPadding)) + 'px'
+    }
+
     const boxes = visible()
     renderDetails(panel, nodes.get(selected))
     fit.disabled = !boxes.length
     if (!boxes.length) {
       viewport.append(element('p', 'empty', 'No boxes in this view.'))
+      fitCanvas = sizeViewport
+      fitCanvas()
       return
     }
     const ids = new Set(boxes.map(node => node.id))
@@ -420,7 +456,8 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
     if (lastTurnVisible) {
       for (const entry of snapshot.lastTurn?.nodes || []) {
         if (entry.node?.file) changes.set(entry.node.file, entry)
-        if (nodes.has(entry.node?.id)) changedBoxes.set(entry.node.id, entry)
+        const boxId = mergedIds.get(entry.node?.id) || entry.node?.id
+        if (nodes.has(boxId)) changedBoxes.set(boxId, entry)
       }
       for (const entry of snapshot.lastTurn?.files || []) {
         if (entry.file && !changes.has(entry.file)) changes.set(entry.file, { ...entry, change: 'changed' })
@@ -441,18 +478,19 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
       cards.set(box.id, card)
       stage.append(card)
     }
-    let fitToWidth = false
-    fitCanvas = (reset = false) => {
+    let fitted = false
+    fitCanvas = mode => {
       if (viewport.isConnected === false) return
-      const available = viewport.clientWidth - 2 || geometry.width
-      const naturalZoom = Math.min(1, available / geometry.width)
-      if (reset && naturalZoom < 0.78) fitToWidth = !fitToWidth
-      fit.textContent = fitToWidth && naturalZoom < 0.78 ? 'Actual size' : 'Fit'
-      const zoom = fitToWidth ? naturalZoom : Math.max(0.78, naturalZoom)
+      sizeViewport()
+      const naturalZoom = Math.min(1, viewport.clientWidth / geometry.width, viewport.clientHeight / geometry.height)
+      if (mode === 'resize') fitted = true
+      if (mode === 'toggle' && naturalZoom < 0.78) fitted = !fitted
+      fit.textContent = fitted && naturalZoom < 0.78 ? 'Actual size' : 'Fit'
+      const zoom = fitted ? naturalZoom : Math.max(0.78, naturalZoom)
       stage.style.transform = `scale(${zoom})`
-      frame.style.width = Math.ceil(geometry.width * zoom) + 'px'
-      frame.style.height = Math.ceil(geometry.height * zoom) + 'px'
-      if (reset) viewport.scrollTo?.(0, 0)
+      frame.style.width = Math.round(geometry.width * zoom) + 'px'
+      frame.style.height = Math.round(geometry.height * zoom) + 'px'
+      if (mode === 'toggle') viewport.scrollTo?.(0, 0)
     }
     fitCanvas()
   }
@@ -465,5 +503,5 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
     } else if (event.altKey && event.key === 'ArrowRight' && step(1)) event.preventDefault()
   }
 
-  return { setSnapshot, render, reveal, key, fit: () => fitCanvas?.(), selection: () => selected }
+  return { setSnapshot, render, reveal, key, fit: () => fitCanvas?.('resize'), selection: () => selected }
 }

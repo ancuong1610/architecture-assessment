@@ -17,7 +17,7 @@
   gap: 12px;
 }
 .architecture-viewport {
-  min-height: 300px;
+  min-height: 420px;
   overflow: auto;
   display: grid;
   align-items: center;
@@ -33,13 +33,10 @@
 .architecture-connections { position: absolute; top: 0; left: 0; }
 .architecture-edge { fill: none; stroke: var(--edge); stroke-width: 1.5; }
 .architecture-arrow { fill: var(--edge); }
+.architecture-label-background { flood-color: var(--paper); }
 .architecture-edge-label {
   font: 600 12px var(--sans);
   fill: var(--ink);
-  stroke: var(--paper);
-  stroke-width: 5;
-  stroke-linejoin: round;
-  paint-order: stroke;
 }
 
 .architecture-card {

@@ -5,6 +5,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { test } = require('node:test');
 const { buildSkeleton, changedNodes, loadModel, saveModel } = require('../src/system-model.cjs');
+const { collectSystemFacts } = require('../src/system-facts.cjs');
 
 const customers = 'frontend/apps/customer';
 const client = customers + '/app.tsx';
@@ -42,7 +43,7 @@ test('level zero has the actor, app, backend, store and external with source evi
   ]);
 });
 
-test('falls back to top-level units, keeps folder chains, and aggregates sibling imports', () => {
+test('falls back to top-level units and aggregates sibling imports', () => {
   const files = ['frontend/' + 'apps/customer/app.ts', 'frontend/packages/ui/index.ts', 'frontend/tests/app.test.ts', route];
   const imports = [2, 3].map(line => ({ kind: 'import', source: 'file:' + files[0], target: 'file:' + files[1], file: files[0], line }));
   const model = buildSkeleton(fixture(), snapshot(files, imports));
@@ -50,12 +51,76 @@ test('falls back to top-level units, keeps folder chains, and aggregates sibling
   assert.equal(model.meta.note, 'runtime flows not detected; showing structure');
   assert.deepEqual(model.nodes.filter(node => node.level === 0).map(node => node.id).sort(), ['box:@runtime/backend', 'box:@runtime/frontend']);
   assert.deepEqual(model.nodes.find(node => node.id === 'box:@runtime/frontend').children,
-    ['box:frontend/apps', 'box:frontend/packages', 'box:frontend/tests']);
-  assert.deepEqual(model.nodes.find(node => node.id === 'box:frontend/apps').children, ['box:' + customers]);
+    ['box:' + customers, 'box:frontend/packages/ui', 'box:frontend/tests']);
+  assert.deepEqual(model.nodes.find(node => node.id === 'box:' + customers).children, ['box:' + files[0]]);
   assert.deepEqual(model.edges, [{
-    from: 'box:frontend/apps', to: 'box:frontend/packages', kind: 'imports', label: 'imports (2)',
+    from: 'box:' + customers, to: 'box:frontend/packages/ui', kind: 'imports', label: 'imports (2)',
     evidence: [site(files[0], 2), site(files[0], 3)]
   }]);
+});
+
+test('folds pass-through folders into the deepest box while keeping ancestor config, hashes, and evidence', () => {
+  const root = 'backend/src';
+  const deepest = root + '/cct/core';
+  const entry = deepest + '/main.py';
+  const docs = [root + '/README.md', root + '/cct/guide.md', deepest + '/notes.md'];
+  const scripts = 'backend/scripts/cli.py';
+  const facts = fixture([{ kind: 'route', unit: 'backend', target: '/api', ...site(entry, 3) }]);
+  facts.imports.push({ from: 'backend/scripts', to: root + '/cct', count: 1, examples: [site(scripts, 1)] });
+  const graph = snapshot([...docs, entry, scripts]);
+  const model = buildSkeleton(facts, graph);
+  const node = id => model.nodes.find(item => item.id === 'box:' + id);
+  const folded = node(deepest);
+  assert.deepEqual(node('@runtime/backend').children, ['box:backend/scripts', folded.id]);
+  assert.equal(folded.title, 'Src / Cct / Core');
+  assert.deepEqual(folded.merged, ['box:' + root, 'box:' + root + '/cct']);
+  assert.deepEqual(folded.children, ['box:' + entry, 'box:' + deepest + '/@config']);
+  assert.deepEqual(folded.code, [...docs, entry].sort());
+  assert.deepEqual(node(deepest + '/@config').code, [...docs].sort());
+  assert.ok(docs.every(file => node(file)?.kind === 'file'));
+  assert.equal(node(root), undefined);
+  assert.equal(node(root + '/cct'), undefined);
+  assert.deepEqual(model.edges.find(edge => edge.from === 'box:backend/scripts'), {
+    from: 'box:backend/scripts', to: folded.id, kind: 'imports', label: 'imports (1)', evidence: [site(scripts, 1)]
+  });
+  graph.sourceHashes[docs[0]] = 'edited';
+  const updated = buildSkeleton(facts, graph);
+  assert.notEqual(updated.nodes.find(item => item.id === folded.id).hash, folded.hash);
+});
+
+test('groups small Python initializers, conftest files, and re-export-only script barrels with config', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'system-model-boilerplate-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const nineteen = Array.from({ length: 19 }, (_, i) => `line_${i} = ${i}`).join('\n\n');
+  const files = {
+    'backend/__init__.py': nineteen,
+    'backend/conftest.py': 'def pytest_configure(config):\n    pass\n',
+    'backend/active/__init__.py': nineteen + '\nactive = True\n',
+    'backend/only-config/conftest.py': '',
+    'frontend/index.ts': '// public API\nexport type { Model } from "./model";\nexport * as module from "./model";\n',
+    'frontend/index.js': 'export { default as Widget } from "./widget.js";\n',
+    'frontend/main.ts': 'export const app = 1;\n',
+    'frontend/active/index.ts': 'export * from "./model";\nexport const active = true;\n',
+    'frontend/late-code/index.js': 'export * from "./model.js";\n/*' + ' '.repeat(1200) + '*/\nstart();\n',
+    'frontend/side-effect/index.js': 'import "./setup.js";\nexport * from "./model.js";\n'
+  };
+  for (const [file, contents] of Object.entries(files)) {
+    const target = path.join(root, file);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, contents);
+  }
+  const graph = snapshot(Object.keys(files));
+  const facts = await collectSystemFacts(root, graph, { repositoryFiles: Object.keys(files) });
+  const model = buildSkeleton(facts, graph);
+  const node = id => model.nodes.find(item => item.id === 'box:' + id);
+  assert.deepEqual(node('backend/@config')?.code, ['backend/__init__.py', 'backend/conftest.py']);
+  assert.deepEqual(node('frontend/@config')?.code, ['frontend/index.js', 'frontend/index.ts']);
+  assert.deepEqual(node('backend/only-config/@config')?.code, ['backend/only-config/conftest.py']);
+  for (const file of ['backend/active/__init__.py', 'frontend/main.ts', 'frontend/active/index.ts',
+    'frontend/late-code/index.js', 'frontend/side-effect/index.js']) {
+    const parent = path.posix.dirname(file);
+    assert.ok((node(parent) ?? node('@runtime/' + parent)).children.includes('box:' + file), file);
+  }
 });
 
 test('HTTP evidence selects the most specific service and leaves ambiguous flows absent', () => {
@@ -94,7 +159,7 @@ test('returns changed boxes and their ancestors, with hashes computed from the s
   const model = buildSkeleton(fixture(), graph);
   assert.equal(model.nodes.find(node => node.id === 'box:' + file).hash,
     createHash('sha256').update(file + ':edited').digest('hex'));
-  assert.deepEqual(changedNodes(oldModel, model).sort(), ['box:@runtime/frontend', 'box:frontend/apps', 'box:' + customers, 'box:' + file].sort());
+  assert.deepEqual(changedNodes(oldModel, model).sort(), ['box:@runtime/frontend', 'box:' + customers, 'box:' + file].sort());
 });
 
 test('groups config and docs last beside code while preserving their files and the card limit', () => {
@@ -128,13 +193,15 @@ test('saves and loads the same model from the repository cache', async t => {
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(root, '.architecture-assessment/model.json'), 'utf8')), model);
 });
 
-test('preserves the Config & docs title when saving an enriched model', async t => {
+test('preserves structural titles when saving an enriched model', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'system-model-config-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const graph = snapshot(['frontend/apps/index.ts', 'frontend/vite.config.ts']);
+  const graph = snapshot([customers + '/index.ts', 'frontend/vite.config.ts']);
   const model = buildSkeleton(fixture(), graph);
   model.nodes.find(node => node.id === 'box:frontend/@config').title = 'Build configuration';
+  model.nodes.find(node => node.id === 'box:' + customers).title = 'Customer workspace';
   await saveModel(root, model);
   const loaded = await loadModel(root);
   assert.equal(loaded.nodes.find(node => node.id === 'box:frontend/@config').title, 'Config & docs');
+  assert.equal(loaded.nodes.find(node => node.id === 'box:' + customers).title, 'Apps / Customer');
 });

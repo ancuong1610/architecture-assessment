@@ -21,6 +21,8 @@ class Element {
   replaceChildren(...children) { this.children = children; }
   setAttribute(name, value) { this.attributes[name] = String(value); }
   addEventListener(name, listener) { this.listeners[name] = listener; }
+  getBoundingClientRect() { return { top: 160 }; }
+  get clientHeight() { return Math.max(420, parseFloat(this.style.height) || 0) - 2; }
   click() { if (!this.disabled) this.listeners.click?.({ currentTarget: this }); }
   focus() {}
   set textContent(value) { this.text = value; this.children = []; }
@@ -41,7 +43,7 @@ const frontend = box('@runtime/frontend', 0, 'app', 'Frontend', {
 });
 const api = box('@runtime/api', 0, 'service', 'API', { code: ['api/main.ts'] });
 const apps = box('frontend/apps', 1, 'folder', 'Apps', {
-  code: frontend.code, children: ['box:frontend/apps/customer']
+  code: frontend.code, children: ['box:frontend/apps/customer'], merged: ['box:former-apps']
 });
 const customer = box('frontend/apps/customer', 2, 'folder', 'Customer', {
   code: frontend.code, children: ['box:frontend/apps/customer/main.ts']
@@ -59,6 +61,12 @@ async function mount(fields = {}, { remembered = {}, startView = 'architecture' 
   app.dataset.startView = startView;
   const messages = [];
   const events = {};
+  const window = {
+    innerHeight: 900,
+    scrollY: 0,
+    getComputedStyle: () => ({ paddingBottom: '24px' }),
+    addEventListener: (name, listener) => { events[name] = listener; }
+  };
   const byClass = name => all(app).filter(node => (node.className || node.attributes.class)?.split(' ').includes(name));
   const btn = name => all(app).find(node => node.tagName === 'button' && node.textContent === name);
   const card = id => byClass('architecture-card').find(node => node.dataset.node === id);
@@ -73,7 +81,7 @@ async function mount(fields = {}, { remembered = {}, startView = 'architecture' 
       createElement: tag => new Element(tag),
       createElementNS: (_, tag) => new Element(tag)
     },
-    window: { addEventListener: (name, listener) => { events[name] = listener; } }
+    window
   });
   for (const name of ['architecture-view.js', 'map.js']) {
     const file = path.join(__dirname, '../media', name);
@@ -91,7 +99,12 @@ async function mount(fields = {}, { remembered = {}, startView = 'architecture' 
   const key = (key, { altKey = false, tagName = 'BUTTON' } = {}) => events.keydown({
     key, altKey, target: { tagName }, preventDefault() {}
   });
-  return { app, messages, byClass, btn, card, doubleClick, key, snapshot };
+  const resize = (height, width) => {
+    window.innerHeight = height;
+    byClass('architecture-viewport')[0].clientWidth = width;
+    events.resize();
+  };
+  return { app, messages, byClass, btn, card, doubleClick, key, snapshot, resize };
 }
 
 test('tabs are Project, Architecture, Ask Codex and History link and omit retired perspectives', async () => {
@@ -119,6 +132,54 @@ test('level 0 renders one card per node with title, role and tech badges, and a 
   assert.equal(label.textContent, 'Requests customer data');
   assert.equal(byClass('architecture-edge')[0].attributes['marker-end'], 'url(#architecture-arrow)');
   assert.ok(parseFloat(first.style.left) < parseFloat(card(api.id).style.left));
+});
+
+test('the canvas uses remaining viewport height and fits the diagram after resizing', async () => {
+  const peers = Array.from({ length: 5 }, (_, index) => box('peer' + index, 0, 'store', 'Peer ' + index));
+  const edges = peers.map(peer => ({ from: frontend.id, to: peer.id, kind: 'db' }));
+  const { byClass, resize, btn } = await mount({ system: { ...system, nodes: [frontend, ...peers], edges } });
+  const viewport = byClass('architecture-viewport')[0];
+  const frame = byClass('architecture-frame')[0];
+  assert.equal(viewport.style.height, '716px');
+  assert.equal(frame.style.height, '616px');
+  resize(500, 1200);
+  assert.equal(viewport.style.height, '420px');
+  assert.ok(parseFloat(frame.style.height) <= viewport.clientHeight);
+  assert.ok(btn('Actual size'));
+  resize(900, 230);
+  assert.equal(viewport.style.height, '716px');
+  assert.ok(parseFloat(frame.style.width) <= viewport.clientWidth);
+  resize(1000, 1200);
+  assert.equal(viewport.style.height, '816px');
+  assert.equal(frame.style.height, '616px');
+});
+
+test('outgoing and parallel edges stagger labels and paint themed backgrounds above the lines', async () => {
+  const store = box('@runtime/store', 0, 'store', 'Store');
+  const edges = [...system.edges, { from: frontend.id, to: store.id, kind: 'db', label: 'database' },
+    { from: frontend.id, to: api.id, kind: 'runs', label: 'runs' }];
+  const { byClass } = await mount({ system: { ...system, nodes: [...system.nodes, store], edges } });
+  const svg = byClass('architecture-connections')[0];
+  const labels = byClass('architecture-edge-label');
+  const background = byClass('architecture-label-background')[0];
+  assert.equal(new Set(labels.map(label => label.attributes.x)).size, edges.length);
+  assert.equal(background.tagName, 'feFlood');
+  assert.ok(labels.every(label => label.attributes.filter === 'url(#architecture-label-background)'));
+  assert.deepEqual(svg.children.slice(-edges.length), labels);
+  const css = await fs.readFile(path.join(__dirname, '../media/architecture.css'), 'utf8');
+  assert.match(css, /\.architecture-label-background\s*\{\s*flood-color:\s*var\(--paper\)/);
+
+  const bridge = box('@runtime/bridge', 0, 'service', 'Bridge');
+  const routed = await mount({ system: { ...system, nodes: [...system.nodes, store, bridge], edges: [
+    { from: frontend.id, to: bridge.id, kind: 'runs' },
+    { from: bridge.id, to: api.id, kind: 'runs' },
+    { from: bridge.id, to: store.id, kind: 'runs' },
+    ...edges.slice(0, 2)
+  ] } });
+  const longLabels = routed.byClass('architecture-edge-label').filter(label =>
+    ['Requests customer data', 'database'].includes(label.textContent));
+  assert.equal(longLabels.length, 2);
+  assert.ok(Math.abs(Number(longLabels[0].attributes.y) - Number(longLabels[1].attributes.y)) >= 20);
 });
 
 test('double-click drills into children and Back, Forward, breadcrumb and keyboard restore levels', async () => {
@@ -196,7 +257,8 @@ test('no model shows Build architecture map and a stale model shows Code changed
 test('agent highlight and Last turn overlays mark boxes by box id', async () => {
   const { btn, card, doubleClick, snapshot } = await mount({
     focus: { nodes: ['component:api', 'file:api/main.ts', frontend.id] },
-    lastTurn: { index: 1, nodes: [{ change: 'changed', source: 'agent', node: { file: main.code[0] } }], files: [] }
+    lastTurn: { index: 1, nodes: [{ change: 'changed', source: 'agent', node: { file: main.code[0] } },
+      { change: 'added', source: 'agent', node: { id: 'box:former-apps' } }], files: [] }
   });
   assert.match(card(frontend.id).className, /is-highlighted/);
   assert.match(card(api.id).className, /is-highlighted/);
@@ -205,10 +267,12 @@ test('agent highlight and Last turn overlays mark boxes by box id', async () => 
   assert.match(card(frontend.id).className, /turn-change-changed/);
   assert.doesNotMatch(card(api.id).className, /turn-change-changed/);
   doubleClick(frontend.id);
-  assert.match(card(apps.id).className, /is-highlighted.*turn-change-changed/);
+  assert.match(card(apps.id).className, /is-highlighted.*turn-change-added/);
   btn('Back').click();
   snapshot({ focus: { action: 'highlight', nodes: ['component:api'] } });
   assert.match(card(api.id).className, /is-highlighted/);
+  snapshot({ focus: { action: 'focus', nodes: ['box:former-apps'] } });
+  assert.equal(card(apps.id).attributes['aria-pressed'], 'true');
   snapshot({ focus: { action: 'focus', nodes: [main.id] } });
   assert.equal(card(main.id).attributes['aria-pressed'], 'true');
 });

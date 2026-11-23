@@ -3,6 +3,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
+const ts = require('typescript');
 const { localFile, localPath, readJson } = require('./snapshot.cjs');
 const { assessmentTemporary } = require('./repository-hygiene.cjs');
 const { urlTarget } = require('./system-facts.cjs');
@@ -13,12 +14,28 @@ const beneath = (file, directory) => directory === '.' || file === directory || 
 const display = { neo4j: 'Neo4j', ollama: 'Ollama', openai: 'OpenAI', mongodb: 'MongoDB', postgres: 'PostgreSQL', redis: 'Redis' };
 const titleFor = name => Object.hasOwn(display, name) ? display[name] :
   (name.replace(/[-_.]+/g, ' ').trim() || 'Project').replace(/^./, letter => letter.toUpperCase());
+const joinedTitle = (merged, id) => [...merged, id]
+  .map(folder => titleFor(path.posix.basename(folder.slice('box:'.length)))).join(' / ');
 const configOrDoc = name =>
   /^(?:\.|readme|tsconfig|dockerfile(?:[.-]|$))/i.test(name) ||
   /^(?:package\.json|npm-shrinkwrap\.json|pyproject\.toml|pipfile|(?:docker-)?compose(?:[.-].*)?\.ya?ml)$/i.test(name) ||
   /^(?:test[-_.]setup|vitest[-_.]setup|setup[-_.]vitest|setupTests)(?:[.-]|$)/i.test(name) ||
   /\.config\.|\.(?:md|mdx|rst|adoc|lockb?)$|(?:^|[-.])lock\.[^.]+$/i.test(name);
 const sourceFile = /\.(?:[cm]?[jt]sx?|py[iw]?|rb|go|rs|java|kts?|scala|swift|php|cs|c|cpp|cc|h|hpp|vue|svelte|astro|sh|lua|exs?|erl|hrl|clj[cs]?|html?|css|scss|sass|less|sql)$/i;
+
+function boilerplate(file, excerpts) {
+  const name = path.posix.basename(file);
+  if (name === 'conftest.py') return true;
+  if (!['__init__.py', 'index.ts', 'index.js'].includes(name)) return false;
+  const text = excerpts?.get(file);
+  // Fact collection caps excerpts at 1,200 characters. Keep the card if later code may be missing.
+  if (text === undefined || text.length >= 1200) return false;
+  if (name === '__init__.py') return text.split(/\r?\n/).filter(line => line.trim()).length < 20;
+  const source = ts.createSourceFile(name, text, ts.ScriptTarget.Latest);
+  return !source.parseDiagnostics.length && source.statements.some(statement => ts.isExportDeclaration(statement)) &&
+    source.statements.every(statement => ts.isEmptyStatement(statement) ||
+      ts.isExportDeclaration(statement) && statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier));
+}
 
 function tree(files, packages) {
   const nodes = new Map();
@@ -57,16 +74,33 @@ function group(children, parent, limit = 9) {
   }];
 }
 
-function structuralChildren(item) {
-  const config = item.children.filter(child => child.kind === 'file' && configOrDoc(path.posix.basename(child.path)));
-  const hasCode = item.children.some(child => child.files.some(file => {
-    const name = path.posix.basename(file);
-    return sourceFile.test(name) && !configOrDoc(name);
-  }));
-  if (!config.length || !hasCode) return group(item.children, item.path);
+function compactFolder(item, configFiles, hasCode) {
+  if (!['folder', 'package'].includes(item.kind)) return item;
+  let deepest = item;
+  const merged = [];
+  const config = [];
+  while (true) {
+    const children = deepest.children.filter(child => !configFiles.has(child.path));
+    const [child] = children;
+    if (children.length !== 1 || !['folder', 'package'].includes(child.kind) || !hasCode(child)) break;
+    config.push(...deepest.children.filter(child => configFiles.has(child.path)));
+    merged.push('box:' + deepest.path);
+    deepest = child;
+  }
+  if (!merged.length) return item;
+  return { ...deepest, title: joinedTitle(merged, 'box:' + deepest.path), files: item.files, scopePath: item.path,
+    children: [...deepest.children, ...config], merged };
+}
+
+function structuralChildren(item, configFiles, boilerplateFiles, hasCode) {
+  const config = item.children.filter(child => configFiles.has(child.path));
+  const grouped = config.length && (hasCode(item) || config.some(child => boilerplateFiles.has(child.path)));
+  const children = (grouped ? item.children.filter(child => !configFiles.has(child.path)) : item.children)
+    .map(child => compactFolder(child, configFiles, hasCode));
+  if (!grouped) return group(children, item.path);
   const directory = item.path + '/@config';
-  return [...group(item.children.filter(child => !config.includes(child)), item.path, 8), {
-    path: directory, kind: 'folder', title: configGroupTitle, files: config.flatMap(child => child.files),
+  return [...group(children, item.path, 8), {
+    path: directory, kind: 'folder', title: configGroupTitle, files: config.flatMap(child => child.files).sort(),
     children: group(config, directory), grouped: true
   }];
 }
@@ -256,8 +290,9 @@ function structuralEdges(facts, graph, cohorts) {
     }
     const graphPairs = new Set(edges.keys());
     for (const link of facts.imports) {
-      const from = owner.get(link.examples[0]?.file) ?? siblings.find(box => box.path === link.from)?.id;
-      const to = siblings.find(box => box.path === link.to || beneath(link.to, box.path))?.id;
+      const from = owner.get(link.examples[0]?.file) ?? siblings.find(box => box.path === link.from ||
+        box.merged?.includes('box:' + link.from))?.id;
+      const to = siblings.find(box => beneath(link.to, box.scopePath ?? box.path))?.id;
       if (!graphPairs.has(JSON.stringify([from, to]))) add(from, to, link.examples, link.count);
     }
     for (const { count, ...edge } of edges.values()) result.push({ ...edge, label: 'imports (' + count + ')' });
@@ -284,6 +319,9 @@ function buildSkeleton(facts, graph) {
   const hashes = facts.fileHashes ?? new Map((graph.nodes ?? []).filter(node => node.kind === 'file')
     .map(node => [node.file, graph.sourceHashes?.[node.file] ?? node.hash ?? node.contentHash]));
   const files = [...new Set([...hashes.keys(), ...Object.keys(graph.sourceHashes ?? {})])].filter(localPath).sort();
+  const boilerplateFiles = new Set(files.filter(file => boilerplate(file, facts.excerpts)));
+  const configFiles = new Set(files.filter(file => boilerplateFiles.has(file) || configOrDoc(path.posix.basename(file))));
+  const hasCode = item => item.files.some(file => sourceFile.test(file) && !configFiles.has(file));
   const packages = new Set(facts.units.filter(unit => unit.kind === 'package').map(unit => unit.path));
   const structure = tree(files, packages);
   const { records, links } = runtimeTopology(facts, structure);
@@ -304,15 +342,16 @@ function buildSkeleton(facts, graph) {
   for (let index = 0; index < pending.length; index++) {
     const { item, level } = pending[index];
     if (nodes.has(item.id)) continue;
-    const children = (item.grouped ? item.children : structuralChildren(item)).map(identify);
+    const children = (item.grouped ? item.children : structuralChildren(item, configFiles, boilerplateFiles, hasCode)).map(identify);
     cohorts.push(children.filter(child => !child.id.startsWith('box:@runtime/')));
     pending.push(...children.map(child => ({ item: child, level: level + 1 })));
     const docs = item.kind === 'file' ? [] : [...new Set([...item.files.filter(file => /\.(?:md|mdx|rst|adoc)$/i.test(file)),
-      ...Object.entries(facts.docs).filter(([directory]) => beneath(directory, item.path)).flatMap(([, docs]) => docs)])].sort();
+      ...Object.entries(facts.docs).filter(([directory]) => beneath(directory, item.scopePath ?? item.path)).flatMap(([, docs]) => docs)])].sort();
     const hash = createHash('sha256').update(item.files.map(file =>
       file + ':' + (hashes.get(file) ?? graph.sourceHashes?.[file] ?? '')).join('\n')).digest('hex');
     nodes.set(item.id, { id: item.id, level, kind: item.kind, title: item.title, role: '', responsibilities: [],
-      tech: [], code: item.files, docs, behaviours: [], children: children.map(child => child.id), hash });
+      tech: [], code: item.files, docs, behaviours: [], children: children.map(child => child.id), hash,
+      ...(item.merged ? { merged: item.merged } : {}) });
   }
   return { nodes: [...nodes.values()], edges: normalizeEdges([...runtimeEdges, ...structuralEdges(facts, graph, cohorts)]),
     meta: { runtimeDetected, builtAt: new Date().toISOString(),
@@ -336,8 +375,11 @@ async function saveModel(root, model) {
     throw new Error('The model cache directory must be a regular directory inside the repository.');
   }
   const temporary = assessmentTemporary(directory, 'model');
-  const nodes = model.nodes.map(node => node.kind === 'folder' && node.id.endsWith('/@config')
-    ? { ...node, title: configGroupTitle } : node);
+  const nodes = model.nodes.map(node => {
+    if (node.kind === 'folder' && node.id.endsWith('/@config')) return { ...node, title: configGroupTitle };
+    if (node.merged?.length) return { ...node, title: joinedTitle(node.merged, node.id) };
+    return node;
+  });
   try {
     await fs.writeFile(temporary, JSON.stringify({ ...model, nodes }) + '\n', { flag: 'wx', mode: 0o600 });
     await fs.rename(temporary, target);
@@ -347,7 +389,7 @@ async function saveModel(root, model) {
 }
 
 function changedNodes(oldModel, newModel) {
-  const old = new Map((oldModel?.nodes ?? []).map(node => [node.id, node.hash]));
+  const old = new Map((oldModel?.nodes ?? []).map(node => [node.id, node]));
   const parents = new Map();
   for (const node of newModel.nodes) {
     for (const child of node.children) {
@@ -355,7 +397,11 @@ function changedNodes(oldModel, newModel) {
       parents.get(child).push(node.id);
     }
   }
-  const changed = new Set(newModel.nodes.filter(node => old.get(node.id) !== node.hash).map(node => node.id));
+  const changed = new Set(newModel.nodes.filter(node => {
+    const previous = old.get(node.id);
+    return previous?.hash !== node.hash || JSON.stringify(previous?.children) !== JSON.stringify(node.children) ||
+      JSON.stringify(previous?.merged) !== JSON.stringify(node.merged);
+  }).map(node => node.id));
   for (const id of changed) for (const parent of parents.get(id) ?? []) changed.add(parent);
   return newModel.nodes.filter(node => changed.has(node.id)).map(node => node.id);
 }
