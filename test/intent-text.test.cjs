@@ -2,7 +2,9 @@
 
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
+const { createHash } = require("node:crypto");
 const { once } = require("node:events");
+const { readFileSync } = require("node:fs");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
@@ -145,10 +147,14 @@ test("package.json looks up exact direct entries in each dependency group and re
     assert.deepEqual(await check(root, "declares_dependency", ["app/", name]),
       status("declares_dependency", "holds", [`app/package.json:${line}`]));
   }
-  for (const name of ["wrong", "ONE", "not-a-name", "toString"]) {
+  for (const name of ["wrong", "not-a-name", "toString"]) {
     assert.deepEqual(await check(root, "declares_dependency", ["app/package.json", name]),
       status("declares_dependency", "contradicted", ["app/package.json"]));
   }
+  assert.deepEqual(await check(root, "declares_dependency", ["app/package.json", "ONE"]), {
+    ...status("declares_dependency", "contradicted", ["app/package.json"]),
+    hints: ["similar declared: one"],
+  });
   for (const [file, value, evidence, reason] of [
     ["app/setup.cfg", "unchecked", [], "no manifest"], ["app/missing.json", "not built", ["app/missing.json"], null]
   ]) {
@@ -198,10 +204,12 @@ test("manifest checks give verified matches precedence over parse and read gaps"
     status("declares_dependency", "unchecked", [], "no manifest"));
 });
 
-function importGraph(testFile, targetFile, coverage = {}, imported = true) {
+function importGraph(root, testFile, targetFile, coverage = {}, imported = true) {
   return {
     nodes: [testFile, targetFile].map(file => ({ id: "file:" + file, kind: "file", file })),
     edges: imported ? [{ source: "file:" + testFile, target: "file:" + targetFile, kind: "import", line: 1 }] : [],
+    sourceHashes: Object.fromEntries([testFile, targetFile].map(file =>
+      [file, createHash("sha256").update(readFileSync(path.join(root, file))).digest("hex")])),
     coverage
   };
 }
@@ -229,19 +237,19 @@ test("tested_by finds Python def, async def and a method of the requested class"
     [file]: [
       "from lib.app import run", "async def test_async(): pass", "def test_ordinary(): pass",
       "class Actual(", "    Base,", "):", "    def test_method(self): pass",
-      "    def helper[T](self):", "        def test_nested(): pass", "class Another:", "    pass",
-      "class Generic[T]:", "    def test_generic[U](self): pass",
+      "    def helper(self):", "        def test_nested(): pass", "class Another:", "    pass",
+      "class Generic:", "    def test_generic(self): pass",
       "# def test_comment(): pass", '"""', '\\"""', "def test_string(): pass", '"""',
       'note = "test_plain"'
     ].join("\n"),
   });
-  const graph = importGraph(file, "lib/app.py");
+  const graph = importGraph(root, file, "lib/app.py");
   graph.nodes.push({ id: "python:lib%2Fapp.py#run", kind: "function", file: "lib/app.py" });
   for (const name of ["test_async", "test_ordinary", "Actual::test_method", "Generic::test_generic"]) {
     assert.deepEqual(await check(root, "tested_by", ["lib/app.py#run", file + "::" + name], { graph }),
       status("tested_by", "holds", [`${file}:1 -> lib/app.py`], "test present; not executed"));
   }
-  for (const name of ["test_plain", "test_comment", "test_string", "Another::test_method", "Actual::test_nested"]) {
+  for (const name of ["test_plain", "test_comment", "test_string", "test_nested", "test_method", "Another::test_method", "Actual::test_nested"]) {
     const testPath = file + "::" + name;
     assert.deepEqual(await check(root, "tested_by", ["lib/", testPath], { graph }),
       status("tested_by", "not built", [testPath]));
@@ -256,7 +264,7 @@ test("tested_by accepts all JS test string quote styles and rejects occurrences 
     'const text = "test(\'false string\')";', "// test('false comment', () => {});",
     'other("false call", () => {});', 'test("real", () => log("false argument"));'
   ].join("\n") });
-  const graph = importGraph(file, "lib/app.ts");
+  const graph = importGraph(root, file, "lib/app.ts");
   for (const name of ["one", "two", "three", "real"]) {
     assert.deepEqual(await check(root, "tested_by", ["lib/", file + "::" + name], { graph }),
       status("tested_by", "holds", [`${file}:1 -> lib/app.ts`], "test present; not executed"));
@@ -277,7 +285,7 @@ test("tested_by reports missing operands before graph gaps and only contradicts 
   const file = "tests/app.test.js";
   const root = await fixture(t, { "lib/app.js": "", [file]: "test('one', () => {});" });
   const unresolved = { file, line: 2, specifier: "../lib/unknown" };
-  const graph = importGraph(file, "lib/app.js", { unresolvedImportSites: [unresolved] }, false);
+  const graph = importGraph(root, file, "lib/app.js", { unresolvedImportSites: [unresolved] }, false);
   for (const args of [["missing.js", file], ["lib/", "missing.test.js::name"], ["missing/", "missing.test.js"]]) {
     const missing = args.filter(operand => operand.startsWith("missing"));
     assert.deepEqual(await check(root, "tested_by", args, { graph }), status("tested_by", "not built", missing));
@@ -285,7 +293,7 @@ test("tested_by reports missing operands before graph gaps and only contradicts 
   assert.deepEqual(await check(root, "tested_by", ["lib/", file], { graph }),
     status("tested_by", "unchecked", [`${file}:2: unresolved '../lib/unknown'`], "incomplete evidence"));
   assert.deepEqual(await check(root, "tested_by", ["lib/", file], { graph: emptyGraph }),
-    status("tested_by", "unchecked", [`${file}: not analyzed`], "incomplete evidence"));
+    status("tested_by", "unchecked", [`${file}: test file changed since analysis`], "incomplete evidence"));
   const unrelated = { ...unresolved, specifier: "external-package" };
   for (const coverage of [{}, { unresolvedImportSites: [unrelated, { ...unresolved, file: "unrelated.js" }],
     incomplete: true, parseFailures: ["broken.js"] }]) {
@@ -299,7 +307,7 @@ test("tested_by reports missing operands before graph gaps and only contradicts 
 test("tested_by reports invalid test source as a gap even when it contains the import", async t => {
   const file = "app.test.js";
   const root = await fixture(t, { "app.js": "", [file]: "require('./app');\ntest('unclosed'" });
-  const graph = importGraph(file, "app.js");
+  const graph = importGraph(root, file, "app.js");
   assert.deepEqual(await check(root, "tested_by", ["app.js", file + "::unclosed"], { graph }),
     status("tested_by", "unchecked", [file + ": parse error"], "incomplete evidence"));
 });
@@ -365,4 +373,183 @@ test("completed turns, MCP and the map worker expose checked text claims", async
   const tested = group.claims.find(item => item.id === "tested_by");
   assert.deepEqual(tested.predicate, claims[0].predicate);
   assert.equal(tested.label, "PLANNED, PARTIALLY VERIFIED");
+});
+
+test("malformed package dependency groups and values leave parse gaps", async t => {
+  const root = await fixture(t, {
+    "app/package.json": '{"dependencies":["requests"]}',
+    "other/package.json": '{"dependencies":{"requests":null}}',
+    "app/good/package.json": '{"devDependencies":{"present":"1"}}',
+    "other/good/package.json": '{"dependencies":{"requests":"1"}}',
+    "mixed/package.json": '{"dependencies":[],"devDependencies":{"requests":"1"}}',
+  });
+  for (const [operand, manifest] of [["app/", "app/package.json"], ["other/package.json", "other/package.json"]]) {
+    assert.deepEqual(await check(root, "declares_dependency", [operand, "requests"]),
+      status("declares_dependency", "unchecked", [manifest + ": parse error"], "incomplete evidence"));
+  }
+  assert.deepEqual(await check(root, "declares_dependency", ["other/", "requests"]),
+    status("declares_dependency", "holds", ["other/good/package.json:1"]));
+  assert.deepEqual(await check(root, "declares_dependency", ["mixed/package.json", "requests"]),
+    status("declares_dependency", "holds", ["mixed/package.json:1"]));
+  assert.deepEqual(await check(root, "declares_dependency", ["mixed/package.json", "absent"]),
+    status("declares_dependency", "unchecked", ["mixed/package.json: parse error"], "incomplete evidence"));
+});
+
+test("a filtered Git path under a directory operand leaves a gap", async t => {
+  const file = "ci/win\\path.txt";
+  const root = await fixture(t, { [file]: "needle", "ci/readme": "ordinary" });
+  for (const op of ["contains", "not_contains", "declares_dependency"]) {
+    assert.deepEqual(await check(root, op, ["ci/", "needle"]),
+      status(op, "unchecked", [file + ": unsupported path"], "incomplete evidence"));
+  }
+});
+
+test("tested_by checks target encoding, size and symlinks before using import evidence", async t => {
+  const root = await fixture(t, {
+    "app.js": Buffer.concat([Buffer.from("// "), Buffer.from([0xc3, 0x28])]),
+    "large.js": Buffer.alloc(1_048_577, 97),
+    "test.js": "import './app.js';\ntest('name', () => {});",
+  });
+  await fs.symlink("app.js", path.join(root, "link.js"));
+  const { snapshot } = require("../src/snapshot.cjs");
+  // Analyze the invalid UTF-8 target before the oversized file can truncate the graph.
+  await fs.rename(path.join(root, "large.js"), path.join(root, "large.txt"));
+  const graph = await snapshot(root, { loadFocus: false });
+  assert.ok(graph.edges.some(edge => edge.kind === "import" && edge.target === "file:app.js"));
+  await fs.rename(path.join(root, "large.txt"), path.join(root, "large.js"));
+  for (const gap of ["app.js: not text", "large.js: too large", "link.js: symlink"]) {
+    const file = gap.split(":")[0];
+    assert.deepEqual(await check(root, "tested_by", [file, "test.js::name"], { graph }),
+      status("tested_by", "unchecked", [gap], "incomplete evidence"));
+  }
+});
+
+test("tested_by rejects an import edge from an older version of the test file", async t => {
+  const root = await fixture(t, {
+    "app.js": "", "test.js": "import './app.js';\ntest('name', () => {});",
+  });
+  const { snapshot } = require("../src/snapshot.cjs");
+  const graph = await snapshot(root, { loadFocus: false });
+  await fs.writeFile(path.join(root, "test.js"), "test('name', () => {});");
+  for (const testFile of ["test.js::name", "test.js"]) {
+    assert.deepEqual(await check(root, "tested_by", ["app.js", testFile], { graph }),
+      status("tested_by", "unchecked", ["test.js: test file changed since analysis"], "incomplete evidence"));
+  }
+  await fs.writeFile(path.join(root, "test.js"), "test('unclosed");
+  assert.deepEqual(await check(root, "tested_by", ["app.js", "test.js::name"], { graph }),
+    status("tested_by", "unchecked", ["test.js: test file changed since analysis"], "incomplete evidence"));
+});
+
+test("tested_by cannot use a target symbol from an older version of its file", async t => {
+  const root = await fixture(t, {
+    "app.js": "export function run() {}",
+    "test.js": "import './app.js';\ntest('name', () => {});",
+  });
+  const { snapshot } = require("../src/snapshot.cjs");
+  const graph = await snapshot(root, { loadFocus: false });
+  await fs.writeFile(path.join(root, "app.js"), "export function newRun() {}");
+  for (const name of ["run", "newRun"]) {
+    assert.deepEqual(await check(root, "tested_by", ["app.js#" + name, "test.js::name"], { graph }),
+      status("tested_by", "unchecked", ["app.js: target symbol file changed since analysis"], "incomplete evidence"));
+  }
+});
+
+test("Python test names follow AST scope through form feeds and continued definitions", async t => {
+  const root = await fixture(t, {
+    "app.py": "",
+    "tests.py": "import app\nclass C:\n    pass\n    \fdef test_method(): pass\n",
+    "continued.py": ["import app", "def \\", "test_method(): pass"].join("\n"),
+  });
+  const { snapshot } = require("../src/snapshot.cjs");
+  const graph = await snapshot(root, { loadFocus: false });
+  assert.deepEqual(await check(root, "tested_by", ["app.py", "tests.py::C::test_method"], { graph }),
+    status("tested_by", "not built", ["tests.py::C::test_method"]));
+  for (const file of ["tests.py", "continued.py"]) {
+    assert.deepEqual(await check(root, "tested_by", ["app.py", file + "::test_method"], { graph }),
+      status("tested_by", "holds", [file + ":1 -> app.py"], "test present; not executed"));
+  }
+  const unavailable = { ...graph, pythonOptions: { python: path.join(root, "missing-python") } };
+  assert.deepEqual(await check(root, "tested_by", ["app.py", "tests.py::test_method"], { graph: unavailable }),
+    status("tested_by", "unchecked", ["tests.py: Python interpreter unavailable"], "incomplete evidence"));
+});
+
+test("TOML arrays of tables and multiline inline arrays preserve declaration lines", async t => {
+  const root = await fixture(t, {
+    "array/pyproject.toml": '[project]\ndependencies = ["requests"]\n[[tool.uv.index]]\nname = "test"\n',
+    "inline/pyproject.toml": 'project = { dependencies = [\n  "requests",\n] }\n',
+    "invalid/pyproject.toml": '[project]\ndependencies = ["requests"]\ndate = 0000-01-01\n',
+  });
+  for (const file of ["array/pyproject.toml", "inline/pyproject.toml"]) {
+    assert.deepEqual(await check(root, "declares_dependency", [file, "requests"]),
+      status("declares_dependency", "holds", [file + ":2"]));
+  }
+  assert.deepEqual(await check(root, "declares_dependency", ["invalid/pyproject.toml", "requests"]),
+    status("declares_dependency", "unchecked", ["invalid/pyproject.toml: parse error"], "incomplete evidence"));
+});
+
+test("Greek final sigma matches an uppercase literal prefix case-insensitively", async t => {
+  const root = await fixture(t, { "text.txt": "ΟΣΑ" });
+  for (const [op, value] of [["contains", "holds"], ["not_contains", "contradicted"]]) {
+    for (const text of ["ΟΣ", "ος"]) {
+      assert.deepEqual(await check(root, op, ["text.txt", text]), status(op, value, ["text.txt:1"]));
+    }
+  }
+});
+
+test("a confirmed missing file takes precedence over a truncated inventory", async t => {
+  const root = await fixture(t, { "present.txt": "needle", "unlisted.txt": "needle" });
+  const repositoryFiles = ["present.txt"];
+  Object.defineProperty(repositoryFiles, "evidenceInventory", {
+    value: { paths: ["missing.txt", "present.txt"], truncated: true, git: true },
+  });
+  assert.deepEqual(await check(root, "contains", ["missing.txt", "needle"], { repositoryFiles }),
+    status("contains", "not built", ["missing.txt"]));
+  assert.deepEqual(await check(root, "contains", ["unlisted.txt", "needle"], { repositoryFiles }),
+    status("contains", "unchecked", ["scope truncated"], "incomplete evidence"));
+});
+
+test("invalid requirements lines and continuations leave parse gaps", async t => {
+  const root = await fixture(t, {
+    "requirements.txt": "==1.2.3\n",
+    "requirements-dev.txt": ["req\\", "uests==1"].join("\n"),
+  });
+  for (const file of ["requirements.txt", "requirements-dev.txt"]) {
+    assert.deepEqual(await check(root, "declares_dependency", [file, "requests"]),
+      status("declares_dependency", "unchecked", [file + ": parse error"], "incomplete evidence"));
+  }
+});
+
+test("contradicted dependency claims hint at up to three similarly named declared packages", async t => {
+  const root = await fixture(t, {
+    "package.json": '{"dependencies":{"prosemirror-state":"1","prosemirror-view":"1","prosemirror-model":"1","prosemirror-transform":"1","unrelated":"1"}}',
+  });
+  assert.deepEqual(await check(root, "declares_dependency", ["package.json", "ProseMirror"]), {
+    ...status("declares_dependency", "contradicted", ["package.json"]),
+    hints: ["similar declared: prosemirror-state, prosemirror-view, prosemirror-model"],
+  });
+});
+
+test("CI text verdicts hint at matching root package scripts without changing the verdict", async t => {
+  const file = ".github/workflows/ci.yml";
+  const command = "OXFMT --check " + "a".repeat(100);
+  const root = await fixture(t, {
+    [file]: ["steps:", "  - run: yarn format", "  - run: yarn run format", "  - run: npm run format",
+      "  - run: pnpm format", "  - run: pnpm run format", '  - run: echo "text && yarn format" && npm run format',
+      "  - run: yarn install # && npm run format", '  - run: "echo start && npm run format"',
+      "  - run: pnpm dlx some-package", "    env:", "      MESSAGE: |", "        yarn format",
+      "  - run: |", "      npm run format"].join("\n"),
+    "package.json": JSON.stringify({ scripts: { format: command, install: command, dlx: command } }),
+    "docs/readme": "run: yarn format",
+    ".gitlab-ci.yml": "format:\n  script:\n    - npm run format",
+  });
+  const hint = (path, line) => `runs via script: ${path}:${line} -> package.json scripts.format = "${command.slice(0, 80)}"`;
+  for (const [op, value] of [["contains", "contradicted"], ["not_contains", "holds"]]) {
+    assert.deepEqual(await check(root, op, [".github/workflows/", "oxfmt"]), {
+      ...status(op, value), hints: [2, 3, 4, 5, 6, 7, 9, 15].map(line => hint(file, line)),
+    });
+    assert.deepEqual(await check(root, op, [".gitlab-ci.yml", "oxfmt"]), {
+      ...status(op, value), hints: [hint(".gitlab-ci.yml", 3)],
+    });
+    assert.deepEqual(await check(root, op, ["docs/", "oxfmt"]), status(op, value));
+  }
 });

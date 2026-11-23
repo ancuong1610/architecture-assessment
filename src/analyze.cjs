@@ -106,10 +106,21 @@ async function inventory(root, warnings, { includeSymlinks = false } = {}) {
 }
 
 async function repositoryFiles(root) {
-  const evidenceInventory = await inventory(root, []);
+  const evidenceInventory = await inventory(root, [], { includeSymlinks: true });
+  const symlinks = new Set(evidenceInventory.symlinks);
   const files = [...new Set(evidenceInventory.paths)].filter(file => {
     const absolute = path.resolve(root, file);
-    return relativeTo(root, absolute) === file && regularFile(absolute);
+    if (relativeTo(root, absolute) !== file) return false;
+    for (let end = file.length; end > 0; end = file.lastIndexOf("/", end - 1)) {
+      if (symlinks.has(file.slice(0, end))) return false;
+    }
+    // Inventory already checks ancestors with lstat. Never canonicalize a Git
+    // entry: doing so follows a symlink before evidence can report the gap.
+    try {
+      return fs.lstatSync(absolute).isFile();
+    } catch {
+      return false;
+    }
   });
   // Structural callers use regular files; text checks also need to account for skipped Git entries.
   Object.defineProperty(files, "evidenceInventory", { value: evidenceInventory });
@@ -120,12 +131,24 @@ function readBounded(absolute) {
   const stat = regularFile(absolute);
   if (stat && stat.size <= MAX_FILE_BYTES) {
     try {
-      return ts.sys.readFile(absolute);
+      const bytes = fs.readFileSync(absolute);
+      return bytes.length <= MAX_FILE_BYTES ? bytes : undefined;
     } catch {
       return undefined;
     }
   }
   return undefined;
+}
+
+// Preserve TypeScript's BOM decoding while hashing the unmodified input bytes.
+function sourceText(bytes) {
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) {
+    const body = Buffer.from(bytes.subarray(2, bytes.length & ~1));
+    return body.swap16().toString("utf16le");
+  }
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.toString("utf16le", 2);
+  const bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+  return bytes.toString("utf8", bom ? 3 : 0);
 }
 
 function compilerSettings(root, host, warnings) {
@@ -178,7 +201,10 @@ function createProgram(root, files, warnings) {
     const safe = allowed(name);
     if (!safe) return undefined;
     if (files.has(safe)) return files.get(safe);
-    if (!safePaths.has(safe)) safePaths.set(safe, readBounded(safe));
+    if (!safePaths.has(safe)) {
+      const bytes = readBounded(safe);
+      safePaths.set(safe, bytes && sourceText(bytes));
+    }
     return safePaths.get(safe);
   };
   const directoryExists = (name) => {
@@ -373,6 +399,7 @@ async function analyze(inputRoot) {
   if (discovered.symlinks.length) coverage.symlinks = discovered.symlinks.sort();
   const files = new Map();
   const sourceHash = createHash("sha256");
+  const sourceHashes = Object.create(null);
   let totalBytes = 0;
   for (const relative of [...new Set(discovered.paths)].sort()) {
     if (!SOURCE.test(relative) || relative.split("/").some((part) => EXCLUDED_DIRS.has(part))) continue;
@@ -384,21 +411,24 @@ async function analyze(inputRoot) {
       if (stat) coverage.truncated = true;
       continue;
     }
-    const contents = readBounded(absolute);
-    if (contents === undefined) {
+    const bytes = readBounded(absolute);
+    if (!bytes) {
       coverage.filesSkipped++;
       coverage.parseFailures.push(relative);
       continue;
     }
+    const contents = sourceText(bytes);
     totalBytes += Buffer.byteLength(contents);
     files.set(absolute, contents);
+    sourceHashes[relative] = createHash("sha256").update(bytes).digest("hex");
     sourceHash.update(JSON.stringify([relative, contents]));
   }
   coverage.filesAnalyzed = files.size;
   if ([...files.keys()].some((file) => /\.[cm]?tsx?$/i.test(file))) coverage.languages.push("TypeScript");
   if ([...files.keys()].some((file) => /\.[cm]?jsx?$/i.test(file))) coverage.languages.push("JavaScript");
 
-  const result = { project: path.basename(root), nodes: [], edges: [], coverage, warnings, sourceHash: sourceHash.digest("hex") };
+  const result = { project: path.basename(root), nodes: [], edges: [], coverage, warnings,
+    sourceHash: sourceHash.digest("hex"), sourceHashes };
   if (!files.size) {
     warnings.push("No supported TypeScript or JavaScript source files found.");
     coverage.parseFailures.sort();

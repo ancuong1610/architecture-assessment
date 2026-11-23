@@ -75,7 +75,11 @@ function coverageGaps(coverage, sourceFiles, targetFiles, targetComponents, pack
   for (const file of coverage.parseFailures ?? []) {
     if (sources.has(file) && CODE_FILE.test(file)) gaps.push(`${file}: parse errors`);
   }
-  const pythonRoots = new Set(targetFiles.flatMap(file => file.split("/").slice(0, -1)));
+  const pythonNames = new Set(targetFiles.flatMap(file => {
+    const segments = file.split("/");
+    segments[segments.length - 1] = posix.basename(file, posix.extname(file));
+    return segments;
+  }));
   const targetExtensions = new Set(targetFiles.map(file => posix.extname(file).toLowerCase()));
   const targetDirectories = new Set(targetFiles.map(file => posix.dirname(file)));
   const jsPrefixes = new Set(coverage.pathAliasPrefixes);
@@ -92,7 +96,7 @@ function coverageGaps(coverage, sourceFiles, targetFiles, targetComponents, pack
     if (specifier === "<dynamic>") {
       couldNameTarget = true;
     } else if (/\.py$/i.test(file)) {
-      couldNameTarget = level > 0 || pythonRoots.has(specifier.split(".", 1)[0]);
+      couldNameTarget = level > 0 || pythonNames.has(specifier.split(".", 1)[0]);
     } else {
       // A relative file URL has a fixed directory unless a symlink redirects the path.
       if (targetPath !== undefined && !targetDirectories.has(posix.dirname(targetPath)) &&

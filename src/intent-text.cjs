@@ -2,9 +2,11 @@
 
 const fs = require("node:fs/promises");
 const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = require("node:fs").constants;
+const { createHash } = require("node:crypto");
 const { posix } = require("node:path");
 const ts = require("typescript");
 const { localFile, localPath, localStat } = require("./snapshot.cjs");
+const { interpreter, pythonJson } = require("./polyglot.cjs");
 
 const OPERATIONS = new Set(["declares_dependency", "contains", "not_contains", "tested_by"]);
 const PACKAGE_NAME = /^(@[a-z0-9._-]+\/)?[A-Za-z0-9._-]+$/;
@@ -48,13 +50,15 @@ function validOperands(op, [operand, arg]) {
 
 function textInventory(repositoryFiles) {
   const inventory = repositoryFiles.evidenceInventory;
-  const files = [...new Set(inventory?.paths ?? repositoryFiles)].filter(file =>
-    localPath(file) && !file.split("/").includes("node_modules")).sort();
+  const candidates = [...new Set(inventory?.paths ?? repositoryFiles)].filter(file =>
+    !file.split("/").includes("node_modules")).sort();
+  const files = candidates.filter(localPath);
   return {
     files,
     paths: new Set(files),
+    unsupported: candidates.filter(file => !localPath(file)),
     regular: inventory ? new Set(repositoryFiles) : undefined,
-    gaps: inventory?.truncated ? ["scope truncated"] : [],
+    truncated: inventory?.truncated,
     unavailable: inventory && !inventory.git
   };
 }
@@ -77,7 +81,8 @@ async function scope(root, inventory, operand, selects) {
   const file = directory ? operand.slice(0, -1) : operand;
   const candidates = directory ? inventory.files.filter(path => path.startsWith(operand)) :
     inventory.paths.has(file) ? [file] : [];
-  const gaps = [...inventory.gaps];
+  const gaps = directory ? inventory.unsupported.filter(path => path.startsWith(operand))
+    .map(path => path + ": unsupported path") : [];
   const files = directory && selects ? candidates.filter(selects) : candidates;
   let otherFilesPresent = false;
   if (files !== candidates) {
@@ -104,7 +109,19 @@ async function scope(root, inventory, operand, selects) {
   return { files: files.slice(0, MAX_FILES), gaps, otherFilesPresent };
 }
 
-async function readText(root, { absolute, stat: inspected }, file) {
+async function missingOperand(root, inventory, operand, present, gaps) {
+  if (present || gaps.length) return false;
+  if (!inventory.truncated) return true;
+  const file = operand.replace(/\/$/, "");
+  if (file.split("/").includes("node_modules")) return true;
+  try {
+    return !await localStat(root, file);
+  } catch {
+    return false;
+  }
+}
+
+async function readText(root, { absolute, stat: inspected }, file, includeBytes = false) {
   try {
     const handle = await fs.open(absolute, O_RDONLY | NOFOLLOW | O_NONBLOCK);
     try {
@@ -128,7 +145,8 @@ async function readText(root, { absolute, stat: inspected }, file) {
         return { gap: file + ": changed while reading" };
       }
       try {
-        return { text: utf8.decode(buffer.subarray(0, offset)) };
+        const bytes = buffer.subarray(0, offset);
+        return { text: utf8.decode(bytes), bytes: includeBytes ? bytes : undefined };
       } catch {
         return { gap: file + ": not text" };
       }
@@ -140,25 +158,28 @@ async function readText(root, { absolute, stat: inspected }, file) {
   }
 }
 
-function packageLine(text, name) {
+function packageDependencies(text) {
   const parsed = JSON.parse(text);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new SyntaxError("Expected a package object");
-  const groups = [...DEPENDENCY_GROUPS].filter(group => {
-    if (!Object.hasOwn(parsed, group)) return false;
-    const entries = parsed[group];
-    return entries && typeof entries === "object" && !Array.isArray(entries) && Object.hasOwn(entries, name);
-  });
-  if (!groups.length) return undefined;
-
   // JSON.parse determines membership. The syntax tree supplies exact key locations.
   const source = ts.parseJsonText("package.json", text);
   const objects = source.statements[0].expression.properties;
-  const locations = groups.map(group => {
+  const dependencies = [];
+  let malformed = false;
+  for (const group of DEPENDENCY_GROUPS) {
+    if (!Object.hasOwn(parsed, group)) continue;
+    const entries = parsed[group];
+    if (!entries || typeof entries !== "object" || Array.isArray(entries) ||
+        Object.values(entries).some(value => typeof value !== "string")) {
+      malformed = true;
+      continue;
+    }
     const object = objects.findLast(property => property.name.text === group).initializer;
-    const key = object.properties.findLast(property => property.name.text === name).name;
-    return source.getLineAndCharacterOfPosition(key.getStart(source)).line + 1;
-  });
-  return Math.min(...locations);
+    const lines = new Map(object.properties.map(({ name }) =>
+      [name.text, source.getLineAndCharacterOfPosition(name.getStart(source)).line + 1]));
+    for (const name of Object.keys(entries)) dependencies.push({ name, line: lines.get(name) });
+  }
+  return { dependencies: dependencies.sort((left, right) => left.line - right.line), malformed };
 }
 // Keep TOML source locations at the value and key, where dependency evidence is reported.
 function parseIntentToml(source) {
@@ -284,13 +305,13 @@ function parseIntentToml(source) {
     if (peek() === '[') {
       take();
       const items = [];
-      skip(multiline);
+      skip(true);
       while (peek() !== ']') {
-        items.push(value(depth + 1, multiline));
-        skip(multiline);
+        items.push(value(depth + 1));
+        skip(true);
         if (peek() === ']') break;
         expect(',');
-        skip(multiline);
+        skip(true);
       }
       take();
       return { kind: 'array', items, line: valueLine };
@@ -325,7 +346,7 @@ function parseIntentToml(source) {
       const year = Number(date[1]);
       const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
       const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-      if (!days[month - 1] || day < 1 || day > days[month - 1] || Number(date[4]) > 23) fail();
+      if (year < 1 || !days[month - 1] || day < 1 || day > days[month - 1] || Number(date[4]) > 23) fail();
     }
     if (scalar !== 'true' && scalar !== 'false' && !number.test(scalar) && !baseInteger.test(scalar) && !date) fail();
     return { kind: 'scalar', line: valueLine };
@@ -335,12 +356,28 @@ function parseIntentToml(source) {
   while (offset < text.length) {
     if (peek() === '[') {
       take();
+      const array = peek() === '[';
+      if (array) take();
       const parts = key();
       expect(']');
+      if (array) expect(']');
       table = root;
-      for (const part of parts) table = branch(table, part, 'implicit');
-      if (table.kind !== 'implicit') fail();
-      table.kind = 'table';
+      for (const part of parts.slice(0, -1)) {
+        const existing = table.entries.get(part.name);
+        table = existing?.kind === 'table-array' ? existing.items.at(-1) : branch(table, part, 'implicit');
+      }
+      const final = parts.at(-1);
+      if (array) {
+        if (!table.entries.has(final.name)) table.entries.set(final.name, { kind: 'table-array', items: [] });
+        const tables = table.entries.get(final.name);
+        if (tables.kind !== 'table-array') fail();
+        table = { kind: 'table', entries: new Map() };
+        tables.items.push(table);
+      } else {
+        table = branch(table, final, 'implicit');
+        if (table.kind !== 'implicit') fail();
+        table.kind = 'table';
+      }
     } else {
       const parts = key();
       expect('=');
@@ -357,8 +394,7 @@ function leadingPythonName(requirement) {
   return /^[A-Za-z0-9][A-Za-z0-9._-]*/.exec(requirement.trim())?.[0];
 }
 
-function pyprojectDependencies(source) {
-  const root = parseIntentToml(source);
+function tomlDependencies(root) {
   const dependencies = [];
   const get = (node, ...keys) => keys.reduce((current, key) => current?.entries?.get(key), node);
   function entries(node) {
@@ -370,7 +406,7 @@ function pyprojectDependencies(source) {
     if (!node) return;
     if (node.kind !== 'array') throw new SyntaxError('Expected a TOML dependency array');
     for (const item of node.items) {
-      if (allowInclude && item.kind === 'inline' && item.entries.size === 1 &&
+      if (allowInclude && item.entries?.size === 1 &&
           item.entries.get('include-group')?.kind === 'string') continue;
       if (item.kind !== 'string') throw new SyntaxError('Expected a TOML dependency string');
       const name = leadingPythonName(item.text);
@@ -388,27 +424,152 @@ function pyprojectDependencies(source) {
   poetry(get(poetryConfig, 'dependencies'));
   for (const [, group] of entries(get(poetryConfig, 'group'))) poetry(get(group, 'dependencies'));
   for (const [, node] of entries(get(root, 'dependency-groups'))) requirements(node, true);
-  return dependencies.sort((left, right) => left.line - right.line);
+  return dependencies;
 }
 
+const TOML_INSPECTOR = `
+import json, sys, tomllib
 
-function manifestLine(file, text, name) {
+document = tomllib.loads(json.load(sys.stdin), parse_float=lambda value: None)
+json.dump(document, sys.stdout, default=lambda value: None)
+`;
+
+function tomlNode(value) {
+  if (typeof value === "string") return { kind: "string", text: value };
+  if (Array.isArray(value)) return { kind: "array", items: value.map(tomlNode) };
+  if (!value || typeof value !== "object") return { kind: "scalar" };
+  return { entries: new Map(Object.entries(value).map(([key, item]) => [key, tomlNode(item)])) };
+}
+
+async function pyprojectDependencies(source, getPython) {
+  const { binary } = await getPython(11);
+  if (!binary) return tomlDependencies(parseIntentToml(source)).sort((left, right) => left.line - right.line);
+
+  const dependencies = tomlDependencies(tomlNode(await pythonJson(binary, TOML_INSPECTOR, source)));
+  if (!dependencies.length) return dependencies;
+  // tomllib determines validity and membership. The local parser supplies source lines.
+  const lines = new Map();
+  try {
+    for (const { name, line } of tomlDependencies(parseIntentToml(source))) {
+      lines.set(name, Math.min(line, lines.get(name) ?? Infinity));
+    }
+  } catch {
+    // A valid TOML form outside the local parser's grammar still has file-level evidence.
+  }
+  return dependencies.map(({ name }) => ({ name, line: lines.get(name) }))
+    .sort((left, right) => (left.line ?? Infinity) - (right.line ?? Infinity));
+}
+
+async function manifestDependencies(file, text, getPython) {
   const manifest = posix.basename(file);
-  if (manifest === "package.json") return packageLine(text, name);
-  const normalize = value => value.toLowerCase().replace(/[-_.]+/g, "-");
-  const requested = normalize(name);
-  const matches = value => value && normalize(value) === requested;
-  if (manifest === "pyproject.toml") return pyprojectDependencies(text).find(entry => matches(entry.name))?.line;
-  const index = text.split(/\r\n?|\n/).findIndex(line => matches(leadingPythonName(line)));
-  return index < 0 ? undefined : index + 1;
+  if (manifest === "package.json") return packageDependencies(text);
+  if (manifest === "pyproject.toml") return { dependencies: await pyprojectDependencies(text, getPython) };
+  const dependencies = [];
+  for (const [index, raw] of text.split(/\r\n?|\n/).entries()) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    if (line.endsWith("\\")) throw new SyntaxError("Unexpected requirement continuation");
+    if (line.startsWith("-")) continue;
+    const name = leadingPythonName(line);
+    if (!name) throw new SyntaxError("Expected a requirement name");
+    dependencies.push({ name, line: index + 1 });
+  }
+  return { dependencies };
 }
 
-async function checkText(root, inventory, op, [operand, arg]) {
+function fold(value) {
+  // Final sigma and medial sigma are the same letter for a caseless search.
+  return value.normalize("NFC").toLocaleLowerCase("und").replaceAll("ς", "σ");
+}
+
+function ciConfig(file) {
+  return file.startsWith(".github/workflows/") ||
+    /^(?:\.github\/actions|\.circleci|\.buildkite|ci)\/.*\.ya?ml$/i.test(file) ||
+    /^(?:\.gitlab-ci\.ya?ml|\.travis\.ya?ml|azure-pipelines\.ya?ml|bitbucket-pipelines\.ya?ml|Jenkinsfile)$/i.test(file);
+}
+
+function workflowScripts(file, lines) {
+  if (!ciConfig(file)) return [];
+  const scripts = [];
+  const scriptKeys = new Set(["run", "script", "before_script", "after_script", "command", "commands"]);
+  const managerCommands = new Set(["add", "audit", "config", "dlx", "exec", "help", "init", "install", "link",
+    "list", "outdated", "publish", "remove", "run", "unlink", "update", "upgrade", "why", "workspace", "workspaces"]);
+  const invocation = /^\s*(npm|yarn|pnpm)\s+(?:(run)\s+)?(?:"([^"]+)"|'([^']+)'|([\w.:-]+))(?=$|\s)/;
+  // Keep quoted strings together when looking for shell command separators.
+  const shellParts = /(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^"'\\;&|#]|(?<=[^\s;&|])#)+|#.*$/g;
+  let block;
+  for (const [index, line] of lines.entries()) {
+    let shell = line.trim();
+    if (!shell || shell.startsWith("#")) continue;
+    const indent = line.length - line.trimStart().length;
+    if (block && indent <= block.indent) block = undefined;
+    if (block) {
+      if (!block.runsCommands) continue;
+    } else {
+      const listMarker = /^-\s+/.exec(shell)?.[0] ?? "";
+      shell = shell.slice(listMarker.length);
+      const key = /^([\w-]+):(?:\s+|$)(.*)$/.exec(shell);
+      if (key) {
+        const runsCommands = scriptKeys.has(key[1]);
+        shell = key[2];
+        if (/^[|>][1-9+-]{0,2}(?:\s*#.*)?$/.test(shell)) {
+          block = { indent: indent + listMarker.length, runsCommands };
+          continue;
+        }
+        if (!runsCommands) continue;
+      }
+      if (key || listMarker) {
+        if (/^"(?:\\.|[^"\\])*"$/.test(shell)) shell = shell.slice(1, -1).replaceAll('\\"', '"');
+        else if (/^'(?:''|[^'])*'$/.test(shell)) shell = shell.slice(1, -1).replaceAll("''", "'");
+      }
+    }
+    const jenkinsStep = file === "Jenkinsfile" && /^(?:sh|bat)\s+(['"])(.*)\1$/.exec(shell);
+    if (jenkinsStep) shell = jenkinsStep[2];
+    const names = new Set();
+    for (const [part] of shell.matchAll(shellParts)) {
+      if (part.startsWith("#")) break;
+      const match = invocation.exec(part);
+      if (!match) continue;
+      const [, manager, explicitRun, doubleQuoted, singleQuoted, bare] = match;
+      const name = doubleQuoted ?? singleQuoted ?? bare;
+      if (!explicitRun && (manager === "npm" || managerCommands.has(name))) continue;
+      names.add(name);
+    }
+    for (const name of names) scripts.push({ path: file, line: index + 1, name });
+  }
+  return scripts;
+}
+
+async function scriptHints(root, inventory, scripts, needle) {
+  const manifest = "package.json";
+  if (!scripts.length || !inventory.paths.has(manifest)) return [];
+  const entry = await inspect(root, manifest);
+  if (!entry.absolute) return [];
+  const { text } = await readText(root, entry, manifest);
+  if (text === undefined) return [];
+  let commands;
+  try {
+    ({ scripts: commands } = JSON.parse(text));
+  } catch {
+    return [];
+  }
+  if (!commands || typeof commands !== "object" || Array.isArray(commands)) return [];
+  return scripts.flatMap(({ path, line, name }) => {
+    const command = Object.hasOwn(commands, name) && commands[name];
+    if (typeof command !== "string" || !fold(command).includes(needle)) return [];
+    const excerpt = [...command].slice(0, 80).join("");
+    return [`runs via script: ${path}:${line} -> package.json scripts.${name} = ${JSON.stringify(excerpt)}`];
+  });
+}
+
+async function checkText(root, inventory, op, [operand, arg], getPython) {
   const manifest = op === "declares_dependency";
   const supported = file => MANIFEST.test(posix.basename(file));
   const { files, gaps, otherFilesPresent } = await scope(root, inventory, operand, manifest ? supported : undefined);
-  const needle = arg.toLowerCase();
+  const needle = fold(arg);
   const checked = [];
+  const similar = new Map();
+  const scripts = [];
   let present = otherFilesPresent;
   for (const file of files) {
     const entry = await inspect(root, file);
@@ -422,58 +583,66 @@ async function checkText(root, inventory, op, [operand, arg]) {
       continue;
     }
 
-    let line;
     if (manifest) {
       try {
-        line = manifestLine(file, result.text, arg);
-        if (checked.length < 5) checked.push(file);
+        const normalize = value => value.toLowerCase().replace(/[-_.]+/g, "-");
+        const matches = posix.basename(file) === "package.json"
+          ? name => name === arg : name => normalize(name) === normalize(arg);
+        const { dependencies, malformed } = await manifestDependencies(file, result.text, getPython);
+        if (malformed) gaps.push(file + ": parse error");
+        const match = dependencies.find(({ name }) => matches(name));
+        if (match) return verdict("holds", [match.line === undefined ? file : file + ":" + match.line]);
+        for (const { name } of dependencies) {
+          if (similar.size >= 3) break;
+          const folded = fold(name);
+          if (folded && !similar.has(folded) && (folded.includes(needle) || needle.includes(folded))) {
+            similar.set(folded, name);
+          }
+        }
+        if (!malformed && checked.length < 5) checked.push(file);
       } catch {
         gaps.push(file + ": parse error");
-        continue;
       }
     } else {
-      const index = result.text.split(/\r\n?|\n/).findIndex(text => text.toLowerCase().includes(needle));
-      if (index >= 0) line = index + 1;
+      const lines = result.text.split(/\r\n?|\n/);
+      const index = lines.findIndex(text => fold(text).includes(needle));
+      if (index >= 0) return verdict(op === "not_contains" ? "contradicted" : "holds", [file + ":" + (index + 1)]);
+      for (const script of workflowScripts(file, lines)) scripts.push(script);
     }
-    if (line !== undefined) return verdict(op === "not_contains" ? "contradicted" : "holds", [file + ":" + line]);
   }
+  if (await missingOperand(root, inventory, operand, present, gaps)) return verdict("not built", [operand]);
+  if (inventory.truncated) gaps.unshift("scope truncated");
   if (gaps.length) return incomplete(gaps);
-  if (!present) return verdict("not built", [operand]);
   if (manifest && !checked.length) return verdict("unchecked", [], "no manifest");
-  return verdict(op === "not_contains" ? "holds" : "contradicted", checked);
+  const result = verdict(op === "not_contains" ? "holds" : "contradicted", checked);
+  const hints = manifest ? (similar.size ? ["similar declared: " + [...similar.values()].join(", ")] : [])
+    : await scriptHints(root, inventory, scripts, needle);
+  if (hints.length) result.hints = hints;
+  return result;
 }
 
-function pythonTestName(text, name) {
-  // Remove string bodies and comments without shifting lines or the indentation of code.
-  const code = text.replace(/#[^\r\n]*|("""|''')(?:\\[\s\S]|(?!\1)[^\\])*(?:\1|$)|"(?:\\[\s\S]|[^"\\\r\n])*"|'(?:\\[\s\S]|[^'\\\r\n])*'/g,
-    token => token.replace(/[^\r\n]/g, " "));
-  const segments = name.split("::");
-  if (segments.length > 2) return false;
-  const [className, method] = segments.length === 2 ? segments : [undefined, name];
-  const scopes = [];
-  let continuation = false;
-  let brackets = 0;
-  for (const line of code.split(/\r\n?|\n/)) {
-    if (!line.trim()) continue;
-    if (!continuation) {
-      const indent = /^[\t ]*/.exec(line)[0];
-      const depth = [...indent].reduce((width, char) => char === "\t" ? width + 8 - width % 8 : width + 1, 0);
-      while (scopes.length && scopes.at(-1).depth >= depth) scopes.pop();
-      const definition = /^\s*(?:async[ \t]+)?def[ \t]+([\p{ID_Start}_][\p{ID_Continue}]*)[ \t]*(?:\(|\[)/u.exec(line);
-      if (definition?.[1] === method && (className === undefined || scopes.at(-1)?.className === className)) return true;
-      const klass = /^\s*class[ \t]+([\p{ID_Start}_][\p{ID_Continue}]*)[ \t]*(?::|\(|\[)/u.exec(line);
-      if (klass || definition) scopes.push({ className: klass?.[1], depth });
-    }
-    for (const character of line.match(/[()[\]{}]/g) ?? []) {
-      brackets += "([{".includes(character) ? 1 : -1;
-    }
-    continuation = brackets > 0 || line.endsWith("\\");
+const PYTHON_TEST_INSPECTOR = `
+import ast, base64, json, sys
+
+encoded, name = json.load(sys.stdin)
+module = ast.parse(base64.b64decode(encoded))
+scope, separator, method = name.partition("::")
+body = module.body
+if separator:
+    body = [member for node in body if isinstance(node, ast.ClassDef) and node.name == scope
+            for member in node.body]
+else:
+    method = scope
+json.dump(any(isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == method
+              for node in body), sys.stdout)
+`;
+
+async function testName(file, { text, bytes }, name, getPython) {
+  if (/\.py$/i.test(file)) {
+    const { binary } = await getPython();
+    if (!binary) return null;
+    return pythonJson(binary, PYTHON_TEST_INSPECTOR, [bytes.toString("base64"), name], 1024);
   }
-  return false;
-}
-
-function testName(file, text, name) {
-  if (/\.py$/i.test(file)) return pythonTestName(text, name);
   if (!/\.(?:[cm]?[jt]s|[jt]sx)$/i.test(file)) return false;
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
   if (source.parseDiagnostics?.length) throw new SyntaxError("Invalid test source");
@@ -490,40 +659,48 @@ function testName(file, text, name) {
   return false;
 }
 
-function targetPath(operand, inventory) {
+async function targetPath(root, operand, inventory) {
   if (inventory.paths.has(operand) || operand.endsWith("/")) return operand;
+  if (inventory.truncated && operand.includes("#") && await localStat(root, operand).catch(() => null)) return operand;
   for (let separator = operand.lastIndexOf("#"); separator > 0; separator = operand.lastIndexOf("#", separator - 1)) {
     const file = operand.slice(0, separator);
-    if (inventory.paths.has(file)) return file;
+    if (inventory.paths.has(file) || (inventory.truncated && await localStat(root, file).catch(() => null))) return file;
   }
   return operand;
 }
 
-async function checkTest(root, inventory, graph, [target, test], coverageGaps, expand) {
+function sameSource(bytes, hash) {
+  return typeof hash === "string" && createHash("sha256").update(bytes).digest("hex") === hash;
+}
+
+async function checkTest(root, inventory, graph, [target, test], coverageGaps, expand, getPython) {
   const { file, name } = testOperand(test);
   const coverage = graph.coverage ?? {};
   const analyzedFiles = new Set(graph.nodes.filter(node => node.kind === "file").map(node => node.file ?? node.id.slice(5)));
   // Local syntax failures are attributed to individual files in parseFailures.
   const incompleteAnalysis = (coverage.incomplete && !coverage.parseFailures?.length) ||
     graph.origin?.startsWith("CodeBoarding");
-  const targetFile = targetPath(target, inventory);
+  const targetFile = await targetPath(root, target, inventory);
+  const symbol = targetFile !== target;
   const testScope = await scope(root, inventory, file);
   const targetScope = await scope(root, inventory, targetFile);
   const targetFiles = [];
   for (const path of targetScope.files) {
-    const { absolute, gap } = await inspect(root, path);
-    if (absolute) targetFiles.push(path);
+    const entry = await inspect(root, path);
+    if (entry.absolute) targetFiles.push(path);
+    const { gap, bytes } = entry.absolute ? await readText(root, entry, path, symbol) : entry;
     if (gap) targetScope.gaps.push(gap);
+    if (bytes && !sameSource(bytes, graph.sourceHashes?.[path])) {
+      targetScope.gaps.push(path + ": target symbol file changed since analysis");
+    }
   }
   const testFile = testScope.files.length ? await inspect(root, file) : {};
   if (testFile.gap) testScope.gaps.push(testFile.gap);
   const missing = [];
-  if (!targetFiles.length && !targetScope.gaps.length) missing.push(target);
-  if (!testFile.absolute && !testScope.gaps.length) missing.push(test);
-  let symbolUnverified = false;
-  if (targetFile !== target && targetFiles.length && !expand(graph, target, targetFiles)) {
+  if (await missingOperand(root, inventory, targetFile, targetFiles.length, targetScope.gaps)) missing.push(target);
+  if (await missingOperand(root, inventory, file, testFile.absolute, testScope.gaps)) missing.push(test);
+  if (symbol && targetFiles.length && !targetScope.gaps.length && !expand(graph, target, targetFiles)) {
     if (coverage.truncated || incompleteAnalysis || coverage.parseFailures?.includes(targetFile) || !analyzedFiles.has(targetFile)) {
-      symbolUnverified = true;
       targetScope.gaps.push(target + ": symbol not verified");
     } else {
       missing.push(target);
@@ -532,18 +709,29 @@ async function checkTest(root, inventory, graph, [target, test], coverageGaps, e
   if (missing.length) return verdict("not built", missing);
 
   if (testFile.absolute) {
-    const result = await readText(root, testFile, file);
+    const result = await readText(root, testFile, file, true);
     let testGap = result.gap;
+    let namedTestFound = true;
+    const sourceHash = graph.sourceHashes?.[file];
+    if (!testGap && sourceHash && !sameSource(result.bytes, sourceHash)) {
+      testGap = file + ": test file changed since analysis";
+    }
     if (!testGap && name !== undefined) {
       try {
         if (coverage.parseFailures?.includes(file)) throw new SyntaxError("Invalid test source");
-        if (!testName(file, result.text, name)) return verdict("not built", [test]);
+        namedTestFound = await testName(file, result, name, getPython);
+        if (namedTestFound === null) testGap = file + ": Python interpreter unavailable";
       } catch {
         testGap = file + ": parse error";
       }
     }
+    if (!result.gap && !sourceHash) {
+      testScope.gaps.push(file + ": test file changed since analysis");
+    }
     if (testGap) testScope.gaps.push(testGap);
-    else if (!symbolUnverified) {
+    else if (sourceHash && !namedTestFound) return verdict("not built", [test]);
+    else if (!targetScope.gaps.length && !testScope.gaps.length && !inventory.truncated &&
+        !coverage.parseFailures?.includes(file)) {
       const targets = new Set(targetFiles.map(path => "file:" + path));
       const direct = graph.edges.find(edge => edge.kind === "import" && edge.source === "file:" + file && targets.has(edge.target));
       if (direct) {
@@ -553,7 +741,10 @@ async function checkTest(root, inventory, graph, [target, test], coverageGaps, e
     }
   }
 
-  const gaps = [...targetScope.gaps, ...testScope.gaps, ...coverageGaps(coverage, file, targetFiles, graph.edges)];
+  const gaps = [...targetScope.gaps, ...testScope.gaps];
+  if (inventory.truncated) gaps.unshift("scope truncated");
+  if (gaps.length) return incomplete(gaps);
+  gaps.push(...coverageGaps(coverage, file, targetFiles, graph.edges));
   if (!analyzedFiles.has(file)) gaps.push(file + ": not analyzed");
   if (incompleteAnalysis) gaps.push("analysis incomplete");
   if (coverage.unresolvedImports > (coverage.unresolvedImportSites?.length ?? 0) && !coverage.unresolvedImportSitesTruncated) {
@@ -565,9 +756,11 @@ async function checkTest(root, inventory, graph, [target, test], coverageGaps, e
 async function checkTextPredicate(root, graph, { op, args }, inventory, coverageGaps, expand) {
   if (!validOperands(op, args)) return verdict("unchecked", [], "no predicate");
   if (inventory.unavailable) return incomplete(["Git inventory unavailable"]);
+  let python;
+  const getPython = minimum => python ??= interpreter(root, graph.pythonOptions ?? {}, [], minimum);
   return op === "tested_by"
-    ? checkTest(root, inventory, graph, args, coverageGaps, expand)
-    : checkText(root, inventory, op, args);
+    ? checkTest(root, inventory, graph, args, coverageGaps, expand, getPython)
+    : checkText(root, inventory, op, args, getPython);
 }
 
 module.exports = { OPERATIONS, checkTextPredicate, textInventory, textOperands };

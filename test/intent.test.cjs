@@ -116,6 +116,33 @@ test("only Python absolute imports that could name the target block a verdict", 
     status("unchecked", { reason: "incomplete evidence", evidence: ["a/local.py:1: unresolved 'storage.missing'"] }));
 });
 
+test("an unresolved Python import matching the target file stem blocks not_depends_on", async t => {
+  const graph = await graphFrom(t, { "app.py": "def broken(:\n", "tests.py": "import app\ndef test_app(): pass\n" });
+  assert.deepEqual(checkClaim(graph, structural("not_depends_on", "tests.py", "app.py")),
+    status("unchecked", { reason: "incomplete evidence", evidence: ["tests.py:1: unresolved 'app'"] }));
+});
+
+test("an unresolved Python import matching the target file stem blocks tested_by", async t => {
+  const files = { "app.py": "def broken(:\n", "tests.py": "import app\ndef test_app(): pass\n" };
+  const root = await realpath(await makeRepo(t, files));
+  const graph = await snapshot(root, { loadFocus: false });
+  const claims = [structural("tested_by", "app.py", "tests.py::test_app")];
+  assert.deepEqual(await checkAnchoredClaims(root, graph, claims, { textRepositoryFiles: Object.keys(files) }), [
+    status("unchecked", { reason: "incomplete evidence", evidence: ["tests.py:1: unresolved 'app'"] }),
+  ]);
+});
+
+test("a Python import can name a module stem below the target directory", async t => {
+  const graph = await graphFrom(t, {
+    "main.py": "import mod.missing\n",
+    "pkg/sub/mod.py": "",
+  });
+  for (const op of ["depends_on", "not_depends_on"]) {
+    assert.deepEqual(checkClaim(graph, structural(op, "main.py", "pkg/")),
+      status("unchecked", { reason: "incomplete evidence", evidence: ["main.py:1: unresolved 'mod.missing'"] }));
+  }
+});
+
 test("records unresolved relative Python imports and blocks both absence-based verdicts", async t => {
   const graph = await graphFrom(t, { "a/main.py": "\nfrom ..missing import thing\n", "b/lib.py": "" });
   assert.deepEqual(graph.coverage.unresolvedImportSites, [{ file: "a/main.py", line: 2, specifier: "missing", level: 2 }]);

@@ -243,7 +243,7 @@ function validFile(file) {
     file.split("/").every(part => part !== "." && part !== ".." && part && !excluded.has(part.toLowerCase()));
 }
 
-async function interpreter(root, { python, pythonExecutable, workspaceRoot = root }, warnings) {
+async function interpreter(root, { python, pythonExecutable, workspaceRoot = root }, warnings, minMinor) {
   const outside = (directory, file) => {
     const relative = path.relative(directory, file);
     return relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative);
@@ -253,6 +253,10 @@ async function interpreter(root, { python, pythonExecutable, workspaceRoot = roo
     try {
       if (!(await fs.stat(location)).isFile()) return;
       await fs.access(location, X_OK);
+      if (minMinor !== undefined) {
+        const [major, minor] = (await pythonVersion(location) ?? "").split(".").map(Number);
+        if (!(major > 3 || (major === 3 && minor >= minMinor))) return;
+      }
       return location;
     } catch {
       return undefined;
@@ -265,14 +269,16 @@ async function interpreter(root, { python, pythonExecutable, workspaceRoot = roo
       warnings.push(`Ignoring configured Python interpreter "${configured}" inside the analyzed repository.`);
       continue;
     }
-    return { configured, binary: location && await executable(location) };
+    const binary = location && await executable(location);
+    if (binary || minMinor === undefined) return { configured, binary };
   }
   const directories = (process.env.PATH || "").split(path.delimiter).filter(directory => path.isAbsolute(directory));
   const suffix = process.platform === "win32" ? ".exe" : "";
   for (const name of ["python3.14", "python3.13", "python3.12", "python3.11", "python3.10", "python3"]) {
     for (const directory of directories) {
       const location = await fs.realpath(path.join(directory, name + suffix)).catch(() => undefined);
-      if (location && outsideWorkspace(location) && await executable(location)) return { binary: location };
+      const binary = location && outsideWorkspace(location) && await executable(location);
+      if (binary) return { binary };
     }
   }
   return {};
@@ -348,21 +354,19 @@ async function readSource(absolute, maxBytes = LIMIT_FILE_BYTES) {
   return undefined;
 }
 
-async function pythonFacts(binary, sources) {
+function pythonJson(binary, script, input, maxBuffer = 64 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
-    const child = execFile(binary, ["-I", "-S", "-B", "-X", "utf8", "-c", PYTHON_INSPECTOR],
-      { cwd: os.tmpdir(), maxBuffer: 64 * 1024 * 1024, timeout: 15_000, windowsHide: true }, (error, stdout) => {
+    const child = execFile(binary, ["-I", "-S", "-B", "-X", "utf8", "-c", script],
+      { cwd: os.tmpdir(), maxBuffer, timeout: 15_000, windowsHide: true }, (error, stdout) => {
         if (error) return reject(error);
         try {
-          const facts = JSON.parse(stdout);
-          if (!Array.isArray(facts)) throw new Error("Python did not return a source analysis.");
-          resolve(facts);
+          resolve(JSON.parse(stdout));
         } catch (parseError) {
           reject(parseError);
         }
       });
     child.stdin.on("error", () => { /* Exit and timeout are handled by execFile. */ });
-    child.stdin.end(JSON.stringify(sources));
+    child.stdin.end(JSON.stringify(input));
   });
 }
 
@@ -897,6 +901,8 @@ async function augment(directory, input, pythonOptions = {}) {
     warnings: [...input.warnings], coverage: { ...input.coverage, languages: [...input.coverage.languages],
       unresolvedImportSites: [...(input.coverage.unresolvedImportSites ?? [])],
       parseFailures: [...(input.coverage.parseFailures ?? [])] } };
+  graph.sourceHashes = Object.assign(Object.create(null), input.sourceHashes);
+  Object.defineProperty(graph, "pythonOptions", { value: pythonOptions });
   const table = new Map(graph.nodes.map(node => [node.id, node]));
   let newEdges = 0;
   const add = (edge) => {
@@ -923,6 +929,7 @@ async function augment(directory, input, pythonOptions = {}) {
     }
     bytes += contents.length;
     sources.push([file, contents.toString("base64")]);
+    graph.sourceHashes[file] = createHash("sha256").update(contents).digest("hex");
     hash.update(JSON.stringify([file, sources.at(-1)[1]]));
   }
   let endpoints = [];
@@ -933,7 +940,9 @@ async function augment(directory, input, pythonOptions = {}) {
       if (binary) {
         const version = await pythonVersion(binary);
         if (!version) throw new Error("Python did not report a version.");
-        facts = await pythonFacts(binary, sources);
+        const result = await pythonJson(binary, PYTHON_INSPECTOR, sources);
+        if (!Array.isArray(result)) throw new Error("Python did not return a source analysis.");
+        facts = result;
         graph.coverage.pythonVersion = version;
         const [major, minor] = version.split(".").map(Number);
         if (major < 3 || (major === 3 && minor < 10)) {
@@ -992,4 +1001,4 @@ async function augment(directory, input, pythonOptions = {}) {
   return graph;
 }
 
-module.exports = { augment, readSource };
+module.exports = { augment, interpreter, pythonJson, readSource };
