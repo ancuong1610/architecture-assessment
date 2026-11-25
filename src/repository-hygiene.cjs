@@ -4,7 +4,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 
 const ASSESSMENT_IGNORE = '# Written by Architecture Assessment. claims.json is meant to be committed and shared.\n' +
-  'view.json\nmodel.json\nhistory-view.json\nselection.json\nclaims.previous.json\n.claims-*\nstate/\n';
+  'view.json\nmodel.json\nhistory-view.json\nselection.json\nclaims.previous.json\n.claims-*\nstate/\ngit/\n';
 
 function assessmentTemporary(folder, artifact) {
   // Keep same-directory staging files covered by the shared ignore rules.

@@ -9,7 +9,7 @@ const { extractClaims, writeClaims } = require('../src/extract.cjs');
 const { writeFocusDraft, historyFingerprint } = require('../src/visual-focus.cjs');
 const { writeSelection } = require('../src/map-state.cjs');
 const { stateDirectory, beginTurn, recordTouched, recordBashHint, endTurn } = require('../src/turns.cjs');
-const IGNORE = '# Written by Architecture Assessment. claims.json is meant to be committed and shared.\nview.json\nmodel.json\nhistory-view.json\nselection.json\nclaims.previous.json\n.claims-*\nstate/\n';
+const IGNORE = '# Written by Architecture Assessment. claims.json is meant to be committed and shared.\nview.json\nmodel.json\nhistory-view.json\nselection.json\nclaims.previous.json\n.claims-*\nstate/\ngit/\n';
 async function workspace(t) {
   const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'assessment-hygiene-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));

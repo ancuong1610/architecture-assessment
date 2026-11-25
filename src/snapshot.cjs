@@ -140,7 +140,7 @@ async function sourceGraph(root, pythonOptions) {
   return require('./polyglot.cjs').augment(root, await require('./analyze.cjs').analyze(root), pythonOptions);
 }
 
-async function historicalGraph(root, commit, gitOptions, pythonOptions) {
+async function materializeTree(root, commit, gitOptions, fn) {
   const top = (await git(root, ['rev-parse', '--show-toplevel'], gitOptions)).replace(/\r?\n$/, '');
   const prefix = path.relative(top, root).split(path.sep).join('/');
   if (prefix && !localPath(prefix)) throw new Error('Invalid Git workspace path.');
@@ -200,10 +200,15 @@ async function historicalGraph(root, commit, gitOptions, pythonOptions) {
         await fs.writeFile(outputFile, blobs.get(oid), { flag: 'wx', mode: 0o600 });
       }
     }
-    return await sourceGraph(temp, { ...pythonOptions, workspaceRoot: top });
+    return await fn(temp, { top, prefix });
   } finally {
     await fs.rm(temp, { recursive: true, force: true });
   }
+}
+
+async function historicalGraph(root, commit, gitOptions, pythonOptions) {
+  return materializeTree(root, commit, gitOptions, (temp, { top }) =>
+    sourceGraph(temp, { ...pythonOptions, workspaceRoot: top }));
 }
 
 async function gitState(root, base = 'HEAD') {
@@ -395,4 +400,5 @@ async function snapshot(directory, { base, importFile, analysisDocument, loadFoc
   return result;
 }
 
-module.exports = { INTENT, VIEW, HISTORY_VIEW, SELECTION, localPath, localStat, localFile, readJson, snapshot, validateFocus, git, historicalGraph };
+module.exports = { INTENT, VIEW, HISTORY_VIEW, SELECTION, localPath, localStat, localFile, readJson, snapshot,
+  validateFocus, git, sourceGraph, materializeTree, historicalGraph };
