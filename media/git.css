@@ -126,3 +126,13 @@
 }
 .git-file-row code { flex: 1 1 110px; min-width: 0; }
 .git-view .source { overflow-wrap: anywhere; text-align: start; }
+
+.git-outside-map {
+  margin-block: 10px;
+  padding: 10px 12px;
+  border-inline-start: 3px solid var(--git-changed);
+  background: var(--vscode-textBlockQuote-background);
+  overflow-wrap: anywhere;
+}
+.git-outside-map ul { margin-block: 6px 0; padding-inline-start: 20px; }
+.git-outside-map-chip { border-color: var(--git-changed); }

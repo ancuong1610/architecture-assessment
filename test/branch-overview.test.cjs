@@ -51,10 +51,17 @@ test('branch overview reports four feature branches and heuristic overlap on the
   }
   const boxes = ['box:' + customer + '/app'];
   const routeRow = branches.get(EXPECTED.a.branch);
-  assert.deepEqual(routeRow.boxes, boxes);
+  assert.deepEqual(routeRow.boxes, ['box:backend/src/cct', ...boxes]);
+  assert.ok(overview.branches.every(branch => branch.outsideMap === 0));
   assert.deepEqual(branches.get(EXPECTED.d.branch).boxes, ['box:backend/src/cct']);
-  assert.deepEqual(routeRow.overlaps, [{ branch: ref(EXPECTED.b.branch), boxes }]);
-  assert.deepEqual(branches.get(EXPECTED.b.branch).overlaps, [{ branch: route, boxes }]);
+  assert.deepEqual(routeRow.overlaps, [
+    { branch: ref(EXPECTED.d.branch), boxes: ['box:backend/src/cct'] },
+    { branch: ref(EXPECTED.b.branch), boxes },
+    { branch: ref(EXPECTED.c.branch), boxes }
+  ]);
+  assert.deepEqual(branches.get(EXPECTED.b.branch).overlaps, [
+    { branch: route, boxes }, { branch: ref(EXPECTED.c.branch), boxes }
+  ]);
   assert.equal(routeRow.heuristic, true);
 });
 
@@ -171,4 +178,30 @@ test('box history includes a merge conflict resolution and preserves a newline i
   const commits = commitsByBox['box:' + file];
   assert.deepEqual(commits[0], { sha: merged, subject: 'Resolve the merge' });
   assert.deepEqual(new Set(commits.slice(1).map(commit => commit.sha)), new Set([first, second]));
+});
+
+
+test('overview lifts new test owners and counts each outside-map rename once', async t => {
+  const { root, commits } = await createCompareRepo(t);
+  await localGit(root, ['switch', '-c', 'test/new']);
+  const testPath = 'backend/tests/test_new.py';
+  await commitFile(root, testPath, 'def test_new(): assert True\n', 'Add backend test');
+  await localGit(root, ['switch', 'main']);
+  await fs.mkdir(path.join(root, 'frontend/packages/ui'), { recursive: true });
+  await commitFile(root, 'frontend/packages/ui/button.ts', 'export const button = true;\n', 'Add shared library');
+  await localGit(root, ['switch', '-c', 'chore/shared']);
+  await localGit(root, ['mv', 'frontend/packages/ui', 'frontend/packages/design-system']);
+  await localGit(root, ['-c', 'commit.gpgsign=false', 'commit', '-m', 'Rename shared library']);
+  const targetModel = await modelAt(root, commits.main);
+  const model = { ...targetModel, nodes: [...targetModel.nodes, {
+    id: 'box:workspace-ui', level: 1, code: ['frontend/packages/design-system/button.ts'], children: []
+  }] };
+  const overview = await branchOverview(root, { model });
+  const tests = overview.branches.find(branch => branch.label === 'test/new');
+  assert.deepEqual(tests.boxes, ['box:backend/tests']);
+  assert.equal(tests.outsideMap, 0);
+  const shared = overview.branches.find(branch => branch.label === 'chore/shared');
+  assert.equal(shared.outsideMap, 3);
+  assert.equal(shared.files.length, 6);
+  assert.deepEqual(shared.boxes, []);
 });

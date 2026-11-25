@@ -228,7 +228,12 @@ function createGitView({ send, redraw }) {
           chip.title = titleOf(id)
           boxes.append(chip)
         }
-        if (!branch.boxes.length) boxes.textContent = '—'
+        if (branch.outsideMap) {
+          const chip = element('span', 'git-chip git-outside-map-chip', `outside map (${branch.outsideMap})`)
+          chip.title = `${plural(branch.outsideMap, 'changed file')} outside the map`
+          boxes.append(chip)
+        }
+        if (!branch.boxes.length && !branch.outsideMap) boxes.textContent = '—'
         const overlap = branch.overlaps.map(({ branch, boxes }) => `${refLabel(branch)} · ${boxes.map(titleOf).join(', ')}`)
         cell(branch.overlaps.length || '—', ['Heuristic based on shared Level 1 boxes', ...overlap].join('\n'))
         cell(conflictText(branch.conflict), branch.conflict.files?.join('\n'))
@@ -349,6 +354,21 @@ function createGitView({ send, redraw }) {
       (evidence?.head || edge.evidence || []).map(site => source(site, 'head')))
   }
 
+  function renderRemovedFlows(view) {
+    const regrouped = new Set(comparison.ghostNodes.filter(node => !changes.has(node.id)).map(node => node.id))
+    const flows = comparison.overlay.flows.filter(flow => flow.status === 'removed' &&
+      (regrouped.has(flow.from) || regrouped.has(flow.to)))
+    if (!flows.length) return
+    const details = element('details', 'git-summary')
+    details.append(element('summary', '', `${plural(flows.length, 'removed flow')} from regrouped boxes`))
+    for (const flow of flows) {
+      const flowDetails = element('section')
+      renderFlowDetails(flowDetails, { ...flow, overlayEvidence: flow.evidence })
+      details.append(flowDetails)
+    }
+    view.append(details)
+  }
+
   function renderFiles(view) {
     if (!comparison.files.length) {
       view.append(element('p', 'empty', 'No files changed between these revisions.'))
@@ -366,8 +386,11 @@ function createGitView({ send, redraw }) {
           (rank(box) === rank(previous) && previous.status === 'removed' && box.status !== 'removed')) owners.set(file.path, box)
       }
     }
+    const outsideMap = Symbol('outside map')
+    const { unmapped } = comparison.diff.summary
+    const unmappedPaths = new Set(unmapped?.map(file => file.path))
     for (const file of comparison.files) {
-      const group = owners.get(file.path)?.id ?? null
+      const group = unmappedPaths.has(file.path) ? outsideMap : owners.get(file.path)?.id ?? (unmapped ? null : outsideMap)
       if (!groups.has(group)) groups.set(group, [])
       groups.get(group).push(file)
     }
@@ -378,12 +401,12 @@ function createGitView({ send, redraw }) {
     for (const [id, files] of groups) {
       const section = element('section', 'git-file-group')
       const heading = element('h3')
-      if (id) {
+      if (typeof id === 'string') {
         heading.append(button(titleOf(id), () => {
           selectedFileGroup = id
           renderBoxDetails(panel, model.get(id))
         }, 'git-branch'))
-      } else heading.textContent = 'Files outside model boxes'
+      } else heading.textContent = id === outsideMap ? 'Outside the map' : 'Changed files'
       const rows = element('ul', 'git-file-list')
       rows.append(...files.map(fileRow))
       section.append(heading, rows)
@@ -414,6 +437,18 @@ function createGitView({ send, redraw }) {
       `base: ${comparison.mode === 'two-dot' ? '2-dot' : '3-dot'} ${short(comparison.base)} · ${plural(files, 'file')} · ${plural(flows.added, 'flow')} added · ${plural(boxes.added, 'box', 'boxes')} added`)
     base.title = comparison.base
     view.append(header, base)
+    if (summary.unmapped?.length) {
+      const banner = element('aside', 'git-outside-map')
+      banner.setAttribute('aria-label', 'Changes outside the map')
+      banner.append(element('strong', '', `${plural(summary.unmapped.length, 'changed file')} ${summary.unmapped.length === 1 ? 'is' : 'are'} outside the map`))
+      const groups = element('ul')
+      for (const group of summary.unmappedGroups || []) {
+        const folder = group.from ? `${group.from} → ${group.to}` : group.path
+        groups.append(element('li', '', `${folder} · ${plural(group.files, 'file')}`))
+      }
+      if (groups.children.length) banner.append(groups)
+      view.append(banner)
+    }
     const tools = element('div', 'git-actions')
     for (const [label, value] of [['2-dot', 'two-dot'], ['3-dot', 'three-dot']]) {
       const toggle = pressed(label, comparison.mode === value, () => {
@@ -438,6 +473,7 @@ function createGitView({ send, redraw }) {
     if (summary.truncated) view.append(element('p', 'notice', `Showing changes for the first ${comparison.files.length} files.`))
 
     if (compareView === 'Map') {
+      renderRemovedFlows(view)
       renderLegend(view)
       map.render(view)
     } else renderFiles(view)

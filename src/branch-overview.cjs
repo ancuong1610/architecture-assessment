@@ -1,10 +1,11 @@
 'use strict';
 
+const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
-const { historyRefs, localGit } = require('./architecture-history.cjs');
+const { historyRefs, localGit, changedLines } = require('./architecture-history.cjs');
 const { modelAt } = require('./model-at.cjs');
-const { ancestry, changedFilesFromNameStatus, diffModels, indexModel } = require('./model-diff.cjs');
+const { ancestry, changedFilesFromNameStatus, diffModels, indexModel, pathOnSide } = require('./model-diff.cjs');
 
 const exec = promisify(execFile);
 const LOCAL = 'refs/heads/';
@@ -114,10 +115,12 @@ function limitedFiles(files) {
 
 async function branchFiles(root, target, head) {
   const base = await mergeBase(root, target, head);
-  if (!base || base === head) return [];
-  // A rename touches both paths. The target model can still own the source path.
-  const result = await localGit(root, ['diff', '--name-only', '-z', '--no-renames', ...DIFF_FLAGS, base, head, '--'], OUTPUT_LIMIT);
-  return limitedFiles(result.split('\0').filter(Boolean));
+  if (!base || base === head) return { paths: [], changes: [], base };
+  // Keep both touched paths for the Files column and one record per change for ownership.
+  const result = await localGit(root, ['diff', '--name-status', '-z', '-M', ...DIFF_FLAGS, base, head, '--'], OUTPUT_LIMIT);
+  const changes = limitedFiles(changedFilesFromNameStatus(result));
+  const paths = limitedFiles(changes.flatMap(file => file.from ? [file.from, file.path] : [file.path]).sort());
+  return { paths, changes, base };
 }
 
 async function openPullRequests(root) {
@@ -150,21 +153,54 @@ async function branchRow(root, branch, target, options) {
     if (options.email && fields[i + 1] === options.email) mine = true;
   }
   const lastCommit = fields[2] || null;
-  return { ...branch, aheadBehind: { ahead, behind }, authors: [...authors], lastCommit, files, conflict,
+  return { ...branch, aheadBehind: { ahead, behind }, authors: [...authors], lastCommit, files: files.paths, changes: files.changes, mergeBase: files.base, conflict,
     stale: lastCommit !== null && options.now - Date.parse(lastCommit) > STALE_AFTER, mine };
 }
 
-function addOverlap(branches, model) {
+async function addOverlap(root, branches, model, target) {
   const files = new Set(branches.flatMap(branch => branch.files));
-  const index = indexModel(model, files);
-  const fileBoxes = new Map([...index.owners].map(([file, node]) => [file,
-    ancestry(node.id, index).find(id => index.nodes.get(id).level <= 1)]));
+  const targetIndex = indexModel(await modelAt(root, target), files);
+  const index = model ? indexModel(model, files) : targetIndex;
+  function ownerAtLevelOne(file, source) {
+    const owner = source.owners.get(file);
+    if (!owner) return undefined;
+    const ancestor = ancestry(owner.id, source).find(id => source.nodes.get(id)?.level <= 1);
+    if (ancestor) return source.nodes.get(ancestor);
+    // Some imported maps omit child links. File containment still identifies a visible owner.
+    return [...source.nodes.values()].filter(node => node.level <= 1 && node.code.includes(file))
+      .sort((a, b) => b.level - a.level)[0];
+  }
+  const models = new Map([[target, Promise.resolve(targetIndex)]]);
+  const at = commit => {
+    if (!models.has(commit)) models.set(commit, modelAt(root, commit).then(model => indexModel(model, files)));
+    return models.get(commit);
+  };
+  const levelOne = [];
   for (const branch of branches) {
-    branch.boxes = [...new Set(branch.files.map(file => fileBoxes.get(file)).filter(Boolean))];
+    const base = branch.changes.length ? await at(branch.mergeBase) : targetIndex;
+    const needsHead = file => file.status === 'R' || !base.owners.has(pathOnSide(file, 'base'));
+    const head = branch.changes.some(needsHead) ? await at(branch.head) : null;
+    const owners = [];
+    branch.outsideMap = 0;
+    for (const file of branch.changes) {
+      const basePath = pathOnSide(file, 'base');
+      const headPath = pathOnSide(file, 'head');
+      const baseOwns = base.owners.has(basePath);
+      const headOwns = needsHead(file) && head.owners.has(headPath);
+      if (!baseOwns && !headOwns) branch.outsideMap++;
+      for (const [owned, path, side] of [[baseOwns, basePath, base], [headOwns, headPath, head]]) {
+        if (!owned) continue;
+        const owner = ownerAtLevelOne(path, side) ?? ownerAtLevelOne(path, index);
+        if (owner) owners.push(owner);
+      }
+    }
+    branch.boxes = [...new Set(owners.map(node => node.id))];
+    levelOne.push(new Set(owners.filter(node => node.level === 1).map(node => node.id)));
+    delete branch.changes;
+    delete branch.mergeBase;
     branch.overlaps = [];
     branch.heuristic = true;
   }
-  const levelOne = branches.map(branch => new Set(branch.boxes.filter(id => index.nodes.get(id).level === 1)));
   for (let i = 0; i < branches.length; i++) {
     for (let j = i + 1; j < branches.length; j++) {
       const boxes = [...levelOne[i]].filter(id => levelOne[j].has(id));
@@ -194,7 +230,7 @@ async function branchOverview(root, { target: targetRef, model } = {}) {
       branches[i] = await branchRow(root, candidates[i], target.commit, options);
     }
   }));
-  addOverlap(branches, model);
+  await addOverlap(root, branches, model, target.commit);
   const prs = await pullRequests;
   for (const branch of branches) {
     const remote = branch.remote ?? branch.ref;
@@ -280,7 +316,11 @@ async function compareRefs(root, { target, branch, mode = 'three-dot', other } =
     localGit(root, ['diff', '--numstat', ...args], OUTPUT_LIMIT)
   ]);
   const files = limitedFiles(changedFilesFromNameStatus(names));
-  const diff = diffModels(before, after, files, { lineStats: lineStatsFromNumstat(numstat) });
+  const top = (await localGit(root, ['rev-parse', '--show-toplevel'])).replace(/\r?\n$/, '');
+  const prefix = path.relative(top, root).split(path.sep).join('/');
+  const modified = files.filter(file => file.status === 'M').map(file => file.path);
+  const lines = await changedLines(top, prefix, head, base, modified);
+  const diff = diffModels(before, after, files, { lineStats: lineStatsFromNumstat(numstat), changedLines: lines });
   const commitsByBox = await commitsForBoxes(root, base, head, diff.boxes);
   return { base, head, mode: comparisonMode, diff, commitsByBox };
 }

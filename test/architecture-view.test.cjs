@@ -188,6 +188,43 @@ test('Git compares branches, shows head and removed evidence, and preserves map 
   assert.ok(card(db.id));
 });
 
+test('Git surfaces unmapped renames in overview, comparison header and Files mode', async () => {
+  const { app, btn, byClass, receive } = await mount();
+  const target = 'refs/heads/main', branch = 'refs/heads/chore/rename-ui';
+  const file = { path: 'frontend/packages/design-system/button.ts', from: 'frontend/packages/ui/button.ts', status: 'R', add: 0, del: 0 };
+  const regrouped = { path: 'backend/regrouped.ts', status: 'D', add: 0, del: 4 };
+  const oldGroup = { ...api, id: 'box:backend/old-group', code: [regrouped.path, ...api.code] };
+  const removed = { status: 'removed', from: oldGroup.id, to: api.id, kind: 'imports', label: 'Imports',
+    evidence: { base: [{ file: regrouped.path, line: 1 }], head: [] } };
+  btn('Git').click();
+  receive({ type: 'git-overview-result', data: {
+    target: { ref: target }, boxTitles: {},
+    branches: [{ ref: branch, label: 'chore/rename-ui', authors: [], lastCommit: null,
+      aheadBehind: { ahead: 1, behind: 0 }, files: [file.path], boxes: [], outsideMap: 1,
+      overlaps: [], conflict: { state: 'clean' }, mine: true }]
+  } });
+  assert.equal(byClass('git-outside-map-chip')[0].textContent, 'outside map (1)');
+  btn('chore/rename-ui').click();
+  receive({ type: 'git-compare-result', data: {
+    target, branch, base: 'a'.repeat(40), head: 'b'.repeat(40), mode: 'three-dot',
+    ghostNodes: [oldGroup], files: [file, regrouped], model: system, overlay: { boxes: {}, flows: [removed] },
+    diff: { boxes: [], summary: { openAt: null, unmapped: [file],
+      unmappedGroups: [{ from: 'frontend/packages/ui', to: 'frontend/packages/design-system', files: 1 }],
+      counts: { files: 2, flows: { added: 0 }, boxes: { added: 0 } } } }
+  } });
+  assert.match(byClass('git-outside-map')[0].textContent, /1 changed file is outside the map/);
+  assert.match(byClass('git-outside-map')[0].textContent, /frontend\/packages\/ui → frontend\/packages\/design-system · 1 file/);
+  assert.ok(byClass('architecture-card').length);
+  assert.ok(byClass('architecture-card').every(card => card.dataset.node !== oldGroup.id));
+  assert.match(app.textContent, /1 removed flow from regrouped boxes/);
+  assert.ok(btn('backend/regrouped.ts:1'));
+  btn('Files').click();
+  const [unmapped, omitted] = byClass('git-file-group');
+  assert.match(unmapped.textContent, /Outside the map/);
+  assert.match(omitted.textContent, /Changed files.*backend\/regrouped.ts/s);
+  assert.match(app.textContent, /frontend\/packages\/design-system\/button.ts/);
+});
+
 test('level 0 renders one card per node with title, role and tech badges, and a labelled edge', async () => {
   const { byClass, card } = await mount();
   assert.deepEqual(byClass('architecture-card').map(item => item.dataset.node), [frontend.id, api.id]);

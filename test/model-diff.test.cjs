@@ -128,7 +128,8 @@ test('only direct head dependencies with evidence become affected', () => {
   assert.deepEqual(direct.via, [edges[0]]);
   assert.equal(claimStrength(direct).text, 'Depends on changed code (1 edge)');
   for (const id of ['upstream', 'empty', 'base-only']) assert.equal(findBox(diff, id).status, 'unchanged');
-  assert.deepEqual(diff.flows[0].evidence, { base: [{ file: 'base-only.ts', line: 3 }], head: [] });
+  assert.deepEqual(diff.flows, []);
+  assert.equal(diff.summary.regrouped.flows, 1);
 });
 
 test('rename remaps folder and file endpoints and rolls up to both parent chains', () => {
@@ -156,19 +157,90 @@ test('flow relabel preserves both evidence sets and ignores unsupported and unev
   const before = [{ file: 'src.ts', line: 1 }];
   const after = [{ file: 'src.ts', line: 2 }];
   const nodes = [node('source', 0, ['src.ts']), node('target', 0, ['data.csv']), node('other')];
-  const diff = diffModels(
-    { nodes, edges: [edge('source', 'target', before, 'old')] },
-    { nodes, edges: [edge('source', 'target', after, 'new'), edge('target', 'source', [{ file: 'data.csv', line: 1 }]),
-      edge('other', 'target', [])] },
-    [{ path: 'data.csv', status: 'M' }]
-  );
-  assert.deepEqual(diff.flows, [
+  const base = { nodes, edges: [edge('source', 'target', before, 'old')] };
+  const head = { nodes, edges: [edge('source', 'target', after, 'new'), edge('target', 'source', [{ file: 'data.csv', line: 1 }]),
+    edge('other', 'target', [])] };
+  const change = { path: 'data.csv', status: 'M' };
+  const diff = diffModels(base, head, [change]);
+  assert.deepEqual(diff.flows, []);
+  assert.equal(diff.summary.regrouped.flows, 1);
+  const evidenced = diffModels(base, head, [change, { path: 'src.ts', status: 'M' }]);
+  assert.deepEqual(evidenced.flows, [
     { from: 'source', to: 'target', kind: 'imports', label: 'new', status: 'relabelled', evidence: { base: before, head: after } }
   ]);
-  assert.equal(diff.summary.openAt, null);
+  assert.equal(evidenced.summary.openAt, null);
   assert.deepEqual(diff.summary.notAnalysed, ['data.csv']);
   assert.equal(claimStrength(findBox(diff, 'target')).text, 'Changed, not analysed');
   assert.equal(findBox(diff, 'other').status, 'unchanged');
+});
+
+test('regrouping unchanged files suppresses flow and removal claims and marks the new grouping', () => {
+  const site = { file: 'source.ts', line: 1 };
+  const before = { nodes: [node('before', 0, [site.file]), node('target')], edges: [edge('before', 'target', [site])] };
+  const after = { nodes: [node('after', 0, [site.file]), node('target')], edges: [edge('after', 'target', [site])] };
+  const regrouped = diffModels(before, after, []);
+  assert.deepEqual(regrouped.flows, []);
+  assert.deepEqual(regrouped.summary.regrouped, { boxes: 1, flows: 2 });
+  assert.equal(regrouped.summary.counts.boxes.added, 0);
+  assert.equal(findBox(regrouped, 'before'), undefined);
+  const newGrouping = findBox(regrouped, 'after');
+  assert.equal(newGrouping.status, 'changed');
+  assert.equal(newGrouping.regrouped, true);
+  assert.equal(claimStrength(newGrouping).text, 'Changed: 0 files · regrouped');
+  const empty = diffModels({ nodes: [node('old-empty')], edges: [] }, { nodes: [node('new-empty')], edges: [] }, []);
+  assert.equal(empty.summary.counts.boxes.added, 0);
+  assert.equal(empty.summary.counts.boxes.removed, 0);
+
+  after.nodes[0] = node('after', 0, [site.file, 'new.ts']);
+  after.edges[0] = edge('after', 'target', [site, { file: 'new.ts', line: 2 }]);
+  const evidenced = diffModels(before, after, [{ path: 'new.ts', status: 'A' }]);
+  assert.deepEqual(evidenced.flows.map(flow => flow.status), ['added']);
+  assert.equal(evidenced.summary.regrouped.flows, 1);
+  assert.equal(claimStrength(findBox(evidenced, 'after')).text, 'Changed: 1 file (1 code) · regrouped');
+});
+
+test('a rename uses its source for removed flow evidence and its destination for added flow evidence', () => {
+  const before = [{ file: 'old.ts', line: 1 }];
+  const after = [{ file: 'new.ts', line: 1 }];
+  const base = { nodes: [node('source', 0, ['old.ts']), node('target')], edges: [edge('source', 'target', before)] };
+  const head = { nodes: [node('source', 0, ['new.ts']), node('target')], edges: [edge('target', 'source', after)] };
+  const diff = diffModels(base, head, [{ path: 'new.ts', status: 'R', from: 'old.ts' }]);
+  assert.deepEqual(diff.flows.map(({ status, evidence }) => [status, evidence]), [
+    ['added', { base: [], head: after }], ['removed', { base: before, head: [] }]
+  ]);
+  assert.deepEqual(diff.summary.regrouped, { boxes: 0, flows: 0 });
+});
+
+test('tests and docs do not make dependants affected, including when their boxes move', () => {
+  const nodes = [node('src', 0, ['tests/test_api.py', 'docs/guide.md']), node('consumer')];
+  const dependency = target => edge('consumer', target, [{ file: 'consumer.ts', line: 1 }]);
+  const model = { nodes, edges: [dependency('src')] };
+  for (const files of [['tests/test_api.py'], ['docs/guide.md'], nodes[0].code]) {
+    const diff = diffModels(model, model, files.map(path => ({ path, status: 'M' })));
+    assert.equal(findBox(diff, 'consumer').status, 'unchanged');
+  }
+  const head = { nodes: [node('dst', 0, ['tests/test_new_api.py', 'docs/new-guide.md']), node('consumer')], edges: [dependency('dst')] };
+  const moved = diffModels(model, head, nodes[0].code.map((from, index) => ({ from, path: head.nodes[0].code[index], status: 'R' })));
+  assert.equal(findBox(moved, 'dst').status, 'moved');
+  assert.equal(findBox(moved, 'consumer').status, 'unchanged');
+});
+
+test('unmapped renames group at the renamed folder and leave the map at Level 0', () => {
+  const base = { nodes: [node('owned', 0, ['mapped.ts'])], edges: [] };
+  const head = { nodes: [], edges: [] };
+  const from = 'frontend/packages/ui';
+  const to = 'frontend/packages/design-system';
+  const files = ['README.md', 'src/assets/logo.svg', 'src/button.tsx'].map(path => ({ from: `${from}/${path}`, path: `${to}/${path}`, status: 'R' }));
+  files.push({ path: 'tools/generated/config.json', status: 'A' });
+  const diff = diffModels(base, head, files, { lineStats: new Map([[files[0].path, { add: 1, del: 0 }]]) });
+  assert.deepEqual(diff.summary.unmapped, files);
+  assert.deepEqual(diff.summary.unmappedGroups, [{ from, to, files: 3 }, { path: 'tools/generated', files: 1 }]);
+  assert.equal(diff.summary.openAt, null);
+  assert.deepEqual(diffModels(base, head, files.slice(1, 3)).summary.unmappedGroups,
+    [{ from: `${from}/src`, to: `${to}/src`, files: 2 }]);
+  const owned = { path: 'unmapped-destination.ts', from: 'mapped.ts', status: 'R' };
+  assert.deepEqual(diffModels(base, head, [...files, owned]).summary.unmapped, files);
+  assert.deepEqual(diffModels(base, head, [{ path: 'mapped.ts', status: 'M' }]).summary.unmapped, []);
 });
 
 test('file deletion uses base ownership and reports line stats, kinds and behaviour entries', () => {
@@ -211,4 +283,20 @@ test('unowned file gives the same layer fallback in the summary and public helpe
   const diff = diffModels(model, model, [{ path: paths[0], status: 'M' }, { path: 'README.md', status: 'M' }]);
   assert.equal(diff.summary.openAt, 'app');
   assert.equal(openAt(diff, model, model), 'app');
+});
+
+test('a flow in a modified file changes only when its own evidence line changed', () => {
+  const app = node('box:app', 0, ['app.py']);
+  const a = node('box:a', 0, ['a.py']);
+  const b = node('box:b', 0, ['b.py']);
+  const base = { nodes: [app, a, b], edges: [edge('box:app', 'box:a', [{ file: 'app.py', line: 16 }])] };
+  // The head drops the app -> a edge (a regrouping artefact) and adds app -> b on a new line.
+  const head = { nodes: [app, a, b], edges: [edge('box:app', 'box:b', [{ file: 'app.py', line: 56 }])] };
+  const files = [{ path: 'app.py', status: 'M' }];
+  const changedLines = new Map([['app.py', { before: [], after: [[56, 57]] }]]);
+  const diff = diffModels(base, head, files, { changedLines });
+  assert.deepEqual(diff.flows.map(flow => [flow.status, flow.to]), [['added', 'box:b']]);
+  assert.equal(diff.summary.regrouped.flows, 1);
+  // Without line ranges the file-level rule still applies.
+  assert.equal(diffModels(base, head, files).flows.length, 2);
 });
