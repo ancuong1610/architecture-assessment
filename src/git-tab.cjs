@@ -1,6 +1,8 @@
 'use strict';
 
 const path = require('node:path');
+const fs = require('node:fs/promises');
+const { constants: { X_OK } } = require('node:fs');
 const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
 const { GIT_OPTIONS, localGit } = require('./architecture-history.cjs');
 const { resolveTarget, assertKnownRef, branchOverview, compareRefs } = require('./branch-overview.cjs');
@@ -9,6 +11,7 @@ const { changedFilesFromNameStatus, claimStrength } = require('./model-diff.cjs'
 const { loadModel } = require('./system-model.cjs');
 const { readBaselineText } = require('./git-evidence.cjs');
 const { historyDocument, historyDocuments } = require('./history-view.cjs');
+const { summariseWithEngine, requestAgentSummary, waitForAgentSummary, GIT_FOCUS_FILE, readBranchArtifact, SHA } = require('./branch-summary.cjs');
 
 async function overview(root, signal) {
   const target = await resolveTarget(root);
@@ -84,12 +87,15 @@ function addTestBehaviours(boxes, before, after, files) {
 }
 
 async function compare(root, message, signal) {
-  const { branch, other, mode } = message;
-  await Promise.all([assertKnownRef(root, branch), other === undefined ? undefined : assertKnownRef(root, other)]);
-  const target = other === undefined ? (await resolveTarget(root)).ref : undefined;
+  const { branch, other, mode, focus } = message;
+  await Promise.all([branch, other, message.target].filter(ref => ref !== undefined).map(ref => assertKnownRef(root, ref)));
+  const target = message.target ?? (other === undefined ? (await resolveTarget(root)).ref : undefined);
   signal.throwIfAborted();
   const result = await compareRefs(root, { target, branch, other, mode });
   signal.throwIfAborted();
+  if (focus && (result.base !== focus.base || result.head !== focus.head || !result.diff.boxes.some(box => box.id === focus.id))) {
+    throw new Error('The Git comparison has changed. Ask the agent to compare the current branches again.');
+  }
   const [before, model, files] = await Promise.all([
     modelAt(root, result.base), modelAt(root, result.head), comparisonFiles(root, result, signal)
   ]);
@@ -103,6 +109,19 @@ async function compare(root, message, signal) {
     return [box.id, { status: mark === 'hatched' ? 'unanalysed' : box.status, text, kinds: box.kinds, testsOnly: box.testsOnly }];
   }));
   return { ...result, target, branch, other, model, files, ghostNodes, overlay: { boxes, flows: result.diff.flows } };
+}
+
+async function findExecutable(executable) {
+  if (typeof executable !== 'string' || !executable.trim() || executable.includes('\0')) return undefined;
+  const names = /[/\\]/.test(executable) ? [path.resolve(executable)] : (process.env.PATH ?? '').split(path.delimiter)
+    .filter(Boolean).map(directory => path.resolve(directory, executable));
+  const suffixes = process.platform === 'win32' && !path.extname(executable) ? (process.env.PATHEXT ?? '.EXE').split(';') : [''];
+  for (const name of names) {
+    for (const suffix of suffixes) {
+      const file = name + suffix;
+      if (await fs.access(file, X_OK).then(async () => (await fs.stat(file)).isFile()).catch(() => false)) return file;
+    }
+  }
 }
 
 async function runRead(root, message, signal) {
@@ -162,12 +181,84 @@ function selectedFiles(result) {
   return { head, base };
 }
 
-function createGitTab({ root, panel, vscode }) {
+function createGitTab({ root, panel, vscode, folderUri, storageDirectory }) {
   let lastCompare;
   let active;
+  let summaryRun;
+  let seenFocus;
   let disposed = false;
   const post = (type, fields) => { if (!disposed) void panel.webview.postMessage({ type, ...fields }); };
   const error = (operation, failure) => post('git-error', { operation, message: failure.message });
+
+  async function summaryOptions() {
+    const config = vscode.workspace.getConfiguration?.('architectureAssessment', folderUri);
+    const lookup = engine => findExecutable(config?.get(`${engine}Executable`, engine) ?? engine);
+    let engine = config?.get('claimsEngine', 'codex') ?? 'codex';
+    let executable = await lookup(engine);
+    const setting = config?.inspect?.('claimsEngine');
+    if (!executable && engine === 'codex' && ![setting?.globalValue, setting?.workspaceValue, setting?.workspaceFolderValue]
+      .some(value => value !== undefined)) {
+      executable = await lookup('claude');
+      if (executable) engine = 'claude';
+    }
+    return { engine, executable, codex: !!vscode.extensions?.getExtension('openai.chatgpt') };
+  }
+
+  async function runSummary(message) {
+    const selected = lastCompare;
+    if (summaryRun || !selected || selected.base !== message.base || selected.head !== message.head) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    summaryRun = controller;
+    const compare = selected.data;
+    const isCurrent = () => !disposed && !signal.aborted && lastCompare === selected;
+    const status = (state, extra = {}) => {
+      if (isCurrent()) post('git-summary-status', { state, base: compare.base, head: compare.head, ...extra });
+    };
+    try {
+      if (vscode.workspace.isTrusted === false) throw new Error('Trust this workspace before summarising branches.');
+      const { engine, executable, codex } = await summaryOptions();
+      if (!isCurrent()) return;
+      if (message.type === 'git-summary-agent' || (!executable && codex)) {
+        if (!codex || !storageDirectory) throw new Error('The Codex extension is unavailable.');
+        const started = Date.now();
+        if (!await requestAgentSummary(compare, { vscode, storageDirectory, isCurrent })) {
+          if (isCurrent()) throw new Error('The request could not be attached to Codex chat.');
+          return;
+        }
+        status('waiting');
+        const result = await waitForAgentSummary(root, compare, { started, signal });
+        if (result) status('ready', result);
+        else status('timeout');
+        return;
+      }
+      if (!executable) throw new Error('Install or sign in to the Codex or Claude CLI to summarise.');
+      const log = await localGit(root, ['log', '-50', '-z', '--encoding=UTF-8', '--no-color', '--no-notes',
+        '--no-show-signature', '--no-decorate', '--format=%s', `${compare.base}..${compare.head}`, '--'], { signal });
+      const result = await summariseWithEngine(compare, { engine, executable, root, signal, commits: log.split('\0').filter(Boolean),
+        includeCode: message.includeCode === true,
+        onConsent: async ({ engine, bytes, includesCode }) => {
+          const detail = [`Engine: ${engine}`, `Request size: ${bytes.toLocaleString()} bytes`,
+            `Includes code excerpts: ${includesCode ? 'Yes' : 'No'}`].join('\n');
+          const answer = await vscode.window.showWarningMessage('Summarise this branch?', { modal: true, detail }, 'Summarise');
+          if (answer !== 'Summarise' || !isCurrent()) return false;
+          status('running');
+          return true;
+        }
+      });
+      if (result) status('ready', result);
+      else status('idle');
+    } catch (failure) {
+      status('error', { message: failure.message });
+    } finally {
+      if (summaryRun === controller) summaryRun = undefined;
+    }
+  }
+
+  function stopSummary() {
+    summaryRun?.abort();
+    summaryRun = undefined;
+  }
 
   async function openComparison(message) {
     const selected = lastCompare;
@@ -236,6 +327,8 @@ function createGitTab({ root, panel, vscode }) {
   async function receive(message) {
     if (disposed) return;
     const type = message?.type;
+    if (type === 'git-summarise' || type === 'git-summary-agent') return runSummary(message);
+    if (type === 'git-summary-cancel') return stopSummary();
     if (type === 'git-open-diff' || type === 'open-code') {
       try { await openComparison(message); }
       catch (failure) { error(type, failure); }
@@ -251,7 +344,10 @@ function createGitTab({ root, panel, vscode }) {
     const controller = new AbortController();
     const operation = { type, controller };
     active = operation;
-    if (type === 'git-compare') lastCompare = undefined;
+    if (type === 'git-compare') {
+      stopSummary();
+      lastCompare = undefined;
+    }
     const { signal } = controller;
     try {
       if (type === 'git-fetch') {
@@ -276,20 +372,44 @@ function createGitTab({ root, panel, vscode }) {
           }
         });
       if (signal.aborted || active !== operation || disposed) return;
-      if (type === 'git-compare') lastCompare = {
-        base: data.base, head: data.head, source: selectedFiles(data), changed: new Map(data.files.map(file => [file.path, file]))
-      };
+      if (type === 'git-compare') {
+        const { executable, codex } = await summaryOptions();
+        if (signal.aborted || active !== operation || disposed) return;
+        lastCompare = { base: data.base, head: data.head, data,
+          source: selectedFiles(data), changed: new Map(data.files.map(file => [file.path, file])) };
+        data.summaryOptions = { cli: !!executable, codex };
+        data.focusId = message.focus?.id;
+      }
       post(type === 'git-compare' ? 'git-compare-result' : 'git-overview-result', { data });
     } catch (failure) {
       if (active !== operation) return;
       if (signal.aborted) post('git-cancelled', { operation: type });
       else error(type, failure);
     } finally {
-      if (active === operation) active = undefined;
+      if (active === operation) {
+        active = undefined;
+        if (type === 'git-fetch') void focus();
+      }
     }
   }
 
-  return { receive, dispose() { disposed = true; active?.controller.abort(); } };
+  async function focus() {
+    if (disposed || active?.type === 'git-fetch') return;
+    const draft = await readBranchArtifact(root, GIT_FOCUS_FILE);
+    const id = draft?.nodes?.[0];
+    if (disposed || active?.type === 'git-fetch' || draft?.view !== 'git' || draft.version !== 1 ||
+        draft.action !== 'focus' || !Number.isSafeInteger(draft.publishedAt) || !SHA.test(draft.base) || !SHA.test(draft.head) ||
+        typeof id !== 'string' || !id.startsWith('box:') || typeof draft.branch !== 'string' ||
+        !['two-dot', 'three-dot'].includes(draft.mode)) return;
+    const key = JSON.stringify(draft);
+    if (key === seenFocus) return;
+    seenFocus = key;
+    const { branch, other, target, mode, base, head } = draft;
+    post('git-focus-start', { branch, other, target, mode });
+    await receive({ type: 'git-compare', branch, other, target, mode, focus: { base, head, id } });
+  }
+
+  return { receive, focus, dispose() { disposed = true; active?.controller.abort(); stopSummary(); } };
 }
 
 if (!isMainThread && workerData?.gitTab) runWorker();

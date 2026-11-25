@@ -153,6 +153,7 @@ test('Git compares branches, shows head and removed evidence, and preserves map 
   const file = { path: 'db.ts', status: 'A', add: 2, del: 0 };
   const data = {
     target, branch, base: 'a'.repeat(40), head: 'b'.repeat(40), mode: 'three-dot',
+    summaryOptions: { cli: true, codex: true },
     ghostNodes: [api], files: [file], commitsByBox: {},
     model: { ...system, nodes: system.nodes.filter(node => node !== api).concat(db),
       edges: [{ from: frontend.id, to: db.id, kind: 'db', label: 'Read' }] },
@@ -186,6 +187,30 @@ test('Git compares branches, shows head and removed evidence, and preserves map 
   assert.ok(card(customer.id));
   btn('Forward').click();
   assert.ok(card(db.id));
+
+  const summaryStatus = (state, fields) => receive({ type: 'git-summary-status', base: data.base, head: data.head, state, ...fields });
+  btn('Send to Codex chat').click();
+  assert.equal(messages.at(-1).type, 'git-summary-agent');
+  summaryStatus('waiting');
+  assert.match(app.textContent, /Waiting for agent…/);
+  summaryStatus('timeout');
+  assert.match(app.textContent, /timed out after 5 minutes/);
+  btn('Summarise this branch').click();
+  assert.deepEqual(messages.at(-1), { type: 'git-summarise', base: data.base, head: data.head, includeCode: false });
+  summaryStatus('ready', { sentences: [{ text: 'Adds a database.', refs: [db.id, `${frontend.id}->${db.id}:db`], ai: true }] });
+  assert.match(app.textContent, /✦ AIAdds a database/);
+  btn('Files').click();
+  byClass('git-summary-refs')[0].firstElementChild.click();
+  assert.equal(card(db.id).attributes['aria-pressed'], 'true');
+
+  btn('Architecture').click();
+  receive({ type: 'git-focus-start', branch, target, mode: data.mode });
+  assert.equal(btn('Git').attributes['aria-current'], 'page');
+  receive({ type: 'git-compare-result', data: { ...data, focusId: api.id, summaryOptions: { cli: false, codex: false } } });
+  assert.equal(card(api.id).attributes['aria-pressed'], 'true');
+  assert.equal(btn('Summarise this branch').disabled, true);
+  assert.equal(btn('Send to Codex chat'), undefined);
+  assert.match(app.textContent, /Install or sign in to the Codex or Claude CLI to summarise\./);
 });
 
 test('Git surfaces unmapped renames in overview, comparison header and Files mode', async () => {

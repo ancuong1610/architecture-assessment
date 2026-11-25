@@ -6,6 +6,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { createGitTab } = require('../src/git-tab.cjs');
 const { historyDocuments } = require('../src/history-view.cjs');
 const { localGit } = require('../src/architecture-history.cjs');
+const { GIT_FOCUS_FILE, writeBranchArtifact } = require('../src/branch-summary.cjs');
 const { overlayClasses } = require('../media/architecture-view.js');
 const { createCompareRepo, EXPECTED } = require('./fixtures/git-compare.cjs');
 
@@ -18,6 +19,7 @@ function mount(t, root) {
   let cancellation;
   const fake = {
     approve: undefined,
+    settings: {},
     cancel: () => cancellation?.(),
     messages, commands, sources, confirms, progress
   };
@@ -32,6 +34,7 @@ function mount(t, root) {
     }) },
     workspace: {
       isTrusted: true,
+      getConfiguration: () => ({ get: (key, fallback) => fake.settings[key] ?? fallback }),
       openTextDocument: uri => ({ uri, lineCount: 20, content: historyDocuments.get(uri.query) })
     },
     window: {
@@ -161,6 +164,58 @@ test('comparison includes commit-local test names alongside the tests-only claim
     { text: 'test_advisor_handles_empty_question', test: 'backend/tests/test_api.py::test_advisor_handles_empty_question' }
   ]);
   assert.deepEqual(box.behaviours.removed, []);
+});
+
+test('Git focus replays the original comparison and refuses a moved ref', async t => {
+  const { root, commits } = await createCompareRepo(t);
+  const { focus, messages } = mount(t, root);
+  const draft = { version: 1, view: 'git', action: 'focus', branch: branchA, target: ref('main'), mode: 'two-dot',
+    nodes: ['box:backend/src/cct/api/bookings.py'], base: commits.main, head: commits.a, publishedAt: Date.now() };
+  await writeBranchArtifact(root, GIT_FOCUS_FILE, draft);
+  await focus();
+  assert.deepEqual(messages.map(message => message.type), ['git-focus-start', 'git-compare-result'], messages.at(-1)?.message);
+  assert.equal(messages.at(-1).data.focusId, draft.nodes[0]);
+  await focus();
+  assert.equal(messages.length, 2);
+
+  await localGit(root, ['branch', '-f', EXPECTED.a.branch, commits.b]);
+  await writeBranchArtifact(root, GIT_FOCUS_FILE, { ...draft, publishedAt: draft.publishedAt + 1 });
+  await focus();
+  assert.equal(messages.at(-1).type, 'git-error');
+  assert.match(messages.at(-1).message, /comparison has changed/);
+});
+
+test('summary CLI uses the configured engine, gates launch on consent and sends test names without code', async t => {
+  const { root } = await createCompareRepo(t);
+  const view = mount(t, root);
+  const executable = path.join(root, 'fake-claude');
+  const observed = path.join(root, 'observed-prompt.txt');
+  const branch = ref(EXPECTED.c.branch);
+  const id = 'box:backend/tests/test_api.py';
+  await fs.writeFile(executable, `#!${process.execPath}\n` +
+    `const fs = require('node:fs'); fs.writeFileSync(${JSON.stringify(observed)}, fs.readFileSync(0));\n` +
+    `const schema = JSON.parse(process.argv[process.argv.indexOf('--json-schema') + 1]);\n` +
+    `if (!schema.properties.sentences) process.exit(2);\n` +
+    `console.log(JSON.stringify({structured_output: {sentences: [{text: 'Adds advisor coverage.', refs: [${JSON.stringify(id)}]}]}}));\n`,
+  { mode: 0o700 });
+  view.settings.claimsEngine = 'claude';
+  view.settings.claudeExecutable = executable;
+  await view.receive({ type: 'git-compare', branch });
+  const { base, head, summaryOptions } = view.messages.at(-1).data;
+  assert.deepEqual(summaryOptions, { cli: true, codex: false });
+  const message = { type: 'git-summarise', base, head, includeCode: false };
+  await view.receive(message);
+  assert.equal(view.messages.at(-1).state, 'idle');
+  assert.match(view.confirms[0].options.detail, /Engine: claude\nRequest size: [\d,]+ bytes\nIncludes code excerpts: No/);
+  await assert.rejects(fs.stat(observed), { code: 'ENOENT' });
+  view.approve = 'Summarise';
+  await view.receive(message);
+  const prompt = await fs.readFile(observed, 'utf8');
+  assert.match(prompt, /test_advisor_handles_empty_question/);
+  assert.match(prompt, /Add advisor and dashboard tests/);
+  assert.doesNotMatch(prompt, /Git diff excerpts|diff --git|@@/);
+  assert.deepEqual(view.messages.at(-1), { type: 'git-summary-status', state: 'ready', base, head,
+    sentences: [{ text: 'Adds advisor coverage.', refs: [id], ai: true }], dropped: 0 });
 });
 
 test('cancelling a compare settles without a stale result', async t => {

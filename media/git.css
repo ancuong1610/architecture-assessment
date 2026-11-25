@@ -21,6 +21,20 @@
 }
 .git-target, .git-summary { margin-block: 8px; overflow-wrap: anywhere; }
 .git-compare-heading { margin-block: 8px 0; overflow-wrap: anywhere; }
+.git-summary-actions { margin-block: 10px; }
+.git-summary-actions label { display: inline-flex; align-items: center; gap: 4px; }
+.git-summary-sentences {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+  padding: 8px 12px;
+  margin: 8px 0 12px;
+  border-inline-start: 2px solid var(--vscode-focusBorder);
+  overflow-wrap: anywhere;
+}
+.git-ai-mark { font-weight: 600; margin-inline-end: 6px; white-space: nowrap; }
+.git-summary-refs { display: flex; flex-wrap: wrap; gap: 4px; margin-block-start: 4px; }
+.git-summary-refs button { max-width: 100%; text-align: start; }
 .git-branch-list { overflow-x: auto; }
 .git-table {
   width: 100%;

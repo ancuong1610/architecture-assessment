@@ -1,4 +1,4 @@
-/* global element, button, createArchitectureView */
+/* global element, button, createArchitectureView, state */
 'use strict'
 
 function createGitView({ send, redraw }) {
@@ -15,6 +15,8 @@ function createGitView({ send, redraw }) {
   let selectedFileGroup
   let boxTitles
   let changes
+  let includeCode = false
+  let summary
 
   const short = sha => sha.slice(0, 7)
   const refLabel = ref => overview?.branches.find(row => row.ref === ref)?.label
@@ -30,14 +32,19 @@ function createGitView({ send, redraw }) {
     redraw()
   }
 
-  function compare(branch, other, mode = 'three-dot') {
-    requested = { branch, other, mode }
+  function compare(branch, other, mode = 'three-dot', target) {
+    requested = { branch, other, mode, target }
     comparison = map = undefined
+    summary = undefined
+    includeCode = false
     request('git-compare', requested)
   }
 
   function back() {
+    if (summaryBusy()) send('git-summary-cancel')
     requested = comparison = map = boxTitles = changes = undefined
+    summary = undefined
+    includeCode = false
     compareView = 'Map'
     error = undefined
     redraw()
@@ -45,6 +52,22 @@ function createGitView({ send, redraw }) {
 
   function receive(message) {
     switch (message.type) {
+      case 'git-focus-start':
+        state.tab = 'git'
+        state.query = ''
+        requested = { branch: message.branch, other: message.other, mode: message.mode, target: message.target }
+        comparison = map = summary = error = undefined
+        compareView = 'Map'
+        includeCode = false
+        pending = 'git-compare'
+        redraw()
+        return
+      case 'git-summary-status':
+        if (comparison && comparison.base === message.base && comparison.head === message.head && summaryBusy()) {
+          summary = message
+          redraw()
+        }
+        return
       case 'git-overview-result':
         overview = message.data
         picked = picked.map(ref => overview.branches.some(row => row.ref === ref) ? ref : undefined)
@@ -65,7 +88,8 @@ function createGitView({ send, redraw }) {
         map.setOverlay(overlay)
         map.setSnapshot({ project: comparison.head, system: comparison.model }, new Map(), new Map())
         pending = undefined
-        if (!map.openScope(comparison.diff.summary.openAt)) redraw()
+        if (comparison.focusId && map.reveal(comparison.focusId)) redraw()
+        else if (!map.openScope(comparison.diff.summary.openAt)) redraw()
         return
       }
       case 'git-error':
@@ -83,6 +107,74 @@ function createGitView({ send, redraw }) {
     }
     pending = undefined
     redraw()
+  }
+
+  function summaryBusy() {
+    return ['preparing', 'running', 'waiting'].includes(summary?.state)
+  }
+
+  function beginSummary(type) {
+    summary = { state: 'preparing' }
+    send(type, { base: comparison.base, head: comparison.head, includeCode: type === 'git-summarise' && includeCode })
+    redraw()
+  }
+
+  function renderSummary(view) {
+    const { cli, codex } = comparison.summaryOptions ?? {}
+    const actions = element('div', 'git-actions git-summary-actions')
+    const summarise = button('Summarise this branch', () => beginSummary(cli ? 'git-summarise' : 'git-summary-agent'))
+    summarise.disabled = summaryBusy() || (!cli && !codex)
+    const label = element('label')
+    const checkbox = element('input')
+    checkbox.type = 'checkbox'
+    checkbox.checked = includeCode
+    checkbox.disabled = summaryBusy() || !cli
+    checkbox.addEventListener('change', () => { includeCode = checkbox.checked })
+    label.append(checkbox, element('span', '', 'include code excerpts'))
+    actions.append(summarise, label)
+    if (codex) {
+      const sendToCodex = button('Send to Codex chat', () => beginSummary('git-summary-agent'))
+      sendToCodex.disabled = summaryBusy()
+      sendToCodex.title = 'Requires the Architecture Assessment MCP server in Codex.'
+      actions.append(sendToCodex)
+    }
+    view.append(actions)
+
+    const status = {
+      preparing: 'Preparing branch summary…', running: 'Summarising branch…', waiting: 'Waiting for agent…',
+      timeout: 'Agent summary timed out after 5 minutes.', error: summary?.message,
+      ready: summary?.sentences?.length ? undefined : 'No summary sentences cited changes in this comparison.'
+    }[summary?.state]
+    const description = !cli && !codex ? 'Install or sign in to the Codex or Claude CLI to summarise.' : status
+    if (description) {
+      const notice = element('p', 'muted git-summary', description)
+      notice.setAttribute('role', summary?.state === 'error' ? 'alert' : 'status')
+      view.append(notice)
+    }
+    if (!summary?.sentences?.length) return
+    const list = element('ul', 'git-summary-sentences')
+    list.setAttribute('aria-label', 'AI branch summary')
+    const flows = new Map(comparison.overlay.flows.map(flow => [`${flow.from}->${flow.to}:${flow.kind}`, flow]))
+    for (const { text, refs } of summary.sentences) {
+      const item = element('li')
+      const chips = element('div', 'git-summary-refs')
+      for (const ref of refs) {
+        const flow = flows.get(ref)
+        const title = flow ? `${titleOf(flow.from)} → ${titleOf(flow.to)} (${flow.kind})` : titleOf(ref)
+        const chip = button(title, () => {
+          const ids = flow ? [flow.from, flow.to] : [ref]
+          if (ids.some(id => map.reveal(id))) {
+            compareView = 'Map'
+            redraw()
+          }
+        }, 'button git-chip')
+        chip.title = ref
+        chips.append(chip)
+      }
+      item.append(element('span', 'git-ai-mark', '✦ AI'), element('span', '', text), chips)
+      list.append(item)
+    }
+    view.append(list)
   }
 
   function relativeDate(value) {
@@ -418,14 +510,14 @@ function createGitView({ send, redraw }) {
   }
 
   function renderComparison(view) {
-    const { branch, other, mode } = requested
+    const { branch, other, mode, target: requestedTarget } = requested
     const bar = element('div', 'git-toolbar')
     const backButton = button('Back to branches', back)
     backButton.disabled = !!pending
     bar.append(backButton)
     view.append(bar)
     if (!comparison) {
-      if (error) bar.append(button('Retry comparison', () => compare(branch, other, mode)))
+      if (error) bar.append(button('Retry comparison', () => compare(branch, other, mode, requestedTarget)))
       return
     }
 
@@ -437,6 +529,7 @@ function createGitView({ send, redraw }) {
       `base: ${comparison.mode === 'two-dot' ? '2-dot' : '3-dot'} ${short(comparison.base)} · ${plural(files, 'file')} · ${plural(flows.added, 'flow')} added · ${plural(boxes.added, 'box', 'boxes')} added`)
     base.title = comparison.base
     view.append(header, base)
+    renderSummary(view)
     if (summary.unmapped?.length) {
       const banner = element('aside', 'git-outside-map')
       banner.setAttribute('aria-label', 'Changes outside the map')
@@ -452,7 +545,7 @@ function createGitView({ send, redraw }) {
     const tools = element('div', 'git-actions')
     for (const [label, value] of [['2-dot', 'two-dot'], ['3-dot', 'three-dot']]) {
       const toggle = pressed(label, comparison.mode === value, () => {
-        if (comparison.mode !== value) compare(branch, other, value)
+        if (comparison.mode !== value) compare(branch, other, value, requestedTarget)
       })
       toggle.disabled = !!other
       if (other) toggle.title = 'Branch-to-branch comparisons use their merge base'

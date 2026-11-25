@@ -3,15 +3,16 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 
-const ASSESSMENT_IGNORE = '# Written by Architecture Assessment. claims.json is meant to be committed and shared.\n' +
+const PREVIOUS_IGNORE = '# Written by Architecture Assessment. claims.json is meant to be committed and shared.\n' +
   'view.json\nmodel.json\nhistory-view.json\nselection.json\nclaims.previous.json\n.claims-*\nstate/\ngit/\n';
+const ASSESSMENT_IGNORE = PREVIOUS_IGNORE + 'branch-summary.json\n';
 
 function assessmentTemporary(folder, artifact) {
   // Keep same-directory staging files covered by the shared ignore rules.
   return path.join(folder, `.claims-${artifact}-${randomUUID()}.tmp`);
 }
 
-// Link a complete file into place: competing processes cannot replace a user's ignore file.
+// Install a complete file and upgrade only the exact previous generated contents.
 async function ensureAssessmentIgnored(directory) {
   let folder = path.resolve(directory);
   while (path.basename(folder) !== '.architecture-assessment') {
@@ -20,16 +21,23 @@ async function ensureAssessmentIgnored(directory) {
     folder = parent;
   }
   const target = path.join(folder, '.gitignore');
+  let upgrade = false;
   try {
-    await fs.lstat(target);
-    return;
+    const stat = await fs.lstat(target);
+    if (!stat.isFile() || stat.size !== Buffer.byteLength(PREVIOUS_IGNORE) ||
+        await fs.readFile(target, 'utf8') !== PREVIOUS_IGNORE) return;
+    upgrade = true;
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
   const temporary = assessmentTemporary(folder, 'ignore');
   try {
     await fs.writeFile(temporary, ASSESSMENT_IGNORE, { flag: 'wx', mode: 0o600 });
-    await fs.link(temporary, target).catch(error => { if (error.code !== 'EEXIST') throw error; });
+    if (upgrade) {
+      if (await fs.readFile(target, 'utf8') === PREVIOUS_IGNORE) await fs.rename(temporary, target);
+    } else {
+      await fs.link(temporary, target).catch(error => { if (error.code !== 'EEXIST') throw error; });
+    }
   } finally {
     await fs.rm(temporary, { force: true });
   }

@@ -14,6 +14,7 @@ const { openPullRequestDashboard } = require('./pr-dashboard.cjs');
 const { renderBoardingDocs } = require('./boarding-docs.cjs');
 const { openHistoryPanel, historyDocument: committedDocument, historyDocuments, DIFF_SCHEME } = require('./history-view.cjs');
 const { createGitTab } = require('./git-tab.cjs');
+const { GIT_FOCUS_FILE } = require('./branch-summary.cjs');
 const { askArchitecture, draftArchitecture, openCodexSidebar } = require('./codex-view.cjs');
 const { buildSystemModel } = require('./architect.cjs');
 const { MODEL_PATH } = require('./system-model.cjs');
@@ -236,6 +237,7 @@ async function openPanel(context, mode, selectedFolder, initialBase) {
   let previousMapFingerprint;
   let reviewReady = false;
   let ready = false;
+  let gitFocusReady = false;
   let scheduled;
   let officialRun;
   let agentRun;
@@ -250,11 +252,18 @@ async function openPanel(context, mode, selectedFolder, initialBase) {
     openHistory: () => openHistory(context, folder),
     openAgent: () => openPanel(context, 'agent', folder),
     openReview: () => openPanel(context, 'review', folder, base) });
-  const gitTab = bridge ? undefined : createGitTab({ root, panel, vscode });
+  const gitTab = bridge ? undefined : createGitTab({ root, panel, vscode, folderUri: folder.uri,
+    storageDirectory: context.globalStorageUri.fsPath });
 
   function update(type, value) {
     if (bridge) bridge.update(type, value);
-    else panel.webview.postMessage({ type, ...(type === 'snapshot' ? { snapshot: value } : type === 'error' ? { message: value } : {}) });
+    else {
+      panel.webview.postMessage({ type, ...(type === 'snapshot' ? { snapshot: value } : type === 'error' ? { message: value } : {}) });
+      if (ready && !gitFocusReady && (type === 'snapshot' || type === 'error')) {
+        gitFocusReady = true;
+        gitFocusChanged();
+      }
+    }
   }
 
   async function compare(selected) {
@@ -449,6 +458,12 @@ async function openPanel(context, mode, selectedFolder, initialBase) {
   watcher.onDidChange(changed);
   watcher.onDidCreate(changed);
   watcher.onDidDelete(changed);
+  const gitFocusWatcher = gitTab && vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, GIT_FOCUS_FILE));
+  const gitFocusChanged = () => {
+    if (ready && gitFocusReady) gitTab.focus().catch(error => vscode.window.showErrorMessage('Architecture Assessment: ' + error.message));
+  };
+  gitFocusWatcher?.onDidCreate(gitFocusChanged);
+  gitFocusWatcher?.onDidChange(gitFocusChanged);
   const saves = vscode.workspace.onDidSaveTextDocument(document => {
     if (document.uri.scheme !== 'file') return;
     const relative = path.relative(root, document.uri.fsPath);
@@ -724,6 +739,7 @@ async function openPanel(context, mode, selectedFolder, initialBase) {
     if (selectionOwners.get(root)?.panel === panel) selectionOwners.delete(root);
     clearTimeout(scheduled);
     watcher.dispose();
+    gitFocusWatcher?.dispose();
     saves.dispose();
     const worker = active;
     active = undefined;
