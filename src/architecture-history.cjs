@@ -323,4 +323,4 @@ async function historyFrame(directory, head, base, mode, pythonOptions) {
   return graph;
 }
 
-module.exports = { GIT_OPTIONS, historyRefs, historyCommits, historyFrame };
+module.exports = { GIT_OPTIONS, localGit, historyRefs, historyCommits, historyFrame };

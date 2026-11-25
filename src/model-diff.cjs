@@ -328,4 +328,4 @@ function claimStrength(item) {
   return { mark, text: item.testsOnly ? 'tests only' : text, basis };
 }
 
-module.exports = { changedFilesFromNameStatus, diffModels, openAt, claimStrength };
+module.exports = { changedFilesFromNameStatus, diffModels, openAt, claimStrength, indexModel, ancestry };
