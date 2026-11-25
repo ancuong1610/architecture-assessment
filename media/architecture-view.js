@@ -30,6 +30,13 @@ function abbreviate(text, limit) {
   return characters.length > limit ? characters.slice(0, limit - 1).join('') + '…' : text
 }
 
+function overlayClasses(change) {
+  return ['added', 'removed', 'moved', 'changed', 'affected', 'unanalysed'].includes(change?.status)
+    ? ['chg-' + change.status] : []
+}
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { overlayClasses }
+
 function svgElement(tag, attributes = {}) {
   const node = document.createElementNS(svgNamespace, tag)
   for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value)
@@ -42,7 +49,7 @@ function kindIcon(kind) {
   return icon
 }
 
-function layoutArchitecture(nodes, edges, gap) {
+function layoutArchitecture(nodes, edges, gap, boxHeight) {
   const incoming = new Map(nodes.map(node => [node.id, new Set()]))
   for (const { from, to } of edges) incoming.get(to).add(from)
   const positions = new Map()
@@ -61,15 +68,15 @@ function layoutArchitecture(nodes, edges, gap) {
   for (const [column, group] of columns.entries()) {
     group.forEach((node, row) => positions.set(node.id, {
       x: inset + column * (cardWidth + gap),
-      y: inset + (row + (rows - group.length) / 2) * (cardHeight + rowGap),
+      y: inset + (row + (rows - group.length) / 2) * (boxHeight + rowGap),
       row, column
     }))
   }
-  return { positions, gap, width: columns.length * (cardWidth + gap) - gap + inset * 2,
-    height: rows * (cardHeight + rowGap) - rowGap + inset * 2 }
+  return { positions, gap, boxHeight, width: columns.length * (cardWidth + gap) - gap + inset * 2,
+    height: rows * (boxHeight + rowGap) - rowGap + inset * 2 }
 }
 
-function architectureEdges(stage, edges, { positions, gap, width, height }, nodes, onSelect) {
+function architectureEdges(stage, edges, { positions, gap, boxHeight, width, height }, nodes, onSelect) {
   const svg = svgElement('svg', { width, height, viewBox: `0 0 ${width} ${height}`, class: 'architecture-connections',
     role: 'group', 'aria-label': edges.length ? 'Connections' : 'No connections' })
   stage.append(svg)
@@ -83,6 +90,12 @@ function architectureEdges(stage, edges, { positions, gap, width, height }, node
   layers.append(svgElement('feMergeNode'), svgElement('feMergeNode', { in: 'SourceGraphic' }))
   labelBackground.append(svgElement('feFlood', { class: 'architecture-label-background' }), layers)
   defs.append(arrow, labelBackground)
+  for (const status of new Set(edges.map(edge => edge.overlayStatus).filter(Boolean))) {
+    const marker = arrow.cloneNode(true)
+    marker.setAttribute('id', 'architecture-arrow-' + status)
+    marker.setAttribute('class', 'chg-flow-' + status)
+    defs.append(marker)
+  }
   svg.append(defs)
   const groups = Map.groupBy(edges, ({ from, to }) => [from, to].sort().join('\0'))
   const outgoing = Map.groupBy(edges, edge => edge.from)
@@ -96,11 +109,13 @@ function architectureEdges(stage, edges, { positions, gap, width, height }, node
       const forward = from.column < to.column
       const startX = from.x + (sameColumn || forward ? cardWidth : 0)
       const endX = to.x + (sameColumn || !forward ? cardWidth : 0)
-      const startY = from.y + cardHeight / 2 + offset
-      const endY = to.y + cardHeight / 2 + offset
+      const startY = from.y + boxHeight / 2 + offset
+      const endY = to.y + boxHeight / 2 + offset
       const bend = sameColumn ? Math.min(width - 2, startX + 24 + index * 8) : startX + (endX - startX) / 2
       const d = `M ${startX} ${startY} C ${bend} ${startY} ${bend} ${endY} ${endX} ${endY}`
-      const route = svgElement('path', { d, class: 'architecture-edge', 'marker-end': 'url(#architecture-arrow)', 'aria-hidden': 'true' })
+      const status = edge.overlayStatus
+      const route = svgElement('path', { d, class: status ? 'architecture-edge chg-flow-' + status : 'architecture-edge',
+        'marker-end': status ? `url(#architecture-arrow-${status})` : 'url(#architecture-arrow)', 'aria-hidden': 'true' })
       const hit = svgElement('path', { d, class: 'architecture-edge-hit', 'aria-hidden': 'true' })
       const tooltip = [fullEdgeLabel(edge), ...(edge.evidence || []).map(evidenceLocation)].join('\n')
       const labelTitle = svgElement('title')
@@ -146,12 +161,13 @@ function architectureEdges(stage, edges, { positions, gap, width, height }, node
   for (const { edge, control, label, gapStart, x, y } of labels) {
     svg.append(control)
     const text = edge.label || edge.kind
-    let limit = Math.min(Array.from(text).length, labelLimit)
-    label.textContent = abbreviate(text, limit)
+    const suffix = edge.overlaySuffix || ''
+    let limit = Math.min(Array.from(text).length, labelLimit - suffix.length)
+    label.textContent = abbreviate(text, limit) + suffix
     const padding = 8
     let textWidth = label.getComputedTextLength()
     while (limit > 1 && textWidth > gap - 2 * padding) {
-      label.textContent = abbreviate(text, --limit)
+      label.textContent = abbreviate(text, --limit) + suffix
       textWidth = label.getComputedTextLength()
     }
     const left = gapStart + padding + textWidth / 2
@@ -162,13 +178,16 @@ function architectureEdges(stage, edges, { positions, gap, width, height }, node
   return labels
 }
 
-function createArchitectureView({ send, redraw, rememberTurn }) {
+function createArchitectureView({ send, redraw, rememberTurn, renderBoxDetails, renderFlowDetails }) {
   let snapshot
   let sourceNodes
   let sourceChildren
   let nodes = new Map()
   let mergedIds = new Map()
   let parents = new Map()
+  let ghosts = new Map()
+  let ghostChildren = new Map()
+  let overlay
   let path = [null]
   let historyIndex = 0
   let selected
@@ -187,24 +206,57 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
     snapshot = next
     sourceNodes = graphNodes
     sourceChildren = graphChildren
-    nodes = new Map((next.system?.nodes || []).map(node => [node.id, node]))
+    indexNodes()
+  }
+
+  function indexNodes() {
+    nodes = new Map((snapshot.system?.nodes || []).map(node => [node.id, node]))
     mergedIds = new Map([...nodes.values()].flatMap(node =>
       Array.isArray(node.merged) ? node.merged.map(id => [id, node.id]) : []))
     parents = new Map()
+    ghosts = new Map()
+    ghostChildren = new Map()
     for (const node of nodes.values()) {
       for (const child of node.children) if (!parents.has(child)) parents.set(child, node.id)
     }
-    const valid = id => id === null || nodes.get(id)?.children.length
+    for (const node of overlay?.ghostNodes || []) {
+      if (nodes.has(node.id) || (Object.hasOwn(overlay.boxes || {}, node.id) && overlay.boxes[node.id].status !== 'removed')) continue
+      ghosts.set(node.id, node)
+      nodes.set(node.id, node)
+    }
+    for (const node of ghosts.values()) {
+      for (const child of node.children) if (ghosts.has(child) && !parents.has(child)) parents.set(child, node.id)
+    }
+    for (const node of ghosts.values()) {
+      const candidate = node.parent ?? parents.get(node.id)
+      const parent = nodes.has(candidate) ? candidate : null
+      if (parent) parents.set(node.id, parent)
+      if (!ghostChildren.has(parent)) ghostChildren.set(parent, [])
+      ghostChildren.get(parent).push(node)
+    }
+    const valid = id => id === null || hasChildren(nodes.get(id))
     historyIndex = path.slice(0, historyIndex + 1).filter(valid).length - 1
     path = path.filter(valid)
     if (!visible().some(node => node.id === selected)) selected = undefined
   }
 
+  function setOverlay(next) {
+    if (overlay === next) return
+    overlay = next
+    if (snapshot) indexNodes()
+  }
+
   function scope() { return path[historyIndex] }
 
+  function hasChildren(node) {
+    return node && ((!ghosts.has(node.id) && node.children.length) || ghostChildren.get(node.id)?.length)
+  }
+
   function visible() {
-    return scope() === null ? [...nodes.values()].filter(node => node.level === 0)
-      : nodes.get(scope()).children.map(id => nodes.get(id)).filter(Boolean)
+    const id = scope()
+    const head = id === null ? [...nodes.values()].filter(node => node.level === 0 && !ghosts.has(node.id))
+      : ghosts.has(id) ? [] : nodes.get(id).children.map(child => nodes.get(child)).filter(node => node && !ghosts.has(node.id))
+    return head.concat(ghostChildren.get(id) || [])
   }
 
   function publish() {
@@ -212,7 +264,7 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
   }
 
   function go(id) {
-    if (scope() === id) return
+    if (scope() === id) return false
     path = [...path.slice(0, historyIndex + 1), id]
     historyIndex++
     selectedEdge = undefined
@@ -222,6 +274,12 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
     }
     redraw()
     heading?.focus()
+    return true
+  }
+
+  function openScope(id) {
+    if (id !== null && !nodes.has(id)) return false
+    return go(id)
   }
 
   function step(offset) {
@@ -238,8 +296,8 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
     return true
   }
 
-  function openCode(path, line) {
-    if (path) send('open-code', line ? { path, line } : { path })
+  function openCode(path, line, side) {
+    if (path) send('open-code', { path, ...(line ? { line } : {}), ...(side ? { side } : {}) })
   }
 
   function openBoxCode(node) {
@@ -252,8 +310,8 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
   }
 
   function activate(node) {
-    if (node.children.length) go(node.id)
-    else if (node.kind === 'file') openCode(node.code[0])
+    if (hasChildren(node)) go(node.id)
+    else if (node.kind === 'file') openCode(node.code[0], undefined, ghosts.has(node.id) ? 'base' : undefined)
   }
 
   function trail() {
@@ -354,28 +412,38 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
       button(evidenceLocation(site), () => openCode(site.file, site.line), 'source')))
   }
 
-  function makeCard(node, { x, y }, highlight, turn, select) {
+  function makeCard(node, { x, y }, height, highlight, turn, select) {
+    const change = overlay?.boxes && Object.hasOwn(overlay.boxes, node.id) ? overlay.boxes[node.id]
+      : ghosts.has(node.id) ? { status: 'removed', text: 'Removed' } : undefined
     const card = button('', () => select(node), 'architecture-card')
     card.dataset.node = node.id
     card.dataset.kind = node.kind
     card.style.left = x + 'px'
     card.style.top = y + 'px'
     card.style.width = cardWidth + 'px'
-    card.style.height = cardHeight + 'px'
+    card.style.height = height + 'px'
     card.setAttribute('aria-pressed', String(selected === node.id))
     card.setAttribute('aria-label', [node.title, node.kind, node.role, highlight && 'Agent highlight',
-      turn && 'Last turn ' + turn.change].filter(Boolean).join(', '))
-    card.title = [node.title, node.role, node.children.length ? 'Double-click to drill in' : node.kind === 'file' && 'Double-click to open code']
+      turn && 'Last turn ' + turn.change, change?.text].filter(Boolean).join(', '))
+    card.title = [node.title, node.role, hasChildren(node) ? 'Double-click to drill in' : node.kind === 'file' && 'Double-click to open code', change?.text]
       .filter(Boolean).join('\n')
     if (highlight) card.classList.add('is-highlighted')
     if (turn) card.classList.add('turn-change-' + turn.change)
+    if (change) card.classList.add(...overlayClasses(change))
     const kind = element('span', 'architecture-kind')
     kind.append(kindIcon(node.kind), element('span', '', node.kind))
     const flags = element('span', 'architecture-card-flags')
     if (highlight) flags.append(element('span', 'architecture-highlight-mark', 'Agent'))
     if (turn) flags.append(element('span', 'architecture-turn-mark', 'Turn'))
+    const badge = { added: '+', moved: '↦' }[change?.status]
+    if (badge) {
+      const mark = element('span', 'git-card-badge', badge)
+      mark.setAttribute('aria-hidden', 'true')
+      flags.append(mark)
+    }
     card.append(kind, flags, element('span', 'architecture-card-title', node.title))
     if (node.role) card.append(element('span', 'architecture-card-role', node.role))
+    if (change?.text) card.append(element('span', 'git-card-status', change.text))
     if (node.tech.length) {
       const badges = element('span', 'architecture-badges')
       for (const tech of node.tech.slice(0, badgeCount)) {
@@ -398,7 +466,9 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
     return card
   }
 
-  function render(container, { showLastTurn, building }) {
+  function render(container, options = {}) {
+    const { showLastTurn, building } = options
+    if (Object.hasOwn(options, 'overlay')) setOverlay(options.overlay)
     fitCanvas = undefined
     lastTurnVisible = showLastTurn
     const view = element('section', 'architecture-view')
@@ -446,8 +516,10 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
       heading?.focus()
     })
     toggle.setAttribute('aria-pressed', String(lastTurnVisible))
-    navigation.append(back, forward, fit)
-    bar.append(navigation, trailNav, toggle)
+    navigation.append(back, forward)
+    if (!overlay) navigation.append(fit)
+    bar.append(navigation, trailNav)
+    if (!overlay) bar.append(toggle)
     view.append(bar)
     heading = bar
     heading.tabIndex = -1
@@ -490,15 +562,29 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
     fit.disabled = !boxes.length
     if (!boxes.length) {
       selectedEdge = undefined
-      renderDetails(panel, undefined)
+      if (renderBoxDetails) renderBoxDetails(panel, undefined)
+      else renderDetails(panel, undefined)
       viewport.append(element('p', 'empty', 'No boxes in this view.'))
       fitCanvas = sizeViewport
       fitCanvas()
       return
     }
     const ids = new Set(boxes.map(node => node.id))
-    const edges = snapshot.system.edges.filter(edge => ids.has(edge.from) && ids.has(edge.to) && edge.from !== edge.to)
-    const geometry = layoutArchitecture(boxes, edges, scope() === null ? systemColumnGap : columnGap)
+    const visibleEdge = edge => ids.has(edge.from) && ids.has(edge.to) && edge.from !== edge.to
+    let edges = snapshot.system.edges.filter(visibleEdge)
+    if (overlay?.flows?.length) {
+      const flows = overlay.flows.filter(visibleEdge)
+      const changedEdges = new Set(flows.map(architectureEdgeId))
+      edges = edges.filter(edge => !changedEdges.has(architectureEdgeId(edge))).concat(flows.map(flow => {
+        const suffix = { added: ' (new)', removed: ' (removed)', relabelled: ' (relabelled)' }[flow.status] || ''
+        return { ...flow, detail: (flow.label || flow.kind) + suffix, overlayStatus: flow.status,
+          overlaySuffix: suffix, evidence: [...(flow.evidence?.base || []), ...(flow.evidence?.head || [])],
+          overlayEvidence: flow.evidence }
+      }))
+    }
+    const gap = scope() === null ? systemColumnGap : overlay ? 120 : columnGap
+    const geometry = layoutArchitecture(boxes, edges, gap, boxes.some(node =>
+      overlay?.boxes && Object.hasOwn(overlay.boxes, node.id) || ghosts.has(node.id)) ? cardHeight + 38 : cardHeight)
     const frame = element('div', 'architecture-frame')
     const stage = element('div', 'architecture-stage')
     stage.style.width = geometry.width + 'px'
@@ -532,10 +618,14 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
         if (active) activeEdge = edge
       }
       for (const [id, card] of cards) card.setAttribute('aria-pressed', String(id === selected))
-      if (activeEdge) renderEdgeDetails(panel, activeEdge)
+      if (activeEdge) {
+        if (renderFlowDetails) renderFlowDetails(panel, activeEdge)
+        else renderEdgeDetails(panel, activeEdge)
+      }
       else {
         selectedEdge = undefined
-        renderDetails(panel, nodes.get(selected))
+        if (renderBoxDetails) renderBoxDetails(panel, nodes.get(selected))
+        else renderDetails(panel, nodes.get(selected))
       }
     }
 
@@ -556,7 +646,7 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
     for (const box of boxes) {
       const highlight = highlights.has(box.id) || box.code.some(file => files.has(file))
       const change = changedBoxes.get(box.id) || changes.get(box.code.find(file => changes.has(file)))
-      const card = makeCard(box, geometry.positions.get(box.id), highlight, change, select)
+      const card = makeCard(box, geometry.positions.get(box.id), geometry.boxHeight, highlight, change, select)
       cards.set(box.id, card)
       stage.append(card)
     }
@@ -588,5 +678,5 @@ function createArchitectureView({ send, redraw, rememberTurn }) {
     } else if (event.altKey && event.key === 'ArrowRight' && step(1)) event.preventDefault()
   }
 
-  return { setSnapshot, render, reveal, key, fit: () => fitCanvas?.('resize'), selection: () => selected }
+  return { setSnapshot, setOverlay, openScope, render, reveal, key, fit: () => fitCanvas?.('resize'), selection: () => selected }
 }

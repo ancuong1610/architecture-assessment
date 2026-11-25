@@ -1,6 +1,5 @@
 const path = require('node:path');
 const { realpath } = require('node:fs/promises');
-const { randomUUID } = require('node:crypto');
 const { Worker } = require('node:worker_threads');
 const vscode = require('vscode');
 const { localFile, INTENT, VIEW, git } = require('./snapshot.cjs');
@@ -13,13 +12,12 @@ const { runUpstream } = require('./upstream.cjs');
 const { reviewMarkdown } = require('./slice-review.cjs');
 const { openPullRequestDashboard } = require('./pr-dashboard.cjs');
 const { renderBoardingDocs } = require('./boarding-docs.cjs');
-const { openHistoryPanel } = require('./history-view.cjs');
+const { openHistoryPanel, historyDocument: committedDocument, historyDocuments, DIFF_SCHEME } = require('./history-view.cjs');
+const { createGitTab } = require('./git-tab.cjs');
 const { askArchitecture, draftArchitecture, openCodexSidebar } = require('./codex-view.cjs');
 const { buildSystemModel } = require('./architect.cjs');
 const { MODEL_PATH } = require('./system-model.cjs');
 
-const DIFF_SCHEME = 'architecture-assessment-git';
-const historyDocuments = new Map();
 const selectionWrites = new Map();
 const selectionOwners = new Map();
 const systemBuilds = new Set();
@@ -40,12 +38,7 @@ function publishSelection(root, payload) {
   });
 }
 
-function historyDocument(file, content) {
-  if (historyDocuments.size >= 60) throw new Error('Close a historical editor before opening more revisions.');
-  const uri = vscode.Uri.from({ scheme: DIFF_SCHEME, path: '/' + file, query: randomUUID() });
-  historyDocuments.set(uri.query, content);
-  return uri;
-}
+const historyDocument = committedDocument.bind(null, vscode);
 
 function page(webview, extensionUri, startView = 'architecture') {
   const resource = (...parts) => webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, ...parts));
@@ -59,11 +52,13 @@ function page(webview, extensionUri, startView = 'architecture') {
 <title>Architecture Assessment</title>
 <link rel="stylesheet" href="${resource('media', 'map.css')}">
 <link rel="stylesheet" href="${resource('media', 'architecture.css')}">
+<link rel="stylesheet" href="${resource('media', 'git.css')}">
 </head>
 <body>
 <main id="app" data-start-view="${startView}"></main>
 <script src="${resource('node_modules', 'cytoscape', 'dist', 'cytoscape.min.js')}"></script>
 <script src="${resource('media', 'architecture-view.js')}"></script>
+<script src="${resource('media', 'git-view.js')}"></script>
 <script src="${resource('media', 'map.js')}"></script>
 </body>
 </html>`;
@@ -255,6 +250,7 @@ async function openPanel(context, mode, selectedFolder, initialBase) {
     openHistory: () => openHistory(context, folder),
     openAgent: () => openPanel(context, 'agent', folder),
     openReview: () => openPanel(context, 'review', folder, base) });
+  const gitTab = bridge ? undefined : createGitTab({ root, panel, vscode });
 
   function update(type, value) {
     if (bridge) bridge.update(type, value);
@@ -581,7 +577,8 @@ async function openPanel(context, mode, selectedFolder, initialBase) {
           await openSource(message.file, message.line);
           break;
         case 'open-code':
-          await openSource(message.path, message.line, message.line !== undefined);
+          if (message.commit !== undefined) await gitTab?.receive(message);
+          else await openSource(message.path, message.line, message.line !== undefined);
           break;
         case 'build-system':
           await buildArchitecture();
@@ -713,6 +710,8 @@ async function openPanel(context, mode, selectedFolder, initialBase) {
           vscode.window.showInformationMessage('Copied investigation instructions for your coding agent.');
           break;
         }
+        default:
+          if (typeof message?.type === 'string' && message.type.startsWith('git-')) await gitTab?.receive(message);
       }
     } catch (error) {
       vscode.window.showErrorMessage('Architecture Assessment: ' + error.message);
@@ -720,6 +719,7 @@ async function openPanel(context, mode, selectedFolder, initialBase) {
   });
 
   panel.onDidDispose(() => {
+    gitTab?.dispose();
     ready = false;
     if (selectionOwners.get(root)?.panel === panel) selectionOwners.delete(root);
     clearTimeout(scheduled);

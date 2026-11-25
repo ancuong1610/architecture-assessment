@@ -1,11 +1,11 @@
-/* global acquireVsCodeApi, cytoscape, createArchitectureView */
+/* global acquireVsCodeApi, cytoscape, createArchitectureView, createGitView */
 'use strict'
 
 const vscode = acquireVsCodeApi()
 const app = document.querySelector('#app')
 const remembered = vscode.getState() || {}
 const startView = app?.dataset.startView
-const tabs = [['overview', 'Project'], ['architecture', 'Architecture'], ['agent', 'Ask Codex']]
+const tabs = [['overview', 'Project'], ['architecture', 'Architecture'], ['git', 'Git'], ['agent', 'Ask Codex']]
 const availableViews = new Set(tabs.map(([id]) => id))
 if (['assessment', 'review'].includes(startView)) availableViews.add(startView)
 const state = {
@@ -53,6 +53,7 @@ function send(type, data = {}) {
 const architecture = createArchitectureView({
   send, redraw: render, rememberTurn: value => { state.lastTurnVisible = value }
 })
+const gitView = createGitView({ send, redraw: () => { if (state.tab === 'git') render() } })
 
 function persist() {
   vscode.setState({ tab: state.tab, scope: state.scope, selected: state.selected,
@@ -233,7 +234,8 @@ function render() {
   const importMap = button('Import map', () => send('import'))
   const copy = button(snapshot?.origin === 'CodeBoarding provider analysis' ? 'Copy map context' : 'Copy agent prompt', () => send('copy'))
   copy.disabled = !snapshot
-  actions.append(refresh, importMap)
+  if (state.tab !== 'git') actions.append(refresh)
+  actions.append(importMap)
   actions.append(button('Architecture history', () => send('open-history')))
   if (snapshot?.origin?.startsWith('CodeBoarding')) {
     actions.append(button('Use local map', () => send('local')))
@@ -248,7 +250,7 @@ function render() {
     app.append(banner)
   }
 
-  if (!snapshot) return
+  if (!snapshot && !state.error && state.tab !== 'git') return
   const nav = element('nav', 'perspectives')
   nav.setAttribute('aria-label', 'Architecture perspectives')
   for (const [id, name] of tabs) {
@@ -262,6 +264,7 @@ function render() {
     nav.append(tab)
   }
   app.append(nav)
+  if (!snapshot && state.tab !== 'git') return
 
   switch (state.tab) {
     case 'overview':
@@ -270,6 +273,9 @@ function render() {
     case 'architecture':
       if (legacyArchitecture()) renderMap()
       else architecture.render(app, { showLastTurn: state.lastTurnVisible, building: state.buildingSystem })
+      break
+    case 'git':
+      gitView.render(app)
       break
     case 'review':
       renderReview()
@@ -1065,7 +1071,9 @@ function renderAssessment() {
 }
 
 window.addEventListener('message', ({ data }) => {
-  if (data?.type === 'snapshot') {
+  if (typeof data?.type === 'string' && data.type.startsWith('git-')) {
+    gitView.receive(data)
+  } else if (data?.type === 'snapshot') {
     state.refreshing = false
     state.error = null
     state.notice = null
@@ -1093,9 +1101,11 @@ window.addEventListener('message', ({ data }) => {
 
 window.addEventListener('keydown', event => {
   if (state.tab === 'architecture' && state.snapshot?.system) architecture.key(event)
+  if (state.tab === 'git') gitView.key(event)
 })
 window.addEventListener('resize', () => {
   if (state.tab === 'architecture' && state.snapshot?.system) architecture.fit()
+  if (state.tab === 'git') gitView.fit()
 })
 
 render()

@@ -1,0 +1,216 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const test = require('node:test');
+const { setTimeout: delay } = require('node:timers/promises');
+const { createGitTab } = require('../src/git-tab.cjs');
+const { historyDocuments } = require('../src/history-view.cjs');
+const { localGit } = require('../src/architecture-history.cjs');
+const { overlayClasses } = require('../media/architecture-view.js');
+const { createCompareRepo, EXPECTED } = require('./fixtures/git-compare.cjs');
+
+function mount(t, root) {
+  const messages = [];
+  const commands = [];
+  const sources = [];
+  const confirms = [];
+  const progress = [];
+  let cancellation;
+  const fake = {
+    approve: undefined,
+    cancel: () => cancellation?.(),
+    messages, commands, sources, confirms, progress
+  };
+  const vscode = {
+    ViewColumn: { Beside: 2 },
+    ProgressLocation: { Notification: 15 },
+    Uri: { from: uri => uri },
+    Position: class { constructor(line) { this.line = line; } },
+    Range: class { constructor(start, end) { Object.assign(this, { start, end }); } },
+    commands: { executeCommand: (id, left, right) => commands.push({
+      id, left, right, before: historyDocuments.get(left.query), after: historyDocuments.get(right.query)
+    }) },
+    workspace: {
+      isTrusted: true,
+      openTextDocument: uri => ({ uri, lineCount: 20, content: historyDocuments.get(uri.query) })
+    },
+    window: {
+      showWarningMessage: (message, options, ...buttons) => {
+        confirms.push({ message, options, buttons });
+        return fake.approve;
+      },
+      withProgress: (options, task) => {
+        progress.push(options);
+        return task({}, { onCancellationRequested: fn => {
+          cancellation = fn;
+          return { dispose() { cancellation = undefined; } };
+        } });
+      },
+      showTextDocument: (doc, options) => sources.push({ doc, options })
+    }
+  };
+  const panel = { webview: { postMessage: message => messages.push(message) } };
+  const tab = createGitTab({ root, panel, vscode });
+  t.after(() => tab.dispose());
+  return Object.assign(fake, tab);
+}
+
+const ref = name => 'refs/heads/' + name;
+const branchA = ref(EXPECTED.a.branch);
+const branchB = ref(EXPECTED.b.branch);
+
+test('only known refs and the latest comparison commits and paths can open Git documents', async t => {
+  const { root, commits } = await createCompareRepo(t);
+  const { receive, messages, commands, sources } = mount(t, root);
+  await receive({ type: 'git-compare', branch: 'HEAD~1' });
+  assert.equal(messages.at(-1).type, 'git-error');
+  assert.match(messages.at(-1).message, /available Git references/);
+  await receive({ type: 'git-compare', branch: branchA, other: commits.b });
+  assert.equal(messages.at(-1).type, 'git-error');
+
+  await receive({ type: 'git-compare', branch: branchA });
+  assert.equal(messages.at(-1).type, 'git-compare-result', messages.at(-1).message);
+  const { base, head, diff, overlay } = messages.at(-1).data;
+  assert.equal(base, commits.main);
+  assert.equal(head, commits.a);
+  assert.equal(overlay.flows.filter(flow => flow.status === 'added').length, 2);
+  assert.equal(diff.summary.openAt, null);
+
+  const file = 'backend/src/cct/api/bookings.py';
+  await receive({ type: 'git-open-diff', file, base, head: commits.b });
+  assert.equal(messages.at(-1).type, 'git-error');
+  await receive({ type: 'git-open-diff', file: 'README.md', base, head });
+  assert.equal(messages.at(-1).type, 'git-error');
+  assert.equal(commands.length, 0);
+  await receive({ type: 'git-open-diff', file, base, head });
+  assert.equal(commands[0].id, 'vscode.diff');
+  assert.equal(commands[0].before, '');
+  assert.match(commands[0].after, /def create_booking/);
+  await receive({ type: 'open-code', path: file, line: 6, commit: commits.b });
+  assert.equal(messages.at(-1).type, 'git-error');
+  await receive({ type: 'open-code', path: file, line: 6, commit: head });
+  assert.equal(sources[0].options.selection.start.line, 5);
+  assert.match(sources[0].doc.content, /def create_booking/);
+
+  await receive({ type: 'git-compare', branch: branchA, other: branchB, mode: 'two-dot' });
+  const result = messages.at(-1);
+  assert.equal(result.type, 'git-compare-result');
+  assert.equal(result.data.mode, 'three-dot');
+  assert.equal(result.data.base, commits.main);
+  assert.equal(result.data.head, commits.b);
+  await receive({ type: 'git-open-diff', file, base, head });
+  assert.equal(messages.at(-1).type, 'git-error');
+  assert.equal(commands.length, 1);
+});
+
+test('deleted sides are empty and moved files open at both committed paths', async t => {
+  const { root, commits } = await createCompareRepo(t);
+  const { receive, messages, commands } = mount(t, root);
+  const old = EXPECTED.d.from + '/llm.py';
+  const moved = EXPECTED.d.to + '/llm.py';
+  await receive({ type: 'git-compare', branch: ref(EXPECTED.d.branch) });
+  assert.equal(messages.at(-1).type, 'git-compare-result');
+  await receive({ type: 'git-open-diff', base: commits.main, head: commits.d, file: moved });
+  assert.equal(commands[0].left.path, '/' + old);
+  assert.equal(commands[0].right.path, '/' + moved);
+  assert.match(commands[0].before, /import ollama/);
+  assert.equal(commands[0].before, commands[0].after);
+
+  await localGit(root, ['switch', '-c', 'delete', 'main']);
+  await localGit(root, ['rm', 'docs/system.md']);
+  await localGit(root, ['-c', 'commit.gpgSign=false', 'commit', '-m', 'Delete an unowned document']);
+  await receive({ type: 'git-compare', branch: ref('delete') });
+  const result = messages.at(-1);
+  assert.equal(result.type, 'git-compare-result', result.message);
+  assert.deepEqual(result.data.files, [{ path: 'docs/system.md', status: 'D', add: 0, del: 1 }]);
+  await receive({ type: 'git-open-diff', base: result.data.base, head: result.data.head, file: 'docs/system.md' });
+  assert.match(commands[1].before, /owns the advisor API/);
+  assert.equal(commands[1].after, '');
+});
+
+test('Fetch opens a modal and starts only after confirmation', async t => {
+  const { root } = await createCompareRepo(t);
+  const view = mount(t, root);
+  // Fetch from a local file remote so the success and refresh paths require no network.
+  await localGit(root, ['remote', 'add', 'origin', root]);
+  const trackingRef = 'refs/remotes/origin/main';
+  await view.receive({ type: 'git-fetch' });
+  assert.equal(view.confirms[0].options.modal, true);
+  assert.deepEqual(view.confirms[0].buttons, ['Fetch']);
+  assert.equal(view.messages.at(-1).type, 'git-cancelled');
+  assert.equal(view.progress.length, 0);
+  await assert.rejects(localGit(root, ['show-ref', '--verify', trackingRef]));
+
+  view.approve = 'Fetch';
+  await view.receive({ type: 'git-fetch' });
+  assert.equal(view.progress[0].cancellable, true);
+  assert.match(await localGit(root, ['show-ref', '--verify', trackingRef]), /refs\/remotes\/origin\/main/);
+  assert.equal(view.messages.at(-1).type, 'git-overview-result', view.messages.at(-1).message);
+  assert.ok(view.messages.at(-1).data.branches.some(row => row.ref === branchA));
+});
+
+test('comparison includes commit-local test names alongside the tests-only claim', async t => {
+  const { root } = await createCompareRepo(t);
+  const { receive, messages } = mount(t, root);
+  await receive({ type: 'git-compare', branch: ref(EXPECTED.c.branch) });
+  const result = messages.at(-1);
+  assert.equal(result.type, 'git-compare-result', result.message);
+  const box = result.data.diff.boxes.find(box => box.id === 'box:backend/tests/test_api.py');
+  assert.equal(result.data.overlay.boxes[box.id].text, 'tests only');
+  assert.deepEqual(box.behaviours.added, [
+    { text: 'test_advisor_handles_empty_question', test: 'backend/tests/test_api.py::test_advisor_handles_empty_question' }
+  ]);
+  assert.deepEqual(box.behaviours.removed, []);
+});
+
+test('cancelling a compare settles without a stale result', async t => {
+  const { root } = await createCompareRepo(t);
+  const view = mount(t, root);
+  const pending = view.receive({ type: 'git-compare', branch: branchA });
+  view.cancel();
+  await pending;
+  assert.deepEqual(view.messages, [{ type: 'git-cancelled', operation: 'git-compare' }]);
+});
+
+test('progress cancellation settles while an in-flight overview stage finishes', async t => {
+  const { root } = await createCompareRepo(t);
+  const view = mount(t, root);
+  const bin = path.join(root, '.fake-bin');
+  await fs.mkdir(bin);
+  await fs.writeFile(path.join(bin, 'gh'), [
+    '#!/bin/sh', 'touch .gh-started',
+    'for attempt in $(seq 200); do [ -f .gh-release ] && break; sleep 0.02; done',
+    "printf '[]\\n'", 'touch .gh-done'
+  ].join('\n') + '\n', { mode: 0o700 });
+  const originalPath = process.env.PATH;
+  process.env.PATH = bin + path.delimiter + originalPath;
+  t.after(() => { process.env.PATH = originalPath; });
+  const waitFor = async file => {
+    for (let i = 0; i < 250; i++) {
+      if (await fs.stat(path.join(root, file)).then(() => true, () => false)) return;
+      await delay(20);
+    }
+    assert.fail(file + ' was not created');
+  };
+  const pending = view.receive({ type: 'git-overview' });
+  try {
+    await waitFor('.gh-started');
+    view.cancel();
+    await pending;
+    assert.deepEqual(view.messages, [{ type: 'git-cancelled', operation: 'git-overview' }]);
+    await assert.rejects(fs.stat(path.join(root, '.gh-done')), { code: 'ENOENT' });
+  } finally {
+    await fs.writeFile(path.join(root, '.gh-release'), '');
+  }
+  await waitFor('.gh-done');
+  assert.deepEqual(view.messages, [{ type: 'git-cancelled', operation: 'git-overview' }]);
+});
+
+test('box overlay classes map the supported statuses without adding classes to unchanged cards', () => {
+  for (const status of ['added', 'removed', 'moved', 'changed', 'affected', 'unanalysed']) {
+    assert.deepEqual(overlayClasses({ status }), ['chg-' + status]);
+  }
+  for (const change of [null, undefined, { status: 'unchanged' }, { status: 'unexpected' }]) {
+    assert.deepEqual(overlayClasses(change), []);
+  }
+});
