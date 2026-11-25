@@ -535,4 +535,4 @@ async function collectSystemFacts(root, graph, { repositoryFiles = listRepositor
   return facts;
 }
 
-module.exports = { collectSystemFacts, urlTarget, configDirectory, inConfigDirectory };
+module.exports = { collectSystemFacts, urlTarget, configDirectory, inConfigDirectory, testFile };
