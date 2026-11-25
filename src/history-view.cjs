@@ -1,10 +1,21 @@
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { Worker } = require('node:worker_threads');
 const { historyRefs, historyCommits } = require('./architecture-history.cjs');
 const { readBaselineText } = require('./git-evidence.cjs');
 const { askArchitecture, draftArchitecture, openCodexSidebar } = require('./codex-view.cjs');
 const { HISTORY_VIEW, historyFingerprint, historyFocus } = require('./visual-focus.cjs');
 const { buildHistoryPatch } = require('./history-patch.cjs');
+
+const DIFF_SCHEME = 'architecture-assessment-git';
+const historyDocuments = new Map();
+
+function historyDocument(vscode, file, content) {
+  if (historyDocuments.size >= 60) throw new Error('Close a historical editor before opening more revisions.');
+  const uri = vscode.Uri.from({ scheme: DIFF_SCHEME, path: '/' + file, query: randomUUID() });
+  historyDocuments.set(uri.query, content);
+  return uri;
+}
 
 function historyPage(webview, extensionUri, vscode) {
   const resource = (...parts) => webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, ...parts));
@@ -295,4 +306,4 @@ function openHistoryPanel(vscode, context, root, historyDocument) {
   panel.webview.html = historyPage(panel.webview, context.extensionUri, vscode);
 }
 
-module.exports = { openHistoryPanel };
+module.exports = { openHistoryPanel, historyDocument, historyDocuments, DIFF_SCHEME };

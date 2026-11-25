@@ -9,7 +9,7 @@ const { extractClaims, writeClaims } = require('../src/extract.cjs');
 const { writeFocusDraft, historyFingerprint } = require('../src/visual-focus.cjs');
 const { writeSelection } = require('../src/map-state.cjs');
 const { stateDirectory, beginTurn, recordTouched, recordBashHint, endTurn } = require('../src/turns.cjs');
-const IGNORE = '# Written by Architecture Assessment. claims.json is meant to be committed and shared.\nview.json\nmodel.json\nhistory-view.json\nselection.json\nclaims.previous.json\n.claims-*\nstate/\n';
+const IGNORE = '# Written by Architecture Assessment. claims.json is meant to be committed and shared.\nview.json\nmodel.json\nhistory-view.json\nselection.json\nclaims.previous.json\n.claims-*\nstate/\ngit/\nbranch-summary.json\n';
 async function workspace(t) {
   const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'assessment-hygiene-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -61,6 +61,16 @@ test('concurrent writers preserve a user-edited ignore file', async t => {
   await fs.writeFile(target, '# custom\nlocal.json\n');
   await Promise.all([writers.focus(root), writers.selection(root), writers.state(root)]);
   assert.equal(await fs.readFile(target, 'utf8'), '# custom\nlocal.json\n');
+});
+
+test('existing generated ignore files gain the branch summary rule', async t => {
+  const root = await workspace(t);
+  const folder = path.join(root, '.architecture-assessment');
+  await fs.mkdir(folder);
+  const target = path.join(folder, '.gitignore');
+  await fs.writeFile(target, IGNORE.replace('branch-summary.json\n', ''));
+  await Promise.all([writers.focus(root), writers.selection(root)]);
+  assert.equal(await fs.readFile(target, 'utf8'), IGNORE);
 });
 
 test('an explicit claims output cannot replace the assessment ignore file', async t => {

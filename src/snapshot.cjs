@@ -140,7 +140,13 @@ async function sourceGraph(root, pythonOptions) {
   return require('./polyglot.cjs').augment(root, await require('./analyze.cjs').analyze(root), pythonOptions);
 }
 
-async function historicalGraph(root, commit, gitOptions, pythonOptions) {
+function redactTemporaryPath(error, temp) {
+  const message = typeof error?.message === 'string' ? error.message : String(error);
+  // System and subprocess errors can also carry the path outside their message.
+  return new Error(message.replaceAll(temp, '<commit tree>'));
+}
+
+async function materializeTree(root, commit, gitOptions, fn) {
   const top = (await git(root, ['rev-parse', '--show-toplevel'], gitOptions)).replace(/\r?\n$/, '');
   const prefix = path.relative(top, root).split(path.sep).join('/');
   if (prefix && !localPath(prefix)) throw new Error('Invalid Git workspace path.');
@@ -171,7 +177,12 @@ async function historicalGraph(root, commit, gitOptions, pythonOptions) {
     if (!location) continue;
     const relative = path.relative(top, location);
     if (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)) continue;
-    temp = await fs.realpath(await fs.mkdtemp(path.join(location, 'architecture-baseline-')));
+    const template = path.join(location, 'architecture-baseline-');
+    try {
+      temp = await fs.mkdtemp(template);
+    } catch (error) {
+      throw redactTemporaryPath(error, template);
+    }
     break;
   }
   if (!temp) throw new Error('No temporary directory is available outside the Git worktree.');
@@ -196,14 +207,31 @@ async function historicalGraph(root, commit, gitOptions, pythonOptions) {
       if (offset !== output.length) throw new Error('Unexpected data after Git baseline blobs.');
       for (const { file, oid } of files) {
         const outputFile = path.join(temp, file);
-        await fs.mkdir(path.dirname(outputFile), { recursive: true });
-        await fs.writeFile(outputFile, blobs.get(oid), { flag: 'wx', mode: 0o600 });
+        try {
+          await fs.mkdir(path.dirname(outputFile), { recursive: true });
+          await fs.writeFile(outputFile, blobs.get(oid), { flag: 'wx', mode: 0o600 });
+        } catch (error) {
+          if (error.code === 'EEXIST') {
+            const relative = prefix ? prefix + '/' + file : file;
+            throw new Error('Two files in this commit differ only by letter case: ' + relative);
+          }
+          throw error;
+        }
       }
     }
-    return await sourceGraph(temp, { ...pythonOptions, workspaceRoot: top });
+    return await fn(temp, { top, prefix });
+  } catch (error) {
+    throw redactTemporaryPath(error, temp);
   } finally {
-    await fs.rm(temp, { recursive: true, force: true });
+    await fs.rm(temp, { recursive: true, force: true }).catch(error => {
+      throw redactTemporaryPath(error, temp);
+    });
   }
+}
+
+async function historicalGraph(root, commit, gitOptions, pythonOptions) {
+  return materializeTree(root, commit, gitOptions, (temp, { top }) =>
+    sourceGraph(temp, { ...pythonOptions, workspaceRoot: top }));
 }
 
 async function gitState(root, base = 'HEAD') {
@@ -395,4 +423,5 @@ async function snapshot(directory, { base, importFile, analysisDocument, loadFoc
   return result;
 }
 
-module.exports = { INTENT, VIEW, HISTORY_VIEW, SELECTION, localPath, localStat, localFile, readJson, snapshot, validateFocus, git, historicalGraph };
+module.exports = { INTENT, VIEW, HISTORY_VIEW, SELECTION, localPath, localStat, localFile, readJson, snapshot,
+  validateFocus, git, sourceGraph, materializeTree, historicalGraph };

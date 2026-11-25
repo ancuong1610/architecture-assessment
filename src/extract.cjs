@@ -326,7 +326,8 @@ function engineError(error, name, signal) {
   return new Error(`${name} claim extraction failed. Check your CLI version, sign-in, and network connection.`);
 }
 
-async function runEngine(engine, prompt, { executable = engine, model, signal, timeoutMs = 600_000, cwd } = {}) {
+async function runEngine(engine, prompt, { executable = engine, model, signal, timeoutMs = 600_000, cwd,
+  schema = CLAIMS_SCHEMA } = {}) {
   if (!['codex', 'claude'].includes(engine)) throw new Error('Choose the codex or claude engine.');
   if (typeof executable !== 'string' || !executable.trim() || executable.includes('\0')) throw new Error('Pass a valid engine executable.');
   if (model !== undefined && (typeof model !== 'string' || !model.trim() || /^-|\0/.test(model))) throw new Error('Pass a valid model name.');
@@ -337,37 +338,42 @@ async function runEngine(engine, prompt, { executable = engine, model, signal, t
   const command = /[/\\]/.test(executable) ? path.resolve(executable) : executable;
   const directory = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'architecture-extract-'));
   try {
-    const schema = path.join(directory, 'claims-schema.json');
+    const schemaFile = path.join(directory, 'claims-schema.json');
     const reply = path.join(directory, 'claims-reply.json');
     let args;
     if (codex) {
-      await fs.writeFile(schema, JSON.stringify(CLAIMS_SCHEMA), { flag: 'wx', mode: 0o600 });
+      await fs.writeFile(schemaFile, JSON.stringify(schema), { flag: 'wx', mode: 0o600 });
       args = ['--ask-for-approval', 'never', 'exec', '--sandbox', 'read-only', '--ephemeral', '--ignore-user-config',
-        '--skip-git-repo-check', ...RESTRICTED_TOOLS, '--output-schema', schema, '--output-last-message', reply,
+        '--skip-git-repo-check', ...RESTRICTED_TOOLS, '--output-schema', schemaFile, '--output-last-message', reply,
         ...(model ? ['-m', model] : []), '-'];
     } else {
       // No tools, MCP servers, settings, hooks or slash commands: the prompt carries all data.
-      args = ['-p', '--output-format', 'json', '--permission-mode', 'dontAsk', '--tools', '', '--strict-mcp-config',
+      args = ['-p', '--output-format', 'json', ...(schema === CLAIMS_SCHEMA ? [] : ['--json-schema', JSON.stringify(schema)]),
+        '--permission-mode', 'dontAsk', '--tools', '', '--strict-mcp-config',
         '--setting-sources', '', '--disable-slash-commands', '--no-session-persistence', ...(model ? ['--model', model] : [])];
     }
     const stdout = await runPrompt(command, args, prompt, { cwd: cwd ?? directory, signal, timeoutMs, maxBuffer: REPLY_LIMIT,
       ...(codex ? {} : { env: claudeEnvironment() }) })
       .catch(error => { throw engineError(error, name, signal); });
     if (signal?.aborted) throw new Error('Claim extraction was cancelled.');
-    const invalidJson = () => new Error(`${name} returned invalid JSON. Expected an object with a claims array.`);
+    const arrayKey = Object.keys(schema.properties)[0];
+    const invalidJson = () => new Error(`${name} returned invalid JSON. Expected an object with a ${arrayKey} array.`);
     let result;
     if (codex) result = await readJson(reply, REPLY_LIMIT).catch(() => { throw invalidJson(); });
     else {
       const envelope = parseJson(stdout, invalidJson);
       const message = envelope?.result;
       if (envelope?.is_error) throw engineError({ stdout }, name, signal);
-      if (typeof message !== 'string') throw invalidJson();
-      const start = message.indexOf('{');
-      const end = message.lastIndexOf('}');
-      if (start === -1 || end < start) throw invalidJson();
-      result = parseJson(message.slice(start, end + 1), invalidJson);
+      if (schema !== CLAIMS_SCHEMA && envelope?.structured_output) result = envelope.structured_output;
+      else {
+        if (typeof message !== 'string') throw invalidJson();
+        const start = message.indexOf('{');
+        const end = message.lastIndexOf('}');
+        if (start === -1 || end < start) throw invalidJson();
+        result = parseJson(message.slice(start, end + 1), invalidJson);
+      }
     }
-    if (!Array.isArray(result?.claims)) throw invalidJson();
+    if (!Array.isArray(result?.[arrayKey])) throw invalidJson();
     return result;
   } finally {
     await fs.rm(directory, { recursive: true, force: true }).catch(() => {});

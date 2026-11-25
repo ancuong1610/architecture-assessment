@@ -1,0 +1,152 @@
+:where(.git-view, .architecture-view) {
+  --git-added: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-editorGutter-addedBackground));
+  --git-removed: var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-editorGutter-deletedBackground));
+  --git-changed: var(--vscode-editorWarning-foreground, var(--vscode-gitDecoration-modifiedResourceForeground));
+  --git-affected: var(--vscode-descriptionForeground);
+  --git-moved: var(--vscode-textLink-foreground, var(--vscode-editorInfo-foreground));
+}
+.git-view { margin-block-start: 14px; }
+
+.git-toolbar, .git-actions, .git-branch-choices, .git-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.git-toolbar { justify-content: space-between; margin-block-end: 10px; }
+.git-view .button[aria-pressed="true"] {
+  color: var(--vscode-list-activeSelectionForeground);
+  background: var(--vscode-list-activeSelectionBackground);
+  border-color: var(--vscode-focusBorder);
+}
+.git-target, .git-summary { margin-block: 8px; overflow-wrap: anywhere; }
+.git-compare-heading { margin-block: 8px 0; overflow-wrap: anywhere; }
+.git-summary-actions { margin-block: 10px; }
+.git-summary-actions label { display: inline-flex; align-items: center; gap: 4px; }
+.git-summary-sentences {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+  padding: 8px 12px;
+  margin: 8px 0 12px;
+  border-inline-start: 2px solid var(--vscode-focusBorder);
+  overflow-wrap: anywhere;
+}
+.git-ai-mark { font-weight: 600; margin-inline-end: 6px; white-space: nowrap; }
+.git-summary-refs { display: flex; flex-wrap: wrap; gap: 4px; margin-block-start: 4px; }
+.git-summary-refs button { max-width: 100%; text-align: start; }
+.git-branch-list { overflow-x: auto; }
+.git-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: start;
+}
+.git-table th, .git-table td {
+  text-align: start;
+  vertical-align: top;
+  border-block-end: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder));
+  padding: 8px;
+}
+.git-table tbody tr:hover { background: var(--vscode-list-hoverBackground); }
+.git-table th { white-space: nowrap; }
+.git-table td:is(:nth-child(4), :nth-child(5)) { white-space: nowrap; }
+.git-sort, .git-branch {
+  display: inline;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: var(--vscode-textLink-foreground);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.git-sort { color: var(--vscode-foreground); }
+.git-sort:hover, .git-branch:hover { text-decoration: underline; }
+.git-view :is(button, a, input):focus-visible { outline: 2px solid var(--vscode-focusBorder); outline-offset: 2px; }
+.git-branch-choices { margin-block-start: 4px; color: var(--vscode-descriptionForeground); }
+.git-branch-choices label { display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
+.git-chip {
+  display: inline-block;
+  padding: 1px 5px;
+  margin: 0 3px 3px 0;
+  border: 1px solid var(--vscode-panel-border, var(--vscode-contrastBorder));
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+}
+
+.git-legend {
+  list-style: none;
+  margin-block: 12px;
+  padding: 0;
+  column-gap: 12px;
+  font-size: 11px;
+}
+.git-legend-item { display: inline-flex; gap: 4px; align-items: center; }
+.git-legend-mark {
+  min-width: 18px;
+  box-sizing: border-box;
+  text-align: center;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  padding-inline: 2px;
+}
+.git-legend-mark[class*="chg-flow-"] { border-color: transparent; }
+.git-legend-mark.chg-added, .chg-added .git-card-badge, .git-legend-mark.chg-flow-added { color: var(--git-added); }
+.git-legend-mark.chg-removed, .git-legend-mark.chg-flow-removed { color: var(--git-removed); }
+.git-legend-mark.chg-moved, .chg-moved .git-card-badge { color: var(--git-moved); }
+.git-legend-mark.chg-changed, .git-legend-mark.chg-flow-relabelled { color: var(--git-changed); }
+
+.architecture-card.chg-added, .architecture-card.chg-moved {
+  border: 2px solid var(--git-added);
+}
+.architecture-card.chg-moved { border-color: var(--git-moved); }
+.architecture-card.chg-removed { border: 2px dashed var(--git-removed); }
+.chg-removed .architecture-card-title { text-decoration: line-through; }
+.architecture-card.chg-changed { border-inline-start: 5px solid var(--git-changed); }
+.architecture-card.chg-affected, .git-legend-mark.chg-affected { border-style: dashed; border-color: var(--git-affected); }
+.architecture-card.chg-affected { background: transparent; }
+.architecture-card.chg-unanalysed, .git-legend-mark.chg-unanalysed {
+  background-image: repeating-linear-gradient(135deg, transparent 0 4px,
+    color-mix(in srgb, var(--vscode-descriptionForeground) 28%, transparent) 4px 5px);
+}
+.git-view .architecture-card[aria-pressed="true"] { outline: 2px solid var(--vscode-focusBorder); outline-offset: 2px; }
+.git-card-status {
+  font-size: 11px;
+  line-height: 14px;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.architecture-edge.chg-flow-added { stroke: var(--git-added); stroke-width: 3; }
+.architecture-edge.chg-flow-removed { stroke: var(--git-removed); stroke-width: 2; stroke-dasharray: 6 4; }
+.architecture-edge.chg-flow-relabelled { stroke: var(--git-changed); stroke-width: 2; }
+.architecture-edge[class*="chg-flow-"].is-selected { stroke-width: 4; }
+.chg-flow-added .architecture-arrow { fill: var(--git-added); }
+.chg-flow-removed .architecture-arrow { fill: var(--git-removed); }
+.chg-flow-relabelled .architecture-arrow { fill: var(--git-changed); }
+
+.git-files { margin-block-start: 12px; }
+.git-file-group { margin-block-end: 14px; }
+.git-file-group h3 { margin-block: 0 5px; }
+.git-view .git-file-list { list-style: none; padding: 0; margin: 0; }
+.git-file-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin-block: 6px;
+  overflow-wrap: anywhere;
+}
+.git-file-row code { flex: 1 1 110px; min-width: 0; }
+.git-view .source { overflow-wrap: anywhere; text-align: start; }
+
+.git-outside-map {
+  margin-block: 10px;
+  padding: 10px 12px;
+  border-inline-start: 3px solid var(--git-changed);
+  background: var(--vscode-textBlockQuote-background);
+  overflow-wrap: anywhere;
+}
+.git-outside-map ul { margin-block: 6px 0; padding-inline-start: 20px; }
+.git-outside-map-chip { border-color: var(--git-changed); }

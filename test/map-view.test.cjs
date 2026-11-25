@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
+const { GIT_FOCUS_FILE } = require('../src/branch-summary.cjs');
 
 test('Open Map handles model builds, selection, file updates, the latest turn and claim navigation', { timeout: 15000 }, async t => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'assessment-map-test-')));
@@ -101,15 +102,24 @@ test('Open Map handles model builds, selection, file updates, the latest turn an
   await write('.architecture-assessment/state/turn-old-12.json', { session: 'old', index: 12, startedAt: 1, endedAt: 2 });
   await write('.architecture-assessment/state/turn-new-1.json', { session: 'new', index: 1, startedAt: 3, endedAt: 4 });
 
-  activate({ subscriptions: [], extensionUri });
+  await fs.mkdir(path.dirname(path.join(root, GIT_FOCUS_FILE)));
+  await write(GIT_FOCUS_FILE, { version: 1, view: 'git', action: 'focus', nodes: ['box:main.js'],
+    branch: 'refs/heads/feature', base: 'a'.repeat(40), head: 'b'.repeat(40), mode: 'three-dot', publishedAt: 1 });
+  activate({ subscriptions: [], extensionUri, globalStorageUri: { fsPath: path.join(root, 'extension-storage') } });
   t.after(() => disposePanel?.());
   await commands.get('architectureAssessment.open')();
   assert.match(panel.webview.html, /media\/map\.js/);
   assert.match(panel.webview.html, /media\/architecture-view\.js/);
   assert.match(panel.webview.html, /media\/architecture\.css/);
+  const focusOrder = [];
+  events.once('snapshot', () => focusOrder.push('snapshot'));
+  events.once('git-focus-start', () => focusOrder.push('git-focus-start'));
+  const rejectedGitFocus = once(events, 'git-error');
   const ready = once(events, 'snapshot');
   await receive({ type: 'ready' });
   const [{ snapshot }] = await ready;
+  assert.equal((await rejectedGitFocus)[0].operation, 'git-compare');
+  assert.deepEqual(focusOrder, ['snapshot', 'git-focus-start']);
   assert.equal(snapshot.lastTurn.index, 1);
   assert.equal(snapshot.system, null);
   assert.equal(snapshot.systemStale, 0);

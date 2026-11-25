@@ -19,6 +19,13 @@ class Element {
   }
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; }
+  get firstElementChild() { return this.children[0]; }
+  cloneNode(deep) {
+    const copy = new Element(this.tagName);
+    copy.attributes = { ...this.attributes };
+    if (deep) copy.append(...this.children.map(child => child.cloneNode(true)));
+    return copy;
+  }
   setAttribute(name, value) { this.attributes[name] = String(value); }
   addEventListener(name, listener) { this.listeners[name] = listener; }
   getBoundingClientRect() { return { top: 160 }; }
@@ -84,7 +91,7 @@ async function mount(fields = {}, { remembered = {}, startView = 'architecture' 
     },
     window
   });
-  for (const name of ['architecture-view.js', 'map.js']) {
+  for (const name of ['architecture-view.js', 'git-view.js', 'map.js']) {
     const file = path.join(__dirname, '../media', name);
     vm.runInContext(await fs.readFile(file, 'utf8'), context, { filename: file });
   }
@@ -105,13 +112,14 @@ async function mount(fields = {}, { remembered = {}, startView = 'architecture' 
     byClass('architecture-viewport')[0].clientWidth = width;
     events.resize();
   };
-  return { app, messages, byClass, btn, card, doubleClick, key, snapshot, resize };
+  const receive = data => events.message({ data });
+  return { app, messages, byClass, btn, card, doubleClick, key, snapshot, resize, receive };
 }
 
-test('tabs are Project, Architecture, Ask Codex and History link and omit retired perspectives', async () => {
+test('tabs are Project, Architecture, Git, Ask Codex and History link and omit retired perspectives', async () => {
   const { app, btn, byClass, messages } = await mount({ intent: {}, review: {}, focus: { nodes: [frontend.id] } },
     { remembered: { tab: 'focus' } });
-  assert.deepEqual(byClass('tab').map(tab => tab.textContent), ['Project', 'Architecture', 'Ask Codex']);
+  assert.deepEqual(byClass('tab').map(tab => tab.textContent), ['Project', 'Architecture', 'Git', 'Ask Codex']);
   assert.equal(btn('Architecture').attributes['aria-current'], 'page');
   btn('Architecture history').click();
   assert.equal(messages.at(-1).type, 'open-history');
@@ -119,6 +127,148 @@ test('tabs are Project, Architecture, Ask Codex and History link and omit retire
     assert.equal(btn(label), undefined, label);
   }
   assert.doesNotMatch(app.textContent, /Change Review/);
+});
+
+test('Git compares branches, shows head and removed evidence, and preserves map scope between modes', async () => {
+  const { app, btn, card, byClass, messages, receive } = await mount();
+  const target = 'refs/heads/main', branch = 'refs/heads/feat/api';
+  btn('Git').click();
+  assert.equal(messages.at(-1).type, 'git-overview');
+  receive({ type: 'git-cancelled', operation: 'git-overview' });
+  assert.equal(messages.filter(message => message.type === 'git-overview').length, 1);
+  btn('Refresh').click();
+  receive({ type: 'git-overview-result', data: {
+    target: { ref: target }, boxTitles: { [frontend.id]: frontend.title },
+    branches: [{ ref: branch, label: 'feat/api', authors: ['Author'], lastCommit: null,
+      aheadBehind: { ahead: 1, behind: 0 }, files: ['db.ts'], boxes: [frontend.id],
+      overlaps: [], conflict: { state: 'clean' }, mine: true }]
+  } });
+  btn('Others').click();
+  assert.match(app.textContent, /No branches match/);
+  btn('Mine').click();
+  btn('feat/api').click();
+  assert.deepEqual(messages.at(-1), { type: 'git-compare', branch, mode: 'three-dot' });
+
+  const db = box('@runtime/db', 0, 'store', 'Database', { code: ['db.ts'] });
+  const file = { path: 'db.ts', status: 'A', add: 2, del: 0 };
+  const data = {
+    target, branch, base: 'a'.repeat(40), head: 'b'.repeat(40), mode: 'three-dot',
+    summaryOptions: { cli: true, codex: true },
+    ghostNodes: [api], files: [file], commitsByBox: {},
+    model: { ...system, nodes: system.nodes.filter(node => node !== api).concat(db),
+      edges: [{ from: frontend.id, to: db.id, kind: 'db', label: 'Read' }] },
+    overlay: { boxes: { [api.id]: { status: 'removed', text: 'Removed' }, [db.id]: { status: 'added', text: 'Added' } },
+      flows: [
+        { from: frontend.id, to: api.id, kind: 'http', label: 'Request', status: 'removed',
+          evidence: { base: [{ file: 'api/main.ts', line: 4 }], head: [] } },
+        { from: frontend.id, to: db.id, kind: 'db', label: 'Read', status: 'added',
+          evidence: { base: [], head: [{ file: 'db.ts', line: 2 }] } }
+      ] },
+    diff: { summary: { openAt: apps.id, counts: { files: 1, flows: { added: 1 }, boxes: { added: 1 } } },
+      boxes: [{ id: api.id, level: 0, status: 'removed', files: [], behaviours: { added: [], removed: [] }, facts: { added: [], removed: [] } },
+        { id: db.id, level: 0, status: 'added', files: [file], behaviours: { added: [], removed: [] }, facts: { added: [], removed: [] } }] }
+  };
+  receive({ type: 'git-compare-result', data });
+  assert.ok(card(customer.id));
+  btn('Show at Level 0').click();
+  assert.match(card(api.id).className, /chg-removed/);
+  assert.match(card(db.id).className, /chg-added/);
+  assert.match(byClass('architecture-edge-label').map(label => label.textContent).join(' '), /Request \(removed\).*Read \(new\)/);
+  byClass('architecture-edge-control')[0].click();
+  btn('api/main.ts:4').click();
+  assert.deepEqual(messages.at(-1), { type: 'open-code', path: 'api/main.ts', line: 4, side: 'base', commit: data.head });
+
+  btn('Back').click();
+  assert.ok(card(customer.id));
+  btn('Files').click();
+  btn('Open diff').click();
+  assert.deepEqual(messages.at(-1), { type: 'git-open-diff', file: 'db.ts', base: data.base, head: data.head });
+  btn('Map').click();
+  assert.ok(card(customer.id));
+  btn('Forward').click();
+  assert.ok(card(db.id));
+
+  const summaryStatus = (state, fields) => receive({ type: 'git-summary-status', base: data.base, head: data.head, state, ...fields });
+  btn('Send to Codex chat').click();
+  assert.equal(messages.at(-1).type, 'git-summary-agent');
+  summaryStatus('waiting');
+  assert.match(app.textContent, /Waiting for agent…/);
+  summaryStatus('timeout');
+  assert.match(app.textContent, /timed out after 5 minutes/);
+  btn('Summarise this branch').click();
+  assert.deepEqual(messages.at(-1), { type: 'git-summarise', base: data.base, head: data.head, includeCode: false });
+  summaryStatus('ready', { sentences: [{ text: 'Adds a database.', refs: [db.id, `${frontend.id}->${db.id}:db`], ai: true }] });
+  assert.match(app.textContent, /✦ AIAdds a database/);
+  const summaryList = byClass('git-summary-sentences')[0];
+  const summarySiblings = all(app).find(node => node.children.includes(summaryList)).children;
+  const summaryNote = summarySiblings[summarySiblings.indexOf(summaryList) + 1];
+  assert.equal(summaryNote?.textContent, 'AI-written. References are checked against the diff; the wording is not verified.');
+  btn('Files').click();
+  byClass('git-summary-refs')[0].firstElementChild.click();
+  assert.equal(card(db.id).attributes['aria-pressed'], 'true');
+
+  btn('Architecture').click();
+  receive({ type: 'git-focus-start', branch, target, mode: data.mode });
+  assert.equal(btn('Git').attributes['aria-current'], 'page');
+  receive({ type: 'git-compare-result', data: { ...data, focusId: api.id, summaryOptions: { cli: false, codex: false } } });
+  assert.equal(card(api.id).attributes['aria-pressed'], 'true');
+  assert.equal(btn('Summarise this branch').disabled, true);
+  assert.equal(btn('Send to Codex chat'), undefined);
+  assert.match(app.textContent, /Install or sign in to the Codex or Claude CLI to summarise\./);
+});
+
+test('Git comparison attributes borrowed card descriptions in the details panel', async () => {
+  const { card, byClass, receive } = await mount();
+  const target = 'refs/heads/main', branch = 'refs/heads/feat/api', mode = 'three-dot';
+  const model = { ...system, nodes: [{ ...frontend, describedBy: 'current-map' }, ...system.nodes.slice(1)] };
+  receive({ type: 'git-focus-start', branch, target, mode });
+  receive({ type: 'git-compare-result', data: {
+    target, branch, mode, base: 'a'.repeat(40), head: 'b'.repeat(40),
+    model, files: [], ghostNodes: [], commitsByBox: {}, overlay: { boxes: {}, flows: [] },
+    diff: { boxes: [], summary: { openAt: null, counts: { files: 0, flows: {}, boxes: {} } } }
+  } });
+  const note = 'description from the current map';
+  card(frontend.id).click();
+  assert.ok(byClass('architecture-details')[0].textContent.includes(note));
+  card(api.id).click();
+  assert.ok(!byClass('architecture-details')[0].textContent.includes(note));
+});
+
+test('Git surfaces unmapped renames in overview, comparison header and Files mode', async () => {
+  const { app, btn, byClass, receive } = await mount();
+  const target = 'refs/heads/main', branch = 'refs/heads/chore/rename-ui';
+  const file = { path: 'frontend/packages/design-system/button.ts', from: 'frontend/packages/ui/button.ts', status: 'R', add: 0, del: 0 };
+  const regrouped = { path: 'backend/regrouped.ts', status: 'D', add: 0, del: 4 };
+  const oldGroup = { ...api, id: 'box:backend/old-group', code: [regrouped.path, ...api.code] };
+  const removed = { status: 'removed', from: oldGroup.id, to: api.id, kind: 'imports', label: 'Imports',
+    evidence: { base: [{ file: regrouped.path, line: 1 }], head: [] } };
+  btn('Git').click();
+  receive({ type: 'git-overview-result', data: {
+    target: { ref: target }, boxTitles: {},
+    branches: [{ ref: branch, label: 'chore/rename-ui', authors: [], lastCommit: null,
+      aheadBehind: { ahead: 1, behind: 0 }, files: [file.path], boxes: [], outsideMap: 1,
+      overlaps: [], conflict: { state: 'clean' }, mine: true }]
+  } });
+  assert.equal(byClass('git-outside-map-chip')[0].textContent, 'outside map (1)');
+  btn('chore/rename-ui').click();
+  receive({ type: 'git-compare-result', data: {
+    target, branch, base: 'a'.repeat(40), head: 'b'.repeat(40), mode: 'three-dot',
+    ghostNodes: [oldGroup], files: [file, regrouped], model: system, overlay: { boxes: {}, flows: [removed] },
+    diff: { boxes: [], summary: { openAt: null, unmapped: [file],
+      unmappedGroups: [{ from: 'frontend/packages/ui', to: 'frontend/packages/design-system', files: 1 }],
+      counts: { files: 2, flows: { added: 0 }, boxes: { added: 0 } } } }
+  } });
+  assert.match(byClass('git-outside-map')[0].textContent, /1 changed file is outside the map/);
+  assert.match(byClass('git-outside-map')[0].textContent, /frontend\/packages\/ui → frontend\/packages\/design-system · 1 file/);
+  assert.ok(byClass('architecture-card').length);
+  assert.ok(byClass('architecture-card').every(card => card.dataset.node !== oldGroup.id));
+  assert.match(app.textContent, /1 removed flow from regrouped boxes/);
+  assert.ok(btn('backend/regrouped.ts:1'));
+  btn('Files').click();
+  const [unmapped, omitted] = byClass('git-file-group');
+  assert.match(unmapped.textContent, /Outside the map/);
+  assert.match(omitted.textContent, /Changed files.*backend\/regrouped.ts/s);
+  assert.match(app.textContent, /frontend\/packages\/design-system\/button.ts/);
 });
 
 test('level 0 renders one card per node with title, role and tech badges, and a labelled edge', async () => {

@@ -8,6 +8,10 @@ const { writeFocusDraft } = require('./visual-focus.cjs');
 const { readTurns, latestTurn, readIntent, carryPending, LOCAL_GIT, SELECTION } = require('./turns.cjs');
 const { OPERATIONS, textOperands } = require('./intent-text.cjs');
 const { loadModel } = require('./system-model.cjs');
+const { resolveTarget, assertKnownRef, compareRefs } = require('./branch-overview.cjs');
+const { modelAt } = require('./model-at.cjs');
+const { claimStrength } = require('./model-diff.cjs');
+const { validateSummary, sentenceSchema, GIT_FOCUS_FILE, SUMMARY_FILE, writeBranchArtifact } = require('./branch-summary.cjs');
 
 const LIMIT = 200;
 const DETAIL_LIMIT = 12;
@@ -23,6 +27,7 @@ const session = { ...string('The recorded session ID.', 100), pattern: '^[a-zA-Z
 const index = { type: 'integer', minimum: 0, description: 'The turn index within the session.' };
 const level = choice('Architecture level.', LEVELS);
 const note = string('A short note to display with the highlighted nodes.', 500);
+const ref = string('An exact local or remote-tracking branch ref, such as refs/heads/main.');
 
 function tool(description, properties, run, required = []) {
   return { description, inputSchema: { type: 'object', properties, required, additionalProperties: false }, run };
@@ -43,11 +48,19 @@ const TOOLS = new Map(Object.entries({
       time: choice('Whether the claim describes current or forward intent.', ['current', 'forward']), session, index }, getIntent),
   get_view_state: tool('Read the published focus and the current shared developer selection when available.',
     {}, getViewState),
-  focus_view: tool('Focus the architecture view on an element and optionally set its level, perspective and type.',
-    { id: nodeId, level, perspective: string('The requested perspective.', 80), type: string('The requested view type.', 80), note },
+  focus_view: tool('Focus the architecture view on an element. Set view to git to open a box from the last branch comparison.',
+    { id: nodeId, level, perspective: string('The requested perspective.', 80), type: string('The requested view type.', 80),
+      note, view: choice('The requested tab.', ['git']) },
     focusView, ['id']),
   highlight: tool('Highlight up to 40 elements in the architecture view with an optional note.',
-    { nodes: { type: 'array', minItems: 1, maxItems: 40, items: nodeId }, note }, highlight, ['nodes'])
+    { nodes: { type: 'array', minItems: 1, maxItems: 40, items: nodeId }, note }, highlight, ['nodes']),
+  compare_branches: tool('Compare committed semantic architecture on local Git branches. Repeat marks with their exact claim text. Never upgrade a mark to “breaks” or “impacts”.',
+    { target: ref, branch: ref, other: ref, mode: choice('Git comparison mode.', ['three-dot', 'two-dot']),
+      level: { type: 'integer', minimum: 0, description: 'Only show changes at this box depth.' },
+      id: { ...nodeId, description: 'Limit changes to descendants of this box ID.' } }, compareBranches, ['branch']),
+  post_branch_summary: tool('Publish up to five AI summary sentences citing box IDs or flow keys from the last compare_branches call in this session.',
+    { branch: ref, base: string('Exact base commit returned by compare_branches.', 64),
+      sentences: { type: 'array', maxItems: LIMIT, items: sentenceSchema } }, postBranchSummary, ['branch', 'base', 'sentences'])
 }));
 
 class ToolError extends Error {
@@ -64,8 +77,12 @@ function object(value) {
 function valid(value, schema) {
   if (schema.type === 'integer') return Number.isSafeInteger(value) && value >= schema.minimum;
   if (schema.type === 'array') {
-    return Array.isArray(value) && value.length >= schema.minItems && value.length <= schema.maxItems &&
+    return Array.isArray(value) && value.length >= (schema.minItems ?? 0) && value.length <= (schema.maxItems ?? Infinity) &&
       value.every(item => valid(item, schema.items));
+  }
+  if (schema.type === 'object') {
+    return object(value) && schema.required.every(name => Object.hasOwn(value, name)) &&
+      Object.entries(value).every(([name, item]) => Object.hasOwn(schema.properties, name) && valid(item, schema.properties[name]));
   }
   if (typeof value !== 'string' || !value.trim()) return false;
   if (schema.enum) return schema.enum.includes(value);
@@ -455,8 +472,78 @@ async function publishView(context, { nodes, note, title, ...view }) {
     { ...view, notes: note === undefined ? [] : [note] });
 }
 
-async function focusView(context, { id, note, ...view }) {
-  return publishView(context, { ...view, nodes: [id], note, title: 'Architecture focus', action: 'focus' });
+async function focusView(context, { id, note, view, ...settings }) {
+  if (view === 'git') {
+    const last = context.session.lastCompare;
+    if (!last?.result.diff.boxes.some(box => box.id === id)) throw new ToolError('Select a box from the last branch comparison.');
+    const { base, head, mode } = last.result;
+    await writeBranchArtifact(context.root, GIT_FOCUS_FILE, { version: 1, view, action: 'focus', nodes: [id],
+      ...last.refs, base, head, mode, note, publishedAt: Date.now() });
+    return { focus: GIT_FOCUS_FILE, nodes: 1 };
+  }
+  return publishView(context, { ...settings, nodes: [id], note, title: 'Architecture focus', action: 'focus' });
+}
+
+async function compareBranches(context, { target, branch, other, mode, level, id }) {
+  const { root } = context;
+  const comparedAt = Date.now();
+  await Promise.all([target, branch, other].filter(value => value !== undefined).map(value => assertKnownRef(root, value)));
+  if (target === undefined && other === undefined) target = (await resolveTarget(root)).ref;
+  const refs = { target, branch, other };
+  const result = await compareRefs(root, { ...refs, mode });
+  const { base, head, diff } = result;
+  const { counts, notAnalysed, openAt, regrouped, testOnlyFlows, unmappedCount, unmappedGroups } = diff.summary;
+  let inScope = () => true;
+  if (id !== undefined || level !== undefined) {
+    const [before, after] = await Promise.all([modelAt(root, base), modelAt(root, head)]);
+    const models = [before, after].map(model => new Map(model.nodes.map(node => [node.id, node])));
+    if (id !== undefined && !models.some(nodes => nodes.has(id))) throw new ToolError('Unknown comparison box ID: ' + id);
+    const visible = new Set();
+    for (const nodes of models) {
+      const candidates = id === undefined ? [...nodes.keys()] : [...(nodes.get(id)?.children ?? [])];
+      const visited = new Set();
+      while (candidates.length) {
+        const key = candidates.pop();
+        const node = nodes.get(key);
+        if (!node || visited.has(key)) continue;
+        visited.add(key);
+        if (level === undefined || level === node.level) visible.add(key);
+        if (id !== undefined) candidates.push(...node.children);
+      }
+    }
+    inScope = key => visible.has(key);
+  }
+  const boxes = diff.boxes.filter(box => box.status !== 'unchanged' && (inScope(box.id) || inScope(box.from)));
+  const flows = diff.flows.filter(flow => inScope(flow.from) || inScope(flow.to));
+  const boxLimit = LIMIT - Math.min(flows.length, LIMIT / 2);
+  const unanalysedLimit = 50;
+  let truncated = diff.summary.truncated || notAnalysed.length > unanalysedLimit ||
+    boxes.length > boxLimit || boxes.length + flows.length > LIMIT;
+  const limitDetails = items => {
+    if (items.length > DETAIL_LIMIT) truncated = true;
+    return items.slice(0, DETAIL_LIMIT);
+  };
+  const limitSides = (sides, first, second) => ({ [first]: limitDetails(sides[first]), [second]: limitDetails(sides[second]) });
+  const shownBoxes = boxes.slice(0, boxLimit).map(box => ({ ...box, claim: claimStrength(box),
+    files: limitDetails(box.files), behaviours: limitSides(box.behaviours, 'added', 'removed'),
+    facts: limitSides(box.facts, 'added', 'removed'),
+    ...(box.via ? { via: limitDetails(box.via).map(edge => ({ ...edge, evidence: limitDetails(edge.evidence) })) } : {}) }));
+  const shownFlows = flows.slice(0, LIMIT - shownBoxes.length).map(flow => ({ ...flow, claim: claimStrength(flow),
+    evidence: limitSides(flow.evidence, 'base', 'head') }));
+  context.session.lastCompare = { result, refs, comparedAt };
+  return { base, head, mode: result.mode, openAt, boxes: shownBoxes, flows: shownFlows, counts, truncated,
+    notAnalysed: notAnalysed.slice(0, unanalysedLimit), unmapped: unmappedCount, unmappedGroups, testOnlyFlows, regrouped };
+}
+
+async function postBranchSummary(context, { branch, base, sentences }) {
+  const last = context.session.lastCompare;
+  if (!last || branch !== last.refs.branch || base !== last.result.base) {
+    throw new ToolError('Use the branch and base from the last comparison in this session.');
+  }
+  const summary = validateSummary({ sentences }, last.result);
+  if (!summary.sentences.length && summary.dropped) throw new ToolError('Every summary sentence must cite known comparison refs.');
+  await writeBranchArtifact(context.root, SUMMARY_FILE, { branch, base, head: last.result.head, comparedAt: last.comparedAt, ...summary });
+  return { summary: SUMMARY_FILE, kept: summary.sentences.length, dropped: summary.dropped };
 }
 
 async function highlight(context, { nodes, note }) {
@@ -469,7 +556,7 @@ function toolResult(payload, isError = false) {
   return { content: [{ type: 'text', text: JSON.stringify(payload) }], isError };
 }
 
-async function callTool(root, { name, arguments: args }) {
+async function callTool(root, session, { name, arguments: args }) {
   let fingerprint = null;
   try {
     const graph = await snapshot(root, { loadFocus: false });
@@ -477,7 +564,7 @@ async function callTool(root, { name, arguments: args }) {
     const entry = TOOLS.get(name);
     if (!entry) throw new ToolError('Unknown tool: ' + name);
     let model;
-    const context = { root, graph, nodes: new Map(graph.nodes.map(node => [node.id, node])),
+    const context = { root, graph, session, nodes: new Map(graph.nodes.map(node => [node.id, node])),
       model: () => model ??= loadModel(root) };
     const result = await entry.run(context, validateArguments(args === undefined ? {} : args, entry.inputSchema));
     return toolResult({ ...result, fingerprint });
@@ -490,7 +577,7 @@ function rpcError(id, code, message) {
   return { jsonrpc: '2.0', id, error: { code, message } };
 }
 
-async function dispatch(root, line) {
+async function dispatch(root, session, line) {
   let request;
   try {
     request = JSON.parse(line);
@@ -511,7 +598,7 @@ async function dispatch(root, line) {
     result = { tools: [...TOOLS].map(([name, { description, inputSchema }]) => ({ name, description, inputSchema })) };
   } else if (method === 'tools/call') {
     if (!object(params) || typeof params.name !== 'string') return rpcError(id, -32602, 'Invalid params');
-    result = await callTool(root, params);
+    result = await callTool(root, session, params);
   } else {
     return rpcError(id, -32601, 'Method not found');
   }
@@ -519,9 +606,10 @@ async function dispatch(root, line) {
 }
 
 async function serve(root, input = process.stdin, output = process.stdout) {
+  const session = {};
   const reader = readline.createInterface({ input, crlfDelay: Infinity });
   for await (const line of reader) {
-    const response = await dispatch(root, line);
+    const response = await dispatch(root, session, line);
     if (response) await new Promise((resolve, reject) => {
       output.write(JSON.stringify(response) + '\n', error => error ? reject(error) : resolve());
     });
