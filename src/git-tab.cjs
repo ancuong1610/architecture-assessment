@@ -7,7 +7,7 @@ const { Worker, isMainThread, parentPort, workerData } = require('node:worker_th
 const { GIT_OPTIONS, localGit } = require('./architecture-history.cjs');
 const { resolveTarget, assertKnownRef, branchOverview, compareRefs } = require('./branch-overview.cjs');
 const { modelAt } = require('./model-at.cjs');
-const { changedFilesFromNameStatus, claimStrength } = require('./model-diff.cjs');
+const { FILE_LIMIT, changedFilesFromNameStatus, claimStrength, testOnlyEdge } = require('./model-diff.cjs');
 const { loadModel } = require('./system-model.cjs');
 const { readBaselineText } = require('./git-evidence.cjs');
 const { historyDocument, historyDocuments } = require('./history-view.cjs');
@@ -35,7 +35,7 @@ async function overview(root, signal) {
 
 async function comparisonFiles(root, { base, head, diff }, signal) {
   const mapped = new Map(diff.boxes.flatMap(box => box.files.map(file => [file.path, file])));
-  if (mapped.size === diff.summary.counts.files || mapped.size === 500) return [...mapped.values()];
+  if (mapped.size === diff.summary.counts.files && mapped.size <= FILE_LIMIT) return [...mapped.values()];
   const args = ['-M', '-z', '--no-ext-diff', '--no-textconv', '--relative', base, head, '--'];
   const options = { maxBuffer: 64 * 1024 * 1024, signal };
   const [names, numstat] = await Promise.all([
@@ -50,40 +50,7 @@ async function comparisonFiles(root, { base, head, diff }, signal) {
     stats.set(file || fields[i += 2], { add: add === '-' ? null : Number(add), del: del === '-' ? null : Number(del) });
   }
   return changedFilesFromNameStatus(names).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
-    .slice(0, 500).map(file => mapped.get(file.path) ?? { ...file, ...stats.get(file.path) });
-}
-
-function addTestBehaviours(boxes, before, after, files) {
-  const renames = new Map(files.filter(file => file.from).map(file => [file.from, file.path]));
-  const testsByFile = model => new Map(model.facts.tests.map(test => [test.file, new Set(test.names)]));
-  const beforeTests = testsByFile(before);
-  const afterTests = testsByFile(after);
-  const originals = new Map([...renames].map(([old, next]) => [next, old]));
-  const afterPaths = new Set(files.filter(file => file.status !== 'D').map(file => file.path));
-  const beforePaths = new Set(files.filter(file => file.status !== 'A').map(file => file.from ?? file.path));
-  for (const [kind, model, paths, otherTests, otherPaths, boxSide] of [
-    ['added', after, afterPaths, beforeTests, originals, box => box.id],
-    ['removed', before, beforePaths, afterTests, renames, box => box.from ?? box.id]
-  ]) {
-    const byFile = new Map();
-    const byUnit = new Map();
-    for (const { file, units, names } of model.facts.tests) {
-      if (!paths.has(file)) continue;
-      const otherNames = otherTests.get(otherPaths.get(file) ?? file);
-      const changed = names.filter(name => !otherNames?.has(name)).map(name => ({ text: name, test: file + '::' + name }));
-      if (!changed.length) continue;
-      byFile.set(file, changed);
-      for (const unit of units) byUnit.set(unit, (byUnit.get(unit) ?? []).concat(changed));
-    }
-    const nodes = new Map(model.nodes.map(node => [node.id, node]));
-    for (const box of boxes) {
-      const node = nodes.get(boxSide(box));
-      if (!node) continue;
-      const unit = node.id.replace(/^box:(?:@runtime\/)?/, '');
-      const tests = [...node.code.flatMap(file => byFile.get(file) ?? []), ...(byUnit.get(unit) ?? [])];
-      box.behaviours[kind] = [...new Map(tests.map(test => [test.test, test])).values()];
-    }
-  }
+    .slice(0, FILE_LIMIT).map(file => mapped.get(file.path) ?? { ...file, ...stats.get(file.path) });
 }
 
 async function compare(root, message, signal) {
@@ -100,7 +67,6 @@ async function compare(root, message, signal) {
     modelAt(root, result.base), modelAt(root, result.head), comparisonFiles(root, result, signal)
   ]);
   signal.throwIfAborted();
-  addTestBehaviours(result.diff.boxes, before, model, files);
   const headIds = new Set(model.nodes.map(node => node.id));
   const parents = new Map(before.nodes.flatMap(node => node.children.map(id => [id, node.id])));
   const ghostNodes = before.nodes.filter(node => !headIds.has(node.id)).map(node => ({ ...node, parent: parents.get(node.id) }));
@@ -108,7 +74,8 @@ async function compare(root, message, signal) {
     const { mark, text } = claimStrength(box);
     return [box.id, { status: mark === 'hatched' ? 'unanalysed' : box.status, text, kinds: box.kinds, testsOnly: box.testsOnly }];
   }));
-  return { ...result, target, branch, other, model, files, ghostNodes, overlay: { boxes, flows: result.diff.flows } };
+  const productionMap = { ...model, edges: model.edges.filter(edge => !testOnlyEdge(edge)) };
+  return { ...result, target, branch, other, model: productionMap, files, ghostNodes, overlay: { boxes, flows: result.diff.flows } };
 }
 
 async function findExecutable(executable) {

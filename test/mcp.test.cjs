@@ -10,6 +10,7 @@ const { snapshot, validateFocus, VIEW } = require('../src/snapshot.cjs');
 const { beginTurn, endTurn, recordTouched } = require('../src/turns.cjs');
 const { saveModel } = require('../src/system-model.cjs');
 const { createCompareRepo, EXPECTED } = require('./fixtures/git-compare.cjs');
+const { compareRefs } = require('../src/branch-overview.cjs');
 const { SUMMARY_FILE, GIT_FOCUS_FILE } = require('../src/branch-summary.cjs');
 
 function fixture(t) {
@@ -457,5 +458,60 @@ test('MCP compares known refs, filters semantic changes, and binds Git focus and
   const paired = await server.call('compare_branches', { branch, other: ref(EXPECTED.b.branch), mode: 'two-dot' });
   assert.equal(paired.head, commits.b);
   assert.equal(paired.mode, 'three-dot');
+  await server.close();
+});
+
+test('MCP returns the shared comparison metadata and named test behaviours', { timeout: 30000 }, async t => {
+  const { root } = await createCompareRepo(t);
+  const server = client(t, root);
+  const refs = { branch: `refs/heads/${EXPECTED.c.branch}`, target: 'refs/heads/main' };
+  const compare = await server.call('compare_branches', refs);
+  const { diff } = await compareRefs(root, refs);
+  const addedTests = boxes => [...new Set(boxes.flatMap(box => box.behaviours.added.map(item => item.test)))].sort();
+  assert.deepEqual(addedTests(compare.boxes), [
+    'backend/tests/test_api.py::test_advisor_handles_empty_question',
+    'frontend/apps/customer/app/dashboard.test.tsx::shows customer dashboard'
+  ]);
+  const sharedBoxes = diff.boxes.filter(box => box.status !== 'unchanged');
+  assert.deepEqual(compare.boxes.map(box => [box.id, box.behaviours]),
+    sharedBoxes.map(box => [box.id, box.behaviours]));
+  for (const key of ['counts', 'truncated', 'notAnalysed', 'unmappedGroups', 'testOnlyFlows', 'regrouped']) {
+    assert.ok(Object.hasOwn(compare, key), `Missing ${key}`);
+    assert.deepEqual(compare[key], diff.summary[key], key);
+  }
+  assert.equal(compare.unmapped, diff.summary.unmappedCount);
+  await server.close();
+});
+
+test('MCP shows README-only changes and limits unanalysed file details', { timeout: 30000 }, async t => {
+  const { root, git, write } = fixture(t);
+  git('branch', 'baseline');
+  git('switch', '-qc', 'readme');
+  write('README.md', '# Service\n\nUpdated README.\n');
+  git('add', 'README.md');
+  git('commit', '-qm', 'Update README');
+  const target = 'refs/heads/baseline';
+  const server = client(t, root);
+  const readme = await server.call('compare_branches', { branch: 'refs/heads/readme', target });
+  assert.equal(readme.counts.files, 1);
+  assert.equal(readme.unmapped, 1);
+  assert.deepEqual(readme.unmappedGroups, [{ path: '.', files: 1 }]);
+  assert.deepEqual(readme.boxes, []);
+  assert.deepEqual(readme.flows, []);
+
+  git('switch', '-qc', 'unanalysed', 'baseline');
+  const files = Array.from({ length: 51 }, (_, index) => `assets/example-${String(index).padStart(2, '0')}.txt`);
+  for (const file of files) write(file, 'Example\n');
+  git('add', 'assets');
+  git('commit', '-qm', 'Add unanalysed files');
+  const refs = { branch: 'refs/heads/unanalysed', target };
+  const compare = await server.call('compare_branches', refs);
+  const { diff } = await compareRefs(root, refs);
+  assert.equal(compare.counts.files, files.length);
+  assert.equal(compare.unmapped, files.length);
+  assert.equal(compare.truncated, true);
+  assert.deepEqual(compare.notAnalysed, files.slice(0, 50));
+  assert.deepEqual(compare.notAnalysed, diff.summary.notAnalysed.slice(0, 50));
+  assert.deepEqual(compare.unmappedGroups, diff.summary.unmappedGroups);
   await server.close();
 });

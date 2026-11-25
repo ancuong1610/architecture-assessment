@@ -166,6 +166,29 @@ test('comparison includes commit-local test names alongside the tests-only claim
   assert.deepEqual(box.behaviours.removed, []);
 });
 
+test('comparison omits test-only Compose arrows and labels recipe-only boxes', async t => {
+  const { root } = await createCompareRepo(t);
+  const branch = 'test/compose-fixture';
+  const file = 'tests/compose.yaml';
+  await localGit(root, ['switch', '-c', branch]);
+  await fs.mkdir(path.join(root, 'tests'));
+  await fs.writeFile(path.join(root, file),
+    'services:\n  fixture:\n    build: ../backend\n    depends_on: [redis]\n  redis:\n    image: redis:7\n');
+  await localGit(root, ['add', '--', file]);
+  await localGit(root, ['-c', 'commit.gpgsign=false', 'commit', '-m', 'Add test Compose fixture']);
+  const { receive, messages } = mount(t, root);
+  await receive({ type: 'git-compare', branch: ref(branch) });
+  const result = messages.at(-1);
+  assert.equal(result.type, 'git-compare-result', result.message);
+  const { diff, model, overlay } = result.data;
+  const redis = 'box:@runtime/redis';
+  assert.equal(diff.summary.testOnlyFlows, 1);
+  assert.ok(!diff.flows.some(flow => flow.to === redis));
+  assert.ok(!model.edges.some(edge => edge.to === redis));
+  assert.equal(overlay.boxes[redis].status, 'added');
+  assert.equal(overlay.boxes[redis].text, 'tests only');
+});
+
 test('Git focus replays the original comparison and refuses a moved ref', async t => {
   const { root, commits } = await createCompareRepo(t);
   const { focus, messages } = mount(t, root);

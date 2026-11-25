@@ -6,7 +6,7 @@ const { createHash } = require('node:crypto');
 const ts = require('typescript');
 const { localFile, localPath, readJson } = require('./snapshot.cjs');
 const { assessmentTemporary } = require('./repository-hygiene.cjs');
-const { urlTarget, configDirectory, inConfigDirectory } = require('./system-facts.cjs');
+const { urlTarget, configDirectory, inConfigDirectory, testFile } = require('./system-facts.cjs');
 
 const MODEL_PATH = '.architecture-assessment/model.json';
 const configGroupTitle = 'Config & docs';
@@ -209,17 +209,19 @@ function runtimeTopology(facts, structural, partition) {
   const byKind = new Map();
   const used = new Set();
   function add(kind, key, title, unit, evidence) {
-    const files = [...new Set([...(structural.get(unit)?.files ?? []), ...evidence.map(site => site.file)])].sort();
+    const runtimeEvidence = [...new Set(evidence.map(site => site.file))];
+    const files = [...new Set([...(structural.get(unit)?.files ?? []), ...runtimeEvidence])].sort();
     const index = kind + ':' + key;
     const existing = byKind.get(index);
     if (existing) {
       existing.files = [...new Set([...existing.files, ...files])].sort();
+      existing.runtimeEvidence = [...new Set([...existing.runtimeEvidence, ...runtimeEvidence])];
       return existing;
     }
     let id = runtimePrefix + key;
     while (used.has(id)) id += '/' + kind;
     used.add(id);
-    const record = { id, path: unit ?? key, kind, title, files, children: structural.get(unit)?.children ?? [] };
+    const record = { id, path: unit ?? key, kind, title, files, runtimeEvidence, children: structural.get(unit)?.children ?? [] };
     byKind.set(index, record);
     records.push(record);
     return record;
@@ -422,8 +424,14 @@ function normalizeEdges(edges) {
     const target = merged.get(key);
     if (edge.kind === 'http' && edge.label !== target.label) target.label = 'HTTP';
     for (const site of edge.evidence) {
-      if (target.evidence.length === 3) break;
-      if (!target.evidence.some(other => other.file === site.file && other.line === site.line)) target.evidence.push(site);
+      if (target.evidence.some(other => other.file === site.file && other.line === site.line)) continue;
+      if (target.evidence.length === 3) {
+        if (testFile.test(site.file)) continue;
+        const testIndex = target.evidence.findLastIndex(other => testFile.test(other.file));
+        if (testIndex < 0) continue;
+        target.evidence.splice(testIndex, 1);
+      }
+      target.evidence.push(site);
     }
   }
   return [...merged.values()];
@@ -468,6 +476,7 @@ function buildSkeleton(facts, graph) {
       file + ':' + (hashes.get(file) ?? graph.sourceHashes?.[file] ?? '')).join('\n')).digest('hex');
     nodes.set(item.id, annotateRuntimeLeaf({ id: item.id, level, kind: item.kind, title: item.title, role: '', responsibilities: [],
       tech: [], code: item.files, docs, behaviours: [], children: children.map(child => child.id), hash,
+      ...(item.runtimeEvidence?.length ? { runtimeEvidence: item.runtimeEvidence } : {}),
       ...(item.merged ? { merged: item.merged } : {}) }));
   }
   return { nodes: [...nodes.values()], edges: normalizeEdges([...runtimeEdges, ...structuralEdges(facts, graph, cohorts)]),

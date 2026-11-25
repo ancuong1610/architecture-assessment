@@ -11,7 +11,9 @@ const { localFile, localPath } = require('./snapshot.cjs');
 
 const script = /\.(?:[cm]?[jt]s|[jt]sx)$/i;
 const python = /\.py$/i;
-const source = /\.(?:[cm]?[jt]s|[jt]sx|py|vue|svelte|go|rs|java|kt|cs|rb|php|swift|c|cpp|h)$/i;
+const component = /\.(?:vue|svelte|astro)$/i;
+const analysesSource = file => script.test(file) || python.test(file) || component.test(file);
+const source = file => analysesSource(file) || /\.(?:go|rs|java|kt|cs|rb|php|swift|c|cpp|h)$/i.test(file);
 const testFile = /(?:^|\/)(?:tests?|__tests__)\/|(?:^|\/)test_[^/]+\.py$|_test\.py$|\.(?:test|spec)\.[cm]?[jt]sx?$/i;
 const document = /\.(?:md|mdx|rst|adoc)$/i;
 const composeFile = /(?:^|\/)(?:docker-)?compose(?:\.[\w-]+)?\.ya?ml$/i;
@@ -301,7 +303,7 @@ async function collectSystemFacts(root, graph, { repositoryFiles = listRepositor
   const listed = typeof repositoryFiles === 'function' ? await repositoryFiles(root) : repositoryFiles;
   const inventory = [...new Set(listed)].filter(file => localPath(file) && !under(file, '.architecture-assessment')).sort();
   const units = new Map();
-  const sources = inventory.filter(file => source.test(file) && !inConfigDirectory(file));
+  const sources = inventory.filter(file => source(file) && !inConfigDirectory(file));
   const runtime = [];
   const hashes = new Map();
   const excerpts = new Map();
@@ -311,7 +313,7 @@ async function collectSystemFacts(root, graph, { repositoryFiles = listRepositor
   const texts = new Map();
   for (const file of inventory) {
     const knownHash = graph.sourceHashes?.[file];
-    const readable = source.test(file) || document.test(file) || composeFile.test(file) || envFile.test(file) ||
+    const readable = source(file) || document.test(file) || composeFile.test(file) || envFile.test(file) ||
       /^(?:package\.json|pyproject\.toml)$/.test(base(file));
     if (knownHash && !readable) {
       hashes.set(file, knownHash);
@@ -440,11 +442,14 @@ async function collectSystemFacts(root, graph, { repositoryFiles = listRepositor
         const url = urlTarget(line.match(/^\s*(?:export\s+)?[A-Z_][\w]*\s*=\s*['"]?([^'"#\s]+)/i)?.[1]);
         if (url) addRuntime(unit, file, index + 1, { kind: 'compose', target: url.host, detail: { type: 'environment', ...url } });
       }
-    } else if (unit && (script.test(file) || /\.(?:vue|svelte)$/i.test(file))) {
+    } else if (unit && analysesSource(file)) {
       const record = (line, fact) => {
         if (!testFile.test(file)) addRuntime(unit, file, line, fact);
       };
-      if (script.test(file)) {
+      if (python.test(file)) {
+        excerpts.set(file, text.slice(0, 1200));
+        pythonFacts(text, ({ index }, fact) => record(text.slice(0, index).split('\n').length, fact), names);
+      } else if (script.test(file)) {
         excerpts.set(file, text.slice(0, 1200));
         scriptFacts(file, text, record, names);
       } else {
@@ -453,11 +458,6 @@ async function collectSystemFacts(root, graph, { repositoryFiles = listRepositor
           scriptFacts(file + '.ts', match[1], (line, fact) => record(line + lineOffset, fact), names);
         }
       }
-    } else if (unit && python.test(file)) {
-      excerpts.set(file, text.slice(0, 1200));
-      pythonFacts(text, ({ index }, fact) => {
-        if (!testFile.test(file)) addRuntime(unit, file, text.slice(0, index).split('\n').length, fact);
-      }, names);
     }
     if (testFile.test(file) && names.size) testNames.set(file, names);
   }
@@ -490,9 +490,11 @@ async function collectSystemFacts(root, graph, { repositoryFiles = listRepositor
     }
   }
   const links = [...imports.values()];
+  const bySite = (a, b) => a.file.localeCompare(b.file) || a.line - b.line;
   for (const link of links) {
-    link.examples.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
-    link.examples = link.examples.slice(0, 3);
+    link.examples.sort((a, b) => Number(testFile.test(a.file)) - Number(testFile.test(b.file)) ||
+      bySite(a, b));
+    link.examples = link.examples.slice(0, 3).sort(bySite);
   }
   const tests = [...testNames].map(([file, names]) => ({ file, names: [...names], units: [...testUnits.get(file)].sort() }));
   const docs = Object.fromEntries([...units].map(([directory, unit]) => {
@@ -535,4 +537,4 @@ async function collectSystemFacts(root, graph, { repositoryFiles = listRepositor
   return facts;
 }
 
-module.exports = { collectSystemFacts, urlTarget, configDirectory, inConfigDirectory, testFile };
+module.exports = { collectSystemFacts, urlTarget, configDirectory, inConfigDirectory, testFile, analysesSource };

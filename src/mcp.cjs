@@ -492,6 +492,7 @@ async function compareBranches(context, { target, branch, other, mode, level, id
   const refs = { target, branch, other };
   const result = await compareRefs(root, { ...refs, mode });
   const { base, head, diff } = result;
+  const { counts, notAnalysed, openAt, regrouped, testOnlyFlows, unmappedCount, unmappedGroups } = diff.summary;
   let inScope = () => true;
   if (id !== undefined || level !== undefined) {
     const [before, after] = await Promise.all([modelAt(root, base), modelAt(root, head)]);
@@ -515,7 +516,9 @@ async function compareBranches(context, { target, branch, other, mode, level, id
   const boxes = diff.boxes.filter(box => box.status !== 'unchanged' && (inScope(box.id) || inScope(box.from)));
   const flows = diff.flows.filter(flow => inScope(flow.from) || inScope(flow.to));
   const boxLimit = LIMIT - Math.min(flows.length, LIMIT / 2);
-  let truncated = diff.summary.truncated || boxes.length > boxLimit || boxes.length + flows.length > LIMIT;
+  const unanalysedLimit = 50;
+  let truncated = diff.summary.truncated || notAnalysed.length > unanalysedLimit ||
+    boxes.length > boxLimit || boxes.length + flows.length > LIMIT;
   const limitDetails = items => {
     if (items.length > DETAIL_LIMIT) truncated = true;
     return items.slice(0, DETAIL_LIMIT);
@@ -528,7 +531,8 @@ async function compareBranches(context, { target, branch, other, mode, level, id
   const shownFlows = flows.slice(0, LIMIT - shownBoxes.length).map(flow => ({ ...flow, claim: claimStrength(flow),
     evidence: limitSides(flow.evidence, 'base', 'head') }));
   context.session.lastCompare = { result, refs, comparedAt };
-  return { base, head, mode: result.mode, openAt: diff.summary.openAt, boxes: shownBoxes, flows: shownFlows, truncated };
+  return { base, head, mode: result.mode, openAt, boxes: shownBoxes, flows: shownFlows, counts, truncated,
+    notAnalysed: notAnalysed.slice(0, unanalysedLimit), unmapped: unmappedCount, unmappedGroups, testOnlyFlows, regrouped };
 }
 
 async function postBranchSummary(context, { branch, base, sentences }) {

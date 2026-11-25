@@ -163,6 +163,25 @@ test('compareRefs builds a semantic diff and box history from the selected commi
   assert.deepEqual(paired.commitsByBox[moved.id], [{ sha: commits.d, subject: 'Move backend integrations folder' }]);
 });
 
+test('box commit attribution includes files beyond its display cap', async t => {
+  const { root } = await createCompareRepo(t);
+  const branch = ref('feat/many-files');
+  await localGit(root, ['switch', '-c', 'feat/many-files']);
+  const directory = path.join(root, customer, 'app');
+  await Promise.all(Array.from({ length: 500 }, (_, index) =>
+    fs.writeFile(path.join(directory, `a-${index}.ts`), 'export {};\n')));
+  await localGit(root, ['add', '--', customer]);
+  await localGit(root, ['-c', 'commit.gpgsign=false', 'commit', '-m', 'Add initial files']);
+  const overflow = customer + '/app/z.ts';
+  const last = await commitFile(root, overflow, 'export {};\n', 'Add overflow file');
+  const { diff, commitsByBox } = await compareRefs(root, { branch });
+  const id = 'box:@runtime/' + customer;
+  const box = diff.boxes.find(box => box.id === id);
+  assert.equal(box.files.length, 500);
+  assert.ok(!box.files.some(file => file.path === overflow));
+  assert.ok(commitsByBox[id].some(commit => commit.sha === last));
+});
+
 test('box history includes a merge conflict resolution and preserves a newline in the changed path', async t => {
   const { root } = await createCompareRepo(t);
   const file = `${customer}/app/\nmerge.ts`;
@@ -204,4 +223,33 @@ test('overview lifts new test owners and counts each outside-map rename once', a
   assert.equal(shared.outsideMap, 3);
   assert.equal(shared.files.length, 6);
   assert.deepEqual(shared.boxes, []);
+});
+
+test('overview leaves the object store unchanged for clean and conflicting divergent merges', async t => {
+  const { root } = await createCompareRepo(t);
+  const shared = `${customer}/app/shared.ts`;
+  await commitFile(root, shared, 'export const side = "base";\n', 'Introduce shared file');
+  await localGit(root, ['switch', '--detach']);
+  const conflict = await commitFile(root, shared, 'export const side = "conflict";\n', 'Edit shared file on feature');
+  await localGit(root, ['switch', 'main']);
+  await localGit(root, ['switch', '-c', 'feat/clean-merge']);
+  await commitFile(root, `${customer}/app/feature.ts`, 'export const feature = true;\n', 'Add feature file');
+  await localGit(root, ['switch', 'main']);
+  await commitFile(root, shared, 'export const side = "main";\n', 'Edit shared file on main');
+
+  // Introduce the conflicting ref only after checking the clean merge.
+  const before = await localGit(root, ['count-objects', '-v']);
+  const cleanOverview = await branchOverview(root);
+  if (!cleanOverview.gitSupportsMergeTree) return t.skip('Git lacks merge-tree --write-tree');
+  const cleanBranch = cleanOverview.branches.find(row => row.label === 'feat/clean-merge');
+  assert.deepEqual(cleanBranch.aheadBehind, { ahead: 1, behind: 1 });
+  assert.deepEqual(cleanBranch.conflict, { state: 'clean' });
+  assert.equal(await localGit(root, ['count-objects', '-v']), before);
+
+  await localGit(root, ['branch', 'feat/conflicting-merge', conflict]);
+  const conflictOverview = await branchOverview(root);
+  const conflictBranch = conflictOverview.branches.find(row => row.label === 'feat/conflicting-merge');
+  assert.deepEqual(conflictBranch.aheadBehind, { ahead: 1, behind: 1 });
+  assert.deepEqual(conflictBranch.conflict, { state: 'conflict', files: [shared] });
+  assert.equal(await localGit(root, ['count-objects', '-v']), before);
 });

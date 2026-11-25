@@ -199,6 +199,10 @@ test('Git compares branches, shows head and removed evidence, and preserves map 
   assert.deepEqual(messages.at(-1), { type: 'git-summarise', base: data.base, head: data.head, includeCode: false });
   summaryStatus('ready', { sentences: [{ text: 'Adds a database.', refs: [db.id, `${frontend.id}->${db.id}:db`], ai: true }] });
   assert.match(app.textContent, /✦ AIAdds a database/);
+  const summaryList = byClass('git-summary-sentences')[0];
+  const summarySiblings = all(app).find(node => node.children.includes(summaryList)).children;
+  const summaryNote = summarySiblings[summarySiblings.indexOf(summaryList) + 1];
+  assert.equal(summaryNote?.textContent, 'AI-written. References are checked against the diff; the wording is not verified.');
   btn('Files').click();
   byClass('git-summary-refs')[0].firstElementChild.click();
   assert.equal(card(db.id).attributes['aria-pressed'], 'true');
@@ -211,6 +215,23 @@ test('Git compares branches, shows head and removed evidence, and preserves map 
   assert.equal(btn('Summarise this branch').disabled, true);
   assert.equal(btn('Send to Codex chat'), undefined);
   assert.match(app.textContent, /Install or sign in to the Codex or Claude CLI to summarise\./);
+});
+
+test('Git comparison attributes borrowed card descriptions in the details panel', async () => {
+  const { card, byClass, receive } = await mount();
+  const target = 'refs/heads/main', branch = 'refs/heads/feat/api', mode = 'three-dot';
+  const model = { ...system, nodes: [{ ...frontend, describedBy: 'current-map' }, ...system.nodes.slice(1)] };
+  receive({ type: 'git-focus-start', branch, target, mode });
+  receive({ type: 'git-compare-result', data: {
+    target, branch, mode, base: 'a'.repeat(40), head: 'b'.repeat(40),
+    model, files: [], ghostNodes: [], commitsByBox: {}, overlay: { boxes: {}, flows: [] },
+    diff: { boxes: [], summary: { openAt: null, counts: { files: 0, flows: {}, boxes: {} } } }
+  } });
+  const note = 'description from the current map';
+  card(frontend.id).click();
+  assert.ok(byClass('architecture-details')[0].textContent.includes(note));
+  card(api.id).click();
+  assert.ok(!byClass('architecture-details')[0].textContent.includes(note));
 });
 
 test('Git surfaces unmapped renames in overview, comparison header and Files mode', async () => {

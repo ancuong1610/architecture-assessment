@@ -91,6 +91,14 @@ test('modelAt rejects invalid IDs and non-commit Git objects before materializin
   await assert.rejects(fs.stat(directoryFor(root)), { code: 'ENOENT' });
 });
 
+test('modelAt redacts the temporary path template when staging cannot start', async t => {
+  const { root, commits } = await createCompareRepo(t);
+  t.mock.method(fs, 'mkdtemp', async template => { throw new Error('Could not create ' + template); });
+  await assert.rejects(modelAt(root, commits.main, { cache: false }), {
+    message: 'Could not create <commit tree>'
+  });
+});
+
 test('modelAt uses relative model and evidence paths and cleans up the materialized tree', async t => {
   const { root, commits } = await createCompareRepo(t);
   const materializeTree = snapshot.materializeTree;
@@ -127,4 +135,40 @@ test('modelAt refuses symlinked cache directories and parents', async t => {
   await fs.symlink(outside, parent, 'dir');
   await assert.rejects(modelAt(root, commits.main), /cache must be a regular directory/);
   assert.deepEqual(await fs.readdir(outside), []);
+});
+
+test('modelAt reports case collisions with a repository-relative path', async t => {
+  const { root, commits } = await createCompareRepo(t);
+  // Simulate EEXIST on volumes that can represent both casings.
+  const writeFile = fs.writeFile;
+  let temp;
+  t.mock.method(fs, 'writeFile', async (file, ...args) => {
+    const directory = path.dirname(file);
+    if (path.basename(file) !== 'README.md' || !path.basename(directory).startsWith('architecture-baseline-')) {
+      return writeFile(file, ...args);
+    }
+    temp = directory;
+    throw Object.assign(new Error(`EEXIST: file already exists, open '${file}'`), { code: 'EEXIST', path: file });
+  });
+  await assert.rejects(modelAt(root, commits.main, { cache: false }), {
+    message: 'Two files in this commit differ only by letter case: README.md'
+  });
+  assert.ok(temp);
+  await assert.rejects(fs.stat(temp), { code: 'ENOENT' });
+});
+
+test('materializeTree redacts every temporary prefix in an analysis error and removes the tree', async t => {
+  const { root, commits } = await createCompareRepo(t);
+  let temp;
+  await assert.rejects(snapshot.materializeTree(root, commits.main, GIT_OPTIONS, directory => {
+    temp = directory;
+    const file = path.join(directory, 'README.md');
+    throw Object.assign(new Error(`Could not read ${file} from ${directory}`), { path: file });
+  }), error => {
+    assert.equal(error.message, `Could not read ${path.join('<commit tree>', 'README.md')} from <commit tree>`);
+    assert.ok(!JSON.stringify(error).includes(temp));
+    return true;
+  });
+  assert.ok(temp);
+  await assert.rejects(fs.stat(temp), { code: 'ENOENT' });
 });

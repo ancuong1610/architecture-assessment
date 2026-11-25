@@ -5,7 +5,7 @@ const path = require('node:path');
 const { test } = require('node:test');
 const { repositoryFiles } = require('../src/analyze.cjs');
 const { snapshot } = require('../src/snapshot.cjs');
-const { collectSystemFacts } = require('../src/system-facts.cjs');
+const { analysesSource, collectSystemFacts } = require('../src/system-facts.cjs');
 const { buildSkeleton } = require('../src/system-model.cjs');
 
 async function fixture(t) {
@@ -36,6 +36,20 @@ async function fixture(t) {
   }
   return collectSystemFacts(root, await snapshot(root, { loadFocus: false }), { repositoryFiles });
 }
+
+test('the shared source capability includes component script evidence with original line numbers', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'system-facts-components-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const files = ['View.vue', 'View.svelte', 'View.astro'];
+  for (const file of files) {
+    assert.equal(analysesSource(file), true);
+    await fs.writeFile(path.join(root, file), '<main></main>\n<script>\nfetch("/api/data");\n</script>\n');
+  }
+  assert.equal(analysesSource('response.csv'), false);
+  const facts = await collectSystemFacts(root, {}, { repositoryFiles: files });
+  assert.deepEqual(facts.runtime.map(({ file, line, kind, target }) => ({ file, line, kind, target })),
+    [...files].sort().map(file => ({ file, line: 3, kind: 'client', target: '/api/data' })));
+});
 
 test('collects evidence for a workspace, Python package and Compose deployment', async t => {
   const facts = await fixture(t);

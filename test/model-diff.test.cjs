@@ -180,13 +180,12 @@ test('regrouping unchanged files suppresses flow and removal claims and marks th
   const after = { nodes: [node('after', 0, [site.file]), node('target')], edges: [edge('after', 'target', [site])] };
   const regrouped = diffModels(before, after, []);
   assert.deepEqual(regrouped.flows, []);
-  assert.deepEqual(regrouped.summary.regrouped, { boxes: 1, flows: 2 });
+  assert.deepEqual(regrouped.summary.regrouped, { boxes: 2, flows: 2 });
   assert.equal(regrouped.summary.counts.boxes.added, 0);
   assert.equal(findBox(regrouped, 'before'), undefined);
   const newGrouping = findBox(regrouped, 'after');
-  assert.equal(newGrouping.status, 'changed');
-  assert.equal(newGrouping.regrouped, true);
-  assert.equal(claimStrength(newGrouping).text, 'Changed: 0 files · regrouped');
+  // A new grouping of untouched files is not reported as a change.
+  assert.equal(newGrouping.status, 'unchanged');
   const empty = diffModels({ nodes: [node('old-empty')], edges: [] }, { nodes: [node('new-empty')], edges: [] }, []);
   assert.equal(empty.summary.counts.boxes.added, 0);
   assert.equal(empty.summary.counts.boxes.removed, 0);
@@ -276,6 +275,116 @@ test('file cap keeps the first 500 sorted paths and reports the full count', () 
   assert.equal(files[0].path, paths[500]);
 });
 
+test('files beyond the display cap still drive rollups, claims, flows and affected boxes', () => {
+  const tests = Array.from({ length: 500 }, (_, index) => `tests/test-${index}.ts`);
+  const source = 'z-source.ts';
+  const nodes = [node('app', 0, [...tests, source], ['source']), node('source', 1, [source]),
+    node('target'), node('consumer')];
+  const dependency = edge('consumer', 'app', [{ file: 'consumer.ts', line: 1 }]);
+  const flow = edge('source', 'target', [{ file: source, line: 1 }]);
+  const before = { nodes, edges: [dependency] };
+  const after = { nodes, edges: [dependency, flow] };
+  const extra = Array.from({ length: 501 }, (_, index) => ({ path: `zz/${index}/data.csv`, status: 'A' }));
+  const files = [...tests, source].map(path => ({ path, status: 'M' })).concat(extra);
+  const diff = diffModels(before, after, files);
+  const app = findBox(diff, 'app');
+  assert.deepEqual(app.kinds, ['code', 'tests']);
+  assert.equal(app.testsOnly, undefined);
+  assert.equal(app.files.length, 500);
+  assert.equal(claimStrength(app).text, 'Changed: 501 files (1 code, 500 tests)');
+  assert.equal(findBox(diff, 'source').status, 'changed');
+  assert.deepEqual(findBox(diff, 'source').files, [{ path: source, status: 'M' }]);
+  assert.equal(findBox(diff, 'consumer').status, 'affected');
+  assert.equal(diff.summary.counts.flows.added, 1);
+  assert.equal(diff.summary.counts.files, 1002);
+  assert.equal(diff.summary.unmappedCount, 501);
+  assert.equal(diff.summary.unmapped.length, 500);
+  assert.equal(diff.summary.unmappedGroups.length, 500);
+  assert.equal(diff.summary.notAnalysed.length, 500);
+  assert.equal(diff.summary.truncated, true);
+  const groupedFiles = extra.map((file, index) => ({ ...file, path: `zz/${index}.csv` }));
+  assert.deepEqual(diffModels(before, after, groupedFiles).summary.unmappedGroups, [{ path: 'zz', files: 501 }]);
+});
+
+test('matching endpoint facts support flow changes with an unchanged evidence line', () => {
+  const client = 'client.ts';
+  const server = 'server.ts';
+  const nodes = [node('client', 0, [client]), node('server', 0, [server])];
+  const files = [{ path: server, status: 'M' }];
+  for (const [kind, factKind] of [['http', 'route'], ['db', 'driver'], ['db', 'db'], ['llm', 'llm'],
+    ['queue', 'queue'], ['deployment', 'compose']]) {
+    const fact = { kind: factKind, file: server, line: 2, target: 'service' };
+    const flow = { ...edge('client', 'server', [{ file: client, line: 1 }], 'new'), kind };
+    const empty = { nodes, edges: [], facts: { runtime: [] } };
+    const connected = { nodes, edges: [flow], facts: { runtime: [fact] } };
+    const oldLabel = { ...empty, edges: [{ ...flow, label: 'old' }] };
+    assert.deepEqual(diffModels(empty, connected, files).flows.map(change => change.status), ['added'], kind);
+    assert.deepEqual(diffModels(connected, empty, files).flows.map(change => change.status), ['removed'], kind);
+    assert.deepEqual(diffModels(oldLabel, connected, files).flows.map(change => change.status), ['relabelled'], kind);
+    const unrelated = { ...connected, facts: { runtime: [{ ...fact, kind: 'client' }] } };
+    assert.equal(diffModels(empty, unrelated, files).summary.regrouped.flows, 1);
+  }
+});
+
+test('runtime identity reports first and last use in an existing file', () => {
+  const file = 'server.py';
+  const service = node('server', 0, [file]);
+  const runtime = node(runtimeId('neo4j'), 0, [file], [], 'store');
+  const before = { nodes: [service], edges: [] };
+  const after = { nodes: [service, runtime], edges: [] };
+  const files = [{ path: file, status: 'M' }];
+  assert.equal(findBox(diffModels(before, after, files), runtime.id).status, 'added');
+  assert.equal(findBox(diffModels(after, before, files), runtime.id).status, 'removed');
+  const renamed = diffModels(after, { nodes: [service, { ...runtime, id: runtimeId('redis'), code: ['new.py'] }], edges: [] },
+    [{ path: 'new.py', from: file, status: 'R' }]);
+  assert.equal(findBox(renamed, runtime.id).status, 'removed');
+  assert.equal(findBox(renamed, runtimeId('redis')).status, 'added');
+});
+
+test('test fixture evidence does not support production flow or box claims', () => {
+  const testFile = 'tests/compose.yaml';
+  const prodFile = 'server.py';
+  const runtime = { ...node(runtimeId('backend'), 0, [prodFile, testFile], [], 'service'), runtimeEvidence: [testFile] };
+  const store = node(runtimeId('redis'), 0, [testFile], [], 'store');
+  const consumer = node('consumer');
+  const site = { file: testFile, line: 2 };
+  const prodSite = { file: prodFile, line: 3 };
+  const pureTest = { ...edge(runtime.id, store.id, [site]), kind: 'db' };
+  const mixed = { ...edge(consumer.id, runtime.id, [site, prodSite]), kind: 'db' };
+  const base = { nodes: [consumer], edges: [], facts: { runtime: [] } };
+  const head = { nodes: [consumer, runtime, store], edges: [pureTest, mixed],
+    facts: { runtime: [{ kind: 'driver', target: 'redis', file: testFile, line: 2 }] } };
+  const files = [{ path: testFile, status: 'A' }];
+  const diff = diffModels(base, head, files);
+  assert.equal(diff.summary.testOnlyFlows, 1);
+  assert.equal(diff.summary.regrouped.flows, 1);
+  assert.deepEqual(diff.flows, []);
+  for (const id of [runtime.id, store.id]) {
+    const box = findBox(diff, id);
+    assert.equal(box.status, 'added');
+    assert.equal(box.testsOnly, true);
+    assert.equal(claimStrength(box).text, 'tests only');
+  }
+  assert.equal(diffModels(head, base, [{ path: testFile, status: 'D' }]).summary.testOnlyFlows, 1);
+  const supported = diffModels(base, head, [...files, { path: prodFile, status: 'M' }]);
+  assert.deepEqual(supported.flows.map(flow => flow.evidence.head), [[prodSite]]);
+  const prodFlow = { ...pureTest, evidence: [prodSite] };
+  const production = { ...head, edges: [prodFlow, mixed] };
+  assert.deepEqual(diffModels(head, production, [{ path: prodFile, status: 'M' }]).flows.map(flow => flow.status), ['added']);
+  assert.deepEqual(diffModels(production, head, [{ path: prodFile, status: 'M' }]).flows.map(flow => flow.status), ['removed']);
+});
+
+test('component scripts can provide changed flow evidence', () => {
+  for (const extension of ['vue', 'svelte', 'astro']) {
+    const file = `client.${extension}`;
+    const nodes = [node('client', 0, [file]), node('server')];
+    const flow = { ...edge('client', 'server', [{ file, line: 2 }]), kind: 'http' };
+    const diff = diffModels({ nodes, edges: [] }, { nodes, edges: [flow] }, [{ path: file, status: 'M' }]);
+    assert.equal(diff.summary.counts.flows.added, 1, file);
+    assert.deepEqual(diff.summary.notAnalysed, []);
+  }
+});
+
 test('unowned file gives the same layer fallback in the summary and public helper', () => {
   const paths = ['app/view.ts'];
   const model = { nodes: [node('app', 0, paths, ['folder']), node('folder', 1, paths, ['view']),
@@ -299,4 +408,15 @@ test('a flow in a modified file changes only when its own evidence line changed'
   assert.equal(diff.summary.regrouped.flows, 1);
   // Without line ranges the file-level rule still applies.
   assert.equal(diffModels(base, head, files).flows.length, 2);
+});
+
+test('a new grouping that holds no changed file stays unchanged', () => {
+  const config = node('box:pkg/@config', 1, ['pkg/settings.toml']);
+  const base = { nodes: [node('box:pkg', 0, ['pkg/a.py', 'pkg/settings.toml'], []), node('box:pkg/a.py', 1, ['pkg/a.py'])], edges: [] };
+  const head = { nodes: [node('box:pkg', 0, ['pkg/a.py', 'pkg/b.py', 'pkg/settings.toml'], ['box:pkg/a.py', 'box:pkg/b.py', 'box:pkg/@config']),
+    node('box:pkg/a.py', 1, ['pkg/a.py']), node('box:pkg/b.py', 1, ['pkg/b.py']), config], edges: [] };
+  const diff = diffModels(base, head, [{ path: 'pkg/b.py', status: 'A' }]);
+  assert.equal(diff.boxes.find(box => box.id === 'box:pkg/@config').status, 'unchanged');
+  assert.equal(diff.boxes.find(box => box.id === 'box:pkg/b.py').status, 'added');
+  assert.ok(diff.summary.regrouped.boxes >= 1);
 });

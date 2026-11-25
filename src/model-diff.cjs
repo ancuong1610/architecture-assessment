@@ -1,13 +1,13 @@
 'use strict';
 
 const { posix } = require('node:path');
-const { inConfigDirectory, testFile } = require('./system-facts.cjs');
+const { analysesSource, inConfigDirectory, testFile } = require('./system-facts.cjs');
 
 const FILE_LIMIT = 500;
 const KINDS = ['code', 'tests', 'docs', 'config'];
 const BOX_STATUSES = ['added', 'removed', 'moved', 'changed', 'affected', 'unchanged'];
 const FLOW_STATUSES = ['added', 'removed', 'relabelled'];
-const sourceFile = /\.(?:[cm]?[jt]s|[jt]sx|py)$/i;
+const isRuntime = node => node.id.startsWith('box:@runtime/');
 const docFile = /\.(?:md|mdx|rst|adoc)$|(?:^|\/)docs\//i;
 const manifest = /^(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|pyproject\.toml|pipfile|requirements(?:[.-][^.]+)?\.txt|setup\.(?:py|cfg)|cargo\.toml|go\.(?:mod|sum)|gemfile|composer\.json|pom\.xml|(?:build|settings)\.gradle(?:\.kts)?)$/i;
 const configuration = /^(?:\.|tsconfig|dockerfile(?:[.-]|$)|jenkinsfile$)|^(?:(?:docker-)?compose(?:[.-].*)?|azure-pipelines)\.ya?ml$|\.config\.|\.lockb?$|(?:^|[-.])lock\.[^.]+$/i;
@@ -40,7 +40,7 @@ function fileKind(file) {
 }
 
 function notAnalysed(file) {
-  return !sourceFile.test(file) && !docFile.test(file) && !isConfigFile(file);
+  return !analysesSource(file) && !docFile.test(file) && !isConfigFile(file);
 }
 
 function pathOnSide(file, side) {
@@ -95,14 +95,14 @@ function matchMoves(base, head, renames) {
   const signature = files => JSON.stringify([...files].sort());
   const candidates = new Map();
   for (const node of head.nodes.values()) {
-    if (base.nodes.has(node.id) || !node.code.length) continue;
+    if (isRuntime(node) || base.nodes.has(node.id) || !node.code.length) continue;
     const key = signature(node.code);
     if (!candidates.has(key)) candidates.set(key, []);
     candidates.get(key).push(node);
   }
 
   for (const node of base.nodes.values()) {
-    if (head.nodes.has(node.id) || !node.code.length || !node.code.every(path => renames.has(path))) continue;
+    if (isRuntime(node) || head.nodes.has(node.id) || !node.code.length || !node.code.every(path => renames.has(path))) continue;
     const matches = candidates.get(signature(node.code.map(path => renames.get(path))));
     if (!matches?.length) continue;
     const index = matches.findIndex(candidate => candidate.kind === node.kind);
@@ -149,7 +149,7 @@ function diffFacts(base, head, renames) {
   return { added: factIndex(added), removed: factIndex(removed) };
 }
 
-function buildBoxes(base, head, files, moves, facts, { addedPaths, removedPaths, regrouped }) {
+function buildBoxes(base, head, files, moves, facts, { addedPaths, removedPaths, regrouped, uncappedFiles }) {
   const oldFiles = recordFiles(files, 'base', base);
   const newFiles = recordFiles(files, 'head', head);
   const sources = new Map([...moves].map(([from, to]) => [to, from]));
@@ -158,12 +158,21 @@ function buildBoxes(base, head, files, moves, facts, { addedPaths, removedPaths,
     const node = after ?? before;
     const files = [...new Set([...(oldFiles.get(before?.id) ?? []), ...(newFiles.get(after?.id) ?? [])])]
       .sort(byPath);
-    const kinds = KINDS.filter(kind => files.some(file => fileKind(file.path) === kind));
+    const fileCounts = Object.fromEntries(KINDS.map(kind => [kind, 0]));
+    for (const { path } of files) fileCounts[fileKind(path)]++;
+    const kinds = KINDS.filter(kind => fileCounts[kind]);
+    const runtimeEvidence = node.runtimeEvidence ?? node.code;
+    const runtimeTestsOnly = isRuntime(node) && ['added', 'removed'].includes(status) &&
+      runtimeEvidence.length > 0 && runtimeEvidence.every(file => testFile.test(file));
+    const testsOnly = runtimeTestsOnly || kinds.length === 1 && kinds[0] === 'tests';
+    const capped = files.length > FILE_LIMIT;
+    if (capped) uncappedFiles.set(node.id, files);
     return {
       id: node.id, level: node.level, status,
       ...(status === 'moved' ? { from: before.id } : {}),
       ...(isRegrouped ? { regrouped: true } : {}),
-      files, kinds, ...(kinds.length === 1 && kinds[0] === 'tests' ? { testsOnly: true } : {}),
+      files: files.slice(0, FILE_LIMIT), kinds, ...(testsOnly ? { testsOnly: true } : {}),
+      ...(capped ? { fileCounts, unanalysedOnly: files.every(file => notAnalysed(file.path)) } : {}),
       behaviours: diffLists(before?.behaviours ?? [], after?.behaviours ?? [], JSON.stringify),
       facts: { added: factsFor(after, facts.added), removed: factsFor(before, facts.removed) }
     };
@@ -183,21 +192,33 @@ function buildBoxes(base, head, files, moves, facts, { addedPaths, removedPaths,
         const status = oldFiles.has(after.id) || newFiles.has(after.id) ? 'changed' : 'unchanged';
         boxes.push(box(before, after, status));
       } else {
-        const added = after.code.length > 0 && after.code.every(path => addedPaths.has(path));
-        boxes.push(box(undefined, after, added ? 'added' : 'changed', !added));
+        const added = isRuntime(after) || after.code.length > 0 && after.code.every(path => addedPaths.has(path));
+        if (added) boxes.push(box(undefined, after, 'added'));
+        else if (newFiles.has(after.id)) boxes.push(box(undefined, after, 'changed', true));
+        else {
+          // A new grouping of untouched files is not a change of the branch.
+          regrouped.boxes++;
+          boxes.push(box(undefined, after, 'unchanged'));
+        }
       }
     }
   }
   for (const before of base.nodes.values()) {
     if (head.nodes.has(before.id) || moves.has(before.id)) continue;
-    if (before.code.length > 0 && before.code.every(path => removedPaths.has(path))) boxes.push(box(before, undefined, 'removed'));
+    if (isRuntime(before) || before.code.length > 0 && before.code.every(path => removedPaths.has(path))) {
+      boxes.push(box(before, undefined, 'removed'));
+    }
     else regrouped.boxes++;
   }
   return boxes;
 }
 
 const edgeKey = edge => JSON.stringify([edge.from, edge.to, edge.kind]);
-const edgeEvidence = edge => (edge?.evidence ?? []).filter(site => !notAnalysed(site.file));
+const testOnlyEdge = edge => !!edge?.evidence?.length && edge.evidence.every(site => testFile.test(site.file));
+const edgeEvidence = edge => (edge?.evidence ?? []).filter(site => !testFile.test(site.file) && !notAnalysed(site.file));
+const flowFactKinds = new Map([
+  ['http', ['route']], ['db', ['driver', 'db']], ['llm', ['llm']], ['queue', ['queue']], ['deployment', ['compose']]
+]);
 
 const inRanges = (ranges, line) => Number.isSafeInteger(line) && ranges.some(([first, last]) => line >= first && line <= last);
 
@@ -209,33 +230,57 @@ function siteChanged(site, side, paths, changedLines) {
   return !ranges ? true : inRanges(side === 'head' ? ranges.after : ranges.before, site.line);
 }
 
-function diffFlows(base, head, moves, paths, regrouped, changedLines) {
+function diffFlows(base, head, moves, paths, summary, changedLines, boxes) {
   const baseEdges = base.map(edge => ({ ...edge, from: moves.get(edge.from) ?? edge.from, to: moves.get(edge.to) ?? edge.to }));
   const before = new Map(baseEdges.map(edge => [edgeKey(edge), edge]));
   const after = new Map(head.map(edge => [edgeKey(edge), edge]));
+  const facts = new Map(boxes.map(box => [box.id, box.facts]));
   const changes = [];
-  function addFlow(edge, status, baseEvidence, headEvidence) {
-    if (!baseEvidence.some(site => siteChanged(site, 'base', paths, changedLines)) &&
-        !headEvidence.some(site => siteChanged(site, 'head', paths, changedLines))) {
-      regrouped.flows++;
-      return;
-    }
+  function addFlow(edge, status, previous, next) {
     const { from, to, kind, label } = edge;
-    changes.push({ from, to, kind, label, status, evidence: { base: baseEvidence, head: headEvidence } });
+    const evidence = { base: edgeEvidence(previous), head: edgeEvidence(next) };
+    const hasEvidence = (!previous || evidence.base.length) && (!next || evidence.head.length);
+    const changedSite = hasEvidence && (evidence.base.some(site => siteChanged(site, 'base', paths, changedLines)) ||
+      evidence.head.some(site => siteChanged(site, 'head', paths, changedLines)));
+    if (!changedSite) {
+      const kinds = flowFactKinds.get(kind) ?? [];
+      const matching = change => [from, to].flatMap(id => facts.get(id)?.[change] ?? [])
+        .filter(fact => kinds.includes(fact.kind) && !testFile.test(fact.file));
+      const removed = matching('removed');
+      const added = matching('added');
+      if (!removed.length && !added.length) {
+        if (hasEvidence) summary.regrouped.flows++;
+        return;
+      }
+      for (const [sites, matches] of [[evidence.base, removed], [evidence.head, added]]) {
+        const known = new Set(sites.map(site => JSON.stringify([site.file, site.line])));
+        for (const { file, line } of matches) {
+          const key = JSON.stringify([file, line]);
+          if (known.has(key)) continue;
+          sites.push({ file, line });
+          known.add(key);
+        }
+      }
+    }
+    changes.push({ from, to, kind, label, status, evidence });
   }
-  for (const [key, edge] of after) {
+  for (const [key, next] of after) {
     const previous = before.get(key);
-    const headEvidence = edgeEvidence(edge);
-    if (!headEvidence.length) continue;
-    if (!previous) addFlow(edge, 'added', [], headEvidence);
-    else if (previous.label !== edge.label) {
-      const baseEvidence = edgeEvidence(previous);
-      if (baseEvidence.length) addFlow(edge, 'relabelled', baseEvidence, headEvidence);
+    if (testOnlyEdge(next)) {
+      if (!previous || (testOnlyEdge(previous) && previous.label !== next.label)) summary.testOnlyFlows++;
+    } else if (!previous || testOnlyEdge(previous)) {
+      addFlow(next, 'added', undefined, next);
+    } else if (previous.label !== next.label) {
+      addFlow(next, 'relabelled', previous, next);
     }
   }
-  for (const [key, edge] of before) {
-    const baseEvidence = edgeEvidence(edge);
-    if (!after.has(key) && baseEvidence.length) addFlow(edge, 'removed', baseEvidence, []);
+  for (const [key, previous] of before) {
+    const next = after.get(key);
+    if (testOnlyEdge(previous)) {
+      if (!next) summary.testOnlyFlows++;
+    } else if (!next || testOnlyEdge(next)) {
+      addFlow(previous, 'removed', previous, undefined);
+    }
   }
   return changes;
 }
@@ -243,7 +288,7 @@ function diffFlows(base, head, moves, paths, regrouped, changedLines) {
 function markAffected(boxes, edges, moves, head) {
   const byId = new Map(boxes.map(box => [box.id, box]));
   const canAffect = kind => kind !== 'tests' && kind !== 'docs';
-  const targets = new Set(boxes.filter(box => ['changed', 'added', 'moved'].includes(box.status) &&
+  const targets = new Set(boxes.filter(box => !box.testsOnly && ['changed', 'added', 'moved'].includes(box.status) &&
     box.kinds.some(canAffect)).map(box => box.id));
   // Descendant moves are collapsed in the box list but still have head edges.
   for (const id of moves.values()) {
@@ -336,7 +381,7 @@ function groupUnmapped(files) {
 
 function diffModels(baseModel, headModel, changedFiles, { lineStats, changedLines } = {}) {
   const sorted = [...changedFiles].sort(byPath);
-  const files = sorted.slice(0, FILE_LIMIT).map(file => {
+  const files = sorted.map(file => {
     const stats = lineStats instanceof Map ? lineStats.get(file.path) :
       lineStats && Object.hasOwn(lineStats, file.path) ? lineStats[file.path] : undefined;
     return stats ? { ...file, add: stats.add, del: stats.del } : { ...file };
@@ -349,23 +394,29 @@ function diffModels(baseModel, headModel, changedFiles, { lineStats, changedLine
   const removedPaths = new Set([...renames.keys(), ...sorted.filter(file => file.status === 'D').map(file => file.path)]);
   const unmapped = sorted.filter(file => !base.owners.has(pathOnSide(file, 'base')) && !head.owners.has(pathOnSide(file, 'head')))
     .map(({ path, status, from }) => ({ path, status, ...(from ? { from } : {}) }));
-  const regrouped = { boxes: 0, flows: 0 };
+  const summary = { regrouped: { boxes: 0, flows: 0 }, testOnlyFlows: 0 };
   const moves = matchMoves(base, head, renames);
-  const boxes = buildBoxes(base, head, files, moves, diffFacts(baseModel, headModel, renames), { addedPaths, removedPaths, regrouped });
+  const uncappedFiles = new Map();
+  const boxes = buildBoxes(base, head, files, moves, diffFacts(baseModel, headModel, renames),
+    { addedPaths, removedPaths, regrouped: summary.regrouped, uncappedFiles });
   // Line ranges apply to files modified in place; renamed paths differ between the sides.
   const modified = new Set(sorted.filter(file => file.status === 'M').map(file => file.path));
   const lineRanges = changedLines instanceof Map ?
     new Map([...changedLines].filter(([file]) => modified.has(file))) : undefined;
-  const flows = diffFlows(baseModel.edges, headModel.edges, moves, paths, regrouped, lineRanges);
+  const flows = diffFlows(baseModel.edges, headModel.edges, moves, paths, summary, lineRanges, boxes);
   markAffected(boxes, headModel.edges, moves, head);
   const layerPaths = { ...paths, base: removedPaths };
-  return { boxes, flows, summary: {
+  const result = { boxes, flows, summary: {
+    ...summary,
     openAt: unmapped.length === sorted.length ? null : initialLayer({ boxes, flows }, head, base, layerPaths),
     counts: { files: changedFiles.length, boxes: countStatuses(boxes, BOX_STATUSES), flows: countStatuses(flows, FLOW_STATUSES) },
-    regrouped, unmapped, unmappedGroups: groupUnmapped(unmapped),
-    notAnalysed: files.filter(file => notAnalysed(file.path)).map(file => file.path),
+    unmapped: unmapped.slice(0, FILE_LIMIT), unmappedCount: unmapped.length,
+    unmappedGroups: groupUnmapped(unmapped).slice(0, FILE_LIMIT),
+    notAnalysed: files.filter(file => notAnalysed(file.path)).slice(0, FILE_LIMIT).map(file => file.path),
     truncated: changedFiles.length > FILE_LIMIT
   } };
+  // Commit attribution uses all changed paths. Only the bounded details are serialized.
+  return Object.defineProperty(result, 'uncappedFiles', { value: uncappedFiles });
 }
 
 function claimStrength(item) {
@@ -382,14 +433,16 @@ function claimStrength(item) {
   }
   if (item.status === 'changed') {
     if (item.testsOnly && !item.regrouped) return { mark: 'filled-amber', text: 'tests only', basis: 'Git diff' };
-    if (!item.regrouped && item.files.length && item.files.every(file => notAnalysed(file.path))) {
+    const unanalysedOnly = item.unanalysedOnly ?? (item.files.length > 0 && item.files.every(file => notAnalysed(file.path)));
+    if (!item.regrouped && unanalysedOnly) {
       return { mark: 'hatched', text: 'Changed, not analysed', basis: 'File without an analyser' };
     }
-    const kinds = item.kinds.map(kind => {
-      const count = item.files.filter(file => fileKind(file.path) === kind).length;
+    const counts = item.kinds.map(kind => item.fileCounts?.[kind] ?? item.files.filter(file => fileKind(file.path) === kind).length);
+    const kinds = item.kinds.map((kind, index) => {
+      const count = counts[index];
       return `${count} ${kind === 'tests' && count === 1 ? 'test' : kind}`;
     });
-    const count = item.files.length;
+    const count = counts.reduce((sum, count) => sum + count, 0);
     const detail = kinds.length ? ` (${kinds.join(', ')})` : '';
     const regrouping = item.regrouped ? ' · regrouped' : '';
     return { mark: 'filled-amber', text: `Changed: ${count} file${count === 1 ? '' : 's'}${detail}${regrouping}`, basis: 'Git diff' };
@@ -400,7 +453,8 @@ function claimStrength(item) {
     moved: ['moved', 'Moved', 'Git rename pairs'],
     unchanged: ['none', 'Unchanged', 'Git diff']
   }[item.status];
-  return { mark, text: item.testsOnly ? 'tests only' : text, basis };
+  const runtimeChange = item.id && isRuntime(item) && ['added', 'removed'].includes(item.status);
+  return { mark, text: item.testsOnly ? 'tests only' : text, basis: runtimeChange ? 'Runtime box in the deterministic model' : basis };
 }
 
-module.exports = { changedFilesFromNameStatus, diffModels, openAt, claimStrength, indexModel, ancestry, pathOnSide };
+module.exports = { FILE_LIMIT, changedFilesFromNameStatus, diffModels, openAt, claimStrength, indexModel, ancestry, pathOnSide, testOnlyEdge };

@@ -174,7 +174,8 @@ function createGitView({ send, redraw }) {
       item.append(element('span', 'git-ai-mark', '✦ AI'), element('span', '', text), chips)
       list.append(item)
     }
-    view.append(list)
+    view.append(list, element('p', 'muted git-summary',
+      'AI-written. References are checked against the diff; the wording is not verified.'))
   }
 
   function relativeDate(value) {
@@ -402,6 +403,9 @@ function createGitView({ send, redraw }) {
       panel.append(element('p', 'muted', 'Select a box or flow to inspect its changes and evidence.'))
       return
     }
+    if (node.describedBy === 'current-map') {
+      panel.append(element('small', 'muted', 'description from the current map'))
+    }
     const box = changes.get(node.id)
     if (!box) {
       panel.append(element('p', 'muted', 'Unchanged'))
@@ -530,10 +534,11 @@ function createGitView({ send, redraw }) {
     base.title = comparison.base
     view.append(header, base)
     renderSummary(view)
-    if (summary.unmapped?.length) {
+    const unmappedCount = summary.unmappedCount ?? summary.unmapped?.length
+    if (unmappedCount) {
       const banner = element('aside', 'git-outside-map')
       banner.setAttribute('aria-label', 'Changes outside the map')
-      banner.append(element('strong', '', `${plural(summary.unmapped.length, 'changed file')} ${summary.unmapped.length === 1 ? 'is' : 'are'} outside the map`))
+      banner.append(element('strong', '', `${plural(unmappedCount, 'changed file')} ${unmappedCount === 1 ? 'is' : 'are'} outside the map`))
       const groups = element('ul')
       for (const group of summary.unmappedGroups || []) {
         const folder = group.from ? `${group.from} → ${group.to}` : group.path

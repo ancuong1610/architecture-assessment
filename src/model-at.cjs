@@ -11,6 +11,7 @@ const { assessmentTemporary, ensureAssessmentIgnored } = require('./repository-h
 
 const OBJECT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
 const CACHE_LIMIT = 50;
+const CACHE_VERSION = 1;
 
 async function validateCommit(root, commit) {
   if (typeof commit !== 'string' || !OBJECT_ID.test(commit)) throw new Error('Use a full Git commit ID.');
@@ -43,7 +44,7 @@ async function readCache(directory, commit) {
   if (!directory) return null;
   const target = path.join(directory, commit + '.json');
   const entry = await snapshot.readJson(target).catch(() => null);
-  if (!Array.isArray(entry?.model?.nodes) || !Array.isArray(entry.model.edges) || !entry.model.meta ||
+  if (entry?.version !== CACHE_VERSION || !Array.isArray(entry.model?.nodes) || !Array.isArray(entry.model.edges) || !entry.model.meta ||
       !Array.isArray(entry.facts?.runtime) || !Array.isArray(entry.facts.tests)) return null;
   const now = new Date();
   await fs.lutimes(target, now, now).catch(error => { if (error.code !== 'ENOENT') throw error; });
@@ -84,7 +85,7 @@ async function modelAt(root, commit, { cache = true, pythonOptions } = {}) {
     entry = await snapshot.materializeTree(root, oid, GIT_OPTIONS, async (temp, { top }) => {
       const graph = await snapshot.sourceGraph(temp, { ...pythonOptions, workspaceRoot: top });
       const facts = await collectSystemFacts(temp, graph, { repositoryFiles });
-      return { model: buildSkeleton(facts, graph), facts: { ...facts } };
+      return { version: CACHE_VERSION, model: buildSkeleton(facts, graph), facts: { ...facts } };
     });
     if (cache) await writeCache(root, oid, entry);
   }

@@ -1,9 +1,11 @@
 'use strict';
 
 const path = require('node:path');
+const fs = require('node:fs/promises');
+const os = require('node:os');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
-const { historyRefs, localGit, changedLines } = require('./architecture-history.cjs');
+const { GIT_OPTIONS, historyRefs, localGit, changedLines } = require('./architecture-history.cjs');
 const { modelAt } = require('./model-at.cjs');
 const { ancestry, changedFilesFromNameStatus, diffModels, indexModel, pathOnSide } = require('./model-diff.cjs');
 
@@ -84,8 +86,23 @@ async function canRunMergeTree(root) {
 
 async function conflicts(root, target, head, enabled) {
   if (!enabled) return { state: 'unknown' };
+  let temp;
   try {
-    await localGit(root, ['merge-tree', '--write-tree', '--name-only', '-z', target, head], OUTPUT_LIMIT);
+    const objects = (await localGit(root, ['rev-parse', '--path-format=absolute', '--git-path', 'objects'])).replace(/\r?\n$/, '');
+    temp = await fs.mkdtemp(path.join(os.tmpdir(), 'architecture-merge-'));
+    const objectDirectory = path.join(temp, 'objects');
+    await fs.mkdir(objectDirectory);
+    // Git accepts a C-quoted entry, so a path containing the list separator is still one directory.
+    const alternate = '"' + objects.replace(/[\\"]/g, '\\$&') + '"';
+    const alternates = [alternate, GIT_OPTIONS.env.GIT_ALTERNATE_OBJECT_DIRECTORIES].filter(Boolean);
+    await localGit(root, ['merge-tree', '--write-tree', '--name-only', '-z', target, head], {
+      ...OUTPUT_LIMIT,
+      env: {
+        ...GIT_OPTIONS.env,
+        GIT_OBJECT_DIRECTORY: objectDirectory,
+        GIT_ALTERNATE_OBJECT_DIRECTORIES: alternates.join(path.delimiter)
+      }
+    });
     return { state: 'clean' };
   } catch (error) {
     if (error.code !== 1 || typeof error.stdout !== 'string') return { state: 'unknown' };
@@ -96,6 +113,8 @@ async function conflicts(root, target, head, enabled) {
     const files = error.stdout.slice(endOfTree + 1, endOfFiles).split('\0').filter(Boolean);
     if (files.length > FILE_LIMIT) return { state: 'unknown' };
     return { state: 'conflict', files: [...new Set(files)] };
+  } finally {
+    if (temp) await fs.rm(temp, { recursive: true, force: true });
   }
 }
 
@@ -158,41 +177,33 @@ async function branchRow(root, branch, target, options) {
 }
 
 async function addOverlap(root, branches, model, target) {
-  const files = new Set(branches.flatMap(branch => branch.files));
-  const targetIndex = indexModel(await modelAt(root, target), files);
-  const index = model ? indexModel(model, files) : targetIndex;
-  function ownerAtLevelOne(file, source) {
-    const owner = source.owners.get(file);
-    if (!owner) return undefined;
-    const ancestor = ancestry(owner.id, source).find(id => source.nodes.get(id)?.level <= 1);
-    if (ancestor) return source.nodes.get(ancestor);
-    // Some imported maps omit child links. File containment still identifies a visible owner.
-    return [...source.nodes.values()].filter(node => node.level <= 1 && node.code.includes(file))
-      .sort((a, b) => b.level - a.level)[0];
+  // The overview maps files through one model only (the target's), never a model per branch.
+  const files = new Set(branches.flatMap(branch => branch.changes.map(file => file.status === 'A' ? file.path : pathOnSide(file, 'base'))));
+  const index = indexModel(model ?? await modelAt(root, target), files);
+  function owner(file) {
+    const exact = index.owners.get(file);
+    if (exact) return exact;
+    // A new file belongs to the nearest folder that is itself a box on the map.
+    for (let folder = path.posix.dirname(file); folder !== '.'; folder = path.posix.dirname(folder)) {
+      const box = index.nodes.get('box:' + folder);
+      if (box) return box;
+    }
+    return undefined;
   }
-  const models = new Map([[target, Promise.resolve(targetIndex)]]);
-  const at = commit => {
-    if (!models.has(commit)) models.set(commit, modelAt(root, commit).then(model => indexModel(model, files)));
-    return models.get(commit);
-  };
+  function atLevelOne(node) {
+    const ancestor = ancestry(node.id, index).find(id => index.nodes.get(id)?.level <= 1);
+    return ancestor ? index.nodes.get(ancestor) : node.level <= 1 ? node : undefined;
+  }
   const levelOne = [];
   for (const branch of branches) {
-    const base = branch.changes.length ? await at(branch.mergeBase) : targetIndex;
-    const needsHead = file => file.status === 'R' || !base.owners.has(pathOnSide(file, 'base'));
-    const head = branch.changes.some(needsHead) ? await at(branch.head) : null;
     const owners = [];
     branch.outsideMap = 0;
     for (const file of branch.changes) {
-      const basePath = pathOnSide(file, 'base');
-      const headPath = pathOnSide(file, 'head');
-      const baseOwns = base.owners.has(basePath);
-      const headOwns = needsHead(file) && head.owners.has(headPath);
-      if (!baseOwns && !headOwns) branch.outsideMap++;
-      for (const [owned, path, side] of [[baseOwns, basePath, base], [headOwns, headPath, head]]) {
-        if (!owned) continue;
-        const owner = ownerAtLevelOne(path, side) ?? ownerAtLevelOne(path, index);
-        if (owner) owners.push(owner);
-      }
+      // The target model knows base paths; only an added file is looked up by its new path.
+      const found = owner(file.status === 'A' ? file.path : pathOnSide(file, 'base'));
+      const visible = found && atLevelOne(found);
+      if (visible) owners.push(visible);
+      else branch.outsideMap++;
     }
     branch.boxes = [...new Set(owners.map(node => node.id))];
     levelOne.push(new Set(owners.filter(node => node.level === 1).map(node => node.id)));
@@ -261,11 +272,11 @@ function lineStatsFromNumstat(output) {
   return stats;
 }
 
-async function commitsForBoxes(root, base, head, boxes) {
+async function commitsForBoxes(root, base, head, { boxes, uncappedFiles }) {
   const byFile = new Map();
   const commitsByBox = Object.fromEntries(boxes.filter(box => box.files.length).map(box => [box.id, []]));
   for (const box of boxes) {
-    for (const file of box.files) {
+    for (const file of uncappedFiles.get(box.id) ?? box.files) {
       for (const path of file.from ? [file.path, file.from] : [file.path]) {
         if (!byFile.has(path)) byFile.set(path, new Set());
         byFile.get(path).add(box.id);
@@ -275,7 +286,7 @@ async function commitsForBoxes(root, base, head, boxes) {
   if (!byFile.size) return commitsByBox;
 
   const output = await localGit(root, ['log', ...LOG_FLAGS, '--format=%x00%H%x00%s', '--name-only', '--no-renames',
-    '--full-history', '--diff-merges=first-parent', ...DIFF_FLAGS, base + '..' + head, '--', ...byFile.keys()], OUTPUT_LIMIT);
+    '--full-history', '--diff-merges=first-parent', ...DIFF_FLAGS, base + '..' + head, '--'], OUTPUT_LIMIT);
   const fields = output.split('\0');
   for (let i = 0; i + 2 < fields.length;) {
     const [, sha, subject] = fields.slice(i, i + 3);
@@ -292,6 +303,39 @@ async function commitsForBoxes(root, base, head, boxes) {
     }
   }
   return commitsByBox;
+}
+
+function addTestBehaviours(boxes, before, after, files) {
+  const renames = new Map(files.filter(file => file.from).map(file => [file.from, file.path]));
+  const testsByFile = model => new Map(model.facts.tests.map(test => [test.file, new Set(test.names)]));
+  const beforeTests = testsByFile(before);
+  const afterTests = testsByFile(after);
+  const originals = new Map([...renames].map(([old, next]) => [next, old]));
+  const afterPaths = new Set(files.filter(file => file.status !== 'D').map(file => file.path));
+  const beforePaths = new Set(files.filter(file => file.status !== 'A').map(file => file.from ?? file.path));
+  for (const [kind, model, paths, otherTests, otherPaths, boxSide] of [
+    ['added', after, afterPaths, beforeTests, originals, box => box.id],
+    ['removed', before, beforePaths, afterTests, renames, box => box.from ?? box.id]
+  ]) {
+    const byFile = new Map();
+    const byUnit = new Map();
+    for (const { file, units, names } of model.facts.tests) {
+      if (!paths.has(file)) continue;
+      const otherNames = otherTests.get(otherPaths.get(file) ?? file);
+      const changed = names.filter(name => !otherNames?.has(name)).map(name => ({ text: name, test: file + '::' + name }));
+      if (!changed.length) continue;
+      byFile.set(file, changed);
+      for (const unit of units) byUnit.set(unit, (byUnit.get(unit) ?? []).concat(changed));
+    }
+    const nodes = new Map(model.nodes.map(node => [node.id, node]));
+    for (const box of boxes) {
+      const node = nodes.get(boxSide(box));
+      if (!node) continue;
+      const unit = node.id.replace(/^box:(?:@runtime\/)?/, '');
+      const tests = [...node.code.flatMap(file => byFile.get(file) ?? []), ...(byUnit.get(unit) ?? [])];
+      box.behaviours[kind] = [...new Map(tests.map(test => [test.test, test])).values()];
+    }
+  }
 }
 
 async function compareRefs(root, { target, branch, mode = 'three-dot', other } = {}) {
@@ -321,7 +365,8 @@ async function compareRefs(root, { target, branch, mode = 'three-dot', other } =
   const modified = files.filter(file => file.status === 'M').map(file => file.path);
   const lines = await changedLines(top, prefix, head, base, modified);
   const diff = diffModels(before, after, files, { lineStats: lineStatsFromNumstat(numstat), changedLines: lines });
-  const commitsByBox = await commitsForBoxes(root, base, head, diff.boxes);
+  addTestBehaviours(diff.boxes, before, after, files);
+  const commitsByBox = await commitsForBoxes(root, base, head, diff);
   return { base, head, mode: comparisonMode, diff, commitsByBox };
 }
 
