@@ -1,126 +1,176 @@
-# Agentic Software Architecture Assessment
+# Architecture Assessment
 
-A local VS Code extension for reviewing work produced by a coding agent. Explore a repository from project to component, file, and symbol. Follow statically resolved relationships to their source lines, see which paths changed against a Git baseline, and inspect the evidence connected to a requirement before deciding whether to accept it.
+**See what your coding agent built, at the level you think in.**
 
-## Install and try
+Architecture Assessment is a VS Code extension that turns a repository into a layered, evidence-backed architecture
+map. It shows the running system first, with the user, apps, services, data stores and external systems, and lets you
+drill down to components, files and code. Every arrow is backed by a `file:line` in the code. The map is shared with
+your coding agent, so you and the agent talk about the same boxes.
 
-Install `architecture-assessment.vsix` from **Extensions: Install from VSIX…** in desktop VS Code. Open a trusted JavaScript, TypeScript, or Python workspace and run **Architecture Assessment: Open Map**. With CodeBoarding 0.14.3 installed, the command uses that extension’s actual renderer. The package includes a fallback renderer for other installations. Python analysis requires `python3` on the extension host’s PATH. The local analyzer runs without a model account, service, or project dependencies.
+![Level 0 of the Christopher Columbus Travel repository: User, Customer app and Staff app, Backend service, Neo4j and Ollama, with labelled flows and the Backend service details panel](docs/images/semantic-map-columbus.jpg)
 
-The sign-in example in `examples/login` shows frontend → backend → data relationships and two acceptance criteria with different evidence states. Open that folder by itself in VS Code.
+*Level 0 of a real project (Christopher Columbus Travel: two React apps, a FastAPI backend, Neo4j and Ollama), built
+with AI labels.*
 
-- **Map** shows npm workspace packages, Python components, and file and symbol evidence. Recognized FastAPI route registrations can be matched with supported HTTP requests. These cross-runtime matches are labeled as inferred.
-- **Project Guide** introduces the product and component responsibilities from their local READMEs. It lets a newcomer filter HTTP paths and follow a caller, handler, and router registration directly from one view. Open it from the map or the Command Palette.
-- **Change Review** groups changed paths by top-level component and compares directed component dependencies against a Git baseline. It links matching requirement evidence to the corresponding diffs and lists paths outside the mapped components. Open it from the map or the Command Palette, choose a baseline, and use **Copy Markdown report** for a local review handoff.
-- **Architecture History** opens from the map toolbar or the Command Palette. Select a local or already fetched branch for its aggregate changes since the merge base with the default branch. The commit graph shows forks, merge parents, and visible branch tips. Select a commit and choose a parent to see that comparison, then browse from component to file to changed declaration. Source and side-by-side diffs show the selected revisions. The initial graph shows 100 commits and can expand to 500 reachable commits.
-- **Ask Codex** in the map and History opens a question box and returns an explanation with clickable architecture nodes in the same extension. It uses the installed Codex CLI and its established sign-in. The selected architecture excerpt and question go to Codex. The adapter sends graph identifiers, relations, coverage, and available path/symbol change metadata. The run uses an isolated read-only session. **Codex sidebar** opens the installed VS Code coding harness. Set `architectureAssessment.codexExecutable` to the CLI's absolute path if VS Code cannot find it.
-- **Preview changes** in History shows the committed lines for the selected file or symbol inside the Inspector. The preview is local. **Explain these lines with Codex** opens a separate question prompt and includes up to 6 KiB of that preview in the request. The original commit and selected comparison provide the before and after lines.
-- **Open Map Against Git Baseline** compares mapped components and dependencies against a selected commit with the CodeBoarding 0.14.3 renderer. The description reports how many changed paths are represented. **Open Evidence and Requirements** provides a path-based baseline selector under **Changes**, the complete Git path list, FR/NFR evidence, and the agent view.
-- Select a modified file in the CodeBoarding renderer, or choose **Open diff** in the Changes list, to open VS Code’s side-by-side view of the baseline and working tree. The Changes list also exposes deleted and added files.
-- **Open CodeBoarding Analysis** reads a local `analysis.json`. Legacy exports and format `v1` are supported. Open the corresponding checkout before following source links.
-- **Compare CodeBoarding Exports** accepts a baseline and current `analysis.json` and shows added, removed and modified components and directed connections. It matches the component IDs and endpoint pairs recorded in the exports. It uses CodeBoarding 0.14.3's installed renderer, including when VS Code has no workspace open. This flattened comparison has no Git diff or live source links.
-- **Render CodeBoarding Documentation** generates Markdown with Mermaid, HTML, MDX, or reStructuredText from an existing v1 export using the installed `codeboarding-render`. It creates a new directory in the selected parent folder and opens the overview in the editor on request. Rendering uses the existing export without running a model.
-- **Open Pull Request Dashboard** groups open GitHub pull requests by next action. Open it from **Pull requests** in the native map toolbar or from the Command Palette. It uses the signed-in GitHub CLI and opens each pull request either on GitHub or in the CodeBoarding web app. Use **Repositories** to enter up to ten repositories for the session, or set `architectureAssessment.githubRepositories` in VS Code for a persistent list. With neither configured, the command checks the workspace's GitHub `origin`.
+> **Status:** research prototype (v0.10.0), built for a Master thesis on architecture-centric feedback in agentic
+> software development. Tested on macOS with VS Code 1.95+. 495 automated tests pass.
 
-## Generate a CodeBoarding map
+---
 
-**Architecture Assessment: Generate Map With CodeBoarding** invokes the official CLI and opens its analysis. Install the upstream CLI and use the **Codeboarding Executable** setting if it is outside VS Code’s PATH. If **Codeboarding Local Model** is set to an installed Ollama model, inference uses `127.0.0.1:11434`. Otherwise CodeBoarding uses its configured provider, which may receive source excerpts. The upstream CLI may download language tools when it encounters a language for the first time. An isolated local-model run has its own provider configuration and may need to provision language tools again.
+## Why
 
-```sh
-node bin/assessment.cjs upstream /path/to/project --local-model MODEL --depth-cap 1 > analysis.json
-```
+Coding agents write code faster than people can read it. A file tree or an import graph does not tell you what changed
+in the *system*: which service now talks to which store, or what a new flow carries. Architecture Assessment rebuilds
+that mental model on demand and keeps it honest:
 
-Generation runs on explicit request and supports cancellation. The adapter uses a temporary output folder. Use **Open Map** for the model-free analyzer.
+- **Code is the backbone.** Boxes and arrows come from static analysis. An AI model may *name and explain* them, but it
+  never invents a relation.
+- **Evidence or nothing.** Every arrow links to the source lines that justify it. What cannot be checked is shown as
+  unchecked, never as fine.
+- **One map for human and agent.** The same model is exposed to Claude Code or Codex through MCP.
 
-To render documentation from an existing CodeBoarding export, use the editor command above or its terminal equivalent:
+## Features
 
-```sh
-node bin/assessment.cjs render /path/to/analysis.json --format md --output-dir /path/to/existing/parent
-```
+| | |
+|---|---|
+| **Layered map** | Level 0 is the running system: actors, apps, services, stores and externals, with labelled flows (HTTP route, DB query, LLM call, file, event). Double-click a box to open its parts. Code appears only at the leaf level. |
+| **Evidence on every arrow** | Click an arrow to see the `file:line` that creates it. |
+| **Box details** | Each box shows its role in one sentence, up to three responsibilities, tech badges, behaviours verified by its tests, linked documents, **Open code** and **Explain**. |
+| **Browser-like navigation** | Back and Forward, a clickable breadcrumb, Fit, Backspace, Alt+← and Alt+→. |
+| **Build with or without AI** | **Build without AI** stays entirely local. **Build** adds names, roles and arrow labels through the Codex or Claude CLI you already use. |
+| **Incremental updates** | The model is cached per box by a content hash. When code changes, a **Code changed: update N boxes** banner appears and only those boxes go back to the AI. |
+| **Git tab** | Compare a branch with `main` or another branch on the map: what it adds, changes or touches, opened at the right level, with merge conflicts and an optional AI summary. See [Git tab](#git-tab-compare-branches). |
+| **Agent integration** | A Claude Code plugin adds MCP tools (`get_overview`, `get_element`, `get_dependencies`, `get_changes`, `compare_branches`, `focus_view`, …). Hooks record which files each agent turn touched, shown with **Last turn**. |
+| **CLI** | Everything the map uses is also available as `architecture-assessment model / snapshot / review / serve`. |
 
-The command prints the new directory and overview path. Use `--executable /absolute/path/to/codeboarding-render` when the official renderer is outside your PATH.
+Supported analysis: **TypeScript/JavaScript** (TypeScript compiler API) and **Python** (standard-library AST). Other
+languages appear as folders marked "not analysed".
 
-## Link your existing artifacts
+## Quick start
 
-Add `.architecture-assessment/requirements.json` to a workspace when you want assessment links. Source and evidence paths are relative to the workspace. Line numbers start at one and are optional. The specification can stay in its existing location.
-
-```json
-{
-  "version": 1,
-  "requirements": [
-    {
-      "id": "FR-01",
-      "kind": "FR",
-      "title": "Reject unknown accounts",
-      "source": {"file": "spec.md", "line": 3},
-      "evidence": [{"file": "backend/auth.test.ts", "line": 4}]
-    }
-  ]
-}
-```
-
-Use `FR` for functional requirements and `NFR` for non-functional requirements. An empty evidence array shows **Needs evidence**. Existing links show **Evidence linked · Review pending**. Add only references you want reviewers to inspect.
-
-Evidence roles are optional. Use `implementation`, `test`, or `verification` on an evidence reference to label it. Set `reviewNotes` on a requirement to explain which checks remain.
-
-When an evidence file or the requirement source changes against the chosen Git baseline, the assessment offers its diff next to the link. Reviewing the change and its tests remains an explicit decision.
-
-## Ask your existing coding agent
-
-Use **Draft for coding agent** from **Architecture History** or **Ask Codex** to attach a revision-specific brief to the active Codex composer in VS Code. Select the chat, review the attachment, and send it when ready. The brief tells Codex how to publish a visual answer. The board loads the result when the commit, comparison parent, and analysis fingerprint match. **Load agent answer** rechecks the published artifact. The result file is `.architecture-assessment/history-view.json` for History and `.architecture-assessment/view.json` for the working tree. Keep session-specific views out of commits.
-
-**Copy agent prompt** in **Open Evidence and Requirements** provides a clipboard workflow for other coding harnesses. The extension checks the returned IDs and analysis fingerprint before showing an answer. Agent explanations remain proposals for review.
-
-**Continue Codex chat** in History or the Ask Codex view lists saved chats for the current workspace via the local Codex CLI. Choose a chat and submit the question to add a read-only turn to that chat. **Continue chat with these lines** also supplies up to 6 KiB from the selected committed diff. The board validates the reported session and node IDs before showing the answer. The list covers recent chats available to the current account. This action requires a signed-in Codex CLI 0.169.1 or later.
-
-The same interface is available from the checkout with Node.js.
+**Requirements:** VS Code 1.95 or later, Node.js 22 or later, Git. For AI labels, a signed-in
+[Codex CLI](https://github.com/openai/codex) or Claude Code CLI. Python 3 is needed to analyse Python projects.
 
 ```sh
-node bin/assessment.cjs snapshot examples/login
-node bin/assessment.cjs snapshot /path/to/project --base main
-node bin/assessment.cjs focus /path/to/project /path/to/draft.json
+git clone https://github.com/ancuong1610/architecture-assessment.git
+cd architecture-assessment
+npm ci
+npm run package                # creates architecture-assessment.vsix
 ```
 
-A focus draft includes `version: 1`, a `title`, a `fingerprint` from the snapshot, optional `summary`, and a `nodes` array of 1–40 existing IDs. Pass the same `--codeboarding /path/to/analysis.json` to both commands when working with an imported graph.
+1. In VS Code, run **Extensions: Install from VSIX…** and choose `architecture-assessment.vsix`.
+2. Open the repository you want to understand and **trust** the folder.
+3. Click **Architecture** in the status bar (bottom left).
+4. Click **Build architecture map** and choose **Build** (with AI) or **Build without AI**.
 
-## Extract intent claims from docs
-
-Run **Architecture Assessment: Extract Intent Claims from Docs** in a trusted VS Code workspace, or use the CLI. The default engine is Codex. Select Claude with `architectureAssessment.claimsEngine` or `--engine claude`. The selected CLI receives the Markdown text and a repository path inventory.
+To try it without installing, start an Extension Development Host instead:
 
 ```sh
-node bin/assessment.cjs extract /path/to/project --docs README.md,docs/architecture.md
-node bin/assessment.cjs extract /path/to/project --dry-run
+code --new-window --extensionDevelopmentPath="$PWD" /path/to/your/repo
 ```
 
-Without `--docs`, extraction discovers the root README, agent and architecture documents, Markdown under `docs/`, and first-level package READMEs. The command validates the model's proposed claims, locates quoted lines, and flags unmatched quotes. Review the proposals in `.architecture-assessment/claims.json` before relying on them. A new extraction backs up existing output as `claims.previous.json`. `--dry-run` prints the full result without writing.
-
-## Build and verify
-
-Use Node.js 22 or newer, npm, and Git.
+### Use it with Claude Code
 
 ```sh
-npm ci --ignore-scripts
-npm run check
-npm test
-npm run package
+cd /path/to/your/repo
+claude --plugin-dir /path/to/architecture-assessment/plugin
 ```
 
-The local analyzer uses the TypeScript compiler API and Python’s standard-library AST parser to inspect source. Analysis has size limits. It resolves selected repository-local imports and calls, including some TypeScript path aliases configured at the workspace root. Dynamic dispatch, framework wiring, external libraries, and runtime data can change actual behavior. Imported maps reflect their exported snapshot.
+Then ask, for example: *"Use the architecture tools to show me Level 0 and focus the view on the backend."* The map in
+VS Code follows the agent's focus. When you select a box, the agent sees that selection on its next turn.
 
-The pilot covers local architecture exploration, source evidence, Git comparisons, on-demand upstream CLI generation, and visual explanations from saved Codex chats. Other coding harnesses can use the manual handoff. The compatible renderer is supplied by the installed CodeBoarding extension. CodeBoarding’s hosted pull-request dashboard is a separate product capability.
+## Privacy and data
 
-See the research brief in `docs/thesis-research.md` for the whiteboard interpretation, source investigation, research questions, and evaluation protocol.
+| Action | What leaves your machine |
+|---|---|
+| **Build without AI**, browsing, CLI `model --no-llm` | Nothing. |
+| **Build** / **Update** with AI | Code excerpts and document text for each box, sent to the CLI you chose (`codex` or `claude`), with your own account. A consent dialog lists the engine, the number of requests (at most 40 per full build) and the units before anything is sent. |
+| **Explain** on a box | The box summary and your question, sent to the Codex CLI. |
 
-## Review a Git change from the terminal
+The extension stores no API key and no model. It writes only to `.architecture-assessment/` in the opened repository.
+Delete that folder to reset.
+
+## How it works
+
+```
+repository ──static analysis──▶ facts (imports, routes, DB/LLM calls, stores, tests)
+                                   │
+                                   ▼
+                         deterministic skeleton (boxes + evidenced edges)
+                                   │
+                         optional architect pass (LLM: names, roles, labels;
+                                   │   output validated, edges never from the LLM)
+                                   ▼
+             .architecture-assessment/model.json ──▶ VS Code map
+                                                └──▶ MCP server ──▶ coding agent
+```
+
+Without an LLM the model is still complete: titles come from names and roles stay empty.
+
+## Settings
+
+| Setting | Default | Purpose |
+|---|---|---|
+| `architectureAssessment.claimsEngine` | `codex` | Which CLI the AI steps use: `codex` or `claude`. |
+| `architectureAssessment.codexExecutable` | `codex` | Path to the Codex CLI if VS Code cannot find it. |
+| `architectureAssessment.claudeExecutable` | `claude` | Path to the Claude CLI. |
+| `architectureAssessment.pythonExecutable` | *(empty)* | Python used for analysis. Empty means it is found on PATH. |
+
+Older settings for CodeBoarding and the pull request dashboard are listed under [Other tools](#other-tools).
+
+## Command line
 
 ```sh
-node bin/assessment.cjs review /path/to/project --base main > architecture-review.md
-node bin/assessment.cjs review /path/to/project --base main --format json
+node bin/assessment.cjs model   <repo> [--engine codex|claude] [--no-llm] [--dry-run]   # build or update the map model
+node bin/assessment.cjs snapshot <repo> [--base main]                                  # raw graph as JSON
+node bin/assessment.cjs review  <repo> --base main [--format markdown|json]            # architecture change report
+node bin/assessment.cjs serve   <repo>                                                 # MCP server (used by the plugin)
+node bin/assessment.cjs --help
 ```
 
-The report compares the analysis of the working tree with the selected revision. It records static evidence, linked requirements, and coverage of changed paths. It is ready to paste into a pull request or hand to a coding agent for review. A file diff and a linked test source do not establish test results or approval.
+## Limitations
 
-## Automatic GitHub PR review
+- Static analysis only. Dynamic dispatch, framework wiring, reflection and runtime configuration can hide or change
+  real behaviour.
+- TS/JS and Python only. Other languages are shown but not analysed.
+- AI labels depend on the model and can change between builds. Structure and evidence do not.
+- Analysis has size limits, so very large repositories may be analysed only in part.
+- The agent's live "push into the open chat" path exists only for the Codex VS Code extension. Claude Code uses the MCP
+  plugin.
 
-`examples/github/codeboarding.yml` is a starter workflow for a repository you administer. Add it as `.github/workflows/codeboarding.yml` and replace `main` with that repository's default branch where needed. It uses the pinned official Action to analyze same-repository pull requests, update a Mermaid PR comment, publish head and baseline analysis artifacts, and sync the default branch's baseline. It requires GitHub Actions and the hosted CodeBoarding provider. Hosted inference can send source excerpts to that provider. The template disables the optional remote review guide, source upload for closed features, and problem history.
+## Git tab: compare branches
 
-Use the template in repositories where contributors allowed to change workflows are trusted. The upstream Action persists reusable analysis on `codeboarding/baseline`, including serialized Python state. Its baseline branch and write permissions need protection before use. Fork PRs are outside this starter workflow. The dashboard is read-only. Its CodeBoarding links require an available analysis for that PR and any upstream access the repository requires. [Pinned Action and data handling](https://github.com/CodeBoarding/CodeBoarding-action/tree/811bfe0b622d0f7456caf8abd0b4bb1cb7d6aefe) · [Upstream baseline trust model](https://github.com/CodeBoarding/CodeBoarding-action/blob/811bfe0b622d0f7456caf8abd0b4bb1cb7d6aefe/docs/COMMIT_STRATEGY.md)
+Open the **Git** tab to see every local and fetched branch against `origin/HEAD` (or `main`): ahead/behind, authors,
+last commit, files, the boxes it touches, overlap with other branches, and real merge conflicts (computed in memory with
+`git merge-tree`). Click a branch to see the change **on the architecture map**:
+
+- the map opens at the highest level where the change is visible with evidence (Level 0 for a new service, store or
+  flow; otherwise inside the box that contains every changed file);
+- each mark says how strong its claim is: *Added*, *Removed*, *Moved*, *Changed: N files (code, tests…)*, *tests only*,
+  *Depends on changed code* (dashed, never "broken"), *outside the map*;
+- a flow is marked new or removed only when one of its evidence lines is inside a changed hunk;
+- **Open diff** opens VS Code's diff of the two commits. **Branch vs branch** compares two branches from their merge base.
+- **Summarise this branch** (optional, behind consent) asks the Codex or Claude CLI you already use for at most five
+  sentences. Each sentence must cite boxes or flows from the diff, or it is dropped.
+
+Agents get the same comparison through the MCP tool `compare_branches`.
+
+## Other tools
+
+These earlier features remain available from the Command Palette but are not part of the current map workflow:
+**Architecture History**, **Open Change Review**, **Extract Intent Claims from Docs** (checks what documents claim
+against code), **Pull Request Dashboard** (via the GitHub CLI), and the CodeBoarding integrations (**Generate Map With
+CodeBoarding**, **Open CodeBoarding Analysis**, **Compare CodeBoarding Exports**, **Render CodeBoarding Documentation**).
+The full description of these features is in this file's Git history before 2026-11-25.
+
+## Development
+
+```sh
+npm ci
+npm run check      # syntax check of every entry point
+npm test           # node --test, 495 tests
+npm run package    # build the .vsix
+```
+
+Source lives in `src/` (extension host, analysers, MCP server), `media/` (webviews), `bin/assessment.cjs` (CLI) and
+`plugin/` (Claude Code plugin). Designs are in `docs/superpowers/specs/`.
