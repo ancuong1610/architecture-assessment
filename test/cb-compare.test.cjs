@@ -44,23 +44,38 @@ test('a one-to-one split matches the strongest member overlap, then orders ties 
   const head = analysis([box('10', ['a', 'b']), box('2', ['c', 'd'])]);
   const result = diffAnalyses(base, head);
   assert.equal(result.baseToHead.get('old'), '2');
-  assert.equal(result.components.get('10').status, 'added');
-  assert.equal(result.components.get('2').status, 'modified');
-  assert.deepEqual(result.components.get('2').reasons.map(({ kind, name, side, detail }) => [kind, name, side, detail]),
-    [['removed', 'a', 'base', 'Method moved out of this component'],
-      ['removed', 'b', 'base', 'Method moved out of this component']]);
+  assert.equal(result.components.get('10').status, 'regrouped');
+  assert.equal(result.components.get('2').status, 'regrouped');
+  assert.deepEqual(result.components.get('2').reasons, [{ kind: 'regrouped', movedIn: 0, movedOut: 2 }]);
 });
 
-test('a method moved between children modifies both components and rolls up without fabricating a parent method change', () => {
+test('unchanged method moves regroup both children and their parent on the unified map', () => {
   const base = analysis([box('root', [], [box('a', ['a1', 'a2', 'move']), box('b', ['b1', 'b2'])])]);
   const head = analysis([box('root', [], [box('a', ['a1', 'a2']), box('b', ['b1', 'b2', 'move'])])]);
   const result = diffAnalyses(base, head);
-  assert.equal(result.components.get('root').status, 'modified');
+  assert.equal(result.components.get('root').status, 'regrouped');
   assert.deepEqual(result.components.get('root').reasons.map(reason => [reason.kind, reason.name]), [['child', 'a'], ['child', 'b']]);
-  assert.deepEqual(result.components.get('a').reasons.map(({ kind, file, line, side }) => [kind, file, line, side]),
-    [['removed', 'move.js', 2, 'base']]);
-  assert.deepEqual(result.components.get('b').reasons.map(({ kind, file, line, side }) => [kind, file, line, side]),
-    [['added', 'move.js', 2, 'head']]);
+  assert.deepEqual(result.components.get('a').reasons, [{ kind: 'regrouped', movedIn: 0, movedOut: 1 }]);
+  assert.deepEqual(result.components.get('b').reasons, [{ kind: 'regrouped', movedIn: 1, movedOut: 0 }]);
+  assert.equal(composeComparison({ analysis: base }, { analysis: head }).nodes.find(node => node.id === 'cb:root').change.status, 'regrouped');
+});
+
+test('a dissolved component regroups and a moved method with content or hunk changes modifies matched boxes', () => {
+  const base = analysis([box('a', ['a1', 'a2', 'move']), box('b', ['b1', 'b2']), box('dissolved', ['x', 'y', 'z'])]);
+  const tree = [box('a', ['a1', 'a2']), box('b', ['b1', 'b2', 'move']), box('new-x', ['x']), box('new-y', ['y']), box('new-z', ['z'])];
+  const result = diffAnalyses(base, analysis(tree));
+  const dissolved = result.components.get(result.ghosts.get('dissolved'));
+  assert.equal(dissolved.status, 'regrouped');
+  assert.deepEqual(dissolved.reasons, [{ kind: 'regrouped', movedIn: 0, movedOut: 3 }]);
+  for (const result of [
+    diffAnalyses(base, analysis(tree, { hashes: { move: 'edited' } })),
+    diffAnalyses(base, analysis(tree), { changedLines: new Map([['move.js', { before: [[3, 4]], after: [] }]]) })
+  ]) {
+    for (const id of ['a', 'b']) {
+      assert.equal(result.components.get(id).status, 'modified');
+      assert.equal(result.components.get(id).reasons[0].kind, 'changed');
+    }
+  }
 });
 
 test('added and deleted components are explained, and ghosts attach to a matched parent or the root', () => {
@@ -84,7 +99,7 @@ test('file sets match when method membership is unavailable on one side', () => 
   base.components.get('old').methods = [];
   const result = diffAnalyses(base, analysis([box('new', ['f'])]));
   assert.equal(result.baseToHead.get('old'), 'new');
-  assert.equal(result.components.get('new').status, 'modified');
+  assert.equal(result.components.get('new').status, 'regrouped');
 });
 
 test('content hash changes and overlapping Git hunks retain the correct revision and source line', () => {
@@ -127,4 +142,28 @@ test('removed runtime flows stay visible in Changes with historical evidence and
   const flow = visibleGraph(comparison, { mode: 'changes' }).edges.find(edge => edge.to === store);
   assert.equal(flow.change.status, 'deleted');
   assert.equal(flow.evidence[0].revisionSide, 'base');
+});
+
+test('rolls additions and deletions up through unmatched parents on both comparison layers', () => {
+  const base = analysis([box('old', [], [box('old-child', ['gone'])])]);
+  const head = analysis([box('new', [], [box('new-child', ['added'])])]);
+  const diff = diffAnalyses(base, head);
+  assert.equal(diff.components.get('new').status, 'modified');
+  assert.equal(diff.components.get(diff.ghosts.get('old')).status, 'modified');
+  assert.equal(diff.components.get(diff.ghosts.get('old-child')).parent, diff.ghosts.get('old'));
+  const unified = composeComparison({ analysis: base }, { analysis: head });
+  assert.equal(unified.nodes.find(node => node.id === 'cb:new').change.status, 'modified');
+  const old = unified.nodes.find(node => node.id === 'cb:deleted:old');
+  assert.equal(old.change.status, 'modified');
+  assert.deepEqual(old.children, ['cb:deleted:old-child']);
+});
+
+test('missing method hashes do not assert unchanged content for a moved method', () => {
+  const base = analysis([box('a', ['a1', 'a2', 'm']), box('b', ['b1', 'b2'])], { hashes: { m: '' } });
+  const head = analysis([box('a', ['a1', 'a2']), box('b', ['b1', 'b2', 'm'])]);
+  const diff = diffAnalyses(base, head);
+  for (const id of ['a', 'b']) {
+    assert.equal(diff.components.get(id).status, 'unchanged');
+    assert.deepEqual(diff.components.get(id).reasons, [{ kind: 'unverified-moves', count: 1 }]);
+  }
 });

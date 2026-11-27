@@ -1,0 +1,96 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { attributeClaims, documentKind, projectIntent } = require('../src/unified-intent.cjs');
+
+const box = (id, files, parent = null) => ({ id, files, parent });
+const claim = (id, path, extra = {}) => ({ id, doc: 'docs/requirements/backend.md',
+  quote: 'The backend exposes a data endpoint.', kind: 'structural', time: 'forward', lines: [9, 10],
+  ...(path && { predicate: { op: 'exists', args: [path] } }), ...extra });
+const status = (claimId, extra = {}) => ({ claimId, value: 'holds', reason: null, ...extra });
+const intent = (claims, statuses) => ({ available: true, claims, statuses });
+
+test('attributes resolved file operands and keeps current anchors, status and stale metadata', () => {
+  const map = { nodes: [box('cb:api', ['backend/api.js']), box('cb:other', ['api.js'])] };
+  const doc = claim('api', 'api.js', { quote: 'a'.repeat(230) });
+  const checked = status('api', { resolvedArgs: ['backend/api.js'], lines: [12, 13],
+    value: 'contradicted', reason: 'Checked source differs', stale: true });
+  const attributed = attributeClaims(map, intent([doc], [checked]));
+  assert.deepEqual([...attributed.keys()], ['cb:api']);
+  assert.deepEqual(attributed.get('cb:api'), [{ claimId: 'api', doc: doc.doc, quote: 'a'.repeat(199) + '…',
+    docKind: 'requirement', kind: 'structural', time: 'forward', status: 'contradicted', reason: 'Checked source differs',
+    stale: true, lines: [12, 13], linkedBy: 'operand' }]);
+});
+
+test('attributes folder prefixes at segment boundaries and gives operands precedence over evidence', () => {
+  const map = { nodes: [box('cb:api', ['backend/api/index.js']), box('cb:route', ['backend/api/routes/book.js']),
+    box('cb:other', ['backend/api2/index.js'])] };
+  const checked = status('folder', { evidence: ['backend/api/index.js:61'] });
+  const attributed = attributeClaims(map, intent([claim('folder', 'backend/api/')], [checked]));
+  assert.deepEqual([...attributed].map(([id, [entry]]) => [id, entry.linkedBy]),
+    [['cb:api', 'operand'], ['cb:route', 'operand']]);
+});
+
+test('attributes evidence files and ignores non-path predicate arguments, ambiguous operands and ghost boxes', () => {
+  const map = { nodes: [box('cb:api', ['backend/api.js']), box('cb:db', ['backend/db.js']),
+    box('cb:other', ['wrong-name']), { ...box('cb:ghost', ['old.js']), revisionSide: 'base' }] };
+  const claims = [claim('evidence', 'missing.js'), claim('function-name', null, {
+    predicate: { op: 'defines', args: ['missing.js', 'wrong-name'] }
+  }), claim('ambiguous', 'backend/db.js'), claim('ghost', 'old.js')];
+  const checks = [status('evidence', { evidence: ['backend/api.js:8 -> backend/db.js'] }), status('function-name'),
+    status('ambiguous', { value: 'unchecked', reason: 'ambiguous bare name' }), status('ghost')];
+  const projection = projectIntent(map, intent(claims, checks));
+  assert.deepEqual(Object.entries(projection.byBox).map(([id, [entry]]) => [id, entry.claimId, entry.linkedBy]),
+    [['cb:api', 'evidence', 'evidence'], ['cb:db', 'evidence', 'evidence']]);
+  assert.deepEqual(projection.unlinked.map(entry => entry.claimId), ['function-name', 'ambiguous', 'ghost']);
+  assert.equal(projection.linkedCount, 1);
+  assert.equal(projection.unlinkedCount, 3);
+  assert.equal(projection.totals.holds, 3);
+  assert.equal(projection.totals.unchecked, 1);
+});
+
+test('prioritizes deepest boxes and caps each claim at five links', () => {
+  const file = 'backend/api.js';
+  const map = { nodes: [box('cb:root', [file]), box('cb:mid', [file], 'cb:root'),
+    ...Array.from({ length: 6 }, (_, i) => box('cb:' + i, [file], 'cb:mid'))] };
+  assert.deepEqual([...attributeClaims(map, intent([claim('a', file)], [status('a')])).keys()],
+    ['cb:0', 'cb:1', 'cb:2', 'cb:3', 'cb:4']);
+});
+
+test('lists only the first 20 unlinked claims and counts all claims by status', () => {
+  const claims = Array.from({ length: 24 }, (_, i) => claim('c' + i, null, { kind: 'descriptive', elements: ['api'] }));
+  const statuses = claims.map(({ id }) => status(id, { value: 'unchecked', unanchored: true }));
+  const projection = projectIntent({ nodes: [box('cb:api', ['api.js'])] }, intent(claims, statuses));
+  assert.deepEqual(projection.byBox, {});
+  assert.equal(projection.totals.unchecked, 24);
+  assert.equal(projection.unlinkedCount, 24);
+  assert.deepEqual(projection.unlinked.map(entry => entry.claimId), claims.slice(0, 20).map(item => item.id));
+  assert.equal(projectIntent({ nodes: [] }, { available: false }), undefined);
+});
+
+test('classifies documentation using path segments and filenames', () => {
+  for (const [doc, kind] of Object.entries({
+    'decisions/db.md': 'decision', 'docs/adr/runtime.md': 'decision', 'docs/ADR-001.md': 'decision', 'DR-002.md': 'decision',
+    'docs/requirements/usability.md': 'requirement', 'AGENTS.md': 'agent-rules', 'api/CLAUDE.md': 'agent-rules',
+    '.cursorrules': 'agent-rules', 'plans/week-1.md': 'plan/spec', 'docs/specs/cache.md': 'plan/spec',
+    'docs/spec-v1.md': 'plan/spec', 'plan.md': 'plan/spec', 'docs/requirements.md': 'other', 'README.md': 'other'
+  })) assert.equal(documentKind(doc), kind, doc);
+});
+
+test('uses current operand resolution for pending claims and parses line-scoped coverage evidence', () => {
+  const map = { nodes: [box('cb:api', ['src/api.js']), box('cb:test', ['tests/api.js'])] };
+  const claims = [claim('pending', 'api.js'), claim('coverage', 'src/'), claim('literal', null, {
+    predicate: { op: 'defines', args: ['src/api.js#not-a-filename', 'fn'] }
+  })];
+  const statuses = [status('pending', { value: 'pending', reason: 'source document changed in this turn',
+    resolvedArgs: ['tests/api.js'], operandReason: 'resolved bare name' }),
+    status('coverage', { value: 'unchecked', reason: 'incomplete evidence',
+      evidence: ['tests/api.js:12: imports package not captured'] }),
+    status('literal', { value: 'unchecked', reason: 'no predicate' })];
+  const projected = projectIntent(map, intent(claims, statuses));
+  assert.deepEqual(projected.byBox['cb:test'].map(entry => [entry.claimId, entry.status, entry.linkedBy]),
+    [['pending', 'pending', 'operand'], ['coverage', 'unchecked', 'evidence']]);
+  assert.deepEqual(projected.byBox['cb:api'].map(entry => entry.claimId), ['coverage']);
+  assert.deepEqual(projected.unlinked.map(entry => entry.claimId), ['literal']);
+});

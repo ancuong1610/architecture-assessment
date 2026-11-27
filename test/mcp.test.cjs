@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline/promises');
 const { once } = require('node:events');
+const { Worker } = require('node:worker_threads');
 const test = require('node:test');
 const { snapshot, validateFocus, VIEW } = require('../src/snapshot.cjs');
 const { beginTurn, endTurn, recordTouched } = require('../src/turns.cjs');
@@ -192,6 +193,14 @@ test('focus_view publishes exact unified IDs and get_view_state resolves them', 
     assert.equal(draft.action, 'focus');
     assert.equal(draft.fingerprint, result.fingerprint);
   }
+  const worker = new Worker(path.resolve(__dirname, '../src/worker.cjs'), {
+    workerData: { root, includeMapState: true, options: {} }
+  });
+  t.after(() => worker.terminate());
+  const [{ result: snapshotResult, error }] = await once(worker, 'message');
+  assert.equal(error, undefined);
+  assert.deepEqual(snapshotResult.focus?.nodes, [inner]);
+  assert.equal(snapshotResult.focus.action, 'focus');
   write('.architecture-assessment/selection.json', JSON.stringify({
     fingerprint: runtime.fingerprint, nodes: [inner]
   }));

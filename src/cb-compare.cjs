@@ -54,30 +54,57 @@ function changedLine(method, ranges) {
   return range && Math.max(range[0], method.start);
 }
 
-function methodReasons(before, after, changedLines) {
+function methodChange(previous, method, changedLines) {
+  const ranges = changedLines.get(method.file);
+  const headLine = changedLine(method, ranges?.after);
+  const baseLine = changedLine(previous, ranges?.before);
+  if (method.hash && previous.hash && method.hash !== previous.hash) {
+    return { side: 'head', line: headLine ?? method.start, detail: 'Method content changed' };
+  }
+  if (headLine !== undefined) return { side: 'head', line: headLine, detail: 'Changed Git lines overlap the method' };
+  if (baseLine !== undefined) return { side: 'base', line: baseLine, detail: 'Removed Git lines overlap the method' };
+}
+
+function methodReasons(before, after, baseMethods, headMethods, changedLines, sameFile) {
   const reasons = [];
-  function add(kind, method, side, line = method.start, detail) {
-    reasons.push({ kind, name: method.qualifiedName, file: method.file, line, side, detail });
+  let movedIn = 0;
+  let movedOut = 0;
+  let unverified = 0;
+  const sameContent = (left, right) => (left.hash && left.hash === right.hash) || sameFile(left.file);
+  function add(kind, method, location) {
+    reasons.push({ kind, name: method.qualifiedName, file: method.file, line: method.start, ...location });
   }
   for (const [key, method] of after) {
-    const previous = before.get(key);
+    const previous = baseMethods.get(key);
     if (!previous) {
-      add('added', method, 'head');
+      add('added', method, { side: 'head' });
       continue;
     }
-    const ranges = changedLines.get(method.file);
-    const headLine = changedLine(method, ranges?.after);
-    const baseLine = changedLine(previous, ranges?.before);
-    if (method.hash && previous.hash && method.hash !== previous.hash) {
-      add('changed', method, 'head', headLine ?? method.start, 'Method content changed');
-    } else if (headLine !== undefined) {
-      add('changed', method, 'head', headLine, 'Changed Git lines overlap the method');
-    } else if (baseLine !== undefined) {
-      add('changed', previous, 'base', baseLine, 'Removed Git lines overlap the method');
+    const change = methodChange(previous, method, changedLines);
+    if (change) add('changed', method, change);
+    else if (!before.has(key)) {
+      if (sameContent(previous, method)) movedIn++;
+      else unverified++;
     }
   }
-  for (const [key, method] of before) if (!after.has(key)) add('removed', method, 'base');
-  return reasons;
+  for (const [key, method] of before) {
+    if (after.has(key)) continue;
+    const current = headMethods.get(key);
+    if (!current) {
+      add('removed', method, { side: 'base' });
+      continue;
+    }
+    const change = methodChange(method, current, changedLines);
+    if (change) add('changed', method, change);
+    else if (sameContent(method, current)) movedOut++;
+    else unverified++;
+  }
+  return { reasons, unverified, movement: movedIn || movedOut ? { kind: 'regrouped', movedIn, movedOut } : undefined };
+}
+
+function descendantStatus(children) {
+  if (children.some(status => ['modified', 'added', 'deleted'].includes(status))) return 'modified';
+  return children.includes('regrouped') ? 'regrouped' : 'unchanged';
 }
 
 function relationIndex(analysis, resolve) {
@@ -134,50 +161,45 @@ function diffAnalyses(base, head, { changedLines = new Map() } = {}) {
   }
   const resolve = id => baseToHead.get(id) ?? ghosts.get(id);
   const empty = new Map();
-  const baseMethods = new Set([...base.methods.values()].map(methodKey));
-  const headMethods = new Set([...head.methods.values()].map(methodKey));
-  function explainMoves(reasons) {
-    for (const reason of reasons) {
-      const key = reason.file + '|' + reason.name;
-      if (reason.kind === 'added' && baseMethods.has(key)) reason.detail = 'Method moved into this component';
-      if (reason.kind === 'removed' && headMethods.has(key)) reason.detail = 'Method moved out of this component';
-    }
-    return reasons;
+  const baseMethods = new Map([...base.methods.values()].map(method => [methodKey(method), method]));
+  const headMethods = new Map([...head.methods.values()].map(method => [methodKey(method), method]));
+  function sameFile(file) {
+    const hash = base.files.get(file)?.contentHash;
+    return !!hash && hash === head.files.get(file)?.contentHash;
+  }
+  function change(before, after, unmatched) {
+    const { reasons, movement, unverified } = methodReasons(before, after, baseMethods, headMethods, changedLines, sameFile);
+    const status = reasons.length ? unmatched ?? 'modified' :
+      movement && !unverified ? 'regrouped' : unmatched ?? 'unchanged';
+    if (movement) reasons.push(movement);
+    if (unverified) reasons.push({ kind: 'unverified-moves', count: unverified });
+    return { status, reasons };
   }
   for (const [id, next] of after) {
     const baseId = headToBase.get(id);
     const prev = before.get(baseId);
-    const reasons = explainMoves(methodReasons(prev?.methods ?? empty, next.methods, changedLines));
-    if (prev && (!prev.methods.size || !next.methods.size)) {
-      for (const [from, to, kind, side] of [[next.files, prev.files, 'added', 'head'],
-        [prev.files, next.files, 'removed', 'base']]) {
-        for (const file of from) if (!to.has(file)) {
-          reasons.push({ kind, name: file, file, line: 1, side, detail: 'File membership changed' });
-        }
-      }
-    }
     const renamedFrom = prev && prev.component.title !== next.component.title ? prev.component.title : undefined;
-    const status = !prev ? 'added' : reasons.length ? 'modified' : 'unchanged';
     components.set(id, { ...next.component, children: [...next.component.children],
-      status, reasons, renamedFrom, baseId, headId: id });
+      ...change(prev?.methods ?? empty, next.methods, prev ? undefined : 'added'), renamedFrom, baseId, headId: id });
   }
   for (const [baseId, id] of ghosts) {
     const { component, methods } = before.get(baseId);
-    const parent = baseToHead.get(component.parent) ?? null;
-    const reasons = explainMoves(methodReasons(methods, empty, changedLines));
-    components.set(id, { ...component, id, parent, children: [], status: 'deleted', reasons, baseId });
+    const parent = resolve(component.parent) ?? null;
+    components.set(id, { ...component, id, parent, children: [], ...change(methods, empty, 'deleted'), baseId });
+  }
+  for (const id of ghosts.values()) {
+    const { parent } = components.get(id);
     if (parent !== null) components.get(parent).children.push(id);
   }
   const roots = [...components.values()].filter(component => component.parent === null).map(component => component.id).sort(byId);
   function rollup(id) {
     const component = components.get(id);
-    for (const childId of component.children.sort(byId)) {
-      const child = rollup(childId);
-      if (child.status !== 'unchanged' && component.status !== 'added' && component.status !== 'deleted') {
-        component.status = 'modified';
-        const { file, line, side } = child.reasons.find(reason => reason.file) ?? {};
-        component.reasons.push({ kind: 'child', name: child.title, status: child.status, file, line, side });
-      }
+    const children = component.children.sort(byId).map(rollup);
+    const status = descendantStatus(children.map(child => child.status));
+    if (status === 'modified' || (status === 'regrouped' && component.status === 'unchanged')) component.status = status;
+    for (const child of children) if (child.status !== 'unchanged') {
+      const { file, line, side } = child.reasons.find(reason => reason.file) ?? {};
+      component.reasons.push({ kind: 'child', name: child.title, status: child.status, file, line, side });
     }
     return component;
   }
@@ -185,4 +207,4 @@ function diffAnalyses(base, head, { changedLines = new Map() } = {}) {
   return { components, roots, baseToHead, ghosts, relations: compareRelations(base, head, resolve) };
 }
 
-module.exports = { diffAnalyses };
+module.exports = { diffAnalyses, descendantStatus };

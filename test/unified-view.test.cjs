@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { measureCard, edgeLabels } = require('../media/unified-view.js');
+const { measureCard, edgeLabels, agentFocusTarget } = require('../media/unified-view.js');
 
 const measure = (text, part) => text.length * ({ title: 8, kind: 6, counts: 7 }[part]);
 const card = (overrides = {}) => ({
@@ -53,4 +53,31 @@ test('chooses short labels from runtime kinds and shows full labels on hover', (
   const calls = { kind: 'calls', label: 'calls REST endpoint' };
   assert.deepEqual(edgeLabels(calls, false), { short: '', full: '' });
   assert.deepEqual(edgeLabels(calls, true), { short: '', full: calls.label });
+});
+
+test('agent-focus routes a known unified target with its ancestors and leaves legacy or highlight messages alone', () => {
+  const nodes = new Map([
+    ['cb:root', { id: 'cb:root', parent: null }],
+    ['cb:part', { id: 'cb:part', parent: 'cb:root' }],
+    ['cb:leaf', { id: 'cb:leaf', parent: 'cb:part' }]
+  ]);
+  const focus = { action: 'focus', nodes: ['cb:leaf'] };
+  assert.deepEqual(agentFocusTarget({ type: 'agent-focus', focus }, nodes),
+    { id: 'cb:leaf', ancestors: ['cb:root', 'cb:part'] });
+  assert.equal(agentFocusTarget({ type: 'agent-focus', focus: { ...focus, nodes: ['file:main.js'] } }, nodes), undefined);
+  assert.equal(agentFocusTarget({ type: 'agent-focus', focus: { ...focus, action: 'highlight' } }, nodes), undefined);
+  assert.equal(agentFocusTarget({ type: 'unified', focus }, nodes), undefined);
+});
+
+test('groups document claims in inspector order and budgets space for both card badges', () => {
+  const { groupDocumentClaims } = require('../media/unified-view.js');
+  const entries = ['other', 'agent-rules', 'decision', 'requirement', 'plan/spec', 'decision'].map(docKind => ({ docKind }));
+  const groups = groupDocumentClaims(entries);
+  assert.deepEqual(groups.map(group => group.label), ['Why', 'Requires', 'Rules', 'Plans', 'Described']);
+  assert.deepEqual(groups[0].entries, [entries[2], entries[5]]);
+  assert.deepEqual(groupDocumentClaims([]), []);
+  const withDocs = measureCard(card({ documentCounts: { total: 15, contradicted: 3 } }), measure);
+  assert.deepEqual(withDocs.badges.map(([label]) => label), ['docs 15', '3 contradicted']);
+  assert.ok(withDocs.width > measureCard(card(), measure).width);
+  assert.deepEqual(measureCard(card({ documentCounts: { total: 1, contradicted: 0 } }), measure).badges.map(([label]) => label), ['docs 1']);
 });

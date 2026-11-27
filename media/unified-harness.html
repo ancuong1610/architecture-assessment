@@ -43,7 +43,11 @@
         for (const field of ['nodes', 'relations', 'flows']) {
           if (!Array.isArray(model[field])) throw new Error(`Model field ${field} must be an array. Re-run scripts/dump-unified.cjs.`);
         }
-        view.receive({ type: 'unified', model });
+        if (model.comparison && (typeof model.comparison.base !== 'string' || typeof model.comparison.head !== 'string')) {
+          throw new Error('Comparison requires base and head labels. Re-run scripts/dump-unified.cjs.');
+        }
+        const { intent, ...graph } = model;
+        view.receive({ type: 'unified', model: graph, intent });
       } catch (error) {
         view.receive({ type: 'unified-error', reason: error.message + ' Serve this directory over HTTP.' });
       }

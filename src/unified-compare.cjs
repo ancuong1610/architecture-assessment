@@ -6,12 +6,14 @@ const { changedFilesFromNameStatus } = require('./model-diff.cjs');
 const { loadModel } = require('./system-model.cjs');
 const { modelAt } = require('./model-at.cjs');
 const { analysisAt } = require('./cb-at-commit.cjs');
-const { diffAnalyses } = require('./cb-compare.cjs');
+const { diffAnalyses, descendantStatus } = require('./cb-compare.cjs');
 const { composeUnified } = require('./unified-model.cjs');
 
 function mergedStatus(first, second) {
   if (first === 'unchanged') return second;
   if (second === 'unchanged' || first === second) return first;
+  if (first === 'regrouped') return second;
+  if (second === 'regrouped') return first;
   return 'modified';
 }
 
@@ -67,22 +69,20 @@ function composeComparison(base, head, lines) {
       reasons: [...previous.reasons, ...change.reasons], renamedFrom: change.renamedFrom ?? previous.renamedFrom };
   }
 
+  const ghosts = [];
   for (const component of diff.components.values()) {
     const { status, reasons, renamedFrom, baseId, headId } = component;
     const change = { status, reasons, renamedFrom };
     const boxId = headId === undefined ? 'cb:' + component.id : commonBox(afterBoxes.get(headId) ?? []);
     if (!boxId) continue;
     if (headId === undefined) {
-      const parent = component.parent === null ? null : commonBox(afterBoxes.get(component.parent) ?? []) ?? null;
+      const parent = component.parent === null ? null : diff.components.get(component.parent)?.headId === undefined
+        ? 'cb:' + component.parent : commonBox(afterBoxes.get(component.parent) ?? []) ?? null;
       const ghost = { id: boxId, parent, title: component.title, description: component.description,
         source: 'codeboarding', kind: 'component', files: component.files, methods: component.methods,
         keyEntities: component.keyEntities, children: [], canExpand: false, revisionSide: 'base', change };
       nodes.set(boxId, ghost);
-      if (parent) {
-        const node = nodes.get(parent);
-        node.children.push(boxId);
-        node.canExpand = true;
-      }
+      ghosts.push(ghost);
     } else {
       mark(nodes.get(boxId), change);
     }
@@ -91,17 +91,29 @@ function composeComparison(base, head, lines) {
       remap.set(previous, boxId);
     }
   }
+  for (const ghost of ghosts) {
+    const parent = nodes.get(ghost.parent);
+    if (parent) {
+      parent.children.push(ghost.id);
+      parent.canExpand = true;
+    }
+  }
   // Containers created by the runtime projection also show changes to the boxes they contain.
   function rollup(node) {
     const children = node.children.map(id => nodes.get(id));
     for (const child of children) rollup(child);
     const changed = children.filter(child => child.change.status !== 'unchanged');
     node.change ??= { status: 'unchanged', reasons: [] };
-    if (changed.length && node.change.status === 'unchanged') {
-      node.change = { status: 'modified', reasons: changed.map(child => {
+    const status = descendantStatus(changed.map(child => child.change.status));
+    if ((status === 'modified' && node.change.status !== 'modified') ||
+        (status === 'regrouped' && node.change.status === 'unchanged')) {
+      node.change.status = status;
+      for (const child of changed) {
+        if (node.change.reasons.some(reason => reason.kind === 'child' && reason.name === child.title &&
+            reason.status === child.change.status)) continue;
         const { file, line, side } = child.change.reasons.find(reason => reason.file) ?? {};
-        return { kind: 'child', name: child.title, status: child.change.status, file, line, side };
-      }) };
+        node.change.reasons.push({ kind: 'child', name: child.title, status: child.change.status, file, line, side });
+      }
     }
   }
   result.nodes = [...nodes.values()];

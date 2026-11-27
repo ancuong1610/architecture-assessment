@@ -54,6 +54,7 @@ const architecture = createArchitectureView({
   send, redraw: render, rememberTurn: value => { state.lastTurnVisible = value }
 })
 const gitView = createGitView({ send, redraw: () => { if (state.tab === 'git') render() } })
+let pendingUnifiedFocus
 let unifiedTourSeen = remembered.unifiedTourSeen || false
 const unifiedView = typeof createUnifiedView === 'function' ? createUnifiedView({
   send, redraw: () => { if (state.tab === 'architecture') render() }, tourSeen: unifiedTourSeen,
@@ -64,6 +65,21 @@ const unifiedView = typeof createUnifiedView === 'function' ? createUnifiedView(
 function persist() {
   vscode.setState({ tab: state.tab, scope: state.scope, selected: state.selected,
     selectedIds: [...state.selectedIds], lastTurnVisible: state.lastTurnVisible, unifiedTourSeen })
+}
+
+function revealUnifiedFocus(focus) {
+  if (!unifiedView?.hasModel()) return false
+  const previousTab = state.tab
+  const previousQuery = state.query
+  state.tab = 'architecture'
+  state.query = ''
+  if (unifiedView.receive({ type: 'agent-focus', focus })) {
+    persist()
+    return true
+  }
+  state.tab = previousTab
+  state.query = previousQuery
+  return false
 }
 
 function updateSnapshot(snapshot) {
@@ -105,9 +121,14 @@ function updateSnapshot(snapshot) {
   const focusKey = snapshot.focus ? JSON.stringify(snapshot.focus) : null
   const openFocus = snapshot.focus && focusKey !== state.previousFocus &&
     (snapshot.focus.action === 'focus' || !snapshot.focus.action)
-  if (openFocus && snapshot.focus.nodes?.[0] && (snapshot.system || legacyArchitecture())) {
-    architecture.reveal(snapshot.focus.nodes[0])
-    state.tab = 'architecture'
+  if (focusKey !== state.previousFocus) pendingUnifiedFocus = undefined
+  if (openFocus && snapshot.focus.nodes?.[0]) {
+    const revealed = revealUnifiedFocus(snapshot.focus)
+    pendingUnifiedFocus = unifiedView && !revealed ? snapshot.focus : undefined
+    if (!revealed && (snapshot.system || legacyArchitecture())) {
+      architecture.reveal(snapshot.focus.nodes[0])
+      state.tab = 'architecture'
+    }
   }
   state.previousFocus = focusKey
   render()
@@ -1121,6 +1142,9 @@ window.addEventListener('message', ({ data }) => {
       persist()
     }
     unifiedView?.receive(data)
+    if (data.type === 'unified' && pendingUnifiedFocus && revealUnifiedFocus(pendingUnifiedFocus)) {
+      pendingUnifiedFocus = undefined
+    }
   } else if (data?.type === 'snapshot') {
     state.refreshing = false
     state.error = null

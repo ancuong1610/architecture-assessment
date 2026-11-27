@@ -5,7 +5,7 @@ const { snapshot, git, localFile, readJson, validateFocus, VIEW } = require('./s
 const { qualifiedName } = require('./intent.cjs');
 const { intentFixPrompt } = require('./map-state.cjs');
 const { writeFocusDraft } = require('./visual-focus.cjs');
-const { readTurns, latestTurn, readIntent, carryPending, LOCAL_GIT, SELECTION } = require('./turns.cjs');
+const { readTurns, latestTurn, readCurrentIntent, LOCAL_GIT, SELECTION } = require('./turns.cjs');
 const { OPERATIONS, textOperands } = require('./intent-text.cjs');
 const { loadModel } = require('./system-model.cjs');
 const { parseAnalysis } = require('./cb-analysis.cjs');
@@ -484,11 +484,11 @@ function claimFilterForElement(context, node) {
 
 async function getIntent(context, { element, document, status, time, session, index }) {
   if (index !== undefined && session === undefined) throw new ToolError('A turn index requires a session.');
-  const turns = await readTurns(context.root);
   let intent;
   let snapshotFingerprint = context.graph.fingerprint;
-  if (session === undefined) intent = carryPending(await readIntent(context.root, context.graph), latestTurn(turns)?.intent);
+  if (session === undefined) intent = await readCurrentIntent(context.root, context.graph);
   else {
+    const turns = await readTurns(context.root);
     const turn = latestTurn(turns.filter(turn => turn.session === session && (index === undefined || turn.index === index)));
     if (!turn) return { claims: [], note: 'No matching completed turn.' };
     intent = turn.intent;

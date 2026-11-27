@@ -225,3 +225,66 @@ async function waitForMessages(messages, count) {
   for (let attempt = 0; attempt < 100 && messages.length < count; attempt++) await delay(20);
   assert.equal(messages.length, count);
 }
+
+test('publishes and refreshes document intent, and opens only the anchored document for a published claim', async t => {
+  const { tab, root, write, ready, messages, shown, watchers } = await fixture(t);
+  const { CLAIMS } = require('../src/turns.cjs');
+  const file = 'web/handlers.js';
+  const doc = 'docs/requirements/web.md';
+  const quote = 'The web handler is present.';
+  await write(file, 'export function handler() {}\n');
+  await write(doc, '# Web\n\n' + quote + '\n');
+  await write('other.md', '# Other\n');
+  await write(analysisPath, analysis);
+  await write(MODEL_PATH, model);
+  await ready();
+  assert.equal(Object.hasOwn(messages.at(-1), 'intent'), false);
+  await write(CLAIMS, { claims: [
+    { id: 'web-claim', doc, quote, kind: 'structural', predicate: { op: 'exists', args: [file] }, lines: [100, 101] },
+    { id: 'unanchored', doc, quote: 'A moved quote', kind: 'descriptive', lines: [1, 1] }
+  ] });
+  watchers.get(CLAIMS).create();
+  await waitForMessages(messages, 2);
+  const { intent } = messages.at(-1);
+  assert.equal(intent.linkedCount, 1);
+  assert.equal(intent.unlinkedCount, 1);
+  assert.deepEqual(Object.values(intent.byBox)[0][0].lines, [3, 3]);
+  assert.equal(intent.unlinked[0].unanchored, true);
+  const openDoc = claimId => tab.receive({ type: 'unified-open-doc', claimId, file: 'other.md', line: 1 });
+  await openDoc('made-up');
+  await openDoc('unanchored');
+  assert.deepEqual(shown, []);
+  await openDoc('web-claim');
+  assert.equal(shown[0].document.uri.fsPath, path.join(root, doc));
+  assert.equal(shown[0].options.selection.start.line, 2);
+
+  await fs.rm(path.join(root, CLAIMS));
+  watchers.get(CLAIMS).delete();
+  await waitForMessages(messages, 3);
+  assert.equal(Object.hasOwn(messages.at(-1), 'intent'), false);
+  await openDoc('web-claim');
+  assert.equal(shown.length, 1);
+});
+
+test('a document refresh during comparison reveal preserves reveal and the comparison identity', async t => {
+  const { tab, write, messages, ready, watchers } = await fixture(t);
+  const { CLAIMS } = require('../src/turns.cjs');
+  await write(analysisPath, analysis);
+  await write(MODEL_PATH, model);
+  await ready();
+  const parsed = parseAnalysis(analysis);
+  const shown = tab.showComparison({ base: { label: 'Base', model, analysis: parsed },
+    head: { label: 'Head', model, analysis: parsed } }, true);
+  watchers.get(CLAIMS).change();
+  await shown;
+  await waitForMessages(messages, 2);
+  const first = messages.at(-1);
+  assert.equal(first.reveal, true);
+  assert.ok(Number.isSafeInteger(first.comparisonId));
+  watchers.get(CLAIMS).change();
+  await waitForMessages(messages, 3);
+  assert.equal(messages.at(-1).reveal, false);
+  assert.equal(messages.at(-1).comparisonId, first.comparisonId);
+  await tab.receive({ type: 'unified-swap' });
+  assert.notEqual(messages.at(-1).comparisonId, first.comparisonId);
+});

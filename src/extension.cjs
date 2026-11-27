@@ -554,7 +554,10 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
   const saves = vscode.workspace.onDidSaveTextDocument(document => {
     if (document.uri.scheme !== 'file') return;
     const relative = path.relative(root, document.uri.fsPath);
-    if (relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)) changed();
+    if (relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)) {
+      changed();
+      unifiedTab?.sourceChanged();
+    }
   });
 
   async function openSource(file, line, revealLine = true) {
@@ -652,6 +655,7 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
           break;
         case 'unified-ready':
         case 'unified-open-code':
+        case 'unified-open-doc':
         case 'unified-analyze':
         case 'unified-compare':
         case 'unified-swap':
@@ -721,7 +725,7 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
           break;
         }
         case 'extract-claims':
-          if (current?.intent) await vscode.commands.executeCommand('architectureAssessment.extractClaims', folder);
+          if (unifiedTab || current?.intent) await vscode.commands.executeCommand('architectureAssessment.extractClaims', folder);
           break;
         case 'diff':
           await openDiff(message.file, message.line);
