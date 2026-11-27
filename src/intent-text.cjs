@@ -1125,4 +1125,4 @@ async function checkTextPredicate(root, graph, { op, args }, inventory, coverage
     : checkText(root, inventory, op, args, getPython);
 }
 
-module.exports = { OPERATIONS, checkTextPredicate, operandResolver, textInventory, textOperands };
+module.exports = { OPERATIONS, checkTextPredicate, operandResolver, parseIntentToml, textInventory, textOperands };

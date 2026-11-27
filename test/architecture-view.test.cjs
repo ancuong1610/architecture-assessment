@@ -20,6 +20,9 @@ class Element {
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; }
   get firstElementChild() { return this.children[0]; }
+  querySelectorAll(selector) {
+    return all(this).slice(1).filter(node => node.dataset.node && selector === '[data-node]');
+  }
   cloneNode(deep) {
     const copy = new Element(this.tagName);
     copy.attributes = { ...this.attributes };
@@ -64,7 +67,7 @@ const system = {
   meta: { runtimeDetected: true }
 };
 
-async function mount(fields = {}, { remembered = {}, startView = 'architecture' } = {}) {
+async function mount(fields = {}, { remembered = {}, startView = 'architecture', unified = false } = {}) {
   const app = new Element('main');
   app.dataset.startView = startView;
   const messages = [];
@@ -89,7 +92,29 @@ async function mount(fields = {}, { remembered = {}, startView = 'architecture' 
       createElement: tag => new Element(tag),
       createElementNS: (_, tag) => new Element(tag)
     },
-    window
+    window,
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+    createUnifiedView: unified ? ({ redraw }) => {
+      let model;
+      return {
+        hasModel: () => !!model,
+        isComparing: () => false,
+        selection: () => [],
+        receive(message) {
+          if (message.type === 'agent-focus') return false;
+          model = message.model;
+          redraw();
+        },
+        render(container) {
+          if (!model) return false;
+          const graph = new Element('section');
+          graph.textContent = 'Unified graph';
+          container.append(graph);
+          return true;
+        }
+      };
+    } : undefined
   });
   for (const name of ['architecture-view.js', 'git-view.js', 'map.js']) {
     const file = path.join(__dirname, '../media', name);
@@ -115,6 +140,29 @@ async function mount(fields = {}, { remembered = {}, startView = 'architecture' 
   const receive = data => events.message({ data });
   return { app, messages, byClass, btn, card, doubleClick, key, snapshot, resize, receive };
 }
+
+test('legacy focus, Last turn and imported snapshots can replace the visible unified map', async () => {
+  const { app, btn, card, receive } = await mount({ intent: {} }, { unified: true });
+  receive({ type: 'unified', model: {} });
+  assert.match(app.textContent, /Unified graph/);
+  btn('Last turn').click();
+  assert.doesNotMatch(app.textContent, /Unified graph/);
+  assert.match(app.textContent, /No completed agent turn yet/);
+  btn('Show unified map').click();
+  receive({ type: 'agent-focus', focus: { nodes: ['file:api/main.ts'] } });
+  assert.doesNotMatch(app.textContent, /Unified graph/);
+  assert.ok(card(api.id));
+  btn('Show unified map').click();
+  receive({ type: 'snapshot', revealImport: true, snapshot: {
+    nodes: [ { id: 'imported', kind: 'component', label: 'Imported component' } ], edges: [],
+    project: 'Imported project', origin: 'CodeBoarding imported map', overview: {}, fingerprint: 'imported'
+  } });
+  assert.doesNotMatch(app.textContent, /Unified graph/);
+  assert.match(app.textContent, /Imported component/);
+  receive({ type: 'unified', model: {}, reveal: true, imported: true });
+  assert.match(app.textContent, /Unified graph/);
+  assert.ok(btn('Use local map'));
+});
 
 test('tabs are Project, Architecture, Git, Ask Codex and History link and omit retired perspectives', async () => {
   const { app, btn, byClass, messages } = await mount({ intent: {}, review: {}, focus: { nodes: [frontend.id] } },

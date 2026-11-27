@@ -5,7 +5,7 @@ const fs = require('node:fs/promises');
 const { constants: { X_OK } } = require('node:fs');
 const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
 const { GIT_OPTIONS, localGit } = require('./architecture-history.cjs');
-const { resolveTarget, assertKnownRef, branchOverview, compareRefs } = require('./branch-overview.cjs');
+const { resolveTarget, assertKnownRef, branchOverview, compareRefs, mergeBase } = require('./branch-overview.cjs');
 const { modelAt } = require('./model-at.cjs');
 const { FILE_LIMIT, changedFilesFromNameStatus, claimStrength, testOnlyEdge } = require('./model-diff.cjs');
 const { loadModel } = require('./system-model.cjs');
@@ -148,7 +148,7 @@ function selectedFiles(result) {
   return { head, base };
 }
 
-function createGitTab({ root, panel, vscode, folderUri, storageDirectory }) {
+function createGitTab({ root, panel, vscode, folderUri, storageDirectory, onShowArchitecture }) {
   let lastCompare;
   let active;
   let summaryRun;
@@ -291,6 +291,21 @@ function createGitTab({ root, panel, vscode, folderUri, storageDirectory }) {
     });
   }
 
+  async function showArchitecture(message, signal, progress) {
+    if (vscode.workspace.isTrusted === false) throw new Error('Trust this workspace before running CodeBoarding analysis.');
+    const selected = lastCompare;
+    if (!onShowArchitecture || !selected || message.base !== selected.base || message.head !== selected.head) {
+      throw new Error('Open the architecture map from the latest Git comparison.');
+    }
+    const { data } = selected;
+    const base = data.mode === 'two-dot' ? await mergeBase(root, data.fork, data.head) : data.base;
+    if (!base) throw new Error('The selected Git branches have no available merge base.');
+    signal.throwIfAborted();
+    const ref = (data.other ?? data.branch).replace(/^refs\/(?:heads|remotes)\//, '');
+    await onShowArchitecture({ base, head: data.head, baseLabel: 'Merge base · ' + base.slice(0, 7),
+      headLabel: ref + ' · ' + data.head.slice(0, 7) }, { signal, onProgress: message => progress.report({ message }) });
+  }
+
   async function receive(message) {
     if (disposed) return;
     const type = message?.type;
@@ -301,8 +316,9 @@ function createGitTab({ root, panel, vscode, folderUri, storageDirectory }) {
       catch (failure) { error(type, failure); }
       return;
     }
-    const title = { 'git-overview': 'Reading Git branches', 'git-compare': 'Comparing Git branches', 'git-fetch': 'Fetching Git branches' }[type];
-    if (!title || !['git-overview', 'git-compare', 'git-fetch'].includes(type)) {
+    const title = { 'git-overview': 'Reading Git branches', 'git-compare': 'Comparing Git branches',
+      'git-fetch': 'Fetching Git branches', 'git-show-architecture': 'Comparing Git on the architecture map' }[type];
+    if (!title || !['git-overview', 'git-compare', 'git-fetch', 'git-show-architecture'].includes(type)) {
       error(type, new Error('Unsupported Git action.'));
       return;
     }
@@ -328,23 +344,30 @@ function createGitTab({ root, panel, vscode, folderUri, storageDirectory }) {
       }
       signal.throwIfAborted();
       const data = await vscode.window.withProgress({ title, location: vscode.ProgressLocation.Notification, cancellable: true },
-        async (_progress, token) => {
+        async (progress, token) => {
           const registration = token.onCancellationRequested(() => controller.abort());
           try {
             if (token.isCancellationRequested) controller.abort();
             if (type === 'git-fetch') await fetch(signal);
+            if (type === 'git-show-architecture') return await showArchitecture(message, signal, progress);
             return await runRead(root, message, signal);
           } finally {
             registration.dispose();
           }
         });
-      if (signal.aborted || active !== operation || disposed) return;
+      if (active !== operation || disposed) return;
+      if (type === 'git-show-architecture') {
+        post(signal.aborted ? 'git-cancelled' : 'git-architecture-ready', { operation: type });
+        return;
+      }
+      if (signal.aborted) return;
       if (type === 'git-compare') {
         const { executable, codex } = await summaryOptions();
         if (signal.aborted || active !== operation || disposed) return;
         lastCompare = { base: data.base, head: data.head, data,
           source: selectedFiles(data), changed: new Map(data.files.map(file => [file.path, file])) };
         data.summaryOptions = { cli: !!executable, codex };
+        data.architectureMapAvailable = !!onShowArchitecture;
         data.focusId = message.focus?.id;
       }
       post(type === 'git-compare' ? 'git-compare-result' : 'git-overview-result', { data });

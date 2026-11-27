@@ -37,6 +37,7 @@ test('modelAt matches a plain tree skeleton with matching current-map descriptio
   assert.deepEqual(described, { ...expected, nodes: expected.nodes.map(node => node === customer
     ? { ...node, ...description, describedBy: 'current-map' } : node) });
   assert.deepEqual(described.facts, { ...facts });
+  assert.deepEqual(await modelAt(root, commits.main, { cache: false, describeFromWorkspace: false }), expected);
   await assert.rejects(fs.stat(directoryFor(root)), { code: 'ENOENT' });
 });
 
@@ -171,4 +172,32 @@ test('materializeTree redacts every temporary prefix in an analysis error and re
   });
   assert.ok(temp);
   await assert.rejects(fs.stat(temp), { code: 'ENOENT' });
+});
+
+test('modelAt aborts during materialization, cleans up, and skips publishing a cache entry', async t => {
+  const { root, commits } = await createCompareRepo(t);
+  const controller = new AbortController();
+  const reason = new Error('Cancelled comparison');
+  const mkdtemp = fs.mkdtemp;
+  const writeFile = fs.writeFile;
+  let temporary;
+  let writes = 0;
+  t.mock.method(fs, 'mkdtemp', async template => {
+    temporary = await mkdtemp(template);
+    return temporary;
+  });
+  t.mock.method(fs, 'writeFile', async (file, contents, options) => {
+    if (temporary && file.startsWith(temporary + path.sep)) {
+      writes++;
+      assert.equal(options.signal, controller.signal);
+      await writeFile(file, contents, options);
+      controller.abort(reason);
+      return;
+    }
+    return writeFile(file, contents, options);
+  });
+  await assert.rejects(modelAt(root, commits.main, { signal: controller.signal }), error => error === reason);
+  assert.equal(writes, 1);
+  await assert.rejects(fs.stat(temporary), { code: 'ENOENT' });
+  await assert.rejects(fs.stat(directoryFor(root)), { code: 'ENOENT' });
 });

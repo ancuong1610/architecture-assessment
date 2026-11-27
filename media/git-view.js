@@ -99,9 +99,13 @@ function createGitView({ send, redraw }) {
           return
         }
         break
+      case 'git-architecture-ready':
+        if (pending !== 'git-show-architecture') return
+        break
       case 'git-cancelled':
         if (requested && !comparison) error = 'Comparison cancelled.'
         else if (message.operation === 'git-overview') error = 'Branch refresh cancelled.'
+        else if (message.operation === 'git-show-architecture') error = 'Architecture comparison cancelled.'
         break
       default: return
     }
@@ -526,6 +530,12 @@ function createGitView({ send, redraw }) {
     }
 
     const { summary } = comparison.diff
+    if (comparison.architectureMapAvailable) {
+      const show = button('Show on the architecture map', () =>
+        request('git-show-architecture', { base: comparison.base, head: comparison.head }))
+      show.disabled = !!pending
+      bar.append(show)
+    }
     const { files, flows, boxes } = summary.counts
     const [target, head] = other ? [refLabel(branch), refLabel(other)] : [refLabel(comparison.target), refLabel(branch)]
     const header = element('h2', 'git-compare-heading', `[${target} ◂ ${head}]`)
@@ -586,7 +596,8 @@ function createGitView({ send, redraw }) {
     view.setAttribute('aria-label', 'Git branches and comparisons')
     container.append(view)
     if (pending) {
-      const label = { 'git-overview': 'Reading Git branches…', 'git-compare': 'Comparing Git branches…', 'git-fetch': 'Fetching Git branches…' }[pending]
+      const label = { 'git-overview': 'Reading Git branches…', 'git-compare': 'Comparing Git branches…',
+        'git-fetch': 'Fetching Git branches…', 'git-show-architecture': 'Preparing the architecture comparison…' }[pending]
       const status = element('p', 'notice', label)
       status.setAttribute('role', 'status')
       view.append(status)

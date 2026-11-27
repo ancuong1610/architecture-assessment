@@ -18,7 +18,7 @@
     "architecture-assessment": "./bin/assessment.cjs"
   },
   "scripts": {
-    "check": "node --check src/extension.cjs && node --check src/worker.cjs && node --check src/map-state.cjs && node --check src/snapshot.cjs && node --check src/model-at.cjs && node --check src/model-diff.cjs && node --check src/branch-overview.cjs && node --check src/git-tab.cjs && node --check src/branch-summary.cjs && node --check test/branch-summary.test.cjs && node --check src/analyze.cjs && node --check src/codeboarding.cjs && node --check src/boarding-data.cjs && node --check src/boarding-view.cjs && node --check src/boarding-docs.cjs && node --check src/export-comparison.cjs && node --check src/polyglot.cjs && node --check src/intent.cjs && node --check src/intent-text.cjs && node --check src/extract.cjs && node --check src/git-evidence.cjs && node --check src/upstream.cjs && node --check src/slice-review.cjs && node --check src/pull-requests.cjs && node --check src/pr-dashboard.cjs && node --check media/map.js && node --check media/architecture-view.js && node --check media/git-view.js && node --check test/git-tab.test.cjs && node --check media/pr-dashboard.js && node --check bin/assessment.cjs && node --check src/architecture-history.cjs && node --check src/history-worker.cjs && node --check src/history-view.cjs && node --check src/codex-focus.cjs && node --check src/codex-cli.cjs && node --check src/codex-view.cjs && node --check media/history.js && node --check src/harness-bridge.cjs && node --check src/visual-focus.cjs && node --check src/history-patch.cjs && node --check src/codex-sessions.cjs && node --check src/turns.cjs && node --check src/mcp.cjs && node --check plugin/scripts/run-hook.cjs",
+    "check": "node --check src/extension.cjs && node --check src/worker.cjs && node --check src/map-state.cjs && node --check src/snapshot.cjs && node --check src/model-at.cjs && node --check src/model-diff.cjs && node --check src/branch-overview.cjs && node --check src/git-tab.cjs && node --check src/branch-summary.cjs && node --check test/branch-summary.test.cjs && node --check src/analyze.cjs && node --check src/codeboarding.cjs && node --check src/cb-analysis.cjs && node --check src/cb-engine.cjs && node --check test/cb-engine.test.cjs && node --check src/unified-model.cjs && node --check src/unified-intent.cjs && node --check src/unified-tab.cjs && node --check scripts/dump-unified.cjs && node --check src/boarding-data.cjs && node --check src/boarding-view.cjs && node --check src/boarding-docs.cjs && node --check src/export-comparison.cjs && node --check src/polyglot.cjs && node --check src/intent.cjs && node --check src/intent-text.cjs && node --check src/extract.cjs && node --check src/git-evidence.cjs && node --check src/upstream.cjs && node --check src/slice-review.cjs && node --check src/pull-requests.cjs && node --check src/pr-dashboard.cjs && node --check media/map.js && node --check media/unified-view.js && node --check media/architecture-view.js && node --check media/git-view.js && node --check test/git-tab.test.cjs && node --check media/pr-dashboard.js && node --check bin/assessment.cjs && node --check src/architecture-history.cjs && node --check src/history-worker.cjs && node --check src/history-view.cjs && node --check src/codex-focus.cjs && node --check src/codex-cli.cjs && node --check src/codex-view.cjs && node --check media/history.js && node --check src/harness-bridge.cjs && node --check src/visual-focus.cjs && node --check src/history-patch.cjs && node --check src/codex-sessions.cjs && node --check src/turns.cjs && node --check src/mcp.cjs && node --check plugin/scripts/run-hook.cjs",
     "test": "node --test test/*.test.cjs",
     "package": "vsce package --allow-missing-repository --skip-license --out architecture-assessment.vsix"
   },
@@ -77,6 +77,19 @@
           "default": "codeboarding",
           "scope": "machine",
           "description": "Command or absolute path to the official CodeBoarding CLI."
+        },
+        "architectureAssessment.codeboardingEngine": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Absolute path to a CodeBoarding research-nollm checkout with --safe-static and --no-llm support."
+        },
+        "architectureAssessment.codeboardingLlm": {
+          "type": "string",
+          "enum": ["none", "configured"],
+          "default": "none",
+          "scope": "machine",
+          "description": "Analyze without AI or use the configured CodeBoarding LLM provider after approval."
         },
         "architectureAssessment.codeboardingRenderExecutable": {
           "type": "string",
@@ -147,6 +160,11 @@
         "category": "Architecture Assessment"
       },
       {
+        "command": "architectureAssessment.analyzeCodeBoarding",
+        "title": "Analyze with CodeBoarding engine",
+        "category": "Architecture Assessment"
+      },
+      {
         "command": "architectureAssessment.compare",
         "title": "Open Map Against Git Baseline",
         "category": "Architecture Assessment"
@@ -170,6 +188,7 @@
   },
   "dependencies": {
     "cytoscape": "3.35.0",
+    "elkjs": "0.10.2",
     "typescript": "5.9.3",
     "yaml": "2.9.1"
   },

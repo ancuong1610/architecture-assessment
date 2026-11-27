@@ -136,8 +136,13 @@ async function git(root, args, { input, literalPathspecs = true, ...options } = 
   return result.stdout;
 }
 
-async function sourceGraph(root, pythonOptions) {
-  return require('./polyglot.cjs').augment(root, await require('./analyze.cjs').analyze(root), pythonOptions);
+async function sourceGraph(root, pythonOptions, { signal } = {}) {
+  signal?.throwIfAborted();
+  const graph = await require('./analyze.cjs').analyze(root);
+  signal?.throwIfAborted();
+  const augmented = await require('./polyglot.cjs').augment(root, graph, pythonOptions);
+  signal?.throwIfAborted();
+  return augmented;
 }
 
 function redactTemporaryPath(error, temp) {
@@ -147,6 +152,8 @@ function redactTemporaryPath(error, temp) {
 }
 
 async function materializeTree(root, commit, gitOptions, fn) {
+  const signal = gitOptions?.signal;
+  signal?.throwIfAborted();
   const top = (await git(root, ['rev-parse', '--show-toplevel'], gitOptions)).replace(/\r?\n$/, '');
   const prefix = path.relative(top, root).split(path.sep).join('/');
   if (prefix && !localPath(prefix)) throw new Error('Invalid Git workspace path.');
@@ -172,6 +179,7 @@ async function materializeTree(root, commit, gitOptions, fn) {
     blobs.set(oid, size);
   }
   let temp;
+  signal?.throwIfAborted();
   for (const directory of new Set([os.tmpdir(), os.homedir()])) {
     const location = await fs.realpath(directory).catch(() => null);
     if (!location) continue;
@@ -206,10 +214,11 @@ async function materializeTree(root, commit, gitOptions, fn) {
       }
       if (offset !== output.length) throw new Error('Unexpected data after Git baseline blobs.');
       for (const { file, oid } of files) {
+        signal?.throwIfAborted();
         const outputFile = path.join(temp, file);
         try {
           await fs.mkdir(path.dirname(outputFile), { recursive: true });
-          await fs.writeFile(outputFile, blobs.get(oid), { flag: 'wx', mode: 0o600 });
+          await fs.writeFile(outputFile, blobs.get(oid), { flag: 'wx', mode: 0o600, signal });
         } catch (error) {
           if (error.code === 'EEXIST') {
             const relative = prefix ? prefix + '/' + file : file;
@@ -219,8 +228,12 @@ async function materializeTree(root, commit, gitOptions, fn) {
         }
       }
     }
-    return await fn(temp, { top, prefix });
+    signal?.throwIfAborted();
+    const result = await fn(temp, { top, prefix });
+    signal?.throwIfAborted();
+    return result;
   } catch (error) {
+    signal?.throwIfAborted();
     throw redactTemporaryPath(error, temp);
   } finally {
     await fs.rm(temp, { recursive: true, force: true }).catch(error => {
@@ -231,7 +244,7 @@ async function materializeTree(root, commit, gitOptions, fn) {
 
 async function historicalGraph(root, commit, gitOptions, pythonOptions) {
   return materializeTree(root, commit, gitOptions, (temp, { top }) =>
-    sourceGraph(temp, { ...pythonOptions, workspaceRoot: top }));
+    sourceGraph(temp, { ...pythonOptions, workspaceRoot: top }, { signal: gitOptions?.signal }));
 }
 
 async function gitState(root, base = 'HEAD') {

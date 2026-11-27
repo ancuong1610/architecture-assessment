@@ -168,6 +168,18 @@ function carryPending(intent, previous) {
   return { ...intent, statuses: intent.statuses.map(status => pending.get(status.claimId) ?? status) };
 }
 
+async function readCurrentIntent(root, graph) {
+  const [checked, turns] = await Promise.all([readIntent(root, graph), readTurns(root)]);
+  const carried = carryPending(checked, latestTurn(turns)?.intent);
+  if (carried === checked) return checked;
+  // Keep current document anchors even when the latest turn carries a pending verdict.
+  return { ...carried, statuses: carried.statuses.map((status, index) => {
+    if (status === checked.statuses[index]) return status;
+    const { anchor, lines, unanchored, resolvedArgs, reason: operandReason } = checked.statuses[index];
+    return { ...status, anchor, lines, unanchored, resolvedArgs, operandReason };
+  }) };
+}
+
 async function fileHashes(root, files) {
   const entries = [];
   for (const file of files) {
@@ -479,4 +491,4 @@ async function endTurn(directory, session, index) {
 }
 
 module.exports = { STATE, SELECTION, CLAIMS, LOCAL_GIT, stateDirectory, beginTurn, endTurn, recordTouched, recordBashHint,
-  readTurns, latestTurn, readIntent, carryPending };
+  readTurns, latestTurn, readIntent, carryPending, readCurrentIntent };

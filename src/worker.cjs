@@ -3,6 +3,9 @@ const { snapshot, localFile, readJson, validateFocus, VIEW } = require('./snapsh
 const { readTurns, latestTurn, readIntent, carryPending } = require('./turns.cjs');
 const { turnOverlay, groupIntentClaims } = require('./map-state.cjs');
 const { collectSystemFacts } = require('./system-facts.cjs');
+const { loadAnalysis } = require('./unified-tab.cjs');
+const { unifiedFingerprints, hasUnifiedBinding, matchesUnifiedBinding } = require('./cb-analysis.cjs');
+const { composeUnified } = require('./unified-model.cjs');
 const { buildSkeleton, changedNodes, loadModel } = require('./system-model.cjs');
 
 async function mapIntent(root, graph, latest) {
@@ -39,7 +42,14 @@ async function analyze({ root, options, includeMapState }) {
         const report = await readJson(view, 128 * 1024);
         if (!report?.fingerprint) throw new Error('Publish the focus view with the CLI to bind it to this analysis.');
         const focusGraph = { ...graph, nodes: [...graph.nodes, ...(graph.system?.nodes ?? [])] };
-        graph.focus = validateFocus(report, focusGraph);
+        let binding;
+        if (report.action === 'focus' && hasUnifiedBinding(report)) {
+          const analysis = await loadAnalysis(root);
+          binding = analysis && unifiedFingerprints(analysis, graph.system);
+          if (!matchesUnifiedBinding(report, binding)) return graph;
+          focusGraph.nodes = composeUnified({ model: graph.system, analysis }).nodes;
+        }
+        graph.focus = { ...validateFocus(report, focusGraph), ...binding };
         if (['focus', 'highlight'].includes(report.action)) graph.focus.action = report.action;
       } catch (error) {
         graph.warnings.push('Cannot load focus view. ' + error.message);

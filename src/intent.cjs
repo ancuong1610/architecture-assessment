@@ -262,6 +262,15 @@ function resolveOperands(claim, resolve) {
   });
 }
 
+function claimPathOperands(claim, args = claim.predicate?.args) {
+  const paths = [];
+  if (claim.predicate) resolveOperands({ ...claim, predicate: { ...claim.predicate, args } }, (operand, separator) => {
+    paths.push({ operand, separator });
+    return { operand };
+  });
+  return paths;
+}
+
 function resolveClaim(claim, operands) {
   const reasons = new Set(operands.map(result => result.reason).filter(Boolean));
   const hints = new Set(operands.map(result => result.hint).filter(Boolean));
@@ -951,4 +960,4 @@ async function checkAnchoredClaims(root, graph, claims, options) {
   return statuses;
 }
 
-module.exports = { qualifiedName, expand, checkClaim, checkAll, checkAnchoredClaims, plainMarkdownLines };
+module.exports = { qualifiedName, expand, checkClaim, checkAll, checkAnchoredClaims, plainMarkdownLines, claimPathOperands };

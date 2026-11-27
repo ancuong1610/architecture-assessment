@@ -157,7 +157,8 @@ function patchPath(file) {
   return quoted ? '"' + result + '"' : result;
 }
 
-async function changedLines(top, prefix, head, base, files) {
+async function changedLines(top, prefix, head, base, files, { signal } = {}) {
+  signal?.throwIfAborted();
   if (!base || !files.length) return new Map();
   const fullPaths = files.map(file => prefix ? prefix + '/' + file : file);
   const paths = new Map(files.map((file, index) => {
@@ -167,9 +168,10 @@ async function changedLines(top, prefix, head, base, files) {
   const patch = await localGit(top, ['-c', 'core.quotePath=true', 'diff', ...DIFF_OPTIONS,
     '--no-color', '--text', '--src-prefix=a/', '--dst-prefix=b/', '--unified=0', '--inter-hunk-context=0',
     '--output-indicator-new=+', '--output-indicator-old=-', '--output-indicator-context= ',
-    base, head, '--', ...fullPaths], { maxBuffer: 12 * 1024 * 1024, env: {
+    base, head, '--', ...fullPaths], { signal, maxBuffer: 12 * 1024 * 1024, env: {
     ...GIT_OPTIONS.env, GIT_ATTR_SOURCE: head, GIT_DIFF_OPTS: '-u0'
   } });
+  signal?.throwIfAborted();
   const byFile = new Map();
   let ranges;
   for (const line of patch.split('\n')) {

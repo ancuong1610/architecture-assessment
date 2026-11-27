@@ -59,6 +59,9 @@ test('splits a single-package React and Koa monolith and attributes Level 0 edge
   const shared = level.find(node => node.title === 'Shared code');
   assert.equal(app.id, 'box:@runtime/app');
   assert.equal(service.id, 'box:@runtime/server');
+  assert.ok(service.establishingSites.some(item => item.file === 'server/routes.ts' && item.line === 9));
+  assert.ok(level.find(node => node.title === 'Redis').establishingSites.some(item =>
+    item.file === 'docker-compose.yml' && item.line === 3));
   assert.deepEqual(shared.children, ['box:shared']);
   assert.ok(service.children.includes('box:plugins'));
   const edge = (source, target, kind) => model.edges.find(item => item.from === source &&

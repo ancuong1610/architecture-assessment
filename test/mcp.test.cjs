@@ -5,11 +5,13 @@ const os = require('node:os');
 const path = require('node:path');
 const readline = require('node:readline/promises');
 const { once } = require('node:events');
+const { Worker } = require('node:worker_threads');
 const test = require('node:test');
 const { snapshot, validateFocus, VIEW } = require('../src/snapshot.cjs');
 const { beginTurn, endTurn, recordTouched } = require('../src/turns.cjs');
 const { saveModel } = require('../src/system-model.cjs');
 const { createCompareRepo, EXPECTED } = require('./fixtures/git-compare.cjs');
+const unifiedFixture = require('./fixtures/unified-map.cjs');
 const { compareRefs } = require('../src/branch-overview.cjs');
 const { SUMMARY_FILE, GIT_FOCUS_FILE } = require('../src/branch-summary.cjs');
 
@@ -40,9 +42,9 @@ function fixture(t) {
   return { root, write, git, beforeInstallation };
 }
 
-function client(t, root) {
+function client(t, root, env = process.env) {
   const child = spawn(process.execPath, [path.join(__dirname, '..', 'bin', 'assessment.cjs'), 'serve', root],
-    { stdio: ['pipe', 'pipe', 'pipe'] });
+    { stdio: ['pipe', 'pipe', 'pipe'], env });
   const lines = readline.createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const closed = once(child, 'close');
   let stderr = '';
@@ -101,6 +103,319 @@ const semanticModel = {
   edges: [{ ...semanticEdge, evidence: [{ file: 'api/main.ts', line: 2 }] }],
   meta: { runtimeDetected: true }
 };
+
+const analysisPath = '.codeboarding/analysis.json';
+const web = unifiedFixture.runtimeId('web');
+const shared = 'box:@cb-shared';
+const outside = 'box:@cb-outside';
+const handlers = 'cb:2.1';
+const inner = 'cb:2.1.10';
+const route = 'cb:2.2';
+
+async function unifiedWorkspace(t, configure = () => {}) {
+  const workspace = fixture(t);
+  const analysis = structuredClone(unifiedFixture.analysis);
+  const model = structuredClone(unifiedFixture.model);
+  configure({ analysis, model });
+  workspace.write(analysisPath, JSON.stringify(analysis));
+  await saveModel(workspace.root, model);
+  return workspace;
+}
+
+test('get_component returns unified membership, call directions, and runtime evidence', async t => {
+  const { root } = await unifiedWorkspace(t, ({ analysis }) => {
+    analysis.components.push({ ...analysis.components[0], component_id: '12', name: 'Unused', file_methods: [] });
+  });
+  const server = client(t, root);
+  const component = await server.call('get_component', { id: handlers });
+  assert.deepEqual(component, {
+    id: handlers, title: 'Web handlers', kind: 'component', source: 'codeboarding',
+    description: 'Web handlers description', componentDescription: null,
+    fileCount: 1, files: ['web/handlers.js'], methodCount: 2,
+    keyEntities: [{ qualifiedName: 'outer', file: 'web/handlers.js', line: 1 },
+      { qualifiedName: 'unlocated', file: null, line: null }],
+    relations: {
+      calls: [
+        { other: route, label: 'calls API / dispatches', isStatic: true, hasCallSites: true,
+          callSites: [{ file: 'web/handlers.js', line: 7 }] },
+        { other: 'cb:11', label: 'runs tool', isStatic: true, hasCallSites: true,
+          callSites: [{ file: 'web/handlers.js', line: 9 }] }
+      ],
+      calledBy: [{ other: route, label: 'replies', isStatic: true, hasCallSites: true,
+        callSites: [{ file: 'api/routes.js', line: 12 }] }],
+      inferred: [{ direction: 'outgoing', other: route, label: 'documents endpoint', isStatic: true,
+        hasCallSites: false, callSites: [] }]
+    },
+    runtimeFlows: [
+      { from: unifiedFixture.runtimeId('user'), to: handlers, kind: 'runs', label: 'Uses',
+        evidence: [{ file: 'web/handlers.js', line: 2 }] },
+      { from: handlers, to: unifiedFixture.runtimeId('api'), kind: 'http', label: 'Request',
+        evidence: [{ file: 'web/handlers.js', line: 5 }, { file: 'web/handlers.js', line: 35 }] }
+    ],
+    children: ['cb:2.1.2', inner], truncated: false, fingerprint: component.fingerprint,
+    analysisFingerprint: component.analysisFingerprint, modelFingerprint: component.modelFingerprint
+  });
+  const runtime = await server.call('get_component', { id: web });
+  assert.equal(runtime.source, 'runtime');
+  assert.equal(runtime.methodCount, 4);
+  assert.deepEqual(runtime.children, [handlers, 'cb:10']);
+  assert.deepEqual((await server.call('get_component', { id: shared })).children, ['cb:11']);
+  assert.deepEqual((await server.call('get_component', { id: outside })).children, ['cb:12']);
+  await server.close();
+});
+
+test('get_component separates inferred relations and preserves their site provenance', async t => {
+  const { root } = await unifiedWorkspace(t, ({ analysis }) => {
+    analysis.components_relations.push(
+      { src_id: '2.1.10', dst_id: '2.2', relation: 'possible dispatch', is_static: false,
+        key_edges: [['inner', 'route']] },
+      { src_id: '10', dst_id: '2.1.10', relation: 'possible caller', is_static: true, key_edges: [] }
+    );
+  });
+  const server = client(t, root);
+  const { relations } = await server.call('get_component', { id: handlers });
+  assert.ok(relations.calls.some(edge => edge.other === route && edge.label.includes('dispatches')));
+  assert.ok(!relations.calls.some(edge => edge.label.includes('possible dispatch')));
+  assert.deepEqual(relations.inferred, [
+    { direction: 'outgoing', other: route, label: 'documents endpoint', isStatic: true, hasCallSites: false, callSites: [] },
+    { direction: 'outgoing', other: route, label: 'possible dispatch', isStatic: false,
+      hasCallSites: true, callSites: [{ file: 'web/handlers.js', line: 7 }] },
+    { direction: 'incoming', other: 'cb:10', label: 'possible caller', isStatic: true, hasCallSites: false,
+      callSites: [] }
+  ]);
+  await server.close();
+});
+
+test('get_overview adds Level 0 unified nodes and lifted edges', async t => {
+  const { root } = await unifiedWorkspace(t);
+  const server = client(t, root);
+  const overview = await server.call('get_overview');
+  const { map } = overview;
+  assert.equal(overview.level, 'semantic');
+  assert.deepEqual(map.nodes.map(node => node.id), [
+    shared, unifiedFixture.runtimeId('api'), unifiedFixture.runtimeId('store'), unifiedFixture.runtimeId('user'), web
+  ]);
+  assert.deepEqual(map.nodes.find(node => node.id === web),
+    { id: web, title: 'Web app', kind: 'app', counts: { files: 3, methods: 4 } });
+  assert.ok(map.edges.some(edge => edge.from === web && edge.to === shared && edge.kind === 'calls'));
+  assert.ok(map.edges.some(edge => edge.from === web && edge.to === unifiedFixture.runtimeId('api') &&
+    edge.kind === 'http' && edge.label === 'Request'));
+  assert.equal(map.truncated, false);
+  assert.deepEqual((await server.call('get_overview', { level: 'file' })).map, map);
+  await server.close();
+});
+
+test('focus_view publishes exact unified IDs and get_view_state resolves them', async t => {
+  const { root, write } = await unifiedWorkspace(t, ({ analysis }) => {
+    analysis.components = analysis.components.filter(component => component.component_id !== '10');
+  });
+  const server = client(t, root);
+  const runtime = await server.call('get_component', { id: web });
+  assert.equal(runtime.componentDescription, 'Web handlers description');
+  for (const id of [web, shared, inner]) {
+    const result = await server.call('focus_view', { id, note: 'Inspect unified component.' });
+    assert.equal(result.focus, VIEW);
+    const draft = JSON.parse(fs.readFileSync(path.join(root, VIEW), 'utf8'));
+    assert.deepEqual(draft.nodes, [id]);
+    assert.equal(draft.action, 'focus');
+    assert.equal(draft.fingerprint, result.fingerprint);
+    assert.match(draft.analysisFingerprint, /^[a-f0-9]{64}$/);
+    assert.match(draft.modelFingerprint, /^[a-f0-9]{64}$/);
+  }
+  const worker = new Worker(path.resolve(__dirname, '../src/worker.cjs'), {
+    workerData: { root, includeMapState: true, options: {} }
+  });
+  t.after(() => worker.terminate());
+  const [{ result: snapshotResult, error }] = await once(worker, 'message');
+  assert.equal(error, undefined);
+  assert.deepEqual(snapshotResult.focus?.nodes, [inner]);
+  assert.equal(snapshotResult.focus.action, 'focus');
+  write('.architecture-assessment/selection.json', JSON.stringify({
+    fingerprint: runtime.fingerprint, nodes: [inner]
+  }));
+  const view = await server.call('get_view_state');
+  assert.deepEqual(view.focus.nodes, [inner]);
+  assert.deepEqual(view.selection, [{ id: inner, label: 'Inner handler', file: 'web/handlers.js' }]);
+  for (const name of ['get_component', 'focus_view']) {
+    const error = await server.call(name, { id: handlers }, true);
+    assert.match(error.error, /Unknown unified map ID/);
+    assert.equal(error.unknownId, handlers);
+    assert.ok(error.suggestions.includes(inner));
+  }
+  assert.deepEqual((await server.call('get_view_state')).focus.nodes, [inner]);
+  const differentAnalysis = structuredClone(unifiedFixture.analysis);
+  differentAnalysis.description = 'Reanalysis with the same component IDs';
+  write(analysisPath, JSON.stringify(differentAnalysis));
+  assert.equal((await server.call('get_view_state')).focus, null);
+  await server.call('focus_view', { id: inner });
+  await saveModel(root, { ...unifiedFixture.model, meta: { ...unifiedFixture.model.meta, regenerated: true } });
+  assert.equal((await server.call('get_view_state')).focus, null);
+  const staleWorker = new Worker(path.resolve(__dirname, '../src/worker.cjs'), {
+    workerData: { root, includeMapState: true, options: {} }
+  });
+  t.after(() => staleWorker.terminate());
+  const [{ result: staleSnapshot }] = await once(staleWorker, 'message');
+  assert.equal(staleSnapshot.focus, undefined);
+  await server.close();
+});
+
+test('focus_view rejects stale analysis or model fingerprints before publishing a unified focus', async t => {
+  const { root, write } = await unifiedWorkspace(t);
+  const server = client(t, root);
+  const { analysisFingerprint, modelFingerprint } = await server.call('get_overview');
+  assert.match(analysisFingerprint, /^[a-f0-9]{64}$/);
+  assert.match(modelFingerprint, /^[a-f0-9]{64}$/);
+  const component = await server.call('get_component', { id: inner });
+  assert.equal(component.analysisFingerprint, analysisFingerprint);
+  assert.equal(component.modelFingerprint, modelFingerprint);
+  await server.call('focus_view', { id: handlers, analysisFingerprint, modelFingerprint });
+  const saved = fs.readFileSync(path.join(root, VIEW), 'utf8');
+
+  write(analysisPath, JSON.stringify({ ...unifiedFixture.analysis, description: 'New analysis with the same IDs' }));
+  const analysisError = await server.call('focus_view', { id: inner, analysisFingerprint }, true);
+  assert.match(analysisError.error, /analysisFingerprint does not match.*get_component/);
+  const missingId = await server.call('focus_view', { id: 'cb:removed', analysisFingerprint }, true);
+  assert.match(missingId.error, /analysisFingerprint does not match.*get_component/);
+  assert.equal(fs.readFileSync(path.join(root, VIEW), 'utf8'), saved);
+  const fresh = await server.call('get_component', { id: inner });
+  assert.notEqual(fresh.analysisFingerprint, analysisFingerprint);
+
+  await saveModel(root, { ...unifiedFixture.model, meta: { ...unifiedFixture.model.meta, regenerated: true } });
+  const modelError = await server.call('focus_view', { id: inner, modelFingerprint }, true);
+  assert.match(modelError.error, /modelFingerprint does not match.*get_component/);
+  assert.equal(fs.readFileSync(path.join(root, VIEW), 'utf8'), saved);
+
+  const bare = await server.call('focus_view', { id: inner });
+  assert.match(bare.note, /Bound to the current unified analysis/);
+  assert.equal(bare.analysisFingerprint, fresh.analysisFingerprint);
+  assert.notEqual(bare.modelFingerprint, modelFingerprint);
+  assert.deepEqual((await server.call('get_view_state')).focus.nodes, [inner]);
+  await server.close();
+});
+
+test('compare_branches unified mode returns the commit-bound map scoped to a CodeBoarding component',
+  { skip: process.platform === 'win32' }, async t => {
+    const { root, git, write } = fixture(t);
+    const sourceFile = 'web/handlers.js';
+    write(sourceFile, '// baseline\n');
+    git('add', sourceFile);
+    git('commit', '-qm', 'Baseline source');
+    const base = git('rev-parse', 'HEAD');
+    git('branch', 'baseline', base);
+    git('checkout', '-qb', 'feature');
+    fs.writeFileSync(path.join(root, 'head-only.txt'), 'selected commit');
+    write(sourceFile, '// committed head\n');
+    git('add', 'head-only.txt', sourceFile);
+    git('commit', '-qm', 'Head revision');
+    const head = git('rev-parse', 'HEAD');
+    fs.unlinkSync(path.join(root, 'head-only.txt'));
+    write(sourceFile, '// baseline\n');
+    const tools = fs.mkdtempSync(path.join(os.tmpdir(), 'assessment-mcp-tools-'));
+    t.after(() => fs.rmSync(tools, { recursive: true, force: true }));
+    fs.writeFileSync(path.join(tools, 'pyproject.toml'), '[project]\nname = "codeboarding"\n');
+    execFileSync('git', ['init', '-q', tools]);
+    execFileSync('git', ['-C', tools, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--allow-empty', '-qm', 'engine']);
+    fs.writeFileSync(path.join(tools, 'uv'), `#!${process.execPath}\n` + `
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+if (args.includes('--help')) { console.log('--no-llm --safe-static'); process.exit(); }
+const source = args[args.indexOf('--local') + 1];
+const result = ${JSON.stringify(unifiedFixture.analysis)};
+if (fs.existsSync(path.join(source, 'head-only.txt'))) {
+  result.description = 'Committed head';
+  result.files['web/handlers.js'].methods.outer[3] = 'changed-in-head';
+  result.files['web/handlers.js'].content_hash = 'updated-file-hash';
+}
+fs.writeFileSync(path.join(args[args.indexOf('--output-dir') + 1], 'analysis.json'), JSON.stringify(result));
+`, { mode: 0o755 });
+    const server = client(t, root, { ...process.env, PATH: tools + path.delimiter + process.env.PATH,
+      ARCHITECTURE_ASSESSMENT_CODEBOARDING_ENGINE: tools });
+    const refs = { target: 'refs/heads/baseline', branch: 'refs/heads/feature', mode: 'unified' };
+    const result = await server.call('compare_branches', { ...refs, id: handlers });
+    assert.deepEqual([result.base, result.head, result.mode], [base, head, 'unified']);
+    assert.equal(result.map.description, 'Committed head');
+    assert.ok(result.map.nodes.some(node => node.id === handlers));
+    assert.ok(result.map.nodes.every(node => [handlers, 'cb:2.1.2', inner].includes(node.id)));
+    const atDepth = await server.call('compare_branches', { ...refs, id: handlers, level: 2 });
+    assert.deepEqual(atDepth.map.nodes.map(node => node.id), ['cb:2.1.2', inner]);
+    assert.equal(atDepth.map.nodes[0].change.status, 'modified');
+    assert.match((await server.call('compare_branches', { ...refs, id: 'cb:unknown' }, true)).error, /Unknown comparison box/);
+    await server.close();
+  });
+
+test('unified MCP tools report missing analysis and support analysis without runtime boxes', async t => {
+  const { root, write } = fixture(t);
+  const server = client(t, root);
+  assert.equal(Object.hasOwn(await server.call('get_overview'), 'map'), false);
+  for (const name of ['get_component', 'focus_view']) {
+    assert.match((await server.call(name, { id: handlers }, true)).error, /Missing \.codeboarding\/analysis\.json/);
+  }
+  write(analysisPath, JSON.stringify(unifiedFixture.analysis));
+  const { map, analysisFingerprint, modelFingerprint } = await server.call('get_overview');
+  assert.deepEqual(map.nodes.map(node => node.id), ['cb:2', 'cb:10', 'cb:11']);
+  assert.equal(modelFingerprint, null);
+  const component = await server.call('get_component', { id: handlers });
+  assert.deepEqual(component.runtimeFlows, []);
+  assert.equal(component.modelFingerprint, null);
+  await server.call('focus_view', { id: handlers, analysisFingerprint, modelFingerprint });
+  assert.deepEqual((await server.call('get_view_state')).focus.nodes, [handlers]);
+  await server.close();
+});
+
+test('invalid unified analysis preserves existing overview and runtime focus tools', async t => {
+  const { root, write } = fixture(t);
+  await saveModel(root, semanticModel);
+  const server = client(t, root);
+  const overview = await server.call('get_overview', { level: 'file' });
+  write(analysisPath, '{');
+  const { mapError, ...fallback } = await server.call('get_overview', { level: 'file' });
+  assert.match(mapError, /analysis\.json.*valid JSON/);
+  assert.deepEqual(fallback, overview);
+  for (const name of ['get_component', 'focus_view']) {
+    assert.equal((await server.call(name, { id: handlers }, true)).error, mapError);
+  }
+  await server.call('focus_view', { id: apiBox.id });
+  write('.architecture-assessment/selection.json', JSON.stringify({
+    fingerprint: overview.fingerprint, nodes: [apiBox.id]
+  }));
+  const view = await server.call('get_view_state');
+  assert.deepEqual(view.focus.nodes, [apiBox.id]);
+  assert.deepEqual(view.selection, [{ id: apiBox.id, label: 'API', file: 'api/main.ts' }]);
+  await server.close();
+});
+
+test('unified MCP overview and component evidence are capped', async t => {
+  const files = Array.from({ length: 55 }, (_, index) => `web/fixture-${String(index).padStart(2, '0')}.js`);
+  const { root } = await unifiedWorkspace(t, ({ analysis, model }) => {
+    for (const file of files) analysis.files[file] = { methods: {} };
+    analysis.edges.find(([from, to]) => from === 'inner' && to === 'route')[2] =
+      Array.from({ length: 60 }, (_, index) => [index + 1, 2]);
+    model.edges[0].evidence =
+      Array.from({ length: 35 }, (_, index) => unifiedFixture.site('web/handlers.js', index + 1));
+    const services = Array.from({ length: 16 }, (_, index) => 'extra-' + index);
+    model.nodes.push(...services.map(name => unifiedFixture.box(name, 'service', name)));
+    model.edges.push(...services.flatMap(from => services.filter(to => from !== to)
+      .map(to => unifiedFixture.flow(from, to, 'http', 'Request', []))));
+  });
+  const server = client(t, root);
+  const { map } = await server.call('get_overview');
+  assert.equal(map.nodes.length + map.edges.length, 200);
+  assert.equal(map.truncated, true);
+  const nodeIds = new Set(map.nodes.map(node => node.id));
+  assert.ok(map.edges.every(edge => nodeIds.has(edge.from) && nodeIds.has(edge.to)));
+  const runtime = await server.call('get_component', { id: web });
+  assert.equal(runtime.fileCount, files.length + 3);
+  assert.deepEqual(runtime.files, ['web/a.js', 'web/b.js', ...files.slice(0, 48)]);
+  assert.equal(runtime.runtimeFlows.find(flow => flow.kind === 'http').evidence.length, 12);
+  assert.equal(runtime.truncated, true);
+  const component = await server.call('get_component', { id: inner });
+  const calls = component.relations.calls.find(relation => relation.other === route);
+  assert.deepEqual(calls.callSites.map(site => site.line), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  assert.ok(calls.callSites.every(site => site.file === 'web/handlers.js'));
+  assert.equal(component.truncated, true);
+  await server.close();
+});
 
 test('semantic overview returns level-0 boxes with roles and labels', async t => {
   const { root } = fixture(t);
@@ -166,7 +481,7 @@ test('system/component/file/symbol levels are unchanged when a semantic model ex
   await server.close();
 });
 
-test('serve exchanges MCP messages with a real client and runs all eight tools', { timeout: 30000 }, async t => {
+test('serve exchanges MCP messages with a real client and advertises available tools', { timeout: 30000 }, async t => {
   const { root, write, git, beforeInstallation } = fixture(t);
   const revision = git('rev-parse', 'HEAD');
   await beginTurn(root, 'mcp', 0);
@@ -187,7 +502,7 @@ test('serve exchanges MCP messages with a real client and runs all eight tools',
   server.send({ jsonrpc: '2.0', method: 'notifications/initialized' });
   const { result: list } = await server.request('tools/list');
   assert.deepEqual(list.tools.map(tool => tool.name), [
-    'get_overview', 'get_element', 'get_dependencies', 'get_changes', 'get_intent', 'get_view_state', 'focus_view', 'highlight',
+    'get_overview', 'get_component', 'get_element', 'get_dependencies', 'get_changes', 'get_intent', 'get_view_state', 'focus_view', 'highlight',
     'compare_branches', 'post_branch_summary'
   ]);
   assert.ok(list.tools.every(tool => tool.description && tool.inputSchema.type === 'object'));
