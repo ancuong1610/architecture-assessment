@@ -6,8 +6,17 @@
   --unified-accent: var(--vscode-focusBorder, var(--accent));
   --unified-border: var(--node-border);
   --unified-edge: var(--edge);
+  --unified-added: var(--vscode-gitDecoration-addedResourceForeground, #25754c);
+  --unified-modified: var(--vscode-gitDecoration-modifiedResourceForeground, #865b12);
+  --unified-deleted: var(--vscode-gitDecoration-deletedResourceForeground, #a13e47);
   display: grid;
   gap: 12px;
+}
+
+:is(.vscode-dark, .vscode-high-contrast) .unified-view {
+  --unified-added: var(--vscode-gitDecoration-addedResourceForeground, #77c69a);
+  --unified-modified: var(--vscode-gitDecoration-modifiedResourceForeground, #e1af62);
+  --unified-deleted: var(--vscode-gitDecoration-deletedResourceForeground, #e58b92);
 }
 
 .unified-toolbar, .unified-tools, .unified-mode, .unified-breadcrumb, .unified-tour-actions {
@@ -18,6 +27,33 @@
 }
 
 .unified-toolbar { justify-content: space-between; }
+.unified-compare-legend {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 7px 10px;
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+  color: var(--quiet);
+}
+.unified-compare-legend[hidden] { display: none; }
+.unified-compare-sides, .unified-compare-key { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.unified-compare-sides { min-width: 0; overflow-wrap: anywhere; }
+.unified-compare-key { padding: 0; margin: 0; list-style: none; }
+.unified-compare-key li { display: flex; align-items: center; gap: 5px; }
+.unified-compare-key li::before {
+  content: '';
+  width: 14px;
+  height: 9px;
+  border: 1px solid var(--unified-border);
+  border-radius: 2px;
+}
+.unified-compare-key .change-added::before { border: 2px solid var(--unified-added); }
+.unified-compare-key .change-modified::before { border: 2px dashed var(--unified-modified); }
+.unified-compare-key .change-deleted::before { border: 2px dotted var(--unified-deleted); background: var(--unified-frame); }
+.unified-compare-notice { margin: 0; overflow-wrap: anywhere; }
 .unified-breadcrumb { color: var(--quiet); min-width: 0; }
 .unified-crumb-divider { padding-inline: 2px; }
 .unified-crumb[aria-current] { color: var(--ink); font-weight: 650; }

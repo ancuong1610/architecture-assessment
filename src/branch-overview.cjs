@@ -338,7 +338,7 @@ function addTestBehaviours(boxes, before, after, files) {
   }
 }
 
-async function compareRefs(root, { target, branch, mode = 'three-dot', other } = {}) {
+async function comparisonCommits(root, { target, branch, mode = 'three-dot', other } = {}) {
   if (mode !== 'three-dot' && mode !== 'two-dot') throw new Error('Select a supported Git comparison mode.');
   const [selected, paired, baseline] = await Promise.all([
     resolveKnownRef(root, branch),
@@ -351,7 +351,11 @@ async function compareRefs(root, { target, branch, mode = 'three-dot', other } =
   const fork = paired ? selected.commit : baseline.commit;
   const base = comparisonMode === 'two-dot' ? fork : await mergeBase(root, fork, head);
   if (!base) throw new Error('The selected Git branches have no available merge base.');
+  return { base, head, fork, mode: comparisonMode };
+}
 
+async function compareRefs(root, options) {
+  const { base, head, fork, mode } = await comparisonCommits(root, options);
   const args = ['-M', '-z', ...DIFF_FLAGS, base, head, '--'];
   const baseModel = modelAt(root, base);
   const [before, after, names, numstat] = await Promise.all([
@@ -367,7 +371,7 @@ async function compareRefs(root, { target, branch, mode = 'three-dot', other } =
   const diff = diffModels(before, after, files, { lineStats: lineStatsFromNumstat(numstat), changedLines: lines });
   addTestBehaviours(diff.boxes, before, after, files);
   const commitsByBox = await commitsForBoxes(root, base, head, diff);
-  return { base, head, mode: comparisonMode, diff, commitsByBox };
+  return { base, head, fork, mode, diff, commitsByBox };
 }
 
-module.exports = { resolveTarget, listBranches, assertKnownRef, branchOverview, compareRefs };
+module.exports = { resolveTarget, listBranches, assertKnownRef, branchOverview, compareRefs, comparisonCommits, mergeBase };

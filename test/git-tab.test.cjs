@@ -10,7 +10,7 @@ const { GIT_FOCUS_FILE, writeBranchArtifact } = require('../src/branch-summary.c
 const { overlayClasses } = require('../media/architecture-view.js');
 const { createCompareRepo, EXPECTED } = require('./fixtures/git-compare.cjs');
 
-function mount(t, root) {
+function mount(t, root, onShowArchitecture) {
   const messages = [];
   const commands = [];
   const sources = [];
@@ -53,7 +53,7 @@ function mount(t, root) {
     }
   };
   const panel = { webview: { postMessage: message => messages.push(message) } };
-  const tab = createGitTab({ root, panel, vscode });
+  const tab = createGitTab({ root, panel, vscode, onShowArchitecture });
   t.after(() => tab.dispose());
   return Object.assign(fake, tab);
 }
@@ -61,6 +61,22 @@ function mount(t, root) {
 const ref = name => 'refs/heads/' + name;
 const branchA = ref(EXPECTED.a.branch);
 const branchB = ref(EXPECTED.b.branch);
+
+test('the architecture handoff uses the merge base of the pinned two-dot comparison', async t => {
+  const { root, commits } = await createCompareRepo(t);
+  const opened = [];
+  const { receive, messages } = mount(t, root, (pair, { signal }) => opened.push({ ...pair, signal }));
+  await receive({ type: 'git-compare', branch: branchA, target: branchB, mode: 'two-dot' });
+  const comparison = messages.at(-1).data;
+  assert.equal(comparison.base, commits.b);
+  assert.equal(comparison.architectureMapAvailable, true);
+  await receive({ type: 'git-show-architecture', base: commits.main, head: commits.a });
+  assert.equal(messages.at(-1).type, 'git-error');
+  assert.equal(opened.length, 0);
+  await receive({ type: 'git-show-architecture', base: comparison.base, head: comparison.head });
+  assert.equal(messages.at(-1).type, 'git-architecture-ready');
+  assert.deepEqual(opened.map(({ base, head, signal }) => [base, head, signal.aborted]), [[commits.main, commits.a, false]]);
+});
 
 test('only known refs and the latest comparison commits and paths can open Git documents', async t => {
   const { root, commits } = await createCompareRepo(t);

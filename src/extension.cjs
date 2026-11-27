@@ -15,6 +15,7 @@ const { renderBoardingDocs } = require('./boarding-docs.cjs');
 const { openHistoryPanel, historyDocument: committedDocument, historyDocuments, DIFF_SCHEME } = require('./history-view.cjs');
 const { createGitTab } = require('./git-tab.cjs');
 const { createUnifiedTab } = require('./unified-tab.cjs');
+const { branchComparison } = require('./unified-compare.cjs');
 const { runCodeBoarding, validateEngine } = require('./cb-engine.cjs');
 const { GIT_FOCUS_FILE } = require('./branch-summary.cjs');
 const { askArchitecture, draftArchitecture, openCodexSidebar } = require('./codex-view.cjs');
@@ -279,7 +280,7 @@ function shellQuote(value) {
   return "'" + value.replace(/'/g, "'\\''") + "'";
 }
 
-async function openPanel(context, mode, selectedFolder, initialBase) {
+async function openPanel(context, mode, selectedFolder, initialBase, initialComparison) {
   const folder = selectedFolder ?? await workspace();
   if (!folder) return;
   const root = await realpath(folder.uri.fsPath);
@@ -323,7 +324,20 @@ async function openPanel(context, mode, selectedFolder, initialBase) {
     openAgent: () => openPanel(context, 'agent', folder),
     openReview: () => openPanel(context, 'review', folder, base) });
   const gitTab = bridge ? undefined : createGitTab({ root, panel, vscode, folderUri: folder.uri,
-    storageDirectory: context.globalStorageUri.fsPath });
+    storageDirectory: context.globalStorageUri.fsPath, onShowArchitecture: showBranchArchitecture });
+
+  function engineOptions() {
+    const config = vscode.workspace.getConfiguration('architectureAssessment', folder.uri);
+    return { engine: config.get('codeboardingEngine', ''),
+      pythonOptions: { pythonExecutable: config.get('pythonExecutable', '') } };
+  }
+
+  async function showBranchArchitecture(pair, options) {
+    const sides = await branchComparison(root, pair, { ...engineOptions(), ...options });
+    options.signal.throwIfAborted();
+    if (unifiedTab) await unifiedTab.showComparison(sides, true);
+    else await openPanel(context, 'map', folder, undefined, sides);
+  }
 
   function update(type, value) {
     if (bridge) bridge.update(type, value);
@@ -535,7 +549,7 @@ async function openPanel(context, mode, selectedFolder, initialBase) {
   gitFocusWatcher?.onDidCreate(gitFocusChanged);
   gitFocusWatcher?.onDidChange(gitFocusChanged);
   const unifiedTab = unified ? createUnifiedTab({ vscode, root, post: message => panel.webview.postMessage(message),
-    onAnalyze: () => vscode.commands.executeCommand(ANALYZE_CODEBOARDING, folder) }) : undefined;
+    engineOptions, initialComparison, onAnalyze: () => vscode.commands.executeCommand(ANALYZE_CODEBOARDING, folder) }) : undefined;
   if (unifiedTab) unifiedTabs.add(unifiedTab);
   const saves = vscode.workspace.onDidSaveTextDocument(document => {
     if (document.uri.scheme !== 'file') return;
@@ -639,6 +653,9 @@ async function openPanel(context, mode, selectedFolder, initialBase) {
         case 'unified-ready':
         case 'unified-open-code':
         case 'unified-analyze':
+        case 'unified-compare':
+        case 'unified-swap':
+        case 'unified-stop':
           await unifiedTab?.receive(message);
           break;
         case 'refresh':

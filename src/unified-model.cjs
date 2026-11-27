@@ -35,7 +35,7 @@ const byLocation = (a, b) => byId(a.file ?? '', b.file ?? '') || (a.line ?? 0) -
   byId(a.to?.id ?? '', b.to?.id ?? '') || byId(a.side ?? '', b.side ?? '');
 const hasLine = site => site.file && Number.isSafeInteger(site.line) && site.line > 0;
 
-function composeUnified({ model, analysis }) {
+function composeUnified({ model, analysis, componentBoxes }) {
   const nodes = new Map();
   const hasRuntime = model?.meta?.runtimeDetected === true;
   const runtime = hasRuntime ? (model.nodes ?? []).filter(node => node.id.startsWith(runtimePrefix))
@@ -224,13 +224,14 @@ function composeUnified({ model, analysis }) {
       return { ...flow, id, evidence, projections: sortProjections(projections) };
     }).sort((a, b) => byId(a.from, b.from) || byId(a.to, b.to) || byId(a.id, b.id)) : [];
 
+  if (componentBoxes) for (const [id, boxes] of covers) componentBoxes.set(id, boxes);
   return {
     nodes: [...nodes.values()].sort((a, b) => byId(a.id, b.id)), relations, flows,
     description: analysis.description, metadata: analysis.metadata, coverage: analysis.coverage, undeclared: analysis.undeclared
   };
 }
 
-function visibleGraph(unified, { expanded = [], selected, mode = 'focused' } = {}) {
+function visibleGraph(unified, { expanded = [], selected, selectedIds = selected ? [selected] : [], mode = 'focused' } = {}) {
   const open = new Set(expanded);
   const nodes = new Map(unified.nodes.map(node => [node.id, node]));
   const visible = new Map();
@@ -246,6 +247,7 @@ function visibleGraph(unified, { expanded = [], selected, mode = 'focused' } = {
     .map(node => ({ ...node, expanded: node.canExpand && open.has(node.id) }));
   const selection = new Set(selected ? displayed.filter(node => ancestors(nodes, node.id).includes(selected))
     .map(node => node.id) : []);
+  const touchesSelection = id => selectedIds.some(selectedId => ancestors(nodes, id).includes(selectedId));
   // Links crossing an expanded selection's boundary still belong to that selected box.
   function direction(from, to) {
     if (from === selected) return 'outgoing';
@@ -259,28 +261,36 @@ function visibleGraph(unified, { expanded = [], selected, mode = 'focused' } = {
       const to = visibleEnd(projection.to);
       if (!from || !to || from === to) continue;
       const siblings = nodes.get(from).parent === nodes.get(to).parent;
-      // Edge modes thin out call relations only; runtime flows are the system view and always stay visible.
-      if (member.kind === 'calls' && !siblings && mode !== 'all' &&
+      const change = member.change;
+      if (mode === 'changes' && (!change || change.status === 'unchanged') &&
+          !touchesSelection(from) && !touchesSelection(to)) continue;
+      if (mode !== 'changes' && member.kind === 'calls' && !siblings && mode !== 'all' &&
           !(mode === 'focused' && direction(from, to))) continue;
       const { kind } = member;
       const id = edgeKey(from, to, kind);
       if (!merged.has(id)) merged.set(id, { id, from, to, kind, labels: new Set(), members: new Set(),
-        sites: new Map(), evidence: new Map() });
+        sites: new Map(), evidence: new Map(), statuses: new Set(), reasons: new Map() });
       const edge = merged.get(id);
+      if (change) {
+        if (change.status !== 'unchanged') edge.statuses.add(change.status);
+        for (const reason of change.reasons) edge.reasons.set(JSON.stringify(reason), reason);
+      }
       const label = kind === 'calls' ? member.label : member.detail || member.label;
       if (label) edge.labels.add(label);
       edge.members.add(member.id);
       const locations = kind === 'calls' ? edge.sites : edge.evidence;
       for (const row of projection.rows) {
-        const key = JSON.stringify([row.file, row.line, row.column, row.from?.id, row.to?.id, row.side]);
+        const key = JSON.stringify([row.file, row.line, row.column, row.from?.id, row.to?.id, row.side, row.revisionSide]);
         locations.set(key, row);
       }
     }
   }
-  const edges = [...merged.values()].map(({ labels, members, sites, evidence, ...edge }) => {
+  const edges = [...merged.values()].map(({ labels, members, sites, evidence, statuses, reasons, ...edge }) => {
     const ordered = unique(labels);
     return {
       ...edge, label: ordered.join(' / '), labels: ordered, count: members.size, members: unique(members),
+      ...(unified.comparison && { change: { status: statuses.size > 1 ? 'modified' : [...statuses][0] ?? 'unchanged',
+        reasons: [...reasons.values()] } }),
       sites: [...sites.values()].sort(byLocation).slice(0, 50), siteCount: sites.size,
       evidence: [...evidence.values()].sort(byLocation).slice(0, 50), evidenceCount: evidence.size
     };

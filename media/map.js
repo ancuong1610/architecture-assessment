@@ -58,7 +58,7 @@ let unifiedTourSeen = remembered.unifiedTourSeen || false
 const unifiedView = typeof createUnifiedView === 'function' ? createUnifiedView({
   send, redraw: () => { if (state.tab === 'architecture') render() }, tourSeen: unifiedTourSeen,
   rememberTour: () => { unifiedTourSeen = true; persist() },
-  onSelection: publishUnifiedSelection
+  onSelection: ids => { if (!ids.length || !unifiedView.isComparing()) publishUnifiedSelection(ids) }
 }) : undefined
 
 function persist() {
@@ -290,7 +290,7 @@ function render() {
       renderProject()
       break
     case 'architecture':
-      if (unifiedArchitecture && snapshot?.systemStale > 0) {
+      if (unifiedArchitecture && !unifiedView.isComparing() && snapshot?.systemStale > 0) {
         const count = snapshot.systemStale
         const banner = element('div', 'architecture-banner')
         const status = element('p', '', `Code changed: update ${count} ${count === 1 ? 'box' : 'boxes'}`)
@@ -1114,7 +1114,12 @@ function renderAssessment() {
 window.addEventListener('message', ({ data }) => {
   if (typeof data?.type === 'string' && data.type.startsWith('git-')) {
     gitView.receive(data)
-  } else if (['unified', 'unified-missing', 'unified-error'].includes(data?.type)) {
+  } else if (['unified', 'unified-missing', 'unified-error', 'unified-compare-status'].includes(data?.type)) {
+    if (data.reveal && unifiedView) {
+      state.tab = 'architecture'
+      state.query = ''
+      persist()
+    }
     unifiedView?.receive(data)
   } else if (data?.type === 'snapshot') {
     state.refreshing = false

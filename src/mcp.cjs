@@ -8,6 +8,8 @@ const { writeFocusDraft } = require('./visual-focus.cjs');
 const { readTurns, latestTurn, readIntent, carryPending, LOCAL_GIT, SELECTION } = require('./turns.cjs');
 const { OPERATIONS, textOperands } = require('./intent-text.cjs');
 const { loadModel } = require('./system-model.cjs');
+const { parseAnalysis } = require('./cb-analysis.cjs');
+const { composeUnified, visibleGraph } = require('./unified-model.cjs');
 const { resolveTarget, assertKnownRef, compareRefs } = require('./branch-overview.cjs');
 const { modelAt } = require('./model-at.cjs');
 const { claimStrength } = require('./model-diff.cjs');
@@ -15,14 +17,21 @@ const { validateSummary, sentenceSchema, GIT_FOCUS_FILE, SUMMARY_FILE, writeBran
 
 const LIMIT = 200;
 const DETAIL_LIMIT = 12;
+const FILE_LIMIT = 50;
+const CALL_SITE_LIMIT = 10;
 const OPERAND_LIMIT = 1024;
+const ANALYSIS_PATH = '.codeboarding/analysis.json';
 const LEVELS = ['semantic', 'system', 'component', 'file', 'symbol'];
 const SYMBOLS = new Set(['function', 'class', 'method']);
 const isBoxId = id => typeof id === 'string' && id.startsWith('box:');
+const isRuntimeId = id => typeof id === 'string' && id.startsWith('box:@runtime/');
+const isUnifiedId = id => typeof id === 'string' &&
+  (id.startsWith('cb:') || id.startsWith('box:@cb-') || isRuntimeId(id));
 
 const string = (description, maxLength = 1024) => ({ type: 'string', minLength: 1, maxLength, description });
 const choice = (description, values) => ({ type: 'string', enum: values, description });
 const nodeId = { type: 'string', minLength: 1, description: 'An exact architecture element ID.' };
+const unifiedId = { ...nodeId, description: 'An exact unified map ID, such as cb:2.1 or box:@runtime/backend.' };
 const session = { ...string('The recorded session ID.', 100), pattern: '^[a-zA-Z0-9_-]+$' };
 const index = { type: 'integer', minimum: 0, description: 'The turn index within the session.' };
 const level = choice('Architecture level.', LEVELS);
@@ -34,8 +43,10 @@ function tool(description, properties, run, required = []) {
 }
 
 const TOOLS = new Map(Object.entries({
-  get_overview: tool('List architecture elements and their relations at a level, optionally inside a node. Defaults to the semantic architecture map.',
+  get_overview: tool('List architecture elements and their relations at a level, optionally inside a node. Includes the unified map overview when CodeBoarding analysis is available.',
     { level: { ...level, default: 'semantic' }, id: nodeId }, getOverview),
+  get_component: tool('Inspect a unified map component, runtime box, or group with its files, calls, runtime evidence, and children.',
+    { id: unifiedId }, getComponent, ['id']),
   get_element: tool('Inspect an element, its facts, relations, evidence, and available Git attribution.',
     { id: nodeId }, getElement, ['id']),
   get_dependencies: tool('List outgoing dependencies and incoming dependents of an element.',
@@ -48,7 +59,7 @@ const TOOLS = new Map(Object.entries({
       time: choice('Whether the claim describes current or forward intent.', ['current', 'forward']), session, index }, getIntent),
   get_view_state: tool('Read the published focus and the current shared developer selection when available.',
     {}, getViewState),
-  focus_view: tool('Focus the architecture view on an element. Set view to git to open a box from the last branch comparison.',
+  focus_view: tool('Publish architecture focus on an element or unified map ID. Set view to git to open a box from the last branch comparison.',
     { id: nodeId, level, perspective: string('The requested perspective.', 80), type: string('The requested view type.', 80),
       note, view: choice('The requested tab.', ['git']) },
     focusView, ['id']),
@@ -176,7 +187,52 @@ async function requireBox(context, id) {
   return box;
 }
 
-async function getOverview(context, { level: selectedLevel = 'semantic', id }) {
+async function loadUnified(context) {
+  const file = await localFile(context.root, ANALYSIS_PATH);
+  if (!file) return null;
+  let analysis;
+  try {
+    analysis = parseAnalysis(await readJson(file));
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    const reason = error instanceof SyntaxError ? 'Expected valid JSON.' : error.message;
+    throw new ToolError('Could not read ' + ANALYSIS_PATH + '. ' + reason);
+  }
+  return composeUnified({ model: await context.model(), analysis });
+}
+
+function requireUnifiedNode(unified, id) {
+  if (!unified) throw new ToolError('Missing ' + ANALYSIS_PATH + '. Run Analyze with CodeBoarding engine.');
+  const node = unified.nodes.find(node => node.id === id);
+  if (!node) throw new ToolError('Unknown unified map ID: ' + id, { unknownId: id, suggestions: suggestions(id, unified) });
+  return node;
+}
+
+function unifiedOverview(unified) {
+  const { nodes, edges } = visibleGraph(unified, { mode: 'all' });
+  const shown = nodes.slice(0, LIMIT);
+  const ids = new Set(shown.map(node => node.id));
+  const shownEdges = edges.filter(({ from, to }) => ids.has(from) && ids.has(to)).slice(0, LIMIT - shown.length);
+  return {
+    nodes: shown.map(({ id, title, kind, files, methods }) => ({
+      id, title, kind, counts: { files: files.length, methods: methods.length }
+    })),
+    edges: shownEdges.map(({ from, to, kind, label }) => ({ from, to, kind, label })),
+    truncated: nodes.length > shown.length || edges.length > shownEdges.length
+  };
+}
+
+async function getOverview(context, { level = 'semantic', id }) {
+  const overview = await architectureOverview(context, level, id);
+  try {
+    const unified = await context.unified();
+    return unified ? { ...overview, map: unifiedOverview(unified) } : overview;
+  } catch (error) {
+    return { ...overview, mapError: error.message };
+  }
+}
+
+async function architectureOverview(context, selectedLevel, id) {
   if (selectedLevel !== 'semantic') return legacyOverview(context, selectedLevel, id);
   const model = await context.model();
   if (!model) {
@@ -191,6 +247,52 @@ async function getOverview(context, { level: selectedLevel = 'semantic', id }) {
   const edges = model.edges.filter(({ from, to }) => ids.has(from) && ids.has(to))
     .map(({ from, to, kind, label }) => ({ from, to, kind, label }));
   return { level: selectedLevel, scope: id, nodes, edges };
+}
+
+function keyEntities(unified, id) {
+  const nodes = new Map(unified.nodes.map(node => [node.id, node]));
+  const pending = [id];
+  const entities = new Map();
+  while (pending.length) {
+    const node = nodes.get(pending.pop());
+    for (const { qualifiedName, file, line } of node.keyEntities ?? []) {
+      entities.set(JSON.stringify([qualifiedName, file, line]), { qualifiedName, file, line });
+    }
+    for (let i = node.children.length - 1; i >= 0; i--) pending.push(node.children[i]);
+  }
+  return [...entities.values()];
+}
+
+const location = ({ file, line }) => ({ file, line });
+
+async function getComponent(context, { id }) {
+  const unified = await context.unified();
+  const node = requireUnifiedNode(unified, id);
+  const { title, kind, source, description, componentDescription, files, methods, children } = node;
+  const entities = keyEntities(unified, id);
+  // Collapse the selected subtree while retaining the exact external endpoints.
+  const expanded = unified.nodes.filter(candidate => candidate.canExpand && candidate.id !== id).map(candidate => candidate.id);
+  const { edges } = visibleGraph(unified, { expanded, mode: 'all' });
+  const touching = edges.filter(edge => edge.from === id || edge.to === id);
+  const relations = { calls: [], calledBy: [] };
+  const runtimeFlows = [];
+  let truncated = files.length > FILE_LIMIT || entities.length > DETAIL_LIMIT ||
+    children.length > LIMIT || touching.length > LIMIT;
+  for (const { from, to, kind, label, sites, siteCount, evidence, evidenceCount } of touching.slice(0, LIMIT)) {
+    if (kind === 'calls') {
+      const outgoing = from === id;
+      relations[outgoing ? 'calls' : 'calledBy'].push({
+        other: outgoing ? to : from, label, callSites: sites.slice(0, CALL_SITE_LIMIT).map(location)
+      });
+      truncated ||= siteCount > CALL_SITE_LIMIT;
+    } else {
+      runtimeFlows.push({ from, to, kind, label, evidence: evidence.slice(0, DETAIL_LIMIT).map(location) });
+      truncated ||= evidenceCount > DETAIL_LIMIT;
+    }
+  }
+  return { id, title, kind, source, description, componentDescription: componentDescription ?? null,
+    fileCount: files.length, files: files.slice(0, FILE_LIMIT), methodCount: methods.length,
+    keyEntities: entities.slice(0, DETAIL_LIMIT), relations, runtimeFlows, children: children.slice(0, LIMIT), truncated };
 }
 
 function legacyOverview(context, selectedLevel, id) {
@@ -423,9 +525,12 @@ async function viewDocument(context, file) {
   if (report?.fingerprint === context.graph.fingerprint) return report;
 }
 
-async function viewGraph(context) {
-  const model = await context.model();
-  return model ? { ...context.graph, nodes: [...context.graph.nodes, ...model.nodes] } : context.graph;
+async function viewNodes(context, ids) {
+  const [model, unified] = await Promise.all([
+    ids.some(isBoxId) ? context.model() : null,
+    ids.some(isUnifiedId) ? context.unified().catch(() => null) : null
+  ]);
+  return new Map([...(model?.nodes ?? []), ...(unified?.nodes ?? [])].map(node => [node.id, node]));
 }
 
 async function getViewState(context) {
@@ -433,9 +538,8 @@ async function getViewState(context) {
   let focus;
   try {
     if (report) {
-      const graph = Array.isArray(report.nodes) && report.nodes.some(isBoxId)
-        ? await viewGraph(context) : context.graph;
-      focus = validateFocus(report, graph);
+      const extra = Array.isArray(report.nodes) ? await viewNodes(context, report.nodes) : new Map();
+      focus = validateFocus(report, { ...context.graph, nodes: [...context.graph.nodes, ...extra.values()] });
     }
   } catch {
     // Ignore a malformed or stale focus draft in the same way as the snapshot loader.
@@ -443,12 +547,12 @@ async function getViewState(context) {
   const draft = focus ? report : undefined;
   const selected = selection?.nodes ?? selection?.selection;
   const selectionId = entry => typeof entry === 'string' ? entry : entry?.id;
-  const boxes = Array.isArray(selected) && selected.some(entry => isBoxId(selectionId(entry)))
-    ? new Map((await context.model())?.nodes.map(node => [node.id, node])) : new Map();
+  const boxes = Array.isArray(selected) ? await viewNodes(context, selected.map(selectionId)) : new Map();
   const nodes = Array.isArray(selected) ? selected.flatMap(entry => {
     const id = selectionId(entry);
     const node = context.nodes.get(id) ?? boxes.get(id);
-    return node ? [{ id: node.id, label: node.label ?? node.title, file: node.file ?? node.code?.[0], line: node.line }] : [];
+    return node ? [{ id: node.id, label: node.label ?? node.title,
+      file: node.file ?? node.files?.[0] ?? node.code?.[0], line: node.line }] : [];
   }) : [];
   const notes = Array.isArray(draft?.notes) ? draft.notes.filter(item => typeof item === 'string')
     .slice(0, DETAIL_LIMIT).map(item => item.slice(0, 500)) : [];
@@ -461,12 +565,18 @@ async function getViewState(context) {
 
 async function publishView(context, { nodes, note, title, ...view }) {
   const ids = [...new Set(nodes)];
-  const hasBoxes = ids.some(isBoxId);
+  const resolved = [];
   for (const id of ids) {
-    if (isBoxId(id)) await requireBox(context, id);
-    else requireNode(context, id);
+    if (view.action === 'focus' && isUnifiedId(id)) {
+      const unified = await (isRuntimeId(id) ? context.unified().catch(() => null) : context.unified());
+      if (unified || !isRuntimeId(id)) {
+        resolved.push(requireUnifiedNode(unified, id));
+        continue;
+      }
+    }
+    resolved.push(isBoxId(id) ? await requireBox(context, id) : requireNode(context, id));
   }
-  const graph = hasBoxes ? await viewGraph(context) : context.graph;
+  const graph = { ...context.graph, nodes: resolved };
   return writeFocusDraft(context.root, graph,
     { version: 1, fingerprint: graph.fingerprint, title, summary: note, nodes: ids },
     { ...view, notes: note === undefined ? [] : [note] });
@@ -563,9 +673,10 @@ async function callTool(root, session, { name, arguments: args }) {
     fingerprint = graph.fingerprint;
     const entry = TOOLS.get(name);
     if (!entry) throw new ToolError('Unknown tool: ' + name);
-    let model;
+    let model, unified;
     const context = { root, graph, session, nodes: new Map(graph.nodes.map(node => [node.id, node])),
-      model: () => model ??= loadModel(root) };
+      model: () => model ??= loadModel(root),
+      unified: () => unified ??= loadUnified(context) };
     const result = await entry.run(context, validateArguments(args === undefined ? {} : args, entry.inputSchema));
     return toolResult({ ...result, fingerprint });
   } catch (error) {

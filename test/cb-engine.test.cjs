@@ -58,6 +58,19 @@ test('engine command uses argument arrays, output override and telemetry opt-out
   assert.equal(env.DO_NOT_TRACK, '0');
 });
 
+test('explicit binary location uses the supported CLI flag without changing defaults', async t => {
+  const { engine, root, env } = await fixture(t);
+  const binaryLocation = path.join(root, 'existing binaries');
+  await runCodeBoarding(root, { engine, env, binaryLocation,
+    spawnProcess(executable, args) {
+      assert.deepEqual(args.slice(-2), ['--binary-location', binaryLocation]);
+      const child = childFixture();
+      queueMicrotask(() => child.emit('close', 0));
+      return child;
+    }
+  });
+});
+
 test('uv discovery tries PATH in order, then Homebrew, then provides an install message', async t => {
   const { base } = await fixture(t);
   const dirs = ['first', 'second', 'third'].map(name => path.join(base, name));

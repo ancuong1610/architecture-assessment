@@ -40,7 +40,7 @@ that mental model on demand and keeps it honest:
 | **Build with or without AI** | **Build without AI** stays entirely local. **Build** adds names, roles and arrow labels through the Codex or Claude CLI you already use. |
 | **Incremental updates** | The model is cached per box by a content hash. When code changes, a **Code changed: update N boxes** banner appears and only those boxes go back to the AI. |
 | **Git tab** | Compare a branch with `main` or another branch on the map: what it adds, changes or touches, opened at the right level, with merge conflicts and an optional AI summary. See [Git tab](#git-tab-compare-branches). |
-| **Agent integration** | A Claude Code plugin adds MCP tools (`get_overview`, `get_element`, `get_dependencies`, `get_changes`, `compare_branches`, `focus_view`, …). Hooks record which files each agent turn touched, shown with **Last turn**. |
+| **Agent integration** | A Claude Code plugin adds MCP tools (`get_overview`, `get_component`, `get_element`, `get_dependencies`, `get_changes`, `compare_branches`, `focus_view`, …). With CodeBoarding analysis, agents can inspect the unified map and publish focus by unified ID. Hooks record which files each agent turn touched, shown with **Last turn**. |
 | **CLI** | Everything the map uses is also available as `architecture-assessment model / snapshot / review / serve`. |
 
 Supported analysis: **TypeScript/JavaScript** (TypeScript compiler API) and **Python** (standard-library AST). Other

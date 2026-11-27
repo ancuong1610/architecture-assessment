@@ -1,9 +1,14 @@
 'use strict';
 
-const { readAnalysis } = require('./cb-analysis.cjs');
-const { localFile, localStat } = require('./snapshot.cjs');
+const path = require('node:path');
+const { readAnalysis, parseAnalysis } = require('./cb-analysis.cjs');
+const { localFile, localStat, readJson } = require('./snapshot.cjs');
 const { loadModel, MODEL_PATH } = require('./system-model.cjs');
 const { composeUnified } = require('./unified-model.cjs');
+const { composeComparison, branchComparison } = require('./unified-compare.cjs');
+const { comparisonCommits, listBranches } = require('./branch-overview.cjs');
+const { readBaselineText } = require('./git-evidence.cjs');
+const { historyDocument, historyDocuments } = require('./history-view.cjs');
 
 const ANALYSIS_PATH = '.codeboarding/analysis.json';
 const MAX_MODEL_BYTES = 8 * 1024 * 1024;
@@ -28,22 +33,24 @@ async function loadAnalysis(root) {
 
 function indexedFiles(analysis, model) {
   const files = new Set(analysis.files.keys());
-  for (const node of model.nodes) {
+  for (const node of model?.nodes ?? []) {
     for (const file of node.code ?? []) files.add(file);
     for (const file of node.runtimeEvidence ?? []) files.add(file);
   }
-  for (const edge of model.edges) {
+  for (const edge of model?.edges ?? []) {
     for (const site of edge.evidence ?? []) files.add(site.file);
   }
   return files;
 }
 
-function createUnifiedTab({ vscode, root, post, onAnalyze }) {
+function createUnifiedTab({ vscode, root, post, onAnalyze, engineOptions, initialComparison }) {
   let ready = false;
   let disposed = false;
   let revision = 0;
   let scheduled;
   let files = new Set();
+  let comparison;
+  let selectionRun;
 
   async function publish(message, current, nextFiles = new Set()) {
     if (disposed || current !== revision) return;
@@ -84,7 +91,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze }) {
   }
 
   function changed() {
-    if (!ready || disposed) return;
+    if (!ready || disposed || comparison) return;
     files.clear();
     const current = ++revision;
     clearTimeout(scheduled);
@@ -102,41 +109,176 @@ function createUnifiedTab({ vscode, root, post, onAnalyze }) {
   });
 
   async function reload() {
-    if (!ready || disposed) return;
+    if (!ready || disposed || comparison) return;
     files.clear();
     clearTimeout(scheduled);
     await refresh(++revision);
+  }
+
+  function compareStatus(state, message) {
+    return post({ type: 'unified-compare-status', state, message });
+  }
+
+  async function showComparison(sides, reveal = false) {
+    if (disposed) return;
+    const model = composeComparison(sides.base, sides.head, sides.lines);
+    if (Buffer.byteLength(JSON.stringify(model)) > MAX_MODEL_BYTES) {
+      throw new Error('The comparison exceeds the 8 MiB map limit. Compare a smaller workspace folder.');
+    }
+    if (reveal) selectionRun?.abort();
+    clearTimeout(scheduled);
+    comparison = { ...sides, model, evidence: {
+      base: indexedFiles(sides.base.analysis, sides.base.model),
+      head: indexedFiles(sides.head.analysis, sides.head.model)
+    } };
+    await publish({ type: 'unified', model, reveal }, ++revision);
+  }
+
+  function labelFor(commit, ref) {
+    return (ref ? ref + ' · ' : '') + commit.slice(0, 7);
+  }
+
+  async function pickComparison() {
+    if (selectionRun) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    selectionRun = controller;
+    const active = () => !disposed && !signal.aborted && selectionRun === controller;
+    let errorMessage;
+    try {
+      const source = await vscode.window.showQuickPick(['Analysis file', 'Git branch'], { title: 'Compare with…' });
+      if (!source || !active()) return;
+      let sides;
+      if (source === 'Analysis file') {
+        const [selected] = await vscode.window.showOpenDialog({
+          title: 'Select analysis.json', defaultUri: vscode.Uri.file(root), canSelectMany: false, filters: { JSON: ['json'] }
+        }) ?? [];
+        if (!selected || !active()) return;
+        await compareStatus('running', 'Reading the analysis file…');
+        const analysisFile = selected.fsPath;
+        const folder = path.dirname(analysisFile);
+        const base = comparison?.head ?? { root, label: ANALYSIS_PATH,
+          analysis: await loadAnalysis(root), model: await loadModel(root) };
+        if (!base.analysis) throw new Error('Run Analyze with CodeBoarding engine first.');
+        const relative = path.relative(root, analysisFile);
+        const inside = relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+        const head = { root: path.basename(folder) === '.codeboarding' ? path.dirname(folder) : inside ? root : undefined,
+          label: inside ? relative : analysisFile, analysis: parseAnalysis(await readJson(analysisFile)), model: base.model };
+        sides = { base, head };
+      } else {
+        if (vscode.workspace.isTrusted === false) throw new Error('Trust this workspace before running CodeBoarding analysis.');
+        const branches = await listBranches(root);
+        if (!active()) return;
+        const branch = await vscode.window.showQuickPick(branches.map(item => ({
+          label: item.label || item.ref, description: item.ref, ref: item.ref
+        })), { title: 'Select a branch to compare with its merge base' });
+        if (!branch || !active()) return;
+        await compareStatus('running', 'Analyzing the committed trees…');
+        const pair = await comparisonCommits(root, { branch: branch.ref });
+        if (!active()) return;
+        sides = await vscode.window.withProgress({
+          title: 'Comparing Git on the architecture map', location: vscode.ProgressLocation.Notification, cancellable: true
+        }, async (progress, token) => {
+          const registration = token.onCancellationRequested(() => controller.abort());
+          try {
+            if (token.isCancellationRequested) controller.abort();
+            return await branchComparison(root, { ...pair, baseLabel: labelFor(pair.base, 'Merge base'),
+              headLabel: labelFor(pair.head, branch.label) }, {
+              ...engineOptions?.(), signal, onProgress: message => progress.report({ message })
+            });
+          } finally {
+            registration.dispose();
+          }
+        });
+      }
+      if (active()) await showComparison(sides);
+    } catch (error) {
+      if (active()) errorMessage = error.message;
+    } finally {
+      const current = selectionRun === controller;
+      if (current) selectionRun = undefined;
+      if (!disposed && current) await compareStatus(errorMessage ? 'error' : 'idle', errorMessage);
+    }
   }
 
   async function receive(message) {
     if (disposed) return;
     if (message?.type === 'unified-ready') {
       ready = true;
+      if (initialComparison) {
+        const sides = initialComparison;
+        initialComparison = undefined;
+        return showComparison(sides, true);
+      }
+      if (comparison) return publish({ type: 'unified', model: comparison.model }, revision);
       return reload();
     }
     if (message?.type === 'unified-analyze') return onAnalyze?.();
+    if (message?.type === 'unified-compare') return pickComparison();
+    if (message?.type === 'unified-stop' && comparison) {
+      comparison = undefined;
+      selectionRun?.abort();
+      return reload();
+    }
+    if (message?.type === 'unified-swap' && comparison && !selectionRun) {
+      const { base, head, lines } = comparison;
+      const swapped = lines && new Map([...lines].map(([file, { before, after }]) =>
+        [file, { before: after, after: before }]));
+      try {
+        return await showComparison({ base: head, head: base, lines: swapped });
+      } catch (error) {
+        return compareStatus('error', error.message);
+      }
+    }
     if (message?.type !== 'unified-open-code') return;
-    const { file, line } = message;
-    if (!files.has(file) || !Number.isSafeInteger(line) || line < 1) return;
+    const { file, line, side = 'head' } = message;
+    if (!['base', 'head'].includes(side) || !Number.isSafeInteger(line) || line < 1) return;
+    const sideFiles = comparison ? comparison.evidence[side] : files;
+    if (!sideFiles.has(file) || (!comparison && side === 'base')) return;
     const current = revision;
-    const target = await localFile(root, file);
-    if (!target || disposed || current !== revision) return;
-    const document = await vscode.workspace.openTextDocument(vscode.Uri.file(target));
-    if (disposed || current !== revision || line > document.lineCount) return;
-    const position = new vscode.Position(line - 1, 0);
-    await vscode.window.showTextDocument(document, {
-      viewColumn: vscode.ViewColumn.Beside,
-      selection: new vscode.Range(position, position)
-    });
+    const source = comparison?.[side];
+    let uri;
+    try {
+      if (source?.commit) {
+        const text = await readBaselineText(root, source.commit, file, { exactLocal: true });
+        if (disposed || current !== revision) return;
+        if (text !== null) uri = historyDocument(vscode, file, text);
+      } else {
+        const sourceRoot = source ? source.root : root;
+        const target = sourceRoot && await localFile(sourceRoot, file);
+        if (disposed || current !== revision) return;
+        if (target) uri = vscode.Uri.file(target);
+      }
+      if (!uri) {
+        if (comparison) vscode.window.showWarningMessage('The source file is unavailable for this analysis.');
+        return;
+      }
+      const document = await vscode.workspace.openTextDocument(uri);
+      if (disposed || current !== revision || line > document.lineCount) {
+        if (source?.commit) historyDocuments.delete(uri.query);
+        if (comparison && !disposed && current === revision) vscode.window.showWarningMessage('The source line is unavailable for this analysis.');
+        return;
+      }
+      const position = new vscode.Position(line - 1, 0);
+      await vscode.window.showTextDocument(document, {
+        viewColumn: vscode.ViewColumn.Beside,
+        ...(source?.commit && { preview: true }),
+        selection: new vscode.Range(position, position)
+      });
+    } catch (error) {
+      if (uri && source?.commit) historyDocuments.delete(uri.query);
+      throw error;
+    }
   }
 
   function dispose() {
     disposed = true;
+    selectionRun?.abort();
     clearTimeout(scheduled);
     for (const watcher of watchers) watcher.dispose();
   }
 
-  return { root, receive, reload, dispose };
+  return { root, receive, reload, showComparison, dispose };
 }
 
 module.exports = { createUnifiedTab };

@@ -7,20 +7,24 @@ const os = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { createUnifiedTab } = require('../src/unified-tab.cjs');
+const { parseAnalysis } = require('../src/cb-analysis.cjs');
+const { historyDocuments, DIFF_SCHEME } = require('../src/history-view.cjs');
 const { MODEL_PATH } = require('../src/system-model.cjs');
+const { createCompareRepo } = require('./fixtures/git-compare.cjs');
 const { analysis, model } = require('./fixtures/unified-map.cjs');
 
 const analysisPath = '.codeboarding/analysis.json';
 
-async function fixture(t, onAnalyze) {
-  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'unified-tab-')));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
+async function fixture(t, onAnalyze, repository) {
+  const root = repository ?? await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'unified-tab-')));
+  if (!repository) t.after(() => fs.rm(root, { recursive: true, force: true }));
   const messages = [];
   const opened = [];
+  const warnings = [];
   const shown = [];
   const watchers = new Map();
   const vscode = {
-    Uri: { file: fsPath => ({ fsPath }) },
+    Uri: { file: fsPath => ({ fsPath }), from: uri => uri },
     RelativePattern: class { constructor(base, pattern) { Object.assign(this, { base, pattern }); } },
     Position: class { constructor(line, character) { Object.assign(this, { line, character }); } },
     Range: class { constructor(start, end) { Object.assign(this, { start, end }); } },
@@ -38,11 +42,20 @@ async function fixture(t, onAnalyze) {
         return watcher;
       },
       async openTextDocument(uri) {
+        if (uri.scheme === DIFF_SCHEME) {
+          const content = historyDocuments.get(uri.query);
+          t.after(() => historyDocuments.delete(uri.query));
+          return { uri, content, lineCount: content.split('\n').length };
+        }
         opened.push(uri.fsPath);
         return { uri, lineCount: (await fs.readFile(uri.fsPath, 'utf8')).split('\n').length };
       }
     },
-    window: { async showTextDocument(document, options) { shown.push({ document, options }); } }
+    window: {
+      async showTextDocument(document, options) { shown.push({ document, options }); },
+      showWarningMessage(message) { warnings.push(message); },
+      showQuickPick: async () => 'Analysis file'
+    }
   };
   async function write(file, contents) {
     const target = path.join(root, file);
@@ -52,7 +65,7 @@ async function fixture(t, onAnalyze) {
   const tab = createUnifiedTab({ vscode, root, post: message => messages.push(message), onAnalyze });
   t.after(() => tab.dispose());
   return {
-    root, tab, messages, opened, shown, watchers, write,
+    root, tab, messages, opened, shown, watchers, warnings, write, vscode,
     ready: () => tab.receive({ type: 'unified-ready' }),
     open: (file, line) => tab.receive({ type: 'unified-open-code', file, line })
   };
@@ -153,6 +166,59 @@ test('unified analysis requests dispatch the command and successful runs can rel
   await tab.reload();
   assert.equal(requests, 1);
   assert.equal(messages.length, 2);
+});
+
+test('file comparison, Swap, and Stop keep evidence with the correct analysis', async t => {
+  const { root, tab, ready, write, messages, shown, warnings, vscode } = await fixture(t);
+  const file = 'web/handlers.js';
+  const external = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'unified-import-')));
+  t.after(() => fs.rm(external, { recursive: true, force: true }));
+  const exported = path.join(external, 'export.json');
+  const changed = structuredClone(analysis);
+  changed.files[file].methods.outer[3] = 'new-hash';
+  await fs.writeFile(exported, JSON.stringify(changed));
+  await write(file, 'original\n'.repeat(20));
+  await write(analysisPath, analysis);
+  await write(MODEL_PATH, model);
+  vscode.window.showOpenDialog = async () => [{ fsPath: exported }];
+  await ready();
+  await tab.receive({ type: 'unified-compare' });
+  const compared = messages.findLast(message => message.type === 'unified').model;
+  assert.deepEqual(compared.comparison, { base: analysisPath, head: exported });
+  assert.ok(compared.nodes.some(node => node.change.reasons.some(reason => reason.file === file && reason.side === 'head')));
+  await tab.receive({ type: 'unified-open-code', file, line: 1, side: 'head' });
+  assert.equal(shown.length, 0);
+  assert.match(warnings.at(-1), /unavailable for this analysis/);
+  await tab.receive({ type: 'unified-open-code', file, line: 1, side: 'base' });
+  assert.equal(shown.at(-1).document.uri.fsPath, path.join(root, file));
+
+  await tab.receive({ type: 'unified-swap' });
+  assert.deepEqual(messages.at(-1).model.comparison, { base: exported, head: analysisPath });
+  await tab.receive({ type: 'unified-open-code', file, line: 1, side: 'head' });
+  assert.equal(shown.length, 2);
+  await tab.receive({ type: 'unified-stop' });
+  assert.equal(messages.at(-1).type, 'unified');
+  assert.equal(messages.at(-1).model.comparison, undefined);
+});
+
+test('branch comparison opens commit-local evidence for each side even on a different checked-out revision', async t => {
+  const { root, commits } = await createCompareRepo(t);
+  const { tab, messages, ready, shown, opened } = await fixture(t, undefined, root);
+  const file = 'frontend/apps/customer/app/client.ts';
+  const parsed = parseAnalysis({ ...analysis, files: { ...analysis.files, [file]: { methods: {} } } });
+  await ready();
+  await tab.showComparison({ base: { label: 'Main', commit: commits.main, analysis: parsed },
+    head: { label: 'Booking', commit: commits.a, analysis: parsed } }, true);
+  assert.equal(messages.at(-1).reveal, true);
+  await tab.receive({ type: 'unified-open-code', file, line: 2, side: 'base' });
+  await tab.receive({ type: 'unified-open-code', file, line: 2, side: 'head' });
+  assert.deepEqual(opened, []);
+  assert.doesNotMatch(shown[0].document.content, /client.POST/);
+  assert.match(shown[1].document.content, /client.POST/);
+  assert.equal(shown[1].options.selection.start.line, 1);
+  await tab.receive({ type: 'unified-swap' });
+  await tab.receive({ type: 'unified-open-code', file, line: 2, side: 'head' });
+  assert.equal(shown[2].document.content, shown[0].document.content);
 });
 
 async function waitForMessages(messages, count) {

@@ -147,7 +147,7 @@ function runProcess(uv, args, { root, env, outputDir, signal, onProgress, timeou
 }
 
 async function runCodeBoarding(root, { engine, llm = 'none', outputDir = path.join(root, '.codeboarding'),
-  env = process.env, signal, onProgress, timeoutMs = TIMEOUT_MS, spawnProcess = spawn, killProcess = process.kill } = {}) {
+  env = process.env, signal, onProgress, binaryLocation, timeoutMs = TIMEOUT_MS, spawnProcess = spawn, killProcess = process.kill } = {}) {
   if (llm !== 'none' && llm !== 'configured') throw new TypeError('Invalid CodeBoarding LLM mode.');
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > TIMEOUT_MS) {
     throw new RangeError('The CodeBoarding timeout must be between 1 millisecond and 60 minutes.');
@@ -159,6 +159,10 @@ async function runCodeBoarding(root, { engine, llm = 'none', outputDir = path.jo
   outputDir = path.resolve(outputDir);
   const args = ['run', '--directory', checkout, 'codeboarding', 'full', '--local', root, '--output-dir', outputDir];
   if (llm === 'none') args.push('--no-llm');
+  if (binaryLocation !== undefined) {
+    if (typeof binaryLocation !== 'string' || !binaryLocation.trim()) throw new TypeError('Invalid CodeBoarding binary location.');
+    args.push('--binary-location', path.resolve(binaryLocation));
+  }
   return runProcess(uv, args, { root, env: { ...env, DO_NOT_TRACK: '1', CODEBOARDING_TELEMETRY: 'false' },
     outputDir, signal, onProgress, timeoutMs, spawnProcess, killProcess });
 }

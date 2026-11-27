@@ -18,6 +18,7 @@
   const kindOnly = new Set(['actor', 'external', 'store']);
   const flowKinds = { runs: 'uses', http: 'HTTP', db: 'DB', llm: 'LLM', queue: 'queue', storage: 'storage' };
   const modes = [['same-level', 'Same level'], ['focused', 'Focused'], ['all', 'All']];
+  const changeLabels = { added: 'Added', modified: 'Modified', deleted: 'Deleted', unchanged: 'Unchanged' };
   const tour = [
     ['Map', 'Read the map from top to bottom. Scroll to zoom and drag the canvas to pan.'],
     ['Relations', 'Hover over a line to see its label and endpoints. Select a box to number its relations.'],
@@ -48,10 +49,11 @@
   }
 
   function countLabel(node) {
-    if (node.source === 'runtime' && kindOnly.has(node.kind)) return '';
+    const change = node.change && changeLabels[node.change.status];
+    if (node.source === 'runtime' && kindOnly.has(node.kind)) return change ?? '';
     const children = node.children.length;
     const files = node.files.length;
-    return (children ? `${children} component${children === 1 ? '' : 's'} · ` : '') +
+    return (change ? change + ' · ' : '') + (children ? `${children} component${children === 1 ? '' : 's'} · ` : '') +
       `${files} file${files === 1 ? '' : 's'}`;
   }
 
@@ -151,12 +153,24 @@
         'target-arrow-color': color('accent'), 'z-index': 1 } },
       { selector: 'node.unified-active', style: { 'border-color': color('accent'), 'border-width': 3 } },
       { selector: 'node.unified-dim', style: { 'background-opacity': 0.35, 'border-opacity': 0.42 } },
-      { selector: 'edge.unified-dim', style: { opacity: 0.22 } }
+      { selector: 'edge.unified-dim', style: { opacity: 0.22 } },
+      { selector: 'node.change-unchanged', style: { 'border-style': 'solid' } },
+      { selector: 'node.change-added', style: { 'border-style': 'solid', 'border-color': color('added'), 'border-width': 2.5 } },
+      { selector: 'node.change-modified', style: { 'border-style': 'dashed', 'border-color': color('modified'), 'border-width': 2.5 } },
+      { selector: 'node.change-deleted', style: { 'border-style': 'dotted', 'border-color': color('deleted'), 'border-width': 2.5,
+        'background-opacity': 0.42 } },
+      { selector: 'node.unified-active.change-added, node.unified-active.change-modified, node.unified-active.change-deleted',
+        style: { 'border-width': 4 } },
+      ...['added', 'modified', 'deleted'].map(status => ({ selector: 'edge.change-' + status, style: {
+        'line-style': { added: 'solid', modified: 'dashed', deleted: 'dotted' }[status],
+        'line-color': color(status), 'target-arrow-color': color(status), width: 2
+      } })),
+      { selector: 'edge.unified-faint', style: { opacity: 0.27 } }
     ];
   }
 
   function createUnifiedView({ send, redraw, tourSeen = false, rememberTour = () => {}, onSelection = () => {} }) {
-    let model, scoped, status, activeEdge, hoveredEdge, scope, elk, cy;
+    let model, scoped, status, compareStatus, activeEdge, hoveredEdge, scope, elk, cy;
     let nodes = new Map();
     let graph = { nodes: [], edges: [] };
     const expanded = new Set();
@@ -184,8 +198,16 @@
     }
     menu.value = mode;
     menu.addEventListener('change', () => { mode = menu.value; refresh(); });
+    const changesOption = element('option', '', 'Changes');
+    changesOption.value = 'changes';
+    const compare = button('Compare with…', () => send('unified-compare'));
+    const swap = button('Swap', () => send('unified-swap'));
+    const stop = button('Stop comparing', () => send('unified-stop'));
+    const legend = element('div', 'unified-compare-legend');
+    legend.setAttribute('aria-label', 'Architecture comparison');
+    const compareNotice = element('p', 'unified-compare-notice');
     modeLabel.append(menu);
-    controls.append(modeLabel, icon('−', 'Zoom out', () => zoom(1 / 1.25)),
+    controls.append(compare, swap, stop, modeLabel, icon('−', 'Zoom out', () => zoom(1 / 1.25)),
       icon('+', 'Zoom in', () => zoom(1.25)), button('Fit', () => fit()), button('Take a tour', startTour));
     toolbar.append(crumbs, controls);
     const workspace = element('div', 'unified-workspace');
@@ -218,7 +240,7 @@
       zoom(factor, { x: event.clientX - left, y: event.clientY - top });
     }, { passive: false });
     workspace.append(board, panel);
-    root.append(toolbar, workspace);
+    root.append(toolbar, legend, compareNotice, workspace);
 
     const measure = document.createElement('canvas').getContext('2d');
     const resize = new ResizeObserver(() => {
@@ -368,6 +390,7 @@
       const heading = element('div', 'unified-card-heading');
       const title = button(lines.join('\n'), event => select(node.id, event.ctrlKey || event.metaKey), 'unified-box-title');
       title.title = node.title;
+      if (node.change) title.setAttribute('aria-label', node.title + ' · ' + changeLabels[node.change.status]);
       title.addEventListener('dblclick', () => { if (node.canExpand && !node.expanded) toggle(node.id); });
       heading.append(title);
       if (kind) heading.append(element('span', 'unified-kind', kind));
@@ -444,8 +467,10 @@
         for (const edge of graph.edges) {
           const active = emphasized ? emphasized.id === edge.id : edge.number !== undefined;
           const line = cy.getElementById(edge.id);
+          const faint = mode === 'changes' && edge.change?.status === 'unchanged';
           line.toggleClass('unified-active', active);
-          line.toggleClass('unified-dim', highlightBoxes && !active);
+          line.toggleClass('unified-faint', faint);
+          line.toggleClass('unified-dim', mode !== 'changes' && highlightBoxes && !active);
           const hover = edge.id === hoveredEdge;
           const { short, full } = edgeLabels(edge, hover);
           if (!line.length || (edge.number === undefined && !short && !full)) continue;
@@ -454,7 +479,7 @@
           if (edge.number !== undefined) marker.append(element('span', 'unified-edge-number', edge.number));
           if (short) marker.append(element('span', 'unified-edge-kind', short));
           badge.append(marker);
-          badge.classList.toggle('unified-dim', highlightBoxes && !active);
+          badge.classList.toggle('unified-dim', faint || mode !== 'changes' && highlightBoxes && !active);
           badge.classList.toggle('unified-hovered', hover);
           if (full) badge.append(element('span', 'unified-edge-label', full));
           badge.setAttribute('aria-hidden', 'true');
@@ -535,6 +560,10 @@
           group: 'edges', data: { id: edge.id, source: edge.from, target: edge.to },
           classes: edge.kind === 'calls' ? 'unified-call' : ''
         })));
+        for (const status of Object.keys(changeLabels)) {
+          for (const node of graph.nodes) cy.getElementById(node.id).toggleClass('change-' + status, node.change?.status === status);
+          for (const edge of graph.edges) cy.getElementById(edge.id).toggleClass('change-' + status, edge.change?.status === status);
+        }
       });
       if (geometryChanged) {
         cy.layout({ name: 'preset', fit: false, positions: node => positions.get(node.id()) }).run();
@@ -552,13 +581,13 @@
     function refresh() {
       if (!root.isConnected || !scoped) return;
       const primary = [...picked].at(-1);
-      graph = UnifiedModel.visibleGraph(scoped, { expanded, selected: primary, mode });
+      graph = UnifiedModel.visibleGraph(scoped, { expanded, selected: primary, selectedIds: [...picked], mode });
       if (!graph.edges.some(edge => edge.id === activeEdge)) activeEdge = undefined;
       if (!graph.edges.some(edge => edge.id === hoveredEdge)) hoveredEdge = undefined;
       renderUnifiedInspector(panel, { model, nodes, graph, selected: primary, edgeSelection: activeEdge, select, selectEdge,
-        openCode: (file, line) => send('unified-open-code', { file, line }) });
+        openCode: (file, line, side) => send('unified-open-code', { file, line, side }) });
       const key = JSON.stringify(graph.nodes.map(node =>
-        [node.id, node.parent, node.title, node.source, node.kind, node.files.length, node.children.length]));
+        [node.id, node.parent, node.title, node.source, node.kind, node.files.length, node.children.length, node.change?.status]));
       if (!graph.nodes.length) {
         layoutKey = placedKey = undefined;
         cy?.elements().remove();
@@ -615,7 +644,32 @@
       });
     }
 
+    function renderCompareControls() {
+      const sides = model?.comparison;
+      swap.hidden = stop.hidden = legend.hidden = !sides;
+      compare.disabled = swap.disabled = compareStatus?.state === 'running';
+      compareNotice.hidden = !compareStatus?.message;
+      compareNotice.textContent = compareStatus?.message ?? '';
+      compareNotice.setAttribute('role', compareStatus?.state === 'error' ? 'alert' : 'status');
+      if (sides) {
+        menu.append(changesOption);
+        const names = element('div', 'unified-compare-sides');
+        for (const [role, label] of [['Base', sides.base], ['Head', sides.head]]) {
+          names.append(element('span', '', role + ' · ' + label));
+        }
+        const key = element('ul', 'unified-compare-key');
+        for (const [status, label] of Object.entries(changeLabels)) {
+          key.append(element('li', 'change-' + status, label));
+        }
+        legend.replaceChildren(names, key);
+      } else {
+        changesOption.remove();
+      }
+      menu.value = mode;
+    }
+
     function render(container) {
+      renderCompareControls();
       if (!model) {
         if (status) {
           const notice = element('div', 'unified-fallback');
@@ -626,10 +680,13 @@
             notice.append(button('Analyze with CodeBoarding engine', () => send('unified-analyze'), 'button primary'),
               element('p', 'unified-fallback-detail', 'Analysis runs locally without AI by default.'));
           }
+          notice.append(compare, compareNotice);
           container.append(notice);
         }
         return false;
       }
+      if (compare.parentElement !== controls) controls.prepend(compare);
+      if (compareNotice.parentElement !== root) root.insertBefore(compareNotice, workspace);
       const reattached = root.parentElement !== container;
       if (reattached) container.append(root);
       if (reattached && cy) {
@@ -643,9 +700,20 @@
     }
 
     function receive(message) {
-      if (message.type === 'unified') {
+      if (message.type === 'unified-compare-status') {
+        compareStatus = message;
+      } else if (message.type === 'unified') {
+        if (message.model.comparison || model?.comparison) {
+          if (picked.size) onSelection([]);
+          picked.clear();
+          expanded.clear();
+          scope = activeEdge = hoveredEdge = undefined;
+        }
+        if (message.model.comparison && !model?.comparison) mode = 'changes';
+        if (!message.model.comparison && mode === 'changes') mode = 'focused';
         model = message.model;
         status = undefined;
+        compareStatus = undefined;
         nodes = new Map(model.nodes.map(node => [node.id, node]));
         if (!nodes.get(scope)?.canExpand) scope = undefined;
         for (const id of expanded) if (!nodes.get(id)?.canExpand) expanded.delete(id);
@@ -655,6 +723,7 @@
         cardsDirty = true;
       } else if (message.type === 'unified-missing' || message.type === 'unified-error') {
         model = undefined;
+        mode = 'focused';
         const missing = message.type === 'unified-missing';
         const reason = message.reason || 'CodeBoarding analysis is unavailable.';
         status = { missing, reason: missing ? reason.replace(/ Run Analyze with CodeBoarding engine(?: again)?\.$/, '') : reason };
@@ -666,7 +735,8 @@
       redraw();
     }
 
-    return { render, receive, selection: () => [...picked], hasModel: () => !!model };
+    return { render, receive, selection: () => model?.comparison ? [] : [...picked],
+      hasModel: () => !!model, isComparing: () => !!model?.comparison };
   }
 
   function renderUnifiedInspector(panel, { model, nodes, graph, selected, edgeSelection, select, selectEdge, openCode }) {
@@ -682,9 +752,9 @@
     };
     const within = (id, ancestor) => path(id).some(n => n.id === ancestor);
     const title = id => nodes.get(id)?.title || id;
-    const location = (parent, label, file, line) => {
+    const location = (parent, label, file, line, side) => {
       if (file && Number.isSafeInteger(line) && line >= 1) {
-        parent.append(button(`${label}${file}:${line}`, () => openCode(file, line), 'unified-panel-location'));
+        parent.append(button(`${label}${file}:${line}`, () => openCode(file, line, side), 'unified-panel-location'));
       } else note(parent, `${label}${file || 'Location unavailable'}${line ? ':' + line : ''}`);
     };
     const counts = (parent, node) => note(parent, `${node.files?.length || 0} files · ${node.methods?.length || 0} methods`);
@@ -693,6 +763,25 @@
       add(row, 'span', 'unified-panel-label', label + ' ');
       row.append(button(title(id), () => select(id), 'unified-panel-link'));
     };
+    function changes(parent, change, subject) {
+      note(parent, changeLabels[change.status]);
+      if (change.renamedFrom) note(parent, 'Renamed from ' + change.renamedFrom);
+      if (!change.reasons.length) {
+        if (change.status === 'unchanged') {
+          note(parent, subject === 'box' ? 'Method membership and known content are unchanged.' : 'Evidence locations are unchanged.');
+        } else {
+          note(parent, subject === 'box' ? 'No method locations were recorded for this box.' :
+            'No evidence locations were recorded for this change.');
+        }
+      }
+      for (const reason of change.reasons) {
+        const item = add(parent, 'div', 'unified-panel-evidence');
+        const action = reason.kind === 'child' ? changeLabels[reason.status] + ' child' :
+          reason.detail || { added: 'Added', removed: 'Removed', changed: 'Changed' }[reason.kind];
+        note(item, `${action} · ${reason.name}`);
+        if (reason.file) location(item, reason.side === 'base' ? 'Base · ' : 'Head · ', reason.file, reason.line, reason.side);
+      }
+    }
     function evidence(parent, edge) {
       const calls = edge.kind === 'calls';
       note(parent, calls ? 'Static calls' : `Runtime flow · ${edge.kind}`);
@@ -701,11 +790,11 @@
       for (const row of rows) {
         const item = add(parent, 'div', 'unified-panel-evidence');
         if (row.from?.qualifiedName) note(item, 'Caller · ' + row.from.qualifiedName);
-        location(item, calls ? 'Call site · ' : 'Evidence · ', row.file, row.line);
+        location(item, calls ? 'Call site · ' : 'Evidence · ', row.file, row.line, row.revisionSide);
         if (row.column !== undefined) note(item, 'Column ' + row.column);
         if (row.to) {
           if (row.to.qualifiedName) note(item, 'Callee · ' + row.to.qualifiedName);
-          location(item, 'Definition · ', row.to.file, row.to.line);
+          location(item, 'Definition · ', row.to.file, row.to.line, row.revisionSide);
         }
         for (const key of ['reason', 'snippet', 'description', 'detail', 'kind']) if (typeof row[key] === 'string' && row[key]) note(item, row[key]);
       }
@@ -717,6 +806,7 @@
       heading(panel, activeEdge.label || (activeEdge.kind === 'calls' ? 'Calls' : activeEdge.kind));
       endpoint(panel, activeEdge.from, 'From');
       endpoint(panel, activeEdge.to, 'To');
+      if (activeEdge.change) changes(section('Comparison'), activeEdge.change, 'relation');
       evidence(section(activeEdge.kind === 'calls' ? 'Call sites' : 'Runtime evidence'), activeEdge);
       return;
     }
@@ -733,25 +823,27 @@
       if (node.source === 'runtime') note(panel, `Runtime ${node.kind}`);
       counts(panel, node);
       note(panel, node.description || 'No description was recorded for this box.');
+      if (node.change) changes(section('Comparison'), node.change, 'box');
       if (node.componentDescription) { heading(panel, 'Analysis description'); note(panel, node.componentDescription); }
       if (node.split) note(panel, 'This component contains files owned by more than one runtime box.');
       const files = section('Key files');
       // Runtime boxes can flatten an analysis component; collect surviving descendant key entities too.
-      const entities = [...nodes.values()].filter(n => within(n.id, node.id)).flatMap(n => n.keyEntities || []);
+      const entities = [...nodes.values()].filter(n => within(n.id, node.id))
+        .flatMap(n => (n.keyEntities ?? []).map(entity => ({ ...entity, revisionSide: n.revisionSide })));
       const seenEntities = new Set();
       for (const entity of entities) {
-        const key = JSON.stringify([entity.qualifiedName, entity.file, entity.line]);
+        const key = JSON.stringify([entity.qualifiedName, entity.file, entity.line, entity.revisionSide]);
         if (seenEntities.has(key)) continue;
         seenEntities.add(key);
         const item = add(files, 'div', 'unified-panel-key-file');
         note(item, entity.qualifiedName);
-        location(item, '', entity.file, entity.line);
+        location(item, '', entity.file, entity.line, entity.revisionSide);
       }
       if (!seenEntities.size) note(files, 'The analysis recorded no key entities for this box.');
       const allFiles = add(files, 'details', 'unified-panel-details');
       add(allFiles, 'summary', '', `All ${node.files?.length || 0} files`);
       allFiles.addEventListener('toggle', () => {
-        for (const file of node.files || []) location(allFiles, '', file, 1);
+        for (const file of node.files || []) location(allFiles, '', file, 1, node.revisionSide);
         if (!node.files?.length) note(allFiles, 'No source files are associated with this box.');
       }, { once: true });
       const relations = section('Relations');
@@ -770,6 +862,7 @@
             details.append(button('Select relation', () => selectEdge(edge.id), 'unified-panel-link'));
             if (outgoing && edge.from !== node.id) endpoint(details, edge.from, 'From within box');
             if (!outgoing && edge.to !== node.id) endpoint(details, edge.to, 'To within box');
+            if (edge.change) changes(details, edge.change, 'relation');
             evidence(details, edge);
           }, { once: true });
         }
