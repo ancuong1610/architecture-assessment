@@ -8,6 +8,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { GIT_FOCUS_FILE } = require('../src/branch-summary.cjs');
+const { analysis } = require('./fixtures/unified-map.cjs');
 
 test('Open Map handles model builds, selection, file updates, the latest turn and claim navigation', { timeout: 15000 }, async t => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'assessment-map-test-')));
@@ -246,7 +247,8 @@ test('Open Map handles model builds, selection, file updates, the latest turn an
   await write('analysis.json', { components: [{ component_id: 'imported', name: 'Imported component' }] });
   const importReady = once(events, 'snapshot');
   await receive({ type: 'import' });
-  const [{ snapshot: imported }] = await importReady;
+  const [{ snapshot: imported, revealImport }] = await importReady;
+  assert.equal(revealImport, true);
   assert.equal(imported.intent, undefined);
   for (let attempt = 0; attempt < 50; attempt++) {
     if (await fs.stat(selection).then(() => false, error => error.code === 'ENOENT')) break;
@@ -254,5 +256,12 @@ test('Open Map handles model builds, selection, file updates, the latest turn an
   }
   await receive({ type: 'map-selection', fingerprint: imported.fingerprint, ids: [imported.nodes[0].id] });
   await assert.rejects(fs.stat(selection), { code: 'ENOENT' });
+  await write('analysis.json', analysis);
+  const unifiedImport = once(events, 'unified');
+  await receive({ type: 'import' });
+  const [unified] = await unifiedImport;
+  assert.equal(unified.model.description, analysis.description);
+  assert.equal(unified.reveal, true);
+  assert.equal(unified.imported, true);
   assert.deepEqual(errors, []);
 });

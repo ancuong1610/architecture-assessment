@@ -3,38 +3,86 @@
 const path = require('node:path');
 const { localGit, changedLines } = require('./architecture-history.cjs');
 const { changedFilesFromNameStatus } = require('./model-diff.cjs');
-const { loadModel } = require('./system-model.cjs');
+const { testFile } = require('./system-facts.cjs');
+const { localPath } = require('./snapshot.cjs');
 const { modelAt } = require('./model-at.cjs');
 const { analysisAt } = require('./cb-at-commit.cjs');
-const { diffAnalyses, descendantStatus } = require('./cb-compare.cjs');
+const { diffAnalyses, descendantStatus, rollupStatus, gitEvidence, callEvidence, evidenceChange, hasLine } =
+  require('./cb-compare.cjs');
 const { composeUnified } = require('./unified-model.cjs');
 
 function mergedStatus(first, second) {
   if (first === 'unchanged') return second;
   if (second === 'unchanged' || first === second) return first;
+  if (first === 'runtime-unavailable' || second === 'runtime-unavailable') {
+    const other = first === 'runtime-unavailable' ? second : first;
+    return other === 'content-unknown' ? 'runtime-unavailable' : other;
+  }
+  if (first === 'content-unknown') return second;
+  if (second === 'content-unknown') return first;
   if (first === 'regrouped') return second;
   if (second === 'regrouped') return first;
   return 'modified';
 }
 
+const runtimePrefix = 'box:@runtime/';
+const runtimeState = model =>
+  model?.meta?.runtimeDetected === true ? 'detected' : model?.meta?.runtimeDetected === false ? 'not-detected' : 'unavailable';
+const memberKey = (from, to, kind) => JSON.stringify([from, to, kind]);
+
+function runtimeChange(model, node, status, side) {
+  const original = model.nodes.find(value => value.id === node.id);
+  const unit = node.id.slice(runtimePrefix.length);
+  const files = new Set(original?.runtimeEvidence ?? []);
+  // Older skeletons persist the establishing files and commit facts separately.
+  // Only use a fact when both the establishing file and the detector's identity agree.
+  const located = site => localPath(site.file) && hasLine(site);
+  function knownFact(fact) {
+    if (!files.has(fact.file) || !located(fact)) return false;
+    if (node.kind === 'service') {
+      return fact.kind === 'route' && fact.unit === unit && fact.detail !== 'UI' ||
+        fact.kind === 'compose' && fact.detail?.type === 'build' && fact.target === unit;
+    }
+    if (node.kind !== 'store' && node.kind !== 'external') return false;
+    if (fact.kind === 'compose' && fact.detail?.type === 'image' && typeof fact.target === 'string') {
+      const image = fact.target.split('/').at(-1).split(/[:@]/, 1)[0];
+      return (image === 'mongo' ? 'mongodb' : image) === unit;
+    }
+    return fact.target === unit && (node.kind === 'store' ? fact.kind === 'driver' ||
+      fact.kind === 'queue' && unit === 'redis' : ['llm', 'storage'].includes(fact.kind));
+  }
+  const entry = ['app', 'actor'].includes(node.kind) ? model.edges
+    .filter(edge => edge.kind === 'runs' && (node.kind === 'app' ? edge.to : edge.from) === node.id)
+    .flatMap(edge => edge.evidence ?? []).find(site => files.has(site.file) && located(site)) : undefined;
+  const anchor = original?.establishingSites?.find(located) ?? model.facts?.runtime?.find(knownFact) ?? entry;
+  const kind = status === 'added' ? 'added' : 'removed';
+  return { status, reasons: [{ kind, name: node.title,
+    ...(anchor ? { file: anchor.file, line: anchor.line, side, detail: 'Runtime detection evidence' } :
+      { detail: 'Difference between detected models' }) }] };
+}
+
 function composeComparison(base, head, lines) {
+  const git = gitEvidence(lines);
   const diff = diffAnalyses(base.analysis, head.analysis, { changedLines: lines });
   const beforeBoxes = new Map();
   const afterBoxes = new Map();
   const before = composeUnified({ model: base.model, analysis: base.analysis, componentBoxes: beforeBoxes });
   const result = composeUnified({ model: head.model, analysis: head.analysis, componentBoxes: afterBoxes });
   const nodes = new Map(result.nodes.map(node => [node.id, node]));
-  const remap = new Map(before.nodes.filter(node => nodes.has(node.id))
-    .map(node => [node.id, node.id]));
-  const hasRuntimeComparison = base.model?.meta?.runtimeDetected && head.model?.meta?.runtimeDetected;
+  const remap = new Map(before.nodes.filter(node => nodes.has(node.id)).map(node => [node.id, node.id]));
+  const runtime = { base: runtimeState(base.model), head: runtimeState(head.model) };
+  const hasRuntimeComparison = runtime.base !== 'unavailable' && runtime.head !== 'unavailable';
+  const unavailable = { status: 'runtime-unavailable', reasons: [{
+    kind: 'runtime-unavailable', detail: 'Runtime comparison is unavailable on one or both sides'
+  }] };
   if (hasRuntimeComparison) {
     const beforeRuntime = new Set(before.nodes.filter(node => node.source === 'runtime').map(node => node.id));
     for (const node of result.nodes) if (node.source === 'runtime' && !beforeRuntime.has(node.id)) {
-      node.change = { status: 'added', reasons: [{ kind: 'added', name: node.title, detail: 'Runtime box added' }] };
+      node.change = runtimeChange(head.model, node, 'added', 'head');
     }
     for (const node of before.nodes) if (node.source === 'runtime' && !nodes.has(node.id)) {
       nodes.set(node.id, { ...node, children: [], canExpand: false, revisionSide: 'base',
-        change: { status: 'deleted', reasons: [{ kind: 'removed', name: node.title, detail: 'Runtime box removed' }] } });
+        change: runtimeChange(base.model, node, 'deleted', 'base') });
       remap.set(node.id, node.id);
     }
     for (const node of nodes.values()) if (node.source === 'runtime' && node.revisionSide === 'base' && node.parent) {
@@ -46,6 +94,8 @@ function composeComparison(base, head, lines) {
         node.parent = null;
       }
     }
+  } else {
+    for (const node of result.nodes) if (node.source === 'runtime') node.change = { ...unavailable, reasons: [...unavailable.reasons] };
   }
 
   function commonBox(ids) {
@@ -65,14 +115,18 @@ function composeComparison(base, head, lines) {
       return;
     }
     const previous = node.change;
-    node.change = { status: mergedStatus(previous.status, change.status),
-      reasons: [...previous.reasons, ...change.reasons], renamedFrom: change.renamedFrom ?? previous.renamedFrom };
+    const status = ['added', 'deleted'].includes(previous.status) && node.source === 'runtime' ?
+      previous.status : mergedStatus(previous.status, change.status);
+    node.change = { status, reasons: [...previous.reasons, ...change.reasons],
+      renamedFrom: change.renamedFrom ?? previous.renamedFrom,
+      formation: change.formation ?? previous.formation,
+      ...(change.membership && { membership: change.membership, source: change.source }) };
   }
 
   const ghosts = [];
   for (const component of diff.components.values()) {
-    const { status, reasons, renamedFrom, baseId, headId } = component;
-    const change = { status, reasons, renamedFrom };
+    const { status, reasons, renamedFrom, baseId, headId, membership, source, formation } = component;
+    const change = { status, reasons, renamedFrom, membership, source, formation };
     const boxId = headId === undefined ? 'cb:' + component.id : commonBox(afterBoxes.get(headId) ?? []);
     if (!boxId) continue;
     if (headId === undefined) {
@@ -84,7 +138,9 @@ function composeComparison(base, head, lines) {
       nodes.set(boxId, ghost);
       ghosts.push(ghost);
     } else {
-      mark(nodes.get(boxId), change);
+      const node = nodes.get(boxId);
+      if (node.source === 'runtime' && change.status === 'added') change.status = 'modified';
+      mark(node, change);
     }
     for (const previous of beforeBoxes.get(baseId) ?? []) {
       if (beforeBoxes.get(baseId).length !== 1 || previous.startsWith('box:@runtime/')) continue;
@@ -105,9 +161,9 @@ function composeComparison(base, head, lines) {
     const changed = children.filter(child => child.change.status !== 'unchanged');
     node.change ??= { status: 'unchanged', reasons: [] };
     const status = descendantStatus(changed.map(child => child.change.status));
-    if ((status === 'modified' && node.change.status !== 'modified') ||
-        (status === 'regrouped' && node.change.status === 'unchanged')) {
-      node.change.status = status;
+    const rolledUp = rollupStatus(node.change.status, status, node.change.formation);
+    if (rolledUp !== node.change.status) {
+      node.change.status = rolledUp;
       for (const child of changed) {
         if (node.change.reasons.some(reason => reason.kind === 'child' && reason.name === child.title &&
             reason.status === child.change.status)) continue;
@@ -120,91 +176,155 @@ function composeComparison(base, head, lines) {
   for (const node of result.nodes) if (node.parent === null) rollup(node);
 
   const mapBase = id => remap.get(id);
-  function deletedMember(member, change) {
-    const projections = member.projections.map(projection => ({
-      from: mapBase(projection.from), to: mapBase(projection.to),
-      rows: projection.rows.map(row => ({ ...row, revisionSide: 'base' }))
-    })).filter(({ from, to }) => from && to && from !== to);
-    return { ...member, id: 'deleted:' + member.id, projections, change };
-  }
-  const headRelations = new Map(diff.relations.flatMap(change => change.headIds.map(id => [id, change])));
-  const deletedRelations = new Map(diff.relations.filter(change => change.status === 'deleted')
-    .flatMap(change => change.baseIds.map(id => [id, change])));
+  const relationChanges = ['baseIds', 'headIds'].map(side =>
+    new Map(diff.relations.flatMap(change => change[side].map(id => [id, change]))));
+  const relationGroup = change => memberKey(change.from, change.to, 'calls');
   const publicChange = ({ status, reasons }) => ({ status, reasons });
-  result.relations = result.relations.map(relation => ({ ...relation, change: publicChange(headRelations.get(relation.id)) }));
-  for (const relation of before.relations) {
-    const change = deletedRelations.get(relation.id);
-    if (change) result.relations.push(deletedMember(relation, publicChange(change)));
+  result.relations = compareMembers(before.relations, result.relations, mapBase,
+    (relation, side) => relationGroup(relationChanges[side === 'base' ? 0 : 1].get(relation.id)),
+    callEvidence(base.analysis, head.analysis, git),
+    (group, side) => publicChange(relationChanges[side === 'base' ? 0 : 1].get(group[0].id)));
+
+  if (hasRuntimeComparison) {
+    const flowGroup = flow => memberKey(flow.from, flow.to, flow.kind);
+    const evidence = runtimeFlowEvidence(before.flows, result.flows, git);
+    result.flows = compareMembers(before.flows, result.flows, mapBase, flowGroup, evidence);
+  } else {
+    result.flows = result.flows.map(flow => ({ ...flow, change: unavailable, projections: flow.projections.map(projection =>
+      ({ ...projection, change: unavailable, presence: { base: null, head: true } })) }));
   }
-  result.flows = compareFlows(before.flows, result.flows, deletedMember);
   result.comparison = { base: base.label, head: head.label };
+  result.runtimeComparison = runtime;
   return result;
 }
 
-function compareFlows(before, after, deletedMember) {
-  const key = flow => JSON.stringify([flow.from, flow.to, flow.kind]);
-  const index = flows => {
+function runtimeFlowEvidence(before, after, git) {
+  const rows = flow => flow.evidence.map(site => ({ ...site, flowKind: flow.kind, flowLabel: flow.label }));
+  const key = (site, side) => JSON.stringify([site.flowKind, site.flowLabel, git.fileKey(site.file, side),
+    git.lineKey(site.file, site.line, side), git.lineKey(site.file, site.endLine, side), site.kind, site.target]);
+  const siteIndex = (flows, side) => new Set(flows.flatMap(rows).filter(hasLine).map(site => key(site, side)));
+  return { key, rows, allBefore: siteIndex(before, 'base'), allAfter: siteIndex(after, 'head'),
+    name: site => typeof site.detail === 'string' ? site.detail : site.kind ?? 'Runtime evidence',
+    supportingLine: (site, side) => testFile.test(site.file) ? undefined : git.siteChange(site, side) };
+}
+
+// Compare the evidence assigned to each displayed endpoint pair as well as the member itself.
+function compareMembers(before, after, mapBase, groupKey, evidence, changeForGroup) {
+  function group(members, side) {
     const groups = new Map();
-    for (const flow of flows) {
-      const id = key(flow);
-      if (!groups.has(id)) groups.set(id, new Map());
-      for (const site of flow.evidence) {
-        const siteId = JSON.stringify([site.file, site.line, site.endLine, site.side, site.kind, site.target]);
-        groups.get(id).set(siteId, site);
+    for (const member of members) {
+      const id = groupKey(member, side);
+      if (!groups.has(id)) groups.set(id, { members: [], projections: new Map(), rows: [] });
+      const entry = groups.get(id);
+      entry.members.push(member);
+      if (evidence.rows) entry.rows.push(...evidence.rows(member));
+      for (const projection of member.projections) {
+        const from = side === 'base' ? mapBase(projection.from) : projection.from;
+        const to = side === 'base' ? mapBase(projection.to) : projection.to;
+        if (!from || !to || from === to) continue;
+        const key = memberKey(from, to, member.kind);
+        if (!entry.projections.has(key)) entry.projections.set(key, { from, to, rows: [], items: [] });
+        const combined = entry.projections.get(key);
+        const rows = evidence.rows ? evidence.rows({ ...member, evidence: projection.rows }) : projection.rows;
+        combined.rows.push(...rows);
+        combined.items.push({ member, projection });
       }
     }
     return groups;
-  };
-  const base = index(before);
-  const head = index(after);
-  const changes = new Map();
-  for (const id of new Set([...base.keys(), ...head.keys()])) {
-    const previous = base.get(id);
-    const next = head.get(id);
-    const reasons = [];
-    for (const [from, to, kind, side] of [[next, previous, 'added', 'head'], [previous, next, 'removed', 'base']]) {
-      for (const [siteId, site] of from ?? []) {
-        if (!to?.has(siteId)) reasons.push({ kind, side, name: site.detail ?? site.kind ?? 'Runtime evidence',
-          file: site.file, line: site.line });
+  }
+  const oldGroups = group(before, 'base');
+  const newGroups = group(after, 'head');
+  const result = [];
+  for (const id of new Set([...newGroups.keys(), ...oldGroups.keys()])) {
+    const previous = oldGroups.get(id);
+    const next = newGroups.get(id);
+    const change = changeForGroup ? changeForGroup((next ?? previous).members, next ? 'head' : 'base') :
+      evidenceChange(previous?.rows ?? [], next?.rows ?? [], evidence, !!previous, !!next);
+    const projections = new Map();
+    for (const key of new Set([...(next?.projections.keys() ?? []), ...(previous?.projections.keys() ?? [])])) {
+      const oldProjection = previous?.projections.get(key);
+      const newProjection = next?.projections.get(key);
+      const presence = { base: !!oldProjection, head: !!newProjection };
+      const projectionChange = evidenceChange(oldProjection?.rows ?? [], newProjection?.rows ?? [],
+        evidence, presence.base, presence.head);
+      const { from, to } = newProjection ?? oldProjection;
+      for (const { member, projection } of (newProjection ?? oldProjection).items) {
+        const side = presence.head ? 'head' : 'base';
+        const memberId = side === 'head' ? member.id : 'deleted:' + member.id;
+        if (!projections.has(memberId)) projections.set(memberId, []);
+        const rows = side === 'head' ? projection.rows : projection.rows.map(row => ({ ...row, revisionSide: 'base' }));
+        projections.get(memberId).push({ ...projection, from, to, rows, presence, change: projectionChange });
       }
     }
-    const status = !previous ? 'added' : !next ? 'deleted' : reasons.length ? 'modified' : 'unchanged';
-    changes.set(id, { status, reasons });
+    for (const member of next?.members ?? []) {
+      result.push({ ...member, change, projections: projections.get(member.id) ?? [] });
+    }
+    for (const member of previous?.members ?? []) {
+      const memberId = 'deleted:' + member.id;
+      if (!next || projections.has(memberId)) {
+        result.push({ ...member, id: memberId, change, projections: projections.get(memberId) ?? [] });
+      }
+    }
   }
-  return [...after.map(flow => ({ ...flow, change: changes.get(key(flow)) })),
-    ...before.filter(flow => !head.has(key(flow))).map(flow => deletedMember(flow, changes.get(key(flow))))];
+  return result;
 }
 
-async function comparisonLines(root, base, head) {
-  if (base === head) return new Map();
-  const [top, names] = await Promise.all([
-    localGit(root, ['rev-parse', '--show-toplevel']),
-    localGit(root, ['diff', '--name-status', '-z', '--no-renames', '--no-ext-diff', '--no-textconv',
-      '--relative', base, head, '--'], { maxBuffer: 64 * 1024 * 1024 })
-  ]);
-  const directory = top.replace(/\r?\n$/, '');
-  const prefix = path.relative(directory, root).split(path.sep).join('/');
-  const files = changedFilesFromNameStatus(names).filter(file => file.status === 'M').map(file => file.path);
-  return changedLines(directory, prefix, head, base, files);
+async function renamedLines(root, base, head, prefix, file, signal) {
+  const fullPath = name => prefix ? prefix + '/' + name : name;
+  const patch = await localGit(root, ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--text',
+    '--unified=0', '--inter-hunk-context=0', base + ':' + fullPath(file.from), head + ':' + fullPath(file.path), '--'],
+  { signal, maxBuffer: 12 * 1024 * 1024 });
+  const ranges = { before: [], after: [] };
+  for (const line of patch.split('\n')) {
+    const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (!hunk) continue;
+    const [before, removed, after, added] = hunk.slice(1).map(value => Number(value ?? 1));
+    if (removed) ranges.before.push([before, before + removed - 1]);
+    if (added) ranges.after.push([after, after + added - 1]);
+  }
+  return ranges;
 }
 
-async function branchComparison(root, { base, head, baseLabel, headLabel }, options) {
+async function comparisonLines(root, base, head, { signal } = {}) {
+  let files = [];
+  let lines = new Map();
+  if (base !== head) {
+    const [top, names] = await Promise.all([
+      localGit(root, ['rev-parse', '--show-toplevel'], { signal }),
+      localGit(root, ['diff', '--name-status', '-z', '-M', '--no-ext-diff', '--no-textconv', '--relative',
+        '--ignore-submodules=none', base, head, '--'], { signal, maxBuffer: 64 * 1024 * 1024 })
+    ]);
+    const directory = top.replace(/\r?\n$/, '');
+    const prefix = path.relative(directory, root).split(path.sep).join('/');
+    files = changedFilesFromNameStatus(names);
+    const modified = files.filter(file => file.status === 'M').map(file => file.path);
+    lines = await changedLines(directory, prefix, head, base, modified, { signal });
+    for (const file of files) if (file.status === 'R') {
+      lines.set(file.path, await renamedLines(directory, base, head, prefix, file, signal));
+    }
+  }
+  signal?.throwIfAborted();
+  return Object.defineProperty(lines, 'changedFiles', { value: files });
+}
+
+async function branchComparison(root, { base, head, baseLabel, headLabel }, options = {}) {
   const { signal, pythonOptions, onProgress } = options;
   async function side(commit, label, role) {
     signal?.throwIfAborted();
     onProgress?.(role === 'base' ? 'Analyzing the merge base…' : 'Analyzing the branch head…');
-    const [analysis, historical] = await Promise.all([
+    const [analysis, historical] = await Promise.allSettled([
       analysisAt(root, commit, options),
-      modelAt(root, commit, { pythonOptions }).catch(() => null)
+      modelAt(root, commit, { pythonOptions, signal, describeFromWorkspace: false })
     ]);
-    const model = historical?.meta?.runtimeDetected ? historical : await loadModel(root).catch(() => null) ?? historical;
-    return { root, commit, label, analysis, model };
+    signal?.throwIfAborted();
+    if (analysis.status === 'rejected') throw analysis.reason;
+    const model = historical.status === 'fulfilled' ? historical.value : null;
+    return { root, commit, label, analysis: analysis.value, model, runtimeState: runtimeState(model) };
   }
   // The engine owns its language servers. Run the two committed trees in order.
   const before = await side(base, baseLabel, 'base');
   const after = base === head ? { ...before, label: headLabel } : await side(head, headLabel, 'head');
-  const lines = await comparisonLines(root, base, head);
-  signal?.throwIfAborted();
+  const lines = await comparisonLines(root, base, head, { signal });
   return { base: before, head: after, lines };
 }
 

@@ -119,7 +119,7 @@ async function analyzeCodeBoarding(selectedFolder, output) {
       const cancellation = token.onCancellationRequested(() => controller.abort());
       try {
         if (token.isCancellationRequested) controller.abort();
-        return await runCodeBoarding(root, { engine, llm, signal: controller.signal,
+        return await runCodeBoarding(root, { engine, llm, safeStatic: false, signal: controller.signal,
           onProgress: message => progress.report({ message }) });
       } finally {
         cancellation.dispose();
@@ -132,7 +132,7 @@ async function analyzeCodeBoarding(selectedFolder, output) {
     codeboardingRuns.delete(root);
   }
   if (!failure || controller.signal.aborted) return;
-  if (failure.code === 'ENGINE_PATH') {
+  if (failure.code === 'ENGINE_PATH' || failure.code === 'ENGINE_COMPATIBILITY') {
     if (await vscode.window.showErrorMessage(failure.message, 'Open Settings') === 'Open Settings') {
       await vscode.commands.executeCommand('workbench.action.openSettings', 'architectureAssessment.codeboardingEngine');
     }
@@ -315,6 +315,7 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
   let systemRun;
   let harnessDraftOpen = false;
   let analysisDocument;
+  let revealImport = false;
   let useUpstream = mode === 'generated';
   const bridge = rendererAssets && renderBridge(panel, vscode, { refresh, openSource, openDiff, compare, history,
     openMap: () => openPanel(context, 'map', folder),
@@ -342,7 +343,10 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
   function update(type, value) {
     if (bridge) bridge.update(type, value);
     else {
-      panel.webview.postMessage({ type, ...(type === 'snapshot' ? { snapshot: value } : type === 'error' ? { message: value } : {}) });
+      const snapshot = type === 'snapshot';
+      panel.webview.postMessage({ type, ...(snapshot ? { snapshot: value, ...(revealImport && { revealImport }) }
+        : type === 'error' ? { message: value } : {}) });
+      if (snapshot) revealImport = false;
       if (ready && !gitFocusReady && (type === 'snapshot' || type === 'error')) {
         gitFocusReady = true;
         gitFocusChanged();
@@ -671,6 +675,8 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
           officialRun?.abort();
           officialRun = undefined;
           importFile = undefined;
+          revealImport = false;
+          await unifiedTab?.useLocal();
           refresh();
           break;
         case 'compare':
@@ -679,11 +685,20 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
         case 'import': {
           const selected = await selectExport(folder);
           if (selected) {
+            if (await unifiedTab?.importAnalysis(selected)) {
+              if (importFile) {
+                importFile = undefined;
+                revealImport = false;
+                refresh();
+              }
+              break;
+            }
             useUpstream = false;
             analysisDocument = undefined;
             officialRun?.abort();
             officialRun = undefined;
             importFile = selected;
+            revealImport = true;
             refresh();
           }
           break;

@@ -82,7 +82,7 @@
           "type": "string",
           "default": "",
           "scope": "machine",
-          "description": "Absolute path to the CodeBoarding engine checkout. Leave empty until the engine is available."
+          "description": "Absolute path to a CodeBoarding research-nollm checkout with --safe-static and --no-llm support."
         },
         "architectureAssessment.codeboardingLlm": {
           "type": "string",

@@ -42,9 +42,9 @@ function fixture(t) {
   return { root, write, git, beforeInstallation };
 }
 
-function client(t, root) {
+function client(t, root, env = process.env) {
   const child = spawn(process.execPath, [path.join(__dirname, '..', 'bin', 'assessment.cjs'), 'serve', root],
-    { stdio: ['pipe', 'pipe', 'pipe'] });
+    { stdio: ['pipe', 'pipe', 'pipe'], env });
   const lines = readline.createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const closed = once(child, 'close');
   let stderr = '';
@@ -192,6 +192,8 @@ test('focus_view publishes exact unified IDs and get_view_state resolves them', 
     assert.deepEqual(draft.nodes, [id]);
     assert.equal(draft.action, 'focus');
     assert.equal(draft.fingerprint, result.fingerprint);
+    assert.match(draft.analysisFingerprint, /^[a-f0-9]{64}$/);
+    assert.match(draft.modelFingerprint, /^[a-f0-9]{64}$/);
   }
   const worker = new Worker(path.resolve(__dirname, '../src/worker.cjs'), {
     workerData: { root, includeMapState: true, options: {} }
@@ -214,8 +216,72 @@ test('focus_view publishes exact unified IDs and get_view_state resolves them', 
     assert.ok(error.suggestions.includes(inner));
   }
   assert.deepEqual((await server.call('get_view_state')).focus.nodes, [inner]);
+  const differentAnalysis = structuredClone(unifiedFixture.analysis);
+  differentAnalysis.description = 'Reanalysis with the same component IDs';
+  write(analysisPath, JSON.stringify(differentAnalysis));
+  assert.equal((await server.call('get_view_state')).focus, null);
+  await server.call('focus_view', { id: inner });
+  await saveModel(root, { ...unifiedFixture.model, meta: { ...unifiedFixture.model.meta, regenerated: true } });
+  assert.equal((await server.call('get_view_state')).focus, null);
+  const staleWorker = new Worker(path.resolve(__dirname, '../src/worker.cjs'), {
+    workerData: { root, includeMapState: true, options: {} }
+  });
+  t.after(() => staleWorker.terminate());
+  const [{ result: staleSnapshot }] = await once(staleWorker, 'message');
+  assert.equal(staleSnapshot.focus, undefined);
   await server.close();
 });
+
+test('compare_branches unified mode returns the commit-bound map scoped to a CodeBoarding component',
+  { skip: process.platform === 'win32' }, async t => {
+    const { root, git, write } = fixture(t);
+    const sourceFile = 'web/handlers.js';
+    write(sourceFile, '// baseline\n');
+    git('add', sourceFile);
+    git('commit', '-qm', 'Baseline source');
+    const base = git('rev-parse', 'HEAD');
+    git('branch', 'baseline', base);
+    git('checkout', '-qb', 'feature');
+    fs.writeFileSync(path.join(root, 'head-only.txt'), 'selected commit');
+    write(sourceFile, '// committed head\n');
+    git('add', 'head-only.txt', sourceFile);
+    git('commit', '-qm', 'Head revision');
+    const head = git('rev-parse', 'HEAD');
+    fs.unlinkSync(path.join(root, 'head-only.txt'));
+    write(sourceFile, '// baseline\n');
+    const tools = fs.mkdtempSync(path.join(os.tmpdir(), 'assessment-mcp-tools-'));
+    t.after(() => fs.rmSync(tools, { recursive: true, force: true }));
+    fs.writeFileSync(path.join(tools, 'pyproject.toml'), '[project]\nname = "codeboarding"\n');
+    execFileSync('git', ['init', '-q', tools]);
+    execFileSync('git', ['-C', tools, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--allow-empty', '-qm', 'engine']);
+    fs.writeFileSync(path.join(tools, 'uv'), `#!${process.execPath}\n` + `
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+if (args.includes('--help')) { console.log('--no-llm --safe-static'); process.exit(); }
+const source = args[args.indexOf('--local') + 1];
+const result = ${JSON.stringify(unifiedFixture.analysis)};
+if (fs.existsSync(path.join(source, 'head-only.txt'))) {
+  result.description = 'Committed head';
+  result.files['web/handlers.js'].methods.outer[3] = 'changed-in-head';
+  result.files['web/handlers.js'].content_hash = 'updated-file-hash';
+}
+fs.writeFileSync(path.join(args[args.indexOf('--output-dir') + 1], 'analysis.json'), JSON.stringify(result));
+`, { mode: 0o755 });
+    const server = client(t, root, { ...process.env, PATH: tools + path.delimiter + process.env.PATH,
+      ARCHITECTURE_ASSESSMENT_CODEBOARDING_ENGINE: tools });
+    const refs = { target: 'refs/heads/baseline', branch: 'refs/heads/feature', mode: 'unified' };
+    const result = await server.call('compare_branches', { ...refs, id: handlers });
+    assert.deepEqual([result.base, result.head, result.mode], [base, head, 'unified']);
+    assert.equal(result.map.description, 'Committed head');
+    assert.ok(result.map.nodes.some(node => node.id === handlers));
+    assert.ok(result.map.nodes.every(node => [handlers, 'cb:2.1.2', inner].includes(node.id)));
+    const atDepth = await server.call('compare_branches', { ...refs, id: handlers, level: 2 });
+    assert.deepEqual(atDepth.map.nodes.map(node => node.id), ['cb:2.1.2', inner]);
+    assert.equal(atDepth.map.nodes[0].change.status, 'modified');
+    assert.match((await server.call('compare_branches', { ...refs, id: 'cb:unknown' }, true)).error, /Unknown comparison box/);
+    await server.close();
+  });
 
 test('unified MCP tools report missing analysis and support analysis without runtime boxes', async t => {
   const { root, write } = fixture(t);

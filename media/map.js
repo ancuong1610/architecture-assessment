@@ -55,6 +55,8 @@ const architecture = createArchitectureView({
 })
 const gitView = createGitView({ send, redraw: () => { if (state.tab === 'git') render() } })
 let pendingUnifiedFocus
+let showLegacyArchitecture = false
+let unifiedImport = false
 let unifiedTourSeen = remembered.unifiedTourSeen || false
 const unifiedView = typeof createUnifiedView === 'function' ? createUnifiedView({
   send, redraw: () => { if (state.tab === 'architecture') render() }, tourSeen: unifiedTourSeen,
@@ -71,14 +73,17 @@ function revealUnifiedFocus(focus) {
   if (!unifiedView?.hasModel()) return false
   const previousTab = state.tab
   const previousQuery = state.query
+  const previousArchitecture = showLegacyArchitecture
   state.tab = 'architecture'
   state.query = ''
+  showLegacyArchitecture = false
   if (unifiedView.receive({ type: 'agent-focus', focus })) {
     persist()
     return true
   }
   state.tab = previousTab
   state.query = previousQuery
+  showLegacyArchitecture = previousArchitecture
   return false
 }
 
@@ -125,7 +130,8 @@ function updateSnapshot(snapshot) {
   if (openFocus && snapshot.focus.nodes?.[0]) {
     const revealed = revealUnifiedFocus(snapshot.focus)
     pendingUnifiedFocus = unifiedView && !revealed ? snapshot.focus : undefined
-    if (!revealed && (snapshot.system || legacyArchitecture())) {
+    if (!revealed && !snapshot.focus.analysisFingerprint && (snapshot.system || legacyArchitecture())) {
+      showLegacyArchitecture = true
       architecture.reveal(snapshot.focus.nodes[0])
       state.tab = 'architecture'
     }
@@ -264,13 +270,28 @@ function render() {
   const actions = element('div', 'actions')
   const refresh = button('Refresh', () => send('refresh'))
   const importMap = button('Import map', () => send('import'))
+  const unifiedArchitecture = state.tab === 'architecture' && !showLegacyArchitecture && unifiedView?.hasModel()
   const copy = button(snapshot?.origin === 'CodeBoarding provider analysis' ? 'Copy map context' : 'Copy agent prompt', () => send('copy'))
   copy.disabled = !snapshot
   if (state.tab !== 'git') actions.append(refresh)
-  if (state.tab === 'architecture' && unifiedView?.hasModel()) actions.append(button('Re-analyse', () => send('unified-analyze')))
+  if (unifiedArchitecture) {
+    actions.append(button('Re-analyse', () => send('unified-analyze')))
+    if (snapshot?.intent && (snapshot.system || legacyArchitecture())) {
+      actions.append(button('Last turn', () => {
+        showLegacyArchitecture = true
+        state.lastTurnVisible = true
+        render()
+      }))
+    }
+  } else if (state.tab === 'architecture' && unifiedView?.hasModel()) {
+    actions.append(button('Show unified map', () => {
+      showLegacyArchitecture = false
+      render()
+    }))
+  }
   actions.append(importMap)
   actions.append(button('Architecture history', () => send('open-history')))
-  if (snapshot?.origin?.startsWith('CodeBoarding')) {
+  if (snapshot?.origin?.startsWith('CodeBoarding') || unifiedImport) {
     actions.append(button('Use local map', () => send('local')))
   }
   actions.append(copy)
@@ -283,7 +304,6 @@ function render() {
     app.append(banner)
   }
 
-  const unifiedArchitecture = state.tab === 'architecture' && unifiedView?.hasModel()
   if (!snapshot && !state.error && state.tab !== 'git' && !unifiedArchitecture) {
     if (state.tab === 'architecture') unifiedView?.render(app)
     return
@@ -321,7 +341,7 @@ function render() {
         banner.append(status, update)
         app.append(banner)
       }
-      if (unifiedView?.render(app)) break
+      if (!showLegacyArchitecture && unifiedView?.render(app)) break
       if (legacyArchitecture()) renderMap()
       else architecture.render(app, { showLastTurn: state.lastTurnVisible, building: state.buildingSystem })
       break
@@ -1136,9 +1156,11 @@ window.addEventListener('message', ({ data }) => {
   if (typeof data?.type === 'string' && data.type.startsWith('git-')) {
     gitView.receive(data)
   } else if (['unified', 'unified-missing', 'unified-error', 'unified-compare-status'].includes(data?.type)) {
+    if (data.type !== 'unified-compare-status') unifiedImport = !!data.imported
     if (data.reveal && unifiedView) {
       state.tab = 'architecture'
       state.query = ''
+      showLegacyArchitecture = false
       persist()
     }
     unifiedView?.receive(data)
@@ -1149,10 +1171,19 @@ window.addEventListener('message', ({ data }) => {
     state.refreshing = false
     state.error = null
     state.notice = null
+    if (data.revealImport) {
+      state.tab = 'architecture'
+      state.query = ''
+      showLegacyArchitecture = true
+      pendingUnifiedFocus = undefined
+    }
     updateSnapshot(data.snapshot)
-  } else if (data?.type === 'agent-focus' && state.snapshot && data.focus) {
-    state.tab = 'architecture'
-    updateSnapshot({ ...state.snapshot, focus: data.focus })
+  } else if (data?.type === 'agent-focus' && data.focus) {
+    if (data.focus.analysisFingerprint || !state.snapshot) {
+      pendingUnifiedFocus = revealUnifiedFocus(data.focus) ? undefined : data.focus
+    } else {
+      updateSnapshot({ ...state.snapshot, focus: data.focus })
+    }
   } else if (data?.type === 'system-building') {
     state.buildingSystem = !!data.active
     render()
@@ -1172,11 +1203,13 @@ window.addEventListener('message', ({ data }) => {
 })
 
 window.addEventListener('keydown', event => {
-  if (state.tab === 'architecture' && state.snapshot?.system && !unifiedView?.hasModel()) architecture.key(event)
+  if (state.tab === 'architecture' && state.snapshot?.system &&
+      (showLegacyArchitecture || !unifiedView?.hasModel())) architecture.key(event)
   if (state.tab === 'git') gitView.key(event)
 })
 window.addEventListener('resize', () => {
-  if (state.tab === 'architecture' && state.snapshot?.system && !unifiedView?.hasModel()) architecture.fit()
+  if (state.tab === 'architecture' && state.snapshot?.system &&
+      (showLegacyArchitecture || !unifiedView?.hasModel())) architecture.fit()
   if (state.tab === 'git') gitView.fit()
 })
 

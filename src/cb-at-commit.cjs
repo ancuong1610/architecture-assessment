@@ -1,11 +1,16 @@
 'use strict';
+const { createHash, randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
+const os = require('node:os');
 const path = require('node:path');
-const { materializeTree, git, readJson } = require('./snapshot.cjs');
+const { materializeTree, git } = require('./snapshot.cjs');
 const { GIT_OPTIONS } = require('./architecture-history.cjs');
-const { parseAnalysis } = require('./cb-analysis.cjs');
-const { runCodeBoarding } = require('./cb-engine.cjs');
+const { parseAnalysis, readAnalysis, readAnalysisText } = require('./cb-analysis.cjs');
+const { engineRevision, runCodeBoarding, scrubStaging } = require('./cb-engine.cjs');
 const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+const CACHE_FILE = /^[a-f0-9]{64}\.json$/;
+const ANALYSIS_OPTIONS = { llm: 'none', safeStatic: true };
+const inFlight = new Map();
 
 async function directory(folder) {
   await fs.mkdir(folder).catch(error => { if (error.code !== 'EEXIST') throw error; });
@@ -14,62 +19,178 @@ async function directory(folder) {
   }
 }
 
-async function analysisAt(root, commit, { runEngine = runCodeBoarding, engine, env, signal, onProgress, binaryLocation } = {}) {
-  root = await fs.realpath(root);
-  if (typeof commit !== 'string' || !OID.test(commit.toLowerCase())) throw new Error('Use a full Git commit ID.');
-  commit = commit.toLowerCase();
-  const format = (await git(root, ['rev-parse', '--show-object-format'], GIT_OPTIONS)).trim();
-  if (commit.length !== (format === 'sha256' ? 64 : 40) ||
-      (await git(root, ['cat-file', '-t', commit], GIT_OPTIONS).catch(() => '')).trim() !== 'commit') {
-    throw new Error('The selected Git commit is unavailable.');
-  }
+async function cacheDirectory(root) {
   const parent = path.join(root, '.architecture-assessment');
   const cache = path.join(parent, 'cb');
-  signal?.throwIfAborted();
   await directory(parent);
   await directory(cache);
   await fs.writeFile(path.join(cache, '.gitignore'), '*\n', { flag: 'wx', mode: 0o600 })
     .catch(error => { if (error.code !== 'EEXIST') throw error; });
-  const target = path.join(cache, commit);
-  await directory(target);
-  const file = path.join(target, 'analysis.json');
+  return cache;
+}
+
+function scrub(text, ...prefixes) {
+  return scrubStaging(text, ...prefixes).replaceAll('<commit tree>', '<staging>');
+}
+
+async function privateStaging(root) {
+  const base = await fs.realpath(os.tmpdir()).catch(() => null);
+  if (!base) throw new Error('No temporary directory is available for historical CodeBoarding analysis.');
+  const relative = path.relative(root, base);
+  if (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)) {
+    throw new Error('The temporary directory must be outside the Git worktree.');
+  }
   try {
-    const parsed = parseAnalysis(await readJson(file));
+    return await fs.mkdtemp(path.join(base, 'architecture-cb-history-'));
+  } catch (error) {
+    throw new Error(scrub(error.message, base));
+  }
+}
+
+async function readCached(file) {
+  try {
+    const parsed = await readAnalysis(file);
     const now = new Date();
     await fs.lutimes(file, now, now).catch(error => { if (error.code !== 'ENOENT') throw error; });
     return parsed;
   } catch (error) {
-    if (error.code !== 'ENOENT' && error.code !== 'ELOOP' && !(error instanceof SyntaxError) &&
+    if (!['ENOENT', 'ELOOP', 'EISDIR', 'ERR_ENCODING_INVALID_ENCODED_DATA'].includes(error.code) && !(error instanceof SyntaxError) &&
         !error.message.startsWith('CodeBoarding analysis:')) throw error;
+    return null;
   }
-  const staging = await fs.mkdtemp(path.join(cache, '.run-'));
+}
+
+async function build(root, commit, cache, file, { runEngine, engine, env, signal, onProgress, binaryLocation }) {
+  signal.throwIfAborted();
+  const cached = await readCached(file);
+  signal.throwIfAborted();
+  if (cached) return cached;
+  const top = (await git(root, ['rev-parse', '--show-toplevel'], { ...GIT_OPTIONS, signal })).replace(/\r?\n$/, '');
+  const staging = await privateStaging(top);
+  const publication = path.join(cache, `.analysis-${randomUUID()}.tmp`);
   try {
-    await materializeTree(root, commit, GIT_OPTIONS, temp => runEngine(temp, {
-      engine, env, signal, onProgress, binaryLocation, llm: 'none', outputDir: staging
-    }));
-    const source = path.join(staging, 'analysis.json');
-    const parsed = parseAnalysis(await readJson(source));
-    signal?.throwIfAborted();
-    await fs.rename(source, file);
+    await materializeTree(root, commit, { ...GIT_OPTIONS, signal }, async temp => {
+      signal.throwIfAborted();
+      return runEngine(temp, { engine, env, signal, binaryLocation, llm: ANALYSIS_OPTIONS.llm, safeStatic: true, outputDir: staging,
+        onProgress: line => onProgress(scrub(line, temp, staging)) });
+    });
+    signal.throwIfAborted();
+    const contents = await readAnalysisText(path.join(staging, 'analysis.json'));
+    const parsed = parseAnalysis(contents);
+    await directory(cache);
+    await fs.writeFile(publication, contents, { flag: 'wx', mode: 0o600 });
+    signal.throwIfAborted();
+    await fs.rename(publication, file);
     await prune(cache);
     return parsed;
+  } catch (error) {
+    signal.throwIfAborted();
+    throw new Error(scrub(error.message, staging, publication));
   } finally {
-    await fs.rm(staging, { recursive: true, force: true });
+    const cleanup = await Promise.allSettled([fs.rm(staging, { recursive: true, force: true }), fs.rm(publication, { force: true })]);
+    const failure = cleanup.find(result => result.status === 'rejected');
+    if (failure) throw new Error(scrub(failure.reason.message, staging, publication));
   }
+}
+
+function subscribe(work, signal, onProgress) {
+  return new Promise((resolve, reject) => {
+    const subscriber = { onProgress };
+    const remove = () => {
+      signal?.removeEventListener('abort', abort);
+      work.subscribers.delete(subscriber);
+    };
+    const abort = () => {
+      remove();
+      // Remaining callers still need the result. The last waits for run cleanup.
+      if (work.subscribers.size) reject(signal.reason);
+      else work.controller.abort(signal.reason);
+    };
+    work.subscribers.add(subscriber);
+    signal?.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) abort();
+    work.promise.then(result => {
+      remove();
+      if (signal?.aborted) reject(signal.reason);
+      else resolve(result);
+    }, error => {
+      remove();
+      reject(signal?.aborted ? signal.reason : error);
+    });
+  });
+}
+
+async function analysisAt(root, commit, { runEngine = runCodeBoarding, engine, env = process.env,
+  signal, onProgress, binaryLocation } = {}) {
+  signal?.throwIfAborted();
+  root = await fs.realpath(root);
+  if (typeof commit !== 'string' || !OID.test(commit.toLowerCase())) throw new Error('Use a full Git commit ID.');
+  commit = commit.toLowerCase();
+  const gitOptions = { ...GIT_OPTIONS, signal };
+  const format = (await git(root, ['rev-parse', '--show-object-format'], gitOptions)).trim();
+  if (commit.length !== (format === 'sha256' ? 64 : 40) ||
+      (await git(root, ['cat-file', '-t', commit], gitOptions).catch(error => {
+        signal?.throwIfAborted();
+        if (typeof error.code !== 'number') throw error;
+        return '';
+      })).trim() !== 'commit') {
+    throw new Error('The selected Git commit is unavailable.');
+  }
+  const checkout = runEngine === runCodeBoarding || engine !== undefined;
+  const revision = checkout ? await engineRevision(engine, { signal }) : 'injected-runner';
+  if (binaryLocation !== undefined) {
+    if (typeof binaryLocation !== 'string' || !binaryLocation.trim()) throw new TypeError('Invalid CodeBoarding binary location.');
+    binaryLocation = path.resolve(binaryLocation);
+  }
+  const runtime = [process.platform, process.arch, env.PATH ?? '', path.resolve(env.HOME || os.homedir()), env.LANG || 'C.UTF-8'];
+  const key = createHash('sha256').update(JSON.stringify([commit, checkout ? path.resolve(engine) : null, revision,
+    ANALYSIS_OPTIONS, binaryLocation, runtime])).digest('hex');
+  const cache = await cacheDirectory(root);
+  const file = path.join(cache, key + '.json');
+  let work = inFlight.get(file);
+  while (work?.controller.signal.aborted) {
+    await work.promise.catch(() => {});
+    work = inFlight.get(file);
+  }
+  signal?.throwIfAborted();
+  if (!work) {
+    const controller = new AbortController();
+    const subscribers = new Set();
+    const notify = line => {
+      for (const subscriber of subscribers) {
+        try { subscriber.onProgress?.(line); } catch { /* Progress cannot interrupt shared work. */ }
+      }
+    };
+    const promise = build(root, commit, cache, file, { runEngine, engine, env, signal: controller.signal,
+      onProgress: notify, binaryLocation }).finally(() => inFlight.delete(file));
+    work = { controller, subscribers, promise };
+    inFlight.set(file, work);
+  }
+  return subscribe(work, signal, onProgress);
+}
+
+async function removeEmpty(folder) {
+  await fs.rmdir(folder).catch(error => {
+    if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error;
+  });
 }
 
 async function prune(cache) {
   const entries = [];
   for (const item of await fs.readdir(cache, { withFileTypes: true })) {
-    if (!item.isDirectory() || !OID.test(item.name)) continue;
-    const file = path.join(cache, item.name, 'analysis.json');
+    // Older releases stored analyses in commit-named directories.
+    const folder = item.isDirectory() && OID.test(item.name) ? path.join(cache, item.name) : null;
+    const file = folder ? path.join(folder, 'analysis.json') : path.join(cache, item.name);
+    if (!folder && (!item.isFile() || !CACHE_FILE.test(item.name))) continue;
     const stat = await fs.lstat(file).catch(error => { if (error.code !== 'ENOENT') throw error; });
-    if (stat?.isFile()) entries.push({ file, time: stat.mtimeMs });
+    if (stat?.isFile()) entries.push({ file, folder, time: stat.mtimeMs });
+    else if (!stat && folder) await removeEmpty(folder);
   }
   entries.sort((a, b) => b.time - a.time || a.file.localeCompare(b.file));
   for (const entry of entries.slice(20)) {
     const latest = await fs.lstat(entry.file).catch(error => { if (error.code !== 'ENOENT') throw error; });
     if (latest?.isFile() && latest.mtimeMs === entry.time) await fs.rm(entry.file, { force: true });
+    if (entry.folder) await removeEmpty(entry.folder);
   }
 }
 module.exports = { analysisAt };

@@ -1,8 +1,9 @@
 'use strict';
 
 const path = require('node:path');
-const { readAnalysis, parseAnalysis } = require('./cb-analysis.cjs');
-const { localFile, localStat, readJson } = require('./snapshot.cjs');
+const { createHash } = require('node:crypto');
+const { readAnalysis, unifiedFingerprints } = require('./cb-analysis.cjs');
+const { localFile, localStat } = require('./snapshot.cjs');
 const { loadModel, MODEL_PATH } = require('./system-model.cjs');
 const { loadUnifiedIntent } = require('./unified-intent.cjs');
 const { CLAIMS, STATE } = require('./turns.cjs');
@@ -14,6 +15,16 @@ const { historyDocument, historyDocuments } = require('./history-view.cjs');
 
 const ANALYSIS_PATH = '.codeboarding/analysis.json';
 const MAX_MODEL_BYTES = 8 * 1024 * 1024;
+
+function matchesAnalysisText(document, expected) {
+  if (!/^[a-f0-9]{16}$/.test(expected ?? '')) return false;
+  const text = document.getText();
+  // CodeBoarding hashes the UTF-8 source by joining Python splitlines() with LF.
+  // Python also counts these separators as lines, while the editor does not.
+  if (/[\v\f\x1c-\x1e\x85\u2028\u2029\uFFFD]/u.test(text)) return false;
+  const normalized = text.replace(/\r\n?/g, '\n').replace(/\n$/, '');
+  return createHash('sha256').update(normalized).digest('hex').slice(0, 16) === expected;
+}
 
 async function loadAnalysis(root) {
   const file = await localFile(root, ANALYSIS_PATH);
@@ -55,11 +66,17 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, engineOptions, initia
   let hasClaims = false;
   let comparison;
   let comparisonId = 0;
+  let publishedComparisonId;
+  let source;
+  let imported;
+  let revealMap = false;
   let selectionRun;
 
-  async function publish(message, current, nextFiles = new Set()) {
+  async function publish(message, current, nextFiles = new Set(), nextSource) {
     if (disposed || current !== revision) return;
     files = nextFiles;
+    source = nextSource;
+    publishedComparisonId = message.comparisonId;
     hasClaims = !!(message.intent || message.intentError);
     const entries = message.intent ? [...Object.values(message.intent.byBox).flat(), ...message.intent.unlinked] : [];
     claimLinks = new Map(entries.map(entry => [entry.claimId, entry]));
@@ -81,7 +98,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, engineOptions, initia
   async function refresh(current) {
     let analysis;
     try {
-      analysis = await loadAnalysis(root);
+      analysis = imported?.analysis ?? await loadAnalysis(root);
     } catch (error) {
       return publish({ type: 'unified-missing', reason: error.message + ' Run Analyze with CodeBoarding engine again.' }, current);
     }
@@ -93,10 +110,10 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, engineOptions, initia
     let model;
     let evidence;
     let bytes;
+    let stored;
     try {
-      const stored = await loadModel(root);
+      stored = imported ? null : await loadModel(root);
       if (disposed || current !== revision) return;
-      if (!stored) return publish({ type: 'unified-error', reason: 'Build the map first.' }, current);
       model = composeUnified({ model: stored, analysis });
       bytes = Buffer.byteLength(JSON.stringify(model));
       if (bytes > MAX_MODEL_BYTES) {
@@ -109,7 +126,12 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, engineOptions, initia
       return publish({ type: 'unified-error', reason: 'Could not build the unified view. Rebuild the map and run analysis again.' }, current);
     }
     const documents = await intentData(model, bytes);
-    return publish({ type: 'unified', model, ...documents }, current, evidence);
+    if (disposed || current !== revision) return;
+    const reveal = revealMap;
+    revealMap = false;
+    const nextSource = { root: imported?.root ?? root, label: imported?.label ?? ANALYSIS_PATH, analysis, model: stored };
+    return publish({ type: 'unified', model, imported: !!imported, ...(reveal && { reveal }), ...documents,
+      ...unifiedFingerprints(analysis, stored) }, current, evidence, nextSource);
   }
 
   function schedule(refreshMap) {
@@ -136,12 +158,37 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, engineOptions, initia
     if (hasClaims) schedule(false);
   }
 
-  async function reload() {
+  async function reload(reveal = false) {
     if (!ready || disposed || comparison) return;
+    revealMap ||= reveal;
     files.clear();
     claimLinks.clear();
     clearTimeout(scheduled);
     await refresh(++revision);
+  }
+
+  async function importAnalysis(file) {
+    let analysis;
+    try {
+      analysis = await readAnalysis(file);
+    } catch (error) {
+      if (/^CodeBoarding analysis: metadata(?:\.format_version)? must be /.test(error.message)) return false;
+      throw error;
+    }
+    if (disposed) return true;
+    const folder = path.dirname(file);
+    imported = { analysis, label: file, root: path.basename(folder) === '.codeboarding' ? path.dirname(folder) : root };
+    comparison = undefined;
+    selectionRun?.abort();
+    await reload(true);
+    return true;
+  }
+
+  async function useLocal() {
+    imported = undefined;
+    comparison = undefined;
+    selectionRun?.abort();
+    await reload(true);
   }
 
   function compareStatus(state, message) {
@@ -155,7 +202,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, engineOptions, initia
     if (disposed || current !== revision || selected !== comparison) return;
     const { reveal } = selected;
     selected.reveal = false;
-    await publish({ type: 'unified', model, reveal, comparisonId: selected.id, ...documents }, current);
+    await publish({ type: 'unified', model, reveal, imported: !!imported, comparisonId: selected.id, ...documents }, current);
   }
 
   async function showComparison(sides, reveal = false) {
@@ -166,6 +213,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, engineOptions, initia
       throw new Error('The comparison exceeds the 8 MiB map limit. Compare a smaller workspace folder.');
     }
     if (reveal) selectionRun?.abort();
+    revealMap = false;
     clearTimeout(scheduled);
     comparison = { ...sides, id: ++comparisonId, model, bytes, reveal, evidence: {
       base: indexedFiles(sides.base.analysis, sides.base.model),
@@ -187,10 +235,10 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, engineOptions, initia
     const active = () => !disposed && !signal.aborted && selectionRun === controller;
     let errorMessage;
     try {
-      const source = await vscode.window.showQuickPick(['Analysis file', 'Git branch'], { title: 'Compare with…' });
-      if (!source || !active()) return;
+      const choice = await vscode.window.showQuickPick(['Analysis file', 'Git branch'], { title: 'Compare with…' });
+      if (!choice || !active()) return;
       let sides;
-      if (source === 'Analysis file') {
+      if (choice === 'Analysis file') {
         const [selected] = await vscode.window.showOpenDialog({
           title: 'Select analysis.json', defaultUri: vscode.Uri.file(root), canSelectMany: false, filters: { JSON: ['json'] }
         }) ?? [];
@@ -198,13 +246,13 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, engineOptions, initia
         await compareStatus('running', 'Reading the analysis file…');
         const analysisFile = selected.fsPath;
         const folder = path.dirname(analysisFile);
-        const base = comparison?.head ?? { root, label: ANALYSIS_PATH,
+        const base = comparison?.head ?? source ?? { root, label: ANALYSIS_PATH,
           analysis: await loadAnalysis(root), model: await loadModel(root) };
         if (!base.analysis) throw new Error('Run Analyze with CodeBoarding engine first.');
         const relative = path.relative(root, analysisFile);
         const inside = relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
         const head = { root: path.basename(folder) === '.codeboarding' ? path.dirname(folder) : inside ? root : undefined,
-          label: inside ? relative : analysisFile, analysis: parseAnalysis(await readJson(analysisFile)), model: base.model };
+          label: inside ? relative : analysisFile, analysis: await readAnalysis(analysisFile), model: base.model };
         sides = { base, head };
       } else {
         if (vscode.workspace.isTrusted === false) throw new Error('Trust this workspace before running CodeBoarding analysis.');
@@ -280,9 +328,10 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, engineOptions, initia
     if (message?.type !== 'unified-open-code') return;
     const { file, line, side = 'head' } = message;
     if (!['base', 'head'].includes(side) || !Number.isSafeInteger(line) || line < 1) return;
+    if (message.comparisonId !== publishedComparisonId || message.comparisonId !== comparison?.id) return;
     const sideFiles = comparison ? comparison.evidence[side] : files;
     if (!sideFiles.has(file) || (!comparison && side === 'base')) return;
-    return openLocation(file, line, comparison?.[side]);
+    return openLocation(file, line, comparison ? comparison[side] : source);
   }
 
   async function openLocation(file, line, source) {
@@ -304,16 +353,18 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, engineOptions, initia
         return;
       }
       const document = await vscode.workspace.openTextDocument(uri);
-      if (disposed || current !== revision || line > document.lineCount) {
+      const changed = source && !source.commit && !matchesAnalysisText(document, source.analysis.files.get(file)?.contentHash);
+      if (disposed || current !== revision || (!changed && line > document.lineCount)) {
         if (source?.commit) historyDocuments.delete(uri.query);
         if (source && !disposed && current === revision) vscode.window.showWarningMessage('The source line is unavailable for this analysis.');
         return;
       }
+      if (changed) vscode.window.showWarningMessage('The file changed since the analysis.');
       const position = new vscode.Position(line - 1, 0);
       await vscode.window.showTextDocument(document, {
         viewColumn: vscode.ViewColumn.Beside,
         ...(source?.commit && { preview: true }),
-        selection: new vscode.Range(position, position)
+        ...(!changed && { selection: new vscode.Range(position, position) })
       });
     } catch (error) {
       if (uri && source?.commit) historyDocuments.delete(uri.query);
@@ -328,7 +379,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, engineOptions, initia
     for (const watcher of watchers) watcher.dispose();
   }
 
-  return { root, receive, reload, showComparison, sourceChanged, dispose };
+  return { root, receive, reload, importAnalysis, useLocal, showComparison, sourceChanged, dispose };
 }
 
 module.exports = { createUnifiedTab, loadAnalysis };

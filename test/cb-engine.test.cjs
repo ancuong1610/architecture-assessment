@@ -9,6 +9,7 @@ const path = require('node:path');
 const { PassThrough } = require('node:stream');
 const test = require('node:test');
 const { findUv, runCodeBoarding, validateEngine } = require('../src/cb-engine.cjs');
+const { analysis } = require('./fixtures/unified-map.cjs');
 
 const uvName = process.platform === 'win32' ? 'uv.exe' : 'uv';
 
@@ -22,7 +23,9 @@ async function fixture(t) {
   await fs.writeFile(path.join(engine, 'pyproject.toml'), '[project]\nname = "codeboarding"\n');
   const uv = path.join(bin, uvName);
   await fs.writeFile(uv, '', { mode: 0o755 });
-  return { base, engine, root, uv, env: { PATH: bin, DO_NOT_TRACK: '0', CODEBOARDING_TELEMETRY: 'true', EXAMPLE: 'inherited' } };
+  return { base, engine, root, uv, env: { PATH: bin, HOME: base, DO_NOT_TRACK: '0', CODEBOARDING_TELEMETRY: 'true',
+    OPENAI_API_KEY: 'inherited', OPENAI_BASE_URL: 'inherited', ANTHROPIC_BASE_URL: 'inherited',
+    CODEBOARDING_CONFIG_PATH: 'inherited', UV_ENV_FILE: 'inherited', EXAMPLE: 'inherited' } };
 }
 
 function childFixture() {
@@ -31,44 +34,119 @@ function childFixture() {
   return child;
 }
 
+function helpResponse(args, help = '--no-llm --safe-static') {
+  if (args.at(-1) !== '--help') return;
+  const child = childFixture();
+  queueMicrotask(() => {
+    child.stdout.write(help + '\n');
+    child.emit('close', 0);
+  });
+  return child;
+}
+
+test('validates engine flags before launching analysis', async t => {
+  const { engine, root, env } = await fixture(t);
+  await assert.rejects(runCodeBoarding(root, { engine, env,
+    spawnProcess(_executable, args) {
+      return helpResponse(args, '--no-llm') ?? assert.fail('an incompatible engine ran analysis');
+    }
+  }), { code: 'ENGINE_COMPATIBILITY', message: /research-nollm/ });
+});
+
+test('rejects repository-controlled HOME and symlinked publication destinations', async t => {
+  const { base, root, engine, env } = await fixture(t);
+  const alias = path.join(base, 'home alias');
+  await fs.symlink(root, alias);
+  const spawnProcess = () => assert.fail('uv started despite an unsafe location');
+  await assert.rejects(runCodeBoarding(root, { engine, env: { ...env, HOME: alias }, spawnProcess }),
+    { code: 'ENGINE_OUTPUT', message: /home directory.*outside/ });
+
+  const output = path.join(base, 'output');
+  await fs.mkdir(output);
+  const linkedOutput = path.join(root, '.codeboarding');
+  await fs.symlink(output, linkedOutput);
+  await assert.rejects(runCodeBoarding(root, { engine, env, spawnProcess }), { code: 'ENGINE_OUTPUT', message: /symlinks/ });
+  assert.deepEqual(await fs.readdir(output), []);
+});
+
+test('keeps the previous published file on invalid results, errors and cancellation', async t => {
+  const { engine, root, env } = await fixture(t);
+  const destination = path.join(root, '.codeboarding');
+  const file = path.join(destination, 'analysis.json');
+  await fs.mkdir(destination);
+  await fs.writeFile(file, 'previous');
+  for (const issue of ['invalid', 'engine exit', 'cancel']) {
+    const controller = new AbortController();
+    let stage;
+    let childForCancellation;
+    await assert.rejects(runCodeBoarding(root, { engine, env, signal: controller.signal,
+      spawnProcess(_executable, args) {
+        const help = helpResponse(args);
+        if (help) return help;
+        stage = args[args.indexOf('--output-dir') + 1];
+        assert.notEqual(stage, destination);
+        const child = childFixture();
+        childForCancellation = child;
+        fs.writeFile(path.join(stage, 'analysis.json'), issue === 'invalid' ? '{}' : JSON.stringify(analysis)).then(() => {
+          if (issue === 'cancel') controller.abort();
+          else child.emit('close', issue === 'invalid' ? 0 : 1);
+        });
+        return child;
+      },
+      killProcess() {
+        childForCancellation.emit('close', null);
+      }
+    }));
+    assert.equal(await fs.readFile(file, 'utf8'), 'previous');
+    if (stage) await assert.rejects(fs.stat(stage), { code: 'ENOENT' });
+  }
+});
+
 test('engine command uses argument arrays, output override and telemetry opt-outs in both modes', async t => {
   const { base, engine, root, uv, env } = await fixture(t);
   for (const llm of ['none', 'configured']) {
     const outputDir = llm === 'configured' ? path.join(base, 'scratch output') : undefined;
     const expectedOutput = outputDir ?? path.join(root, '.codeboarding');
+    let staging;
     const result = await runCodeBoarding(root, { engine, llm, outputDir, env,
       spawnProcess(executable, args, options) {
         assert.equal(executable, uv);
-        const expected = ['run', '--directory', engine, 'codeboarding', 'full', '--local', root,
-          '--output-dir', expectedOutput];
+        const help = helpResponse(args);
+        if (help) return help;
+        staging = options.cwd;
+        const output = path.join(staging, 'output');
+        const expected = ['run', '--project', engine, '--no-sync', '--no-env-file', 'codeboarding', 'full',
+          '--local', root, '--output-dir', output, '--safe-static'];
         if (llm === 'none') expected.push('--no-llm');
         assert.deepEqual(args, expected);
         assert.equal(options.shell, false);
-        assert.equal(options.cwd, root);
-        assert.deepEqual(options.env, { ...env, DO_NOT_TRACK: '1', CODEBOARDING_TELEMETRY: 'false' });
+        assert.ok(!staging.startsWith(root + path.sep));
+        assert.deepEqual(options.env, { PATH: env.PATH, HOME: base, LANG: 'C.UTF-8', TMPDIR: staging,
+          UV_CACHE_DIR: path.join(staging, 'uv-cache'), UV_PYTHON_DOWNLOADS: 'never',
+          DO_NOT_TRACK: '1', CODEBOARDING_TELEMETRY: 'false',
+          ...(llm === 'configured' ? { CODEBOARDING_CONFIG_PATH: path.join(base, '.codeboarding/config.toml') } : {}) });
         const child = childFixture();
-        queueMicrotask(() => child.emit('close', 0));
+        fs.stat(staging).then(stat => assert.equal(stat.mode & 0o777, 0o700))
+          .then(() => fs.writeFile(path.join(output, 'analysis.json'), JSON.stringify(analysis)))
+          .then(() => child.emit('close', 0));
         return child;
       }
     });
     assert.equal(result.exitCode, 0);
     assert.equal(result.outputDir, expectedOutput);
     assert.ok(result.durationMs >= 0);
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(expectedOutput, 'analysis.json'), 'utf8')), analysis);
+    await assert.rejects(fs.stat(staging), { code: 'ENOENT' });
   }
   assert.equal(env.DO_NOT_TRACK, '0');
 });
 
-test('explicit binary location uses the supported CLI flag without changing defaults', async t => {
+test('safe analysis uses installed tools and refuses a binary-directory override', async t => {
   const { engine, root, env } = await fixture(t);
   const binaryLocation = path.join(root, 'existing binaries');
-  await runCodeBoarding(root, { engine, env, binaryLocation,
-    spawnProcess(executable, args) {
-      assert.deepEqual(args.slice(-2), ['--binary-location', binaryLocation]);
-      const child = childFixture();
-      queueMicrotask(() => child.emit('close', 0));
-      return child;
-    }
-  });
+  await assert.rejects(runCodeBoarding(root, { engine, env, binaryLocation,
+    spawnProcess: () => assert.fail('uv started despite the unsafe tool override')
+  }), /uses the engine’s installed tools/);
 });
 
 test('uv discovery tries PATH in order, then Homebrew, then provides an install message', async t => {
@@ -118,6 +196,8 @@ test('cancellation and timeout kill the process group', { skip: process.platform
     const kills = [];
     const run = runCodeBoarding(root, { engine, env, signal: controller.signal, timeoutMs: cancel ? 1000 : 5,
       spawnProcess(_executable, _args, options) {
+        const help = helpResponse(_args);
+        if (help) return help;
         assert.equal(options.detached, true);
         if (cancel) queueMicrotask(() => controller.abort());
         return child;
@@ -140,19 +220,21 @@ test('failure keeps the last 20 log lines and streams redacted stderr to progres
   const progress = [];
   const stdout = Array.from({ length: 22 }, (_, index) => `log ${index + 1}`);
   await assert.rejects(runCodeBoarding(root, { engine, env, llm: 'configured', onProgress: line => progress.push(line),
-    spawnProcess() {
+    spawnProcess(_executable, args, { cwd }) {
+      const help = helpResponse(args);
+      if (help) return help;
       queueMicrotask(() => {
         child.stdout.write(stdout.join('\n') + '\n');
         const home = os.homedir();
         child.stderr.write(home.slice(0, 5));
-        child.stderr.write(home.slice(5) + '/foo\r\nNo LLM provider selected');
+        child.stderr.write(home.slice(5) + '/foo\r\n' + cwd + '/src\nNo LLM provider selected');
         child.emit('close', 1);
       });
       return child;
     }
   }), { code: 'ENGINE_PROVIDER', exitCode: 1, message: /provider and API key/,
-    logLines: [...stdout.slice(-18), '~/foo', 'No LLM provider selected'] });
-  assert.deepEqual(progress, ['~/foo', 'No LLM provider selected']);
+    logLines: [...stdout.slice(-17), '~/foo', '<staging>/src', 'No LLM provider selected'] });
+  assert.deepEqual(progress, ['~/foo', '<staging>/src', 'No LLM provider selected']);
 });
 
 test('extension command opens engine settings, gates configured mode and surfaces failure logs', async t => {
@@ -237,4 +319,24 @@ test('extension command opens engine settings, gates configured mode and surface
   assert.equal(errors.at(-1), 'Engine failed');
   assert.equal(logs.at(-1), 'last line');
   assert.equal(shown, true);
+});
+
+test('the trusted current workspace can run without safe static mode; it stays on by default', async t => {
+  const { engine, root, env } = await fixture(t);
+  for (const safeStatic of [undefined, false]) {
+    let analysisArgs;
+    await runCodeBoarding(root, { engine, env, ...(safeStatic === undefined ? {} : { safeStatic }),
+      spawnProcess(executable, args, options) {
+        const help = helpResponse(args);
+        if (help) return help;
+        analysisArgs = args;
+        const child = childFixture();
+        fs.writeFile(path.join(options.cwd, 'output', 'analysis.json'), JSON.stringify(analysis))
+          .then(() => child.emit('close', 0));
+        return child;
+      }
+    });
+    assert.equal(analysisArgs.includes('--safe-static'), safeStatic === undefined);
+    assert.ok(analysisArgs.includes('--no-llm'));
+  }
 });

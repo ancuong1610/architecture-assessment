@@ -75,3 +75,26 @@ test('reads v1 JSON from disk', async t => {
   await fs.writeFile(file, JSON.stringify(analysis));
   assert.deepEqual((await readAnalysis(file)).roots, ['2', '10', '11']);
 });
+
+test('rejects symlink and oversized analysis files before reading JSON', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cb-analysis-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'analysis.json');
+  await fs.writeFile(file, JSON.stringify(analysis));
+  const alias = path.join(directory, 'alias.json');
+  await fs.symlink(file, alias);
+  await assert.rejects(readAnalysis(alias), /symlink|ELOOP/);
+  await fs.truncate(file, 64 * 1024 * 1024);
+  await assert.rejects(readAnalysis(file), /size limit/);
+});
+
+test('rejects invalid evidence coordinates, hash types and excessive nesting', () => {
+  const bad = structuredClone(analysis);
+  bad.edges[0][2] = [[-1, 0]];
+  assert.throws(() => parseAnalysis(bad), /line, column/);
+  bad.edges[0][2] = [[1, 0]];
+  Object.values(bad.files)[0].content_hash = { hash: 'invalid' };
+  assert.throws(() => parseAnalysis(bad), /content_hash/);
+  const deep = JSON.stringify(analysis).replace(/}$/, ',"extra":' + '['.repeat(150) + '0' + ']'.repeat(150) + '}');
+  assert.throws(() => parseAnalysis(deep), /nesting limit/);
+});

@@ -8,9 +8,11 @@ const { writeFocusDraft } = require('./visual-focus.cjs');
 const { readTurns, latestTurn, readCurrentIntent, LOCAL_GIT, SELECTION } = require('./turns.cjs');
 const { OPERATIONS, textOperands } = require('./intent-text.cjs');
 const { loadModel } = require('./system-model.cjs');
-const { parseAnalysis } = require('./cb-analysis.cjs');
+const { unifiedFingerprints, hasUnifiedBinding, matchesUnifiedBinding } = require('./cb-analysis.cjs');
+const { loadAnalysis } = require('./unified-tab.cjs');
 const { composeUnified, visibleGraph } = require('./unified-model.cjs');
-const { resolveTarget, assertKnownRef, compareRefs } = require('./branch-overview.cjs');
+const { branchComparison, composeComparison } = require('./unified-compare.cjs');
+const { resolveTarget, assertKnownRef, compareRefs, comparisonCommits } = require('./branch-overview.cjs');
 const { modelAt } = require('./model-at.cjs');
 const { claimStrength } = require('./model-diff.cjs');
 const { validateSummary, sentenceSchema, GIT_FOCUS_FILE, SUMMARY_FILE, writeBranchArtifact } = require('./branch-summary.cjs');
@@ -20,6 +22,7 @@ const DETAIL_LIMIT = 12;
 const FILE_LIMIT = 50;
 const CALL_SITE_LIMIT = 10;
 const OPERAND_LIMIT = 1024;
+const MAX_COMPARISON_BYTES = 8 * 1024 * 1024;
 const ANALYSIS_PATH = '.codeboarding/analysis.json';
 const LEVELS = ['semantic', 'system', 'component', 'file', 'symbol'];
 const SYMBOLS = new Set(['function', 'class', 'method']);
@@ -65,8 +68,8 @@ const TOOLS = new Map(Object.entries({
     focusView, ['id']),
   highlight: tool('Highlight up to 40 elements in the architecture view with an optional note.',
     { nodes: { type: 'array', minItems: 1, maxItems: 40, items: nodeId }, note }, highlight, ['nodes']),
-  compare_branches: tool('Compare committed semantic architecture on local Git branches. Repeat marks with their exact claim text. Never upgrade a mark to “breaks” or “impacts”.',
-    { target: ref, branch: ref, other: ref, mode: choice('Git comparison mode.', ['three-dot', 'two-dot']),
+  compare_branches: tool('Compare committed architecture on local Git branches. Unified mode uses the merge base and requires ARCHITECTURE_ASSESSMENT_CODEBOARDING_ENGINE in the server environment. Repeat marks with their exact claim text.',
+    { target: ref, branch: ref, other: ref, mode: choice('Comparison mode.', ['three-dot', 'two-dot', 'unified']),
       level: { type: 'integer', minimum: 0, description: 'Only show changes at this box depth.' },
       id: { ...nodeId, description: 'Limit changes to descendants of this box ID.' } }, compareBranches, ['branch']),
   post_branch_summary: tool('Publish up to five AI summary sentences citing box IDs or flow keys from the last compare_branches call in this session.',
@@ -188,17 +191,15 @@ async function requireBox(context, id) {
 }
 
 async function loadUnified(context) {
-  const file = await localFile(context.root, ANALYSIS_PATH);
-  if (!file) return null;
   let analysis;
   try {
-    analysis = parseAnalysis(await readJson(file));
+    analysis = await loadAnalysis(context.root);
   } catch (error) {
-    if (error.code === 'ENOENT') return null;
-    const reason = error instanceof SyntaxError ? 'Expected valid JSON.' : error.message;
-    throw new ToolError('Could not read ' + ANALYSIS_PATH + '. ' + reason);
+    throw new ToolError('Could not read ' + ANALYSIS_PATH + '. ' + error.message);
   }
-  return composeUnified({ model: await context.model(), analysis });
+  if (!analysis) return null;
+  const model = await context.model();
+  return { ...composeUnified({ model, analysis }), ...unifiedFingerprints(analysis, model) };
 }
 
 function requireUnifiedNode(unified, id) {
@@ -537,7 +538,7 @@ async function getViewState(context) {
   const [selection, report] = await Promise.all([viewDocument(context, SELECTION), viewDocument(context, VIEW)]);
   let focus;
   try {
-    if (report) {
+    if (report && (!hasUnifiedBinding(report) || matchesUnifiedBinding(report, await context.unified()))) {
       const extra = Array.isArray(report.nodes) ? await viewNodes(context, report.nodes) : new Map();
       focus = validateFocus(report, { ...context.graph, nodes: [...context.graph.nodes, ...extra.values()] });
     }
@@ -566,20 +567,23 @@ async function getViewState(context) {
 async function publishView(context, { nodes, note, title, ...view }) {
   const ids = [...new Set(nodes)];
   const resolved = [];
+  let binding;
   for (const id of ids) {
     if (view.action === 'focus' && isUnifiedId(id)) {
       const unified = await (isRuntimeId(id) ? context.unified().catch(() => null) : context.unified());
       if (unified || !isRuntimeId(id)) {
         resolved.push(requireUnifiedNode(unified, id));
+        binding = { analysisFingerprint: unified.analysisFingerprint, modelFingerprint: unified.modelFingerprint };
         continue;
       }
     }
     resolved.push(isBoxId(id) ? await requireBox(context, id) : requireNode(context, id));
   }
   const graph = { ...context.graph, nodes: resolved };
-  return writeFocusDraft(context.root, graph,
+  const result = await writeFocusDraft(context.root, graph,
     { version: 1, fingerprint: graph.fingerprint, title, summary: note, nodes: ids },
-    { ...view, notes: note === undefined ? [] : [note] });
+    { ...view, ...binding, notes: note === undefined ? [] : [note] });
+  return { ...result, ...binding };
 }
 
 async function focusView(context, { id, note, view, ...settings }) {
@@ -600,6 +604,7 @@ async function compareBranches(context, { target, branch, other, mode, level, id
   await Promise.all([target, branch, other].filter(value => value !== undefined).map(value => assertKnownRef(root, value)));
   if (target === undefined && other === undefined) target = (await resolveTarget(root)).ref;
   const refs = { target, branch, other };
+  if (mode === 'unified') return compareUnified(context, refs, { level, id });
   const result = await compareRefs(root, { ...refs, mode });
   const { base, head, diff } = result;
   const { counts, notAnalysed, openAt, regrouped, testOnlyFlows, unmappedCount, unmappedGroups } = diff.summary;
@@ -643,6 +648,46 @@ async function compareBranches(context, { target, branch, other, mode, level, id
   context.session.lastCompare = { result, refs, comparedAt };
   return { base, head, mode: result.mode, openAt, boxes: shownBoxes, flows: shownFlows, counts, truncated,
     notAnalysed: notAnalysed.slice(0, unanalysedLimit), unmapped: unmappedCount, unmappedGroups, testOnlyFlows, regrouped };
+}
+
+async function compareUnified(context, refs, { level, id }) {
+  const engine = process.env.ARCHITECTURE_ASSESSMENT_CODEBOARDING_ENGINE;
+  if (!engine) throw new ToolError('Set ARCHITECTURE_ASSESSMENT_CODEBOARDING_ENGINE to the research-nollm checkout in the MCP server environment.');
+  const { base, head, fork } = await comparisonCommits(context.root, refs);
+  const baseLabel = 'Merge base · ' + base.slice(0, 7);
+  const headLabel = (refs.other ?? refs.branch) + ' · ' + head.slice(0, 7);
+  const sides = await branchComparison(context.root, { base, head, baseLabel, headLabel }, { engine });
+  let map = composeComparison(sides.base, sides.head, sides.lines);
+  if (id !== undefined || level !== undefined) {
+    const nodes = new Map(map.nodes.map(node => [node.id, node]));
+    if (id !== undefined && !nodes.has(id)) throw new ToolError('Unknown comparison box ID: ' + id);
+    const keep = new Set();
+    const visited = new Set();
+    const depth = new Map();
+    function depthOf(key) {
+      if (!nodes.has(key)) return -1;
+      if (!depth.has(key)) depth.set(key, 1 + depthOf(nodes.get(key).parent));
+      return depth.get(key);
+    }
+    const remaining = id === undefined ? [...nodes.keys()] : [id];
+    while (remaining.length) {
+      const key = remaining.pop();
+      const node = nodes.get(key);
+      if (!node || visited.has(key)) continue;
+      visited.add(key);
+      if (level === undefined || level === depthOf(key)) keep.add(key);
+      if (id !== undefined) remaining.push(...node.children);
+    }
+    const touchesScope = ({ from, to }) => keep.has(from) || keep.has(to);
+    const filterEdges = edges => edges.filter(edge => touchesScope(edge) || edge.projections?.some(touchesScope));
+    map = { ...map, nodes: map.nodes.filter(node => keep.has(node.id)),
+      relations: filterEdges(map.relations), flows: filterEdges(map.flows) };
+  }
+  if (Buffer.byteLength(JSON.stringify(map)) > MAX_COMPARISON_BYTES) {
+    throw new ToolError('The unified comparison exceeds 8 MiB. Specify an exact box ID or level to narrow the scope.');
+  }
+  context.session.lastCompare = undefined;
+  return { base, head, fork, mode: 'unified', scope: id, level, map };
 }
 
 async function postBranchSummary(context, { branch, base, sentences }) {

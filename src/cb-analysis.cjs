@@ -1,13 +1,23 @@
 'use strict';
 
 const fs = require('node:fs/promises');
+const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = require('node:fs').constants;
+const { createHash } = require('node:crypto');
+
+const MAX_ANALYSIS_BYTES = 32 * 1024 * 1024;
+const MAX_JSON_DEPTH = 96;
+const MAX_COMPONENT_DEPTH = 32;
+const MAX_RELATION_MEMBERS = 250_000;
 
 const byId = (a, b) => a.localeCompare(b, 'en', { numeric: true }) || a.localeCompare(b, 'en');
 const unique = values => [...new Set(values)].sort(byId);
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const string = value => typeof value === 'string';
-const integer = Number.isSafeInteger;
-const optionalLine = value => value == null || integer(value);
+const coordinate = minimum => value => Number.isInteger(value) && value >= minimum && value <= 0x7fffffff;
+const line = coordinate(1);
+const column = coordinate(0);
+const validSite = ([row, col]) => line(row) && column(col);
+const optionalHash = value => value == null || (string(value) && value.length <= 128);
 const pair = (from, to) => JSON.stringify([from, to]);
 const relationKey = (scope, from, to) => JSON.stringify([scope, from, to]);
 
@@ -16,8 +26,30 @@ function requireField(value, name, valid, expected) {
   return value;
 }
 
+function checkDepth(value, depth = 0) {
+  if (value === null || typeof value !== 'object') return;
+  if (depth >= MAX_JSON_DEPTH) throw new Error('CodeBoarding analysis: JSON exceeds the nesting limit.');
+  for (const key of Object.keys(value)) checkDepth(value[key], depth + 1);
+}
+
+const fingerprint = content => createHash('sha256').update(content).digest('hex');
+
+function unifiedFingerprints(analysis, model) {
+  return { analysisFingerprint: analysis.fingerprint, modelFingerprint: model ? fingerprint(JSON.stringify(model)) : null };
+}
+
+function hasUnifiedBinding(report) {
+  return Object.hasOwn(report, 'analysisFingerprint') || Object.hasOwn(report, 'modelFingerprint');
+}
+
+function matchesUnifiedBinding(report, binding) {
+  return Boolean(binding && report.analysisFingerprint === binding.analysisFingerprint &&
+    report.modelFingerprint === binding.modelFingerprint);
+}
+
 function parseAnalysis(json) {
   const data = typeof json === 'string' ? JSON.parse(json) : json;
+  checkDepth(data);
   const field = requireField;
   field(data, 'document', record, 'an object');
   const metadata = field(data.metadata, 'metadata', record, 'an object');
@@ -34,14 +66,17 @@ function parseAnalysis(json) {
     for (const [qualifiedName, row] of Object.entries(rows)) {
       const where = name + '.methods[' + JSON.stringify(qualifiedName) + ']';
       field(row, where, value => Array.isArray(value) && value.length === 5 &&
-        integer(value[0]) && integer(value[1]) && value[0] <= value[1] && value.slice(2).every(string),
+        line(value[0]) && line(value[1]) && value[0] <= value[1] && string(value[2]) &&
+        string(value[3]) && optionalHash(value[3]) && string(value[4]),
       '[start, end, type, hash, id]');
       const [start, end, type, hash, id] = row;
       field(id, where + '[4]', value => value.length > 0 && !methods.has(value), 'a unique method id');
       methods.set(id, { id, qualifiedName, file, start, end, type, hash });
       members.push(id);
     }
-    files.set(file, { file, contentHash: entry.content_hash, moduleHash: entry.module_hash, methods: members.sort(byId) });
+    files.set(file, { file, methods: members.sort(byId),
+      contentHash: field(entry.content_hash, name + '.content_hash', optionalHash, 'a hash string when present'),
+      moduleHash: field(entry.module_hash, name + '.module_hash', optionalHash, 'a hash string when present') });
   }
 
   const components = new Map();
@@ -50,6 +85,9 @@ function parseAnalysis(json) {
   const lineages = new Map();
   const declarations = [];
   function visit(list, parent, lineage, where) {
+    if (list?.length && lineage.length >= MAX_COMPONENT_DEPTH) {
+      throw new Error('CodeBoarding analysis: components exceed the nesting limit.');
+    }
     return field(list, where, Array.isArray, 'an array').map((entry, index) => {
       const name = where + '[' + index + ']';
       const id = field(entry?.component_id, name + '.component_id',
@@ -61,11 +99,14 @@ function parseAnalysis(json) {
         canExpand: field(entry.can_expand, name + '.can_expand', value => typeof value === 'boolean', 'a boolean'),
         keyEntities: field(entry.key_entities, name + '.key_entities', Array.isArray, 'an array').map((entity, i) => {
           const key = name + '.key_entities[' + i + ']';
+          const qualifiedName = field(entity?.qualified_name, key + '.qualified_name', string, 'a string');
+          const start = field(entity.reference_start_line, key + '.reference_start_line', value => value == null || line(value), 'a positive line or null');
+          const end = field(entity.reference_end_line, key + '.reference_end_line', value => value == null ||
+            (line(value) && (start == null || start <= value)), 'a line at or after the start, or null');
           return {
-            qualifiedName: field(entity?.qualified_name, key + '.qualified_name', string, 'a string'),
+            qualifiedName,
             file: field(entity.reference_file, key + '.reference_file', value => value == null || string(value), 'a path or null'),
-            line: field(entity.reference_start_line, key + '.reference_start_line', optionalLine, 'an integer or null'),
-            endLine: field(entity.reference_end_line, key + '.reference_end_line', optionalLine, 'an integer or null')
+            line: start, endLine: end
           };
         })
       };
@@ -110,7 +151,7 @@ function parseAnalysis(json) {
     const to = endpoint(field(row[1], name + '[1]', value => methods.has(value), 'a listed method id'));
     const sites = field(row[2], name + '[2]', Array.isArray, 'an array').map((site, i) => {
       const [line, column] = field(site, name + '[2][' + i + ']', value =>
-        Array.isArray(value) && value.length === 2 && value.every(integer), '[line, column]');
+        Array.isArray(value) && value.length === 2 && validSite(value), '[line, column]');
       return { file: from.file, line, column };
     }).sort((a, b) => a.line - b.line || a.column - b.column);
     const label = row.length === 4 ? field(row[3], name + '[3]', string, 'a string') : '';
@@ -146,6 +187,7 @@ function parseAnalysis(json) {
   }
 
   let undeclared = 0;
+  let relationMembers = 0;
   for (const edge of edges) {
     const from = lineages.get(methodOwners.get(edge.from.id)) ?? [];
     const to = lineages.get(methodOwners.get(edge.to.id)) ?? [];
@@ -161,6 +203,8 @@ function parseAnalysis(json) {
       }
     }
     if (!declared.size) undeclared++;
+    relationMembers += declared.size;
+    if (relationMembers > MAX_RELATION_MEMBERS) throw new Error('CodeBoarding analysis: relation memberships exceed the size limit.');
     for (const relation of declared) relation.edges.push(edge);
   }
   const relations = [...relationsByKey.values()].flat().sort((a, b) =>
@@ -178,14 +222,39 @@ function parseAnalysis(json) {
 
   return {
     metadata, description, coverage, roots, edges, relations, undeclared,
+    fingerprint: fingerprint(typeof json === 'string' ? json : JSON.stringify(data)),
     files, methods: new Map([...methods].sort(([a], [b]) => byId(a, b))),
     components: new Map([...components].sort(([a], [b]) => byId(a, b))),
     ownerOfMethod: id => methodOwners.get(id), ownerOfLine, ownersOfFile
   };
 }
 
-async function readAnalysis(file) {
-  return parseAnalysis(await fs.readFile(file, 'utf8'));
+async function readAnalysisText(file) {
+  const handle = await fs.open(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > MAX_ANALYSIS_BYTES) {
+      throw new Error('CodeBoarding analysis: expected a regular file within the size limit (32 MiB).');
+    }
+    const bytes = Buffer.alloc(stat.size + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    const after = await handle.stat();
+    if (offset !== stat.size || after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs) {
+      throw new Error('CodeBoarding analysis: the file changed while reading. Refresh and try again.');
+    }
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, offset));
+  } finally {
+    await handle.close();
+  }
 }
 
-module.exports = { parseAnalysis, readAnalysis };
+async function readAnalysis(file) {
+  return parseAnalysis(await readAnalysisText(file));
+}
+
+module.exports = { parseAnalysis, readAnalysis, readAnalysisText, unifiedFingerprints, hasUnifiedBinding, matchesUnifiedBinding };
