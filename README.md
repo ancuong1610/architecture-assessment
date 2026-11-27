@@ -13,7 +13,7 @@ your coding agent, so you and the agent talk about the same boxes.
 with AI labels.*
 
 > **Status:** research prototype (v0.10.0), built for a Master thesis on architecture-centric feedback in agentic
-> software development. Tested on macOS with VS Code 1.95+. 632 automated tests pass.
+> software development. Tested on macOS with VS Code 1.95+. 677 automated tests pass (one opt-in real-engine test is skipped by default).
 
 ---
 
@@ -210,7 +210,7 @@ The full description of these features is in this file's Git history before 2026
 ```sh
 npm ci
 npm run check      # syntax check of every entry point
-npm test           # node --test, 632 tests
+npm test           # node --test, 678 tests
 npm run package    # build the .vsix
 ```
 
