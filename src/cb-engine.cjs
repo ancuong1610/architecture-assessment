@@ -58,6 +58,10 @@ function scrubStaging(message, ...staging) {
   return home ? message.replaceAll(home, '~') : message;
 }
 
+function progressMessage(line) {
+  return line.replace(/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[,.]\d+)?\s+[A-Z]+\s+\[[^\]\r\n]+:\d+\]\s*/, '');
+}
+
 function runEnvironment(env, llm, stage, searchPath, home) {
   return { PATH: searchPath, HOME: home, LANG: env.LANG || 'C.UTF-8', TMPDIR: stage,
     UV_CACHE_DIR: path.join(stage, 'uv-cache'), UV_PYTHON_DOWNLOADS: 'never',
@@ -301,4 +305,4 @@ async function runCodeBoarding(root, { engine, llm = 'none', outputDir = path.jo
   }
 }
 
-module.exports = { engineRevision, findUv, runCodeBoarding, scrubStaging, validateEngine };
+module.exports = { engineRevision, findUv, progressMessage, runCodeBoarding, scrubStaging, validateEngine };

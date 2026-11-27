@@ -7,6 +7,7 @@ const { testFile } = require('./system-facts.cjs');
 const { localPath } = require('./snapshot.cjs');
 const { modelAt } = require('./model-at.cjs');
 const { analysisAt } = require('./cb-at-commit.cjs');
+const { progressMessage } = require('./cb-engine.cjs');
 const { diffAnalyses, descendantStatus, rollupStatus, gitEvidence, callEvidence, evidenceChange, hasLine } =
   require('./cb-compare.cjs');
 const { composeUnified } = require('./unified-model.cjs');
@@ -63,10 +64,11 @@ function runtimeChange(model, node, status, side) {
 
 function composeComparison(base, head, lines) {
   const git = gitEvidence(lines);
-  const diff = diffAnalyses(base.analysis, head.analysis, { changedLines: lines });
+  const diff = diffAnalyses(base.analysis, head.analysis, { changedLines: lines, fileComparison: lines === undefined });
   const beforeBoxes = new Map();
   const afterBoxes = new Map();
   const before = composeUnified({ model: base.model, analysis: base.analysis, componentBoxes: beforeBoxes });
+  const beforeNodes = new Map(before.nodes.map(node => [node.id, node]));
   const result = composeUnified({ model: head.model, analysis: head.analysis, componentBoxes: afterBoxes });
   const nodes = new Map(result.nodes.map(node => [node.id, node]));
   const remap = new Map(before.nodes.filter(node => nodes.has(node.id)).map(node => [node.id, node.id]));
@@ -136,7 +138,7 @@ function composeComparison(base, head, lines) {
         source: 'codeboarding', kind: 'component', files: component.files, methods: component.methods,
         keyEntities: component.keyEntities, children: [], canExpand: false, revisionSide: 'base', change };
       nodes.set(boxId, ghost);
-      ghosts.push(ghost);
+      ghosts.push({ ghost, baseId });
     } else {
       const node = nodes.get(boxId);
       if (node.source === 'runtime' && change.status === 'added') change.status = 'modified';
@@ -147,7 +149,17 @@ function composeComparison(base, head, lines) {
       remap.set(previous, boxId);
     }
   }
-  for (const ghost of ghosts) {
+  for (const { ghost, baseId } of ghosts) {
+    if (!nodes.has(ghost.parent)) {
+      ghost.parent = null;
+      // A root or split logical component can still live under a projected runtime box.
+      for (let id = beforeNodes.get('cb:' + baseId)?.parent; id; id = beforeNodes.get(id)?.parent) {
+        const mapped = remap.get(id);
+        if (!nodes.has(mapped)) continue;
+        ghost.parent = mapped;
+        break;
+      }
+    }
     const parent = nodes.get(ghost.parent);
     if (parent) {
       parent.children.push(ghost.id);
@@ -330,7 +342,7 @@ async function branchComparison(root, { base, head, baseLabel, headLabel }, opti
     signal?.throwIfAborted();
     onProgress?.(role === 'base' ? 'Analyzing the merge base…' : 'Analyzing the branch head…');
     const [analysis, historical] = await Promise.allSettled([
-      analysisAt(root, commit, options),
+      analysisAt(root, commit, { ...options, onProgress: onProgress && (line => onProgress(progressMessage(line))) }),
       modelAt(root, commit, { pythonOptions, signal, describeFromWorkspace: false })
     ]);
     signal?.throwIfAborted();

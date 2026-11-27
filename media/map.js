@@ -341,7 +341,7 @@ function render() {
         banner.append(status, update)
         app.append(banner)
       }
-      if (!showLegacyArchitecture && unifiedView?.render(app)) break
+      if (!showLegacyArchitecture && unifiedView?.render(app, { building: state.buildingSystem })) break
       if (legacyArchitecture()) renderMap()
       else architecture.render(app, { showLastTurn: state.lastTurnVisible, building: state.buildingSystem })
       break

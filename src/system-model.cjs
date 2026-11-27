@@ -498,7 +498,7 @@ async function loadModel(root) {
     typeof node?.role === 'string' && node.role.trim() ? node : annotateRuntimeLeaf(node)) };
 }
 
-async function saveModel(root, model) {
+async function saveModel(root, model, { createOnly = false } = {}) {
   root = await fs.realpath(root);
   const target = path.join(root, MODEL_PATH);
   const directory = path.dirname(target);
@@ -514,7 +514,12 @@ async function saveModel(root, model) {
   });
   try {
     await fs.writeFile(temporary, JSON.stringify({ ...model, nodes }) + '\n', { flag: 'wx', mode: 0o600 });
-    await fs.rename(temporary, target);
+    if (createOnly) {
+      // Publish the complete model atomically only if the target is still absent.
+      await fs.link(temporary, target).catch(error => { if (error.code !== 'EEXIST') throw error; });
+    } else {
+      await fs.rename(temporary, target);
+    }
   } finally {
     await fs.rm(temporary, { force: true });
   }

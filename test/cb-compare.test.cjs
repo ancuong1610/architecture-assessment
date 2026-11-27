@@ -61,6 +61,20 @@ test('unchanged method moves regroup both children and their parent on the unifi
   assert.equal(composeComparison({ analysis: base }, { analysis: head }).nodes.find(node => node.id === 'cb:root').change.status, 'regrouped');
 });
 
+test('file comparisons mark unmatched components added and deleted with unverified source', () => {
+  const keep = box('keep', ['a', 'b', 'c']);
+  const base = analysis([box('root', [], [keep, box('gone', ['x'])])]);
+  const head = analysis([box('root', [], [keep, box('new', ['z']), box('empty', [])])]);
+  const result = composeComparison({ analysis: base }, { analysis: head });
+  const change = id => result.nodes.find(node => node.id === 'cb:' + id).change;
+  assert.equal(change('root').status, 'modified');
+  for (const [id, expected] of [['new', 'added'], ['empty', 'added'], ['deleted:gone', 'deleted']]) {
+    assert.equal(change(id).status, expected);
+    assert.equal(change(id).source.status, 'content-unknown');
+    assert.deepEqual(change(id).source.reasons, []);
+  }
+});
+
 test('a dissolved component regroups and a moved method with content or hunk changes modifies matched boxes', () => {
   const base = analysis([box('a', ['a1', 'a2', 'move']), box('b', ['b1', 'b2']), box('dissolved', ['x', 'y', 'z'])]);
   const tree = [box('a', ['a1', 'a2']), box('b', ['b1', 'b2', 'move']), box('new-x', ['x']), box('new-y', ['y']), box('new-z', ['z'])];

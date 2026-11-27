@@ -266,6 +266,16 @@ test('build requests consent, saves the skeleton on refusal and re-sends only ch
   assert.ok(noLLM.model.nodes.every(node => node.role === ''));
 });
 
+test('a create-only build cannot replace a model published during the build', async t => {
+  const root = await repository(t);
+  const original = await buildSystemModel(root, { llm: false, dryRun: true });
+  await buildSystemModel(root, { createOnly: true, onConsent: async () => {
+    await saveModel(root, { ...original.model, meta: { ...original.model.meta, custom: 'existing model' } });
+    return false;
+  } });
+  assert.equal((await loadModel(root)).meta.custom, 'existing model');
+});
+
 test('model CLI reports the engine before sending and leaves no cache on a dry run', async t => {
   const root = await repository(t);
   const { executable } = await fake(t);

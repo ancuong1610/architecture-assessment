@@ -117,6 +117,7 @@ test('unified code links accept indexed analysis and runtime evidence files and 
   await ready();
   assert.equal(messages.at(-1).type, 'unified');
   for (const target of [alias, '../outside.js', path.join(root, file), 'unlisted.js']) await open(target, 1);
+  assert.match(warnings.at(-1), /not indexed/);
   for (const line of [0, -1, 1.5, '1', null, Number.MAX_SAFE_INTEGER + 1]) await open(file, line);
   assert.deepEqual(opened, []);
   await open(file, 4);
@@ -126,7 +127,7 @@ test('unified code links accept indexed analysis and runtime evidence files and 
   await open(establishing, 1);
   assert.deepEqual(shown.map(item => item.document.uri.fsPath), [file, runtime, establishing].map(item => path.join(root, item)));
   assert.deepEqual(shown.map(item => item.options.selection?.start.line), [1, undefined, undefined]);
-  assert.match(warnings.at(-1), /file changed since the analysis/i);
+  assert.match(warnings.at(-1), /content hash is unavailable/i);
   await write(file, 'inserted\nfirst\nsecond');
   await open(file, 2);
   assert.equal(shown.at(-1).options.selection, undefined);
@@ -188,12 +189,16 @@ test('unified analysis requests dispatch the command and successful runs can rel
 test('importing v1 reveals the selected export and Use local map restores workspace analysis', async t => {
   const { root, tab, ready, write, messages } = await fixture(t);
   await write(analysisPath, analysis);
-  await write('export.json', { ...analysis, description: 'Imported description' });
+  const exported = JSON.stringify({ ...analysis, description: 'Imported description' }, null, 2);
+  await write('export.json', exported);
   await write('legacy.json', { components: [] });
+  await write('unsupported.json', { ...analysis, metadata: { ...analysis.metadata, format_version: 'v2' } });
   await ready();
   assert.equal(await tab.importAnalysis(path.join(root, 'legacy.json')), false);
+  await assert.rejects(tab.importAnalysis(path.join(root, 'unsupported.json')), /metadata\.format_version must be "v1"/);
   assert.equal(await tab.importAnalysis(path.join(root, 'export.json')), true);
   assert.equal(messages.at(-1).model.description, 'Imported description');
+  assert.equal(messages.at(-1).analysisFingerprint, parseAnalysis(exported).fingerprint);
   assert.equal(messages.at(-1).modelFingerprint, null);
   assert.equal(messages.at(-1).imported, true);
   assert.equal(messages.at(-1).reveal, true);

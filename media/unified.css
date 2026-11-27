@@ -56,6 +56,8 @@
 .unified-compare-key .change-deleted::before { border: 2px dotted var(--unified-deleted); background: var(--unified-frame); }
 .unified-compare-safe-mode { flex-basis: 100%; margin: 0; }
 .unified-compare-notice { margin: 0; overflow-wrap: anywhere; }
+.unified-runtime-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; color: var(--quiet); }
+.unified-runtime-notice p { margin: 0; }
 .unified-breadcrumb { color: var(--quiet); min-width: 0; }
 .unified-crumb-divider { padding-inline: 2px; }
 .unified-crumb[aria-current] { color: var(--ink); font-weight: 650; }

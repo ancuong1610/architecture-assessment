@@ -20,9 +20,29 @@ class InspectorElement {
     this.classList = { add() {} };
     this.callbacks = new Map();
   }
-  append(...children) { this.children.push(...children); }
-  replaceChildren() { this.children = []; }
+  get isConnected() { return !!this.parentElement; }
+  get lastElementChild() { return this.children.at(-1); }
+  getContext() { return {}; }
+  append(...children) {
+    for (const child of children) {
+      if (child instanceof InspectorElement) {
+        child.remove();
+        child.parentElement = this;
+      }
+      this.children.push(child);
+    }
+  }
+  remove() {
+    if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(child => child !== this);
+    this.parentElement = undefined;
+  }
+  replaceChildren(...children) {
+    for (const child of this.children) if (child instanceof InspectorElement) child.parentElement = undefined;
+    this.children = [];
+    this.append(...children);
+  }
   setAttribute() {}
+  removeAttribute() {}
   addEventListener(event, callback) { this.callbacks.set(event, callback); }
   find(tag) {
     return [this, ...this.children.flatMap(child => child instanceof InspectorElement ? child.find(tag) : [])]
@@ -30,6 +50,64 @@ class InspectorElement {
   }
   get text() { return [this.textContent, ...this.children.map(child => child.text ?? child)].join(' '); }
 }
+
+function webview() {
+  const filename = require.resolve('../media/unified-view.js');
+  const container = new InspectorElement('main');
+  const messages = [];
+  const context = {
+    document: { createElement: tag => new InspectorElement(tag) },
+    window: { addEventListener() {} },
+    MutationObserver: class { observe() {} },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    UnifiedModel: { visibleGraph: () => ({ nodes: [], edges: [] }) }
+  };
+  vm.runInNewContext(fs.readFileSync(filename, 'utf8'), context, { filename });
+  const view = context.createUnifiedView({ send: type => messages.push(type), redraw: () => view.render(container), tourSeen: true });
+  return { view, container, messages };
+}
+
+test('the local map offers a runtime build in the overview and canvas legend', () => {
+  const { view, container, messages } = webview();
+  const model = { nodes: [], flows: [] };
+  view.receive({ type: 'unified', model });
+  const buildButtons = () => container.find('button').filter(button => button.textContent === 'Build architecture map');
+  assert.equal(buildButtons().length, 2);
+  assert.match(container.find('aside')[0].text, /The running-system layer has not been built for this workspace/);
+  for (const button of buildButtons()) button.callbacks.get('click')();
+  assert.deepEqual(messages, ['build-system', 'build-system']);
+  view.render(container, { building: true });
+  const busy = container.find('button').filter(button => button.textContent === 'Building architecture map…');
+  assert.equal(busy.length, 2);
+  assert.ok(busy.every(button => button.disabled));
+  view.receive({ type: 'unified', model, modelFingerprint: 'built' });
+  assert.match(container.text, /The running-system layer has no detected runtime boxes/);
+  view.receive({ type: 'unified', model, imported: true });
+  assert.equal(buildButtons().length, 0);
+  assert.doesNotMatch(container.text, /The running-system layer/);
+  view.receive({ type: 'unified', model: { nodes: [{ id: 'app', source: 'runtime' }] } });
+  assert.equal(buildButtons().length, 0);
+});
+
+test('comparison progress survives a same-ID document refresh and safe mode is Git-only', () => {
+  const { view, container } = webview();
+  const model = { nodes: [], flows: [], comparison: { base: 'base.json', head: 'head.json' } };
+  const controls = () => container.find('button').filter(button => ['Compare with…', 'Swap'].includes(button.textContent));
+  const compare = { type: 'unified', model, comparisonId: 1, comparisonKind: 'file' };
+  view.receive(compare);
+  assert.doesNotMatch(container.text, /Branch analyses use safe mode/);
+  view.receive({ type: 'unified-compare-status', state: 'running', message: 'Analyzing the committed trees…' });
+  assert.equal(controls().length, 2);
+  assert.ok(controls().every(button => button.disabled));
+  view.receive({ ...compare, intentNote: 'Document checks refreshed.' });
+  assert.ok(controls().every(button => button.disabled));
+  assert.match(container.text, /Analyzing the committed trees/);
+  view.receive({ ...compare, comparisonId: 2, comparisonKind: 'git' });
+  assert.match(container.text, /Branch analyses use safe mode/);
+  view.receive({ type: 'unified-compare-status', state: 'idle' });
+  assert.ok(controls().every(button => !button.disabled));
+  assert.doesNotMatch(container.text, /Analyzing the committed trees/);
+});
 
 function inspector(overrides) {
   const filename = require.resolve('../media/unified-view.js');

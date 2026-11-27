@@ -244,7 +244,8 @@
   function createUnifiedView({ send, redraw, tourSeen = false, rememberTour = () => {}, onSelection = () => {} }) {
     let model, scoped, status, compareStatus, activeEdge, hoveredEdge, scope, elk, cy;
     let nodes = new Map();
-    let intent, intentError, intentNote, comparisonId, focusBinding, boxDocumentCounts = {};
+    let intent, intentError, intentNote, comparisonId, comparisonKind, focusBinding, boxDocumentCounts = {};
+    let imported, runtimeBuild;
     let graph = { nodes: [], edges: [] };
     const expanded = new Set();
     const picked = new Set();
@@ -279,6 +280,9 @@
     const stop = button('Stop comparing', () => send('unified-stop'));
     const legend = element('div', 'unified-compare-legend');
     legend.setAttribute('aria-label', 'Architecture comparison');
+    const runtimeLegend = element('div');
+    runtimeLegend.setAttribute('role', 'group');
+    runtimeLegend.setAttribute('aria-label', 'Running-system layer');
     const compareNotice = element('p', 'unified-compare-notice');
     modeLabel.append(menu);
     controls.append(compare, swap, stop, modeLabel, icon('−', 'Zoom out', () => zoom(1 / 1.25)),
@@ -316,7 +320,7 @@
       zoom(factor, { x: event.clientX - left, y: event.clientY - top });
     }, { passive: false });
     workspace.append(board, panel);
-    root.append(toolbar, legend, compareNotice, workspace);
+    root.append(toolbar, legend, runtimeLegend, compareNotice, workspace);
 
     const measure = document.createElement('canvas').getContext('2d');
     const resize = new ResizeObserver(() => {
@@ -676,6 +680,7 @@
       const currentComparisonId = model.comparison ? comparisonId : undefined;
       if (updateInspector) renderUnifiedInspector(panel, { model, intent, intentError, intentNote, nodes, graph, selected: primary,
         edgeSelection: activeEdge, select, selectEdge,
+        runtimeBuild,
         openCode: (file, line, side) => send('unified-open-code', evidencePayload(file, line, side, currentComparisonId)),
         openDocument: claimId => send('unified-open-doc', { claimId }), extractClaims: () => send('extract-claims') });
       if (!graph.nodes.length) {
@@ -773,15 +778,18 @@
           key.append(element('li', 'change-' + status, status === 'regrouped' ?
             'Regrouped: same code, different grouping' : label));
         }
-        legend.replaceChildren(names, key, element('p', 'unified-compare-safe-mode',
-          'Branch analyses use safe mode: project tooling is not run, so fewer TypeScript calls are resolved.'));
+        legend.replaceChildren(names, key);
+        if (comparisonKind === 'git') {
+          legend.append(element('p', 'unified-compare-safe-mode',
+            'Branch analyses use safe mode: project tooling is not run, so fewer TypeScript calls are resolved.'));
+        }
       } else {
         changesOption.remove();
       }
       menu.value = mode;
     }
 
-    function render(container) {
+    function render(container, { building = false } = {}) {
       renderCompareControls();
       if (!model) {
         if (status) {
@@ -798,6 +806,11 @@
         }
         return false;
       }
+      runtimeBuild = !imported && !model.comparison && !model.nodes.some(node => node.source === 'runtime') ? {
+        build: () => send('build-system'), building, modelBuilt: !!focusBinding?.modelFingerprint
+      } : undefined;
+      runtimeLegend.hidden = !runtimeBuild;
+      runtimeLegend.replaceChildren(...(runtimeBuild ? [runtimeBuildNotice(runtimeBuild)] : []));
       if (compare.parentElement !== controls) controls.prepend(compare);
       if (compareNotice.parentElement !== root) root.insertBefore(compareNotice, workspace);
       const reattached = root.parentElement !== container;
@@ -835,13 +848,12 @@
         if (message.model.comparison && !model?.comparison) mode = 'changes';
         if (!message.model.comparison && mode === 'changes') mode = 'focused';
         model = message.model;
-        ({ intent, intentError, intentNote, comparisonId } = message);
+        ({ intent, intentError, intentNote, comparisonId, comparisonKind, imported } = message);
         focusBinding = model.comparison ? undefined : {
           analysisFingerprint: message.analysisFingerprint, modelFingerprint: message.modelFingerprint
         };
         boxDocumentCounts = documentCounts(intent);
         status = undefined;
-        compareStatus = undefined;
         nodes = new Map(model.nodes.map(node => [node.id, node]));
         if (!nodes.get(scope)?.canExpand) scope = undefined;
         for (const id of expanded) if (!nodes.get(id)?.canExpand) expanded.delete(id);
@@ -869,8 +881,18 @@
       hasModel: () => !!model, isComparing: () => !!model?.comparison };
   }
 
+  function runtimeBuildNotice({ build, building, modelBuilt }) {
+    const notice = element('div', 'unified-runtime-notice');
+    const text = modelBuilt ? 'The running-system layer has no detected runtime boxes.' :
+      'The running-system layer has not been built for this workspace.';
+    const action = button(building ? 'Building architecture map…' : 'Build architecture map', build);
+    action.disabled = building;
+    notice.append(element('p', '', text), action);
+    return notice;
+  }
+
   function renderUnifiedInspector(panel, { model, intent, intentError, intentNote, nodes, graph, selected, edgeSelection, select,
-    selectEdge, openCode, openDocument, extractClaims }) {
+    selectEdge, openCode, openDocument, extractClaims, runtimeBuild }) {
     panel.replaceChildren();
     const add = (parent, tag, cls, text) => { const el = element(tag, cls, text); parent.append(el); return el; };
     const heading = (parent, title) => add(parent, 'h3', 'unified-panel-heading', title);
@@ -1107,7 +1129,8 @@
     heading(panel, 'Repository overview');
     note(panel, model.description || 'The analysis recorded no repository description. Run Analyze with CodeBoarding engine to refresh it.');
     const runtime = (model.nodes || []).filter(n => n.source === 'runtime');
-    note(panel, `${runtime.length} runtime boxes · ${(model.flows || []).length} runtime flows`);
+    if (runtimeBuild) panel.append(runtimeBuildNotice(runtimeBuild));
+    else note(panel, `${runtime.length} runtime boxes · ${(model.flows || []).length} runtime flows`);
     documents();
     const largest = section('Largest components');
     const components = (model.nodes || []).filter(n => n.kind === 'component')
