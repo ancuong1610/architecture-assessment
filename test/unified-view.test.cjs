@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const Module = require('node:module');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
@@ -9,7 +10,7 @@ const vm = require('node:vm');
 const cytoscape = require('cytoscape');
 const ELK = require('elkjs');
 const UnifiedModel = require('../src/unified-model.cjs');
-const { createUnifiedTab } = require('../src/unified-tab.cjs');
+const { MODEL_PATH } = require('../src/system-model.cjs');
 const { analysis } = require('./fixtures/unified-map.cjs');
 const { measureCard, measuredCardSize, edgeLabels, agentFocusTarget, documentCounts, evidencePayload, boxTitles } =
   require('../media/unified-view.js');
@@ -181,7 +182,7 @@ test('the local map offers a runtime build in the overview and canvas legend', (
   view.receive({ type: 'unified', model });
   const buildButtons = () => container.find('button').filter(button => button.textContent === 'Build architecture map');
   assert.equal(buildButtons().length, 2);
-  assert.match(container.find('aside')[0].text, /The running-system layer has not been built for this workspace/);
+  assert.match(container.find('aside')[0].text, /The running-system layer is unavailable for this workspace/);
   for (const button of buildButtons()) button.callbacks.get('click')();
   assert.deepEqual(messages, ['build-system', 'build-system']);
   view.render(container, { building: true });
@@ -414,6 +415,24 @@ test('duplicate titles use the original parent only when distinct listed boxes s
   assert.equal(nodes.get(a.id).title, 'Routes');
 });
 
+test('duplicate sibling and root titles use the shortest distinguishing folder suffix or box ID', () => {
+  const backend = box('Backend');
+  const items = [
+    { ...box('users', [], backend.id), title: 'Routes', files: ['api/users/routes/a.js', 'api/users/routes/b.js'] },
+    { ...box('billing', [], backend.id), title: 'Routes', files: ['api/billing/routes/a.js'] },
+    { ...box('public', [], backend.id), title: 'Routes', files: ['api/public/index.js'] },
+    { ...box('cb:a'), title: 'Helper', files: ['tools/run.js'] },
+    { ...box('cb:b'), title: 'Helper', files: ['tools/read.js'] },
+    { ...box('cb:c'), title: 'Worker', files: ['api/jobs/start.js'] },
+    { ...box('cb:d'), title: 'Worker', files: ['api/runner/start.js'] }
+  ];
+  const nodes = new Map([backend, ...items].map(node => [node.id, node]));
+  assert.deepEqual([...boxTitles(items, nodes).values()], [
+    'Routes · users/routes', 'Routes · billing/routes', 'Routes · public', 'Helper · cb:a', 'Helper · cb:b',
+    'Worker · jobs', 'Worker · runner'
+  ]);
+});
+
 test('duplicate titles identify the parent in overview, cards, the inspector breadcrumb and relations', async t => {
   const { view, container, settled } = webview({ t });
   const nodes = [box('Customer app', ['routes-a']), box('Staff app', ['routes-b']), box('Peer'),
@@ -489,7 +508,7 @@ test('Changes hover dims unrelated statuses, preserves the active stroke colour 
   const baseWidth = added.numericStyle('width');
   const canvas = container.querySelector('.unified-canvas');
   for (const [target, event] of [[canvas, 'mouseleave'], [window, 'blur']]) {
-    added.emit('mouseover');
+    added.emit('mousemove');
     assert.ok(deleted.hasClass('unified-dim'));
     assert.equal(added.style('line-color'), addedColor);
     assert.ok(added.numericStyle('width') > baseWidth);
@@ -499,6 +518,28 @@ test('Changes hover dims unrelated statuses, preserves the active stroke colour 
     assert.equal(added.hasClass('unified-hovered'), false);
     assert.equal(container.querySelector('.unified-edge-label'), undefined);
   }
+});
+
+test('pointer movement restores hover on the same edge after leaving or blurring', async t => {
+  const web = webview({ t });
+  receiveModel(web.view, modelFor([box('A'), box('B')], [], [flow('A', 'B')]));
+  await web.settled();
+  const edge = web.cy.edges().first();
+  const canvas = web.container.querySelector('.unified-canvas');
+  edge.emit('mousemove');
+  assert.ok(edge.hasClass('unified-hovered'));
+  for (const [target, event] of [[canvas, 'mouseleave'], [web.window, 'blur']]) {
+    target.dispatch(event);
+    assert.equal(edge.hasClass('unified-hovered'), false);
+    edge.emit('mousemove');
+    assert.equal(edge.hasClass('unified-hovered'), true);
+    const label = web.container.querySelector('.unified-edge-label');
+    assert.ok(label);
+    edge.emit('mousemove');
+    assert.equal(web.container.querySelector('.unified-edge-label'), label);
+  }
+  web.cy.emit('mousemove');
+  assert.equal(edge.hasClass('unified-hovered'), false);
 });
 
 test('call site pagination reaches site 51 and preserves its source side', () => {
@@ -581,21 +622,107 @@ test('an unseen panel waits for the host flag and visibility before starting the
   await first.settled();
 });
 
-test('a fresh map sends ready and suppresses the tour when its first model carries the stored flag', async t => {
-  const { window, container, messages, settled } = webview({ t, map: true });
+async function extensionHost(t, { seen = false, analysisOnDisk = true } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), 'unified-view-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  fs.mkdirSync(path.join(root, '.codeboarding'));
-  fs.writeFileSync(path.join(root, '.codeboarding', 'analysis.json'), JSON.stringify(analysis));
-  const stored = new Map([['architectureAssessment.unifiedTourSeen', true]]);
-  const tab = createUnifiedTab({ root, globalState: stored, post: data => window.dispatch('message', { data }), vscode: {
-    Uri: { file: fsPath => ({ fsPath }) }, RelativePattern: class {}, workspace: {
+  const analysisFile = path.join(root, '.codeboarding', 'analysis.json');
+  function publishAnalysis() {
+    fs.mkdirSync(path.dirname(analysisFile), { recursive: true });
+    fs.writeFileSync(analysisFile, JSON.stringify(analysis));
+  }
+  if (analysisOnDisk) publishAnalysis();
+  const exportFile = path.join(root, 'export.json');
+  fs.writeFileSync(exportFile, JSON.stringify({ ...analysis, description: 'Imported export' }));
+  const tourKey = 'architectureAssessment.unifiedTourSeen';
+  const stored = new Map([[tourKey, seen]]);
+  stored.update = async (key, value) => stored.set(key, value);
+  const commands = new Map();
+  const panels = [];
+  const notices = [];
+  const errors = [];
+  const disposable = { dispose() {} };
+  const host = { panels, notices, errors, analysisFile, root, stored, tourKey, exportFile };
+  const vscode = {
+    ViewColumn: { Active: 1 },
+    ProgressLocation: { Notification: 15 },
+    Uri: { file: fsPath => ({ fsPath }), joinPath: (uri, ...parts) => ({ fsPath: path.join(uri.fsPath, ...parts) }) },
+    RelativePattern: class {},
+    commands: { registerCommand: (id, run) => commands.set(id, run) },
+    workspace: {
+      isTrusted: true,
+      workspaceFolders: [{ uri: { scheme: 'file', fsPath: root } }],
+      getConfiguration: () => ({ get: (_, fallback) => fallback }),
+      registerTextDocumentContentProvider: () => disposable,
+      onDidCloseTextDocument: () => disposable,
+      onDidSaveTextDocument: () => disposable,
       createFileSystemWatcher: () => ({ onDidCreate() {}, onDidChange() {}, onDidDelete() {}, dispose() {} })
+    },
+    window: {
+      createWebviewPanel() {
+        const panel = {
+          sent: [], revealed: 0, reveal() { this.revealed++; },
+          webview: {
+            asWebviewUri: uri => uri.fsPath,
+            onDidReceiveMessage: fn => { panel.receive = fn; },
+            postMessage(data) {
+              panel.sent.push(data);
+              panel.client?.window.dispatch('message', { data });
+            }
+          },
+          onDidDispose: fn => { panel.dispose = fn; }
+        };
+        panels.push(panel);
+        return panel;
+      },
+      showQuickPick: () => 'Analysis file',
+      showOpenDialog: () => [{ fsPath: exportFile, scheme: 'file' }],
+      showInformationMessage(message, action) { notices.push([message, action]); return host.informationAction; },
+      showErrorMessage: message => errors.push(message),
+      withProgress(_options, run) {
+        let cancel;
+        return run({ report({ message }) { if (message === host.cancelOnProgress) cancel(); } },
+          { onCancellationRequested(fn) { cancel = fn; return disposable; } });
+      }
     }
-  } });
-  t.after(() => tab.dispose());
+  };
+  const extension = require.resolve('../src/extension.cjs');
+  const load = Module._load;
+  Module._load = function (id, ...args) {
+    if (id === 'vscode') return vscode;
+    const exports = load.call(this, id, ...args);
+    if (id !== './cb-engine.cjs') return exports;
+    return { ...exports, validateEngine: async () => 'test-engine', async runCodeBoarding(_root, { signal, onProgress }) {
+      onProgress('Analyzing source');
+      signal.throwIfAborted();
+      publishAnalysis();
+    } };
+  };
+  try {
+    require(extension).activate({ subscriptions: [], globalState: stored,
+      extensionUri: { fsPath: path.resolve(__dirname, '..') }, globalStorageUri: { fsPath: root } });
+  } finally {
+    Module._load = load;
+    delete require.cache[extension];
+  }
+  t.after(() => panels.forEach(panel => panel.dispose?.()));
+  host.open = async client => {
+    await commands.get('architectureAssessment.open')();
+    const panel = panels.at(-1);
+    panel.client = client;
+    return panel;
+  };
+  host.analyze = () => commands.get('architectureAssessment.analyzeCodeBoarding')();
+  return host;
+}
+
+test('a fresh map routes its ready message through the extension and uses the stored tour flag', async t => {
+  const web = webview({ t, map: true });
+  const { window, container, messages, settled } = web;
+  const host = await extensionHost(t, { seen: true });
+  const panel = await host.open(web);
   assert.deepEqual(messages, [{ type: 'ready' }]);
-  await tab.receive({ type: 'unified-ready' });
+  for (const message of [...messages]) await panel.receive(message);
+  assert.equal(panel.sent.find(message => message.type === 'unified')?.tourSeen, true);
   await settled();
   const tour = container.querySelector('.unified-tour');
   assert.equal(tour.hidden, true);
@@ -606,6 +733,91 @@ test('a fresh map sends ready and suppresses the tour when its first model carri
   assert.equal(tour.hidden, false);
   byText(tour, '×').dispatch('click');
   assert.equal(tour.hidden, true);
+});
+
+test('a hidden map skips the automatic tour after another panel records it', async t => {
+  const host = await extensionHost(t);
+  const hidden = webview({ t, map: true });
+  const visible = webview({ t, map: true });
+  hidden.document.visibilityState = 'hidden';
+  const background = await host.open(hidden);
+  const foreground = await host.open(visible);
+  await background.receive(hidden.messages[0]);
+  await foreground.receive(visible.messages[0]);
+  await foreground.receive(visible.messages.find(message => message.type === 'unified-tour-seen'));
+  await hidden.settled();
+  await visible.settled();
+  assert.equal(host.stored.get(host.tourKey), true);
+  const tour = hidden.container.querySelector('.unified-tour');
+  assert.equal(tour.hidden, true);
+  hidden.document.visibilityState = 'visible';
+  hidden.document.dispatch('visibilitychange');
+  assert.equal(tour.hidden, true);
+  assert.deepEqual(hidden.messages, [{ type: 'ready' }]);
+});
+
+test('a corrupt stored model is shown as an unavailable running-system layer', async t => {
+  const host = await extensionHost(t, { seen: true });
+  const modelFile = path.join(host.root, MODEL_PATH);
+  fs.mkdirSync(path.dirname(modelFile));
+  fs.writeFileSync(modelFile, 'corrupt model');
+  const web = webview({ t, map: true });
+  const panel = await host.open(web);
+  await panel.receive(web.messages[0]);
+  await web.settled();
+  assert.match(web.container.querySelector('.unified-runtime-notice').text, /running-system layer is unavailable/);
+  assert.ok(byText(web.container, 'Build architecture map'));
+  assert.equal(fs.readFileSync(modelFile, 'utf8'), 'corrupt model');
+});
+
+test('analysis completion prefers a local panel and offers Open map when only imports and comparisons remain', async t => {
+  const host = await extensionHost(t);
+  const local = await host.open();
+  await local.receive({ type: 'ready' });
+  const imported = await host.open();
+  await imported.receive({ type: 'ready' });
+  await imported.receive({ type: 'import' });
+  assert.equal(imported.sent.findLast(message => message.type === 'unified').imported, true);
+  const compared = await host.open();
+  await compared.receive({ type: 'ready' });
+  await compared.receive({ type: 'unified-compare' });
+  assert.equal(compared.sent.findLast(message => message.type === 'unified').comparisonKind, 'file');
+  const lastComparison = compared.sent.findLast(message => message.type === 'unified');
+  const lastImport = imported.sent.findLast(message => message.type === 'unified');
+  compared.active = true;
+  await host.analyze();
+  assert.equal(local.revealed, 1);
+  assert.equal(local.sent.findLast(message => message.type === 'unified').reveal, true);
+  assert.equal(compared.revealed, 0);
+  assert.equal(compared.sent.findLast(message => message.type === 'unified'), lastComparison);
+  assert.equal(imported.sent.findLast(message => message.type === 'unified'), lastImport);
+  assert.deepEqual(host.notices, []);
+  local.dispose();
+  imported.active = true;
+  compared.active = false;
+  host.informationAction = 'Open map';
+  await host.analyze();
+  assert.deepEqual(host.notices, [['CodeBoarding analysis complete.', 'Open map']]);
+  assert.equal(imported.revealed, 0);
+  const fresh = host.panels.at(-1);
+  assert.notEqual(fresh, compared);
+  await fresh.receive({ type: 'ready' });
+  assert.equal(fresh.sent.findLast(message => message.type === 'unified').model.description, analysis.description);
+  assert.deepEqual(host.errors, []);
+});
+
+test('canceling the runtime build after publication still completes analysis', async t => {
+  const host = await extensionHost(t, { analysisOnDisk: false });
+  host.cancelOnProgress = 'Analyzing source';
+  await host.analyze();
+  assert.equal(fs.existsSync(host.analysisFile), false);
+  assert.deepEqual(host.notices, []);
+  host.cancelOnProgress = 'Building the running-system layer';
+  await host.analyze();
+  assert.equal(JSON.parse(fs.readFileSync(host.analysisFile, 'utf8')).description, analysis.description);
+  assert.equal(fs.existsSync(path.join(host.root, MODEL_PATH)), false);
+  assert.deepEqual(host.notices, [['CodeBoarding analysis complete.', 'Open map']]);
+  assert.deepEqual(host.errors, []);
 });
 
 test('the tour updates its current expansion step without replacing its controls', async t => {
@@ -700,6 +912,70 @@ test('Fit caps title shrinkage and centres the selected box, and scope navigatio
   container.querySelector('.unified-breadcrumb').find('button')[0].dispatch('click');
   await web.settled();
   assert.equal(web.cy.zoom(), 11 / 14);
+});
+
+test('implicit scope exits fit the repository map again', async t => {
+  const web = webview({ t });
+  const { view, container } = web;
+  const model = modelFor([box('Scope', ['Child']), box('Child', [], 'Scope'), box('Other')], [],
+    [flow('Child', 'Other')]);
+  receiveModel(view, model);
+  await web.settled();
+  const inView = id => {
+    const { x, y } = web.cy.getElementById(id).renderedPosition();
+    assert.ok(x > 0 && x < 780 && y > 0 && y < 510, JSON.stringify({ x, y }));
+  };
+  const enterScope = async () => {
+    if (!currentCard(container, 'Child')) {
+      currentCard(container, 'Scope').querySelector('.unified-expand').dispatch('click');
+      await web.settled();
+    }
+    currentCard(container, 'Scope').querySelector('.unified-card-tools').find('button')[2].dispatch('click');
+    await web.settled();
+    assert.equal(web.cy.getElementById('Other').empty(), true);
+  };
+  await t.test('selecting a component in the overview', async () => {
+    await enterScope();
+    web.cy.viewport({ zoom: 3, pan: { x: 1100, y: 200 } });
+    byText(container.querySelector('.unified-panel'), 'Other').dispatch('click');
+    await web.settled();
+    inView('Other');
+  });
+  await t.test('refreshing after the scope disappears', async () => {
+    await enterScope();
+    web.cy.viewport({ zoom: 3, pan: { x: 1100, y: 200 } });
+    receiveModel(view, modelFor([box('Other')]));
+    await web.settled();
+    inView('Other');
+  });
+});
+
+test('starting, swapping and stopping a comparison fit the map again', async t => {
+  const web = webview({ t });
+  const model = modelFor([box('A'), box('B')], [], [flow('A', 'B')]);
+  const comparison = { ...model, comparison: { base: 'old', head: 'new' } };
+  receiveModel(web.view, model);
+  await web.settled();
+  for (const [name, next, comparisonId] of [
+    ['start', comparison, 1], ['swap', { ...comparison, comparison: { base: 'new', head: 'old' } }, 2],
+    ['stop', model, undefined]
+  ]) {
+    await t.test(name, async () => {
+      web.cy.viewport({ zoom: 2, pan: { x: -1600, y: -540 } });
+      web.view.receive({ type: 'unified', model: next, comparisonId });
+      await web.settled();
+      const { x1, x2, y1, y2 } = web.cy.nodes().renderedBoundingBox();
+      assert.ok(x1 >= 0 && x2 <= 780 && y1 >= 0 && y2 <= 510, JSON.stringify({ x1, x2, y1, y2 }));
+    });
+  }
+  web.view.receive({ type: 'unified', model: comparison, comparisonId: 3 });
+  await web.settled();
+  const pan = { x: -120, y: 80 };
+  web.cy.viewport({ zoom: 1.2, pan });
+  web.view.receive({ type: 'unified', model: comparison, comparisonId: 3, intentNote: 'Checked again.' });
+  await web.settled();
+  assert.equal(web.cy.zoom(), 1.2);
+  assert.deepEqual(web.cy.pan(), pan);
 });
 
 test('expansion and Fit keep the header of a tall frame visible at readable zoom', async t => {

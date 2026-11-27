@@ -4,7 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { test } = require('node:test');
-const { buildSkeleton, changedNodes, loadModel, saveModel } = require('../src/system-model.cjs');
+const { buildSkeleton, changedNodes, loadModel, saveModel, MODEL_PATH } = require('../src/system-model.cjs');
 const { collectSystemFacts } = require('../src/system-facts.cjs');
 const { buildSystemModel } = require('../src/architect.cjs');
 
@@ -340,6 +340,40 @@ test('saves and loads the same model from the repository cache', async t => {
   await saveModel(root, model);
   assert.deepEqual(await loadModel(root), model);
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(root, '.architecture-assessment/model.json'), 'utf8')), model);
+});
+
+test('create-only publication skips link and cleanup when the cache identity changes', async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'system-model-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const target = path.join(root, MODEL_PATH);
+  const cache = path.dirname(target);
+  const model = buildSkeleton(fixture(), snapshot([client, route]));
+  const lstat = fs.lstat;
+  const open = fs.open;
+  const writeFile = fs.writeFile;
+  const rm = fs.rm;
+  let staged = false;
+  t.mock.method(fs, 'lstat', async (file, options) => {
+    const stat = await lstat(file, options);
+    if (file === cache && staged) stat.ino += typeof stat.ino === 'bigint' ? 1n : 1;
+    return stat;
+  });
+  t.mock.method(fs, 'open', async (file, ...args) => {
+    const handle = await open(file, ...args);
+    if (path.dirname(file) === cache) staged = true;
+    return handle;
+  });
+  t.mock.method(fs, 'writeFile', async (file, ...args) => {
+    await writeFile(file, ...args);
+    if (path.dirname(file) === cache) staged = true;
+  });
+  const link = t.mock.method(fs, 'link');
+  const remove = t.mock.method(fs, 'rm', (...args) => rm(...args));
+  await assert.rejects(saveModel(root, model, { createOnly: true }), /cache directory changed/);
+  assert.equal(staged, true);
+  assert.equal(link.mock.callCount(), 0);
+  assert.equal(remove.mock.callCount(), 0);
+  await assert.rejects(fs.stat(target), { code: 'ENOENT' });
 });
 
 test('fills blank roles in legacy models and preserves explicitly saved annotations', async t => {

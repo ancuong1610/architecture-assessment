@@ -1159,6 +1159,8 @@ function renderAssessment() {
 window.addEventListener('message', ({ data }) => {
   if (typeof data?.type === 'string' && data.type.startsWith('git-')) {
     gitView.receive(data)
+  } else if (data?.type === 'unified-tour-seen') {
+    unifiedView?.receive(data)
   } else if (['unified', 'unified-missing', 'unified-error', 'unified-compare-status'].includes(data?.type)) {
     if (data.type !== 'unified-compare-status') unifiedImport = !!data.imported
     if (data.reveal && unifiedView) {

@@ -86,7 +86,7 @@ function indexedFiles(analysis, model) {
 
 const tourSeenKey = 'architectureAssessment.unifiedTourSeen';
 
-function createUnifiedTab({ vscode, root, post, onAnalyze, engineOptions, initialComparison, globalState }) {
+function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOptions, initialComparison, globalState }) {
   let ready = false;
   let disposed = false;
   let revision = 0;
@@ -335,7 +335,13 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, engineOptions, initia
   }
 
   async function rememberTour() {
-    if (globalState && globalState.get(tourSeenKey) !== true) await globalState.update(tourSeenKey, true);
+    if (!globalState || globalState.get(tourSeenKey) === true) return;
+    await globalState.update(tourSeenKey, true);
+    await onTourSeen?.();
+  }
+
+  function notifyTourSeen() {
+    if (ready && !disposed) return post({ type: 'unified-tour-seen' });
   }
 
   async function receive(message) {
@@ -450,7 +456,8 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, engineOptions, initia
     for (const watcher of watchers) watcher.dispose();
   }
 
-  return { root, receive, reload, importAnalysis, useLocal, showComparison, sourceChanged, dispose };
+  return { root, receive, reload, importAnalysis, useLocal, showComparison, sourceChanged, notifyTourSeen, dispose,
+    isLocal: () => !imported && !comparison && !initialComparison };
 }
 
 module.exports = { createUnifiedTab, loadAnalysis };

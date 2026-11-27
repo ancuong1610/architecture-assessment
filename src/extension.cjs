@@ -99,6 +99,7 @@ async function analyzeCodeBoarding(context, selectedFolder, output) {
   const controller = new AbortController();
   codeboardingRuns.set(root, controller);
   let failure;
+  let published = false;
   try {
     const config = vscode.workspace.getConfiguration('architectureAssessment', folder.uri);
     const engine = await validateEngine(config.get('codeboardingEngine', ''));
@@ -122,6 +123,7 @@ async function analyzeCodeBoarding(context, selectedFolder, output) {
         const { signal } = controller;
         await runCodeBoarding(root, { engine, llm, safeStatic: false, signal,
           onProgress: line => progress.report({ message: progressMessage(line) }) });
+        published = true;
         try {
           if (!signal.aborted && !await localStat(root, MODEL_PATH)) {
             progress.report({ message: 'Building the running-system layer' });
@@ -139,12 +141,12 @@ async function analyzeCodeBoarding(context, selectedFolder, output) {
   } finally {
     codeboardingRuns.delete(root);
   }
-  if (controller.signal.aborted) return;
+  if (controller.signal.aborted && !published) return;
   if (!failure) {
-    const tabs = [...unifiedTabs].filter(([tab]) => tab.root === root);
-    const selected = tabs.find(([, panel]) => panel.active) ?? tabs.at(-1);
+    const tabs = [...unifiedTabs].filter(([tab, entry]) => tab.root === root && entry.isLocal());
+    const selected = tabs.find(([, { panel }]) => panel.active) ?? tabs.at(-1);
     if (selected) {
-      selected[1].reveal();
+      selected[1].panel.reveal();
       await Promise.allSettled(tabs.map(([tab]) => tab.reload(tab === selected[0])));
     } else if (await vscode.window.showInformationMessage('CodeBoarding analysis complete.', 'Open map') === 'Open map') {
       await openPanel(context, 'map', folder);
@@ -576,8 +578,9 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
   gitFocusWatcher?.onDidChange(gitFocusChanged);
   const unifiedTab = unified ? createUnifiedTab({ vscode, root, post: message => panel.webview.postMessage(message),
     engineOptions, initialComparison, globalState: context.globalState,
+    onTourSeen: () => Promise.allSettled([...unifiedTabs.keys()].map(tab => tab.notifyTourSeen())),
     onAnalyze: () => vscode.commands.executeCommand(ANALYZE_CODEBOARDING, folder) }) : undefined;
-  if (unifiedTab) unifiedTabs.set(unifiedTab, panel);
+  if (unifiedTab) unifiedTabs.set(unifiedTab, { panel, isLocal: () => !importFile && unifiedTab.isLocal() });
   const saves = vscode.workspace.onDidSaveTextDocument(document => {
     if (document.uri.scheme !== 'file') return;
     const relative = path.relative(root, document.uri.fsPath);

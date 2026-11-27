@@ -26,6 +26,26 @@ test('a removed component stays under its base runtime box and changes the paren
   assert.ok(parent.change.reasons.some(reason => reason.kind === 'child' && reason.name === ghost.title));
 });
 
+test('deleting API routes from a split root keeps its ghost and collapsed calls under the API service', () => {
+  const next = structuredClone(fixture);
+  const root = next.components.find(component => component.component_id === '2');
+  root.components = root.components.filter(component => component.component_id !== '2.2');
+  root.components_relations = [];
+  next.components_relations = next.components_relations.filter(relation =>
+    relation.src_id !== '2.2' && relation.dst_id !== '2.2');
+  next.edges = next.edges.filter(([from, to]) => from !== 'route' && to !== 'route');
+  delete next.files['api/routes.js'];
+  const result = composeComparison({ analysis, model }, { analysis: parseAnalysis(next), model });
+  const ghost = result.nodes.find(node => node.id === 'cb:deleted:2.2');
+  const api = result.nodes.find(node => node.id === runtimeId('api'));
+  assert.equal(ghost.parent, api.id);
+  assert.ok(api.children.includes(ghost.id));
+  assert.equal(api.change.status, 'modified');
+  const { edges } = visibleGraph(result, { mode: 'changes' });
+  assert.ok(edges.some(edge => edge.kind === 'calls' && edge.from === runtimeId('web') &&
+    edge.to === api.id && edge.change.status === 'deleted'));
+});
+
 test('a rename projected onto a runtime box retains both component labels without affecting status', () => {
   const previous = structuredClone(fixture);
   previous.components = previous.components.filter(component => component.component_id !== '10');

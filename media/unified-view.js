@@ -92,10 +92,43 @@
     const unique = new Map(items.map(node => [node.id, node]));
     const counts = new Map();
     for (const { title } of unique.values()) counts.set(title, (counts.get(title) ?? 0) + 1);
-    return new Map([...unique.values()].map(({ id, title, parent }) => {
+    const titles = new Map();
+    const groups = new Map();
+    for (const node of unique.values()) {
+      const { id, title, parent } = node;
       const parentTitle = nodes.get(nodes.get(id)?.parent ?? parent)?.title;
-      return [id, counts.get(title) > 1 && parentTitle ? `${title} · ${parentTitle}` : title];
-    }));
+      const label = counts.get(title) > 1 && parentTitle ? `${title} · ${parentTitle}` : title;
+      titles.set(id, label);
+      if (!groups.has(label)) groups.set(label, []);
+      groups.get(label).push(node);
+    }
+    const occupied = new Set(groups.keys());
+    for (const group of groups.values()) {
+      if (group.length < 2) continue;
+      const suffixes = group.map(node => {
+        const files = nodes.get(node.id)?.files ?? node.files ?? [];
+        // The shared directory is the narrowest folder containing the component's files.
+        const folder = files[0]?.split('/').slice(0, -1) ?? [];
+        for (const file of files) {
+          if (!folder.length) break;
+          const parts = file.split('/').slice(0, -1);
+          const mismatch = folder.findIndex((part, index) => part !== parts[index]);
+          if (mismatch !== -1) folder.length = mismatch;
+        }
+        return folder.map((_, index) => folder.slice(index).join('/')).reverse();
+      });
+      const suffixCounts = new Map();
+      for (const paths of suffixes) {
+        for (const path of paths) suffixCounts.set(path, (suffixCounts.get(path) ?? 0) + 1);
+      }
+      group.forEach(({ id, title }, index) => {
+        const suffix = suffixes[index].find(path => suffixCounts.get(path) === 1 && !occupied.has(`${title} · ${path}`));
+        const label = `${title} · ${suffix ?? id}`;
+        titles.set(id, label);
+        occupied.add(label);
+      });
+    }
+    return titles;
   }
 
   function titleLines(title, width, measure) {
@@ -480,6 +513,7 @@
       else if (id) {
         if (scope && (id === scope || !isWithin(id, scope))) {
           scope = undefined;
+          pendingFit = {};
           setScoped();
         }
         for (let parent = nodes.get(nodes.get(id).parent); parent && parent.id !== scope; parent = nodes.get(parent.parent)) {
@@ -519,10 +553,14 @@
       if (selectionChanged) onSelection([...picked]);
     }
 
-    function clearHover() {
-      if (hoveredEdge === undefined) return;
-      hoveredEdge = undefined;
+    function updateHover(id) {
+      if (hoveredEdge === id) return;
+      hoveredEdge = id;
       highlight();
+    }
+
+    function clearHover() {
+      updateHover();
     }
 
     function initGraph() {
@@ -539,11 +577,10 @@
         if (node?.canExpand && !expanded.has(node.id)) toggle(node.id);
       });
       cy.on('tap', 'edge', event => selectEdge(event.target.id()));
-      cy.on('mouseover', 'edge', event => {
-        hoveredEdge = event.target.id();
-        highlight();
+      cy.on('mousemove', event => {
+        const target = event.target;
+        updateHover(target.isEdge?.() ? target.id() : undefined);
       });
-      cy.on('mouseout', 'edge', clearHover);
     }
 
     function zoom(factor, renderedPosition = { x: canvas.clientWidth / 2, y: canvas.clientHeight / 2 }) {
@@ -1011,6 +1048,10 @@
     }
 
     function receive(message) {
+      if (message.type === 'unified-tour-seen') {
+        tourSeen = true;
+        return;
+      }
       if (message.type === 'agent-focus') {
         const target = agentFocusTarget(message, nodes, focusBinding);
         if (!model || !target) return false;
@@ -1032,6 +1073,7 @@
           expanded.clear();
           focusBox = centreBox = lastToggled = undefined;
           scope = activeEdge = hoveredEdge = undefined;
+          pendingFit = {};
         }
         if (message.model.comparison && !model?.comparison) mode = 'changes';
         if (!message.model.comparison && mode === 'changes') mode = 'focused';
@@ -1043,7 +1085,10 @@
         boxDocumentCounts = documentCounts(intent);
         status = undefined;
         nodes = new Map(model.nodes.map(node => [node.id, node]));
-        if (!nodes.get(scope)?.canExpand) scope = undefined;
+        if (scope && !nodes.get(scope)?.canExpand) {
+          scope = undefined;
+          pendingFit = {};
+        }
         for (const id of expanded) if (!nodes.get(id)?.canExpand) expanded.delete(id);
         const lastCount = picked.size;
         for (const id of picked) if (!nodes.has(id) || scope && (id === scope || !isWithin(id, scope))) picked.delete(id);
@@ -1074,7 +1119,7 @@
   function runtimeBuildNotice({ build, building, modelBuilt }) {
     const notice = element('div', 'unified-runtime-notice');
     const text = modelBuilt ? 'The running-system layer has no detected runtime boxes.' :
-      'The running-system layer has not been built for this workspace.';
+      'The running-system layer is unavailable for this workspace.';
     const action = button(building ? 'Building architecture map…' : 'Build architecture map', build);
     action.disabled = building;
     notice.append(element('p', '', text), action);

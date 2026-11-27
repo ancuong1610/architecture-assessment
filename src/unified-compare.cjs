@@ -137,7 +137,7 @@ function composeComparison(base, head, lines) {
     if (headId === undefined) {
       const parent = component.parent === null ? null : diff.components.get(component.parent)?.headId === undefined
         ? 'cb:' + component.parent : commonBox(afterBoxes.get(component.parent) ?? []) ?? null;
-      const ghost = { id: boxId, parent, title: component.title, description: component.description,
+      const ghost = { id: boxId, parent: null, title: component.title, description: component.description,
         source: 'codeboarding', kind: 'component', files: component.files, methods: component.methods,
         keyEntities: component.keyEntities, children: [], canExpand: false, revisionSide: 'base', change };
       if (!ghost.keyEntities?.length && ghost.files.length) {
@@ -145,7 +145,7 @@ function composeComparison(base, head, lines) {
         ghost.mostCalledFiles = rankBaseFiles(ghost.files, ghost.methods);
       }
       nodes.set(boxId, ghost);
-      ghosts.push({ ghost, baseId });
+      ghosts.push({ ghost, baseId, fallbackParent: parent });
     } else {
       const node = nodes.get(boxId);
       if (node.source === 'runtime' && change.status === 'added') change.status = 'modified';
@@ -156,17 +156,15 @@ function composeComparison(base, head, lines) {
       remap.set(previous, boxId);
     }
   }
-  for (const { ghost, baseId } of ghosts) {
-    if (!nodes.has(ghost.parent)) {
-      ghost.parent = null;
-      // A root or split logical component can still live under a projected runtime box.
-      for (let id = beforeNodes.get('cb:' + baseId)?.parent; id; id = beforeNodes.get(id)?.parent) {
-        const mapped = remap.get(id);
-        if (!nodes.has(mapped)) continue;
-        ghost.parent = mapped;
-        break;
-      }
+  for (const { ghost, baseId, fallbackParent } of ghosts) {
+    // A split logical component can be projected under a different runtime box from its siblings.
+    for (let id = beforeNodes.get('cb:' + baseId)?.parent; id; id = beforeNodes.get(id)?.parent) {
+      const mapped = remap.get(id);
+      if (!nodes.has(mapped)) continue;
+      ghost.parent = mapped;
+      break;
     }
+    if (!ghost.parent && nodes.has(fallbackParent)) ghost.parent = fallbackParent;
     const parent = nodes.get(ghost.parent);
     if (parent) {
       parent.children.push(ghost.id);
