@@ -575,7 +575,8 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
   gitFocusWatcher?.onDidCreate(gitFocusChanged);
   gitFocusWatcher?.onDidChange(gitFocusChanged);
   const unifiedTab = unified ? createUnifiedTab({ vscode, root, post: message => panel.webview.postMessage(message),
-    engineOptions, initialComparison, onAnalyze: () => vscode.commands.executeCommand(ANALYZE_CODEBOARDING, folder) }) : undefined;
+    engineOptions, initialComparison, globalState: context.globalState,
+    onAnalyze: () => vscode.commands.executeCommand(ANALYZE_CODEBOARDING, folder) }) : undefined;
   if (unifiedTab) unifiedTabs.set(unifiedTab, panel);
   const saves = vscode.workspace.onDidSaveTextDocument(document => {
     if (document.uri.scheme !== 'file') return;
@@ -677,9 +678,10 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
           ready = true;
           if (current) update('snapshot', current);
           else refresh();
-          await unifiedTab?.receive({ type: 'unified-ready' });
+          await unifiedTab?.receive({ type: 'unified-ready', tourSeen: message.unifiedTourSeen === true });
           break;
         case 'unified-ready':
+        case 'unified-tour-seen':
         case 'unified-open-code':
         case 'unified-open-doc':
         case 'unified-analyze':

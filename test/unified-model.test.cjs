@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { parseAnalysis } = require('../src/cb-analysis.cjs');
-const { composeUnified, visibleGraph: projectGraph } = require('../src/unified-model.cjs');
+const { composeUnified, visibleGraph: projectGraph, rankComponentFiles } = require('../src/unified-model.cjs');
 const fixture = require('./fixtures/unified-map.cjs');
 const { box, runtimeId, site, flow } = fixture;
 const web = runtimeId('web');
@@ -272,11 +272,31 @@ test('caps sites and evidence per edge while retaining their total counts', () =
     Array.from({ length: 60 }, (_, line) => [60 - line, 1]);
   const model = { ...fixture.model, edges: [flow('web', 'api', 'http', 'Request',
     Array.from({ length: 51 }, (_, line) => site('web/handlers.js', 51 - line)))] };
-  const graph = visibleGraph(composeUnified(options({ model, analysis: parseAnalysis(data) })));
+  const unified = composeUnified(options({ model, analysis: parseAnalysis(data) }));
+  const graph = visibleGraph(unified);
   const calls = edge(graph, web, api, 'calls');
   const http = edge(graph, web, api, 'http');
   assert.deepEqual([calls.siteCount, calls.sites.length, calls.sites.at(-1).line], [60, 50, 50]);
   assert.deepEqual([http.evidenceCount, http.evidence.length, http.evidence.at(-1).line], [51, 50, 50]);
+  const full = edge(visibleGraph(unified, { siteLimit: Infinity }), web, api, 'calls');
+  assert.deepEqual(full.sites.map(site => site.line), Array.from({ length: 60 }, (_, i) => i + 1));
+});
+
+test('ranks at most five component files by external call sites, method count and path', () => {
+  const files = ['a.js', 'b.js', 'c.js', 'd.js', 'e.js', 'f.js', 'omitted.js'];
+  const call = (from, to, count, caller = from, callee = to) => ({
+    from: { file: from, id: caller }, to: { file: to, id: callee }, sites: Array(count).fill({})
+  });
+  const analysis = {
+    files: new Map(files.slice(0, 6).map(file => [file, { methods: [file,
+      ...({ 'a.js': ['other method in a.js'], 'c.js': ['c2', 'c3'], 'd.js': ['other method in d.js'] }[file] ?? [])] }])),
+    edges: [call('outside.js', 'd.js', 1), call('d.js', 'd.js', 2, 'other method in d.js'), call('outside.js', 'b.js', 2),
+      call('b.js', 'a.js', 10), call('a.js', 'a.js', 14), call(undefined, 'a.js', 20),
+      call('outside.js', 'a.js', 50, 'outside.js', 'other method in a.js'), call('other.js', 'f.js', 0)]
+  };
+  const want = ['d.js', 'b.js', 'c.js', 'a.js', 'e.js'];
+  assert.deepEqual(rankComponentFiles(analysis)([...files, 'b.js'], files), want);
+  assert.deepEqual(rankComponentFiles({ ...analysis, edges: [...analysis.edges].reverse() })([...files].reverse(), files), want);
 });
 
 test('keeps the visible graph stable when component, method, relation and flow records are reordered', () => {

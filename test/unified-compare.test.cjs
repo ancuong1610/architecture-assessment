@@ -26,6 +26,19 @@ test('a removed component stays under its base runtime box and changes the paren
   assert.ok(parent.change.reasons.some(reason => reason.kind === 'child' && reason.name === ghost.title));
 });
 
+test('a rename projected onto a runtime box retains both component labels without affecting status', () => {
+  const previous = structuredClone(fixture);
+  previous.components = previous.components.filter(component => component.component_id !== '10');
+  const next = structuredClone(previous);
+  next.components.find(component => component.component_id === '2').components
+    .find(component => component.component_id === '2.1').name = 'Request handlers';
+  const result = composeComparison({ analysis: parseAnalysis(previous), model }, { analysis: parseAnalysis(next), model });
+  const web = result.nodes.find(node => node.id === runtimeId('web'));
+  assert.equal(web.title, 'Web app');
+  assert.equal(web.change.status, 'unchanged');
+  assert.deepEqual(web.change.renames, [{ base: 'Web handlers', head: 'Request handlers' }]);
+});
+
 test('unavailable runtime and a built model with no runtime are separate comparison states', () => {
   const absent = composeComparison({ analysis }, { analysis, model });
   assert.deepEqual(absent.runtimeComparison, { base: 'unavailable', head: 'detected' });

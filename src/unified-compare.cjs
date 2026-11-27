@@ -10,7 +10,7 @@ const { analysisAt } = require('./cb-at-commit.cjs');
 const { progressMessage } = require('./cb-engine.cjs');
 const { diffAnalyses, descendantStatus, rollupStatus, gitEvidence, callEvidence, evidenceChange, hasLine } =
   require('./cb-compare.cjs');
-const { composeUnified } = require('./unified-model.cjs');
+const { composeUnified, rankComponentFiles } = require('./unified-model.cjs');
 
 function mergedStatus(first, second) {
   if (first === 'unchanged') return second;
@@ -119,16 +119,19 @@ function composeComparison(base, head, lines) {
     const previous = node.change;
     const status = ['added', 'deleted'].includes(previous.status) && node.source === 'runtime' ?
       previous.status : mergedStatus(previous.status, change.status);
+    const renames = [...(previous.renames ?? []), ...(change.renames ?? [])];
     node.change = { status, reasons: [...previous.reasons, ...change.reasons],
-      renamedFrom: change.renamedFrom ?? previous.renamedFrom,
+      ...(renames.length && { renames }),
       formation: change.formation ?? previous.formation,
       ...(change.membership && { membership: change.membership, source: change.source }) };
   }
 
   const ghosts = [];
+  let rankBaseFiles;
   for (const component of diff.components.values()) {
     const { status, reasons, renamedFrom, baseId, headId, membership, source, formation } = component;
-    const change = { status, reasons, renamedFrom, membership, source, formation };
+    const change = { status, reasons, membership, source, formation,
+      ...(renamedFrom !== undefined && { renames: [{ base: renamedFrom, head: component.title }] }) };
     const boxId = headId === undefined ? 'cb:' + component.id : commonBox(afterBoxes.get(headId) ?? []);
     if (!boxId) continue;
     if (headId === undefined) {
@@ -137,6 +140,10 @@ function composeComparison(base, head, lines) {
       const ghost = { id: boxId, parent, title: component.title, description: component.description,
         source: 'codeboarding', kind: 'component', files: component.files, methods: component.methods,
         keyEntities: component.keyEntities, children: [], canExpand: false, revisionSide: 'base', change };
+      if (!ghost.keyEntities?.length && ghost.files.length) {
+        rankBaseFiles ??= rankComponentFiles(base.analysis);
+        ghost.mostCalledFiles = rankBaseFiles(ghost.files, ghost.methods);
+      }
       nodes.set(boxId, ghost);
       ghosts.push({ ghost, baseId });
     } else {

@@ -57,10 +57,14 @@ const gitView = createGitView({ send, redraw: () => { if (state.tab === 'git') r
 let pendingUnifiedFocus
 let showLegacyArchitecture = false
 let unifiedImport = false
-let unifiedTourSeen = remembered.unifiedTourSeen || false
+let unifiedTourSeen = remembered.unifiedTourSeen === true
 const unifiedView = typeof createUnifiedView === 'function' ? createUnifiedView({
-  send, redraw: () => { if (state.tab === 'architecture') render() }, tourSeen: unifiedTourSeen,
-  rememberTour: () => { unifiedTourSeen = true; persist() },
+  send, redraw: () => { if (state.tab === 'architecture') render() }, tourSeen: unifiedTourSeen ? true : null,
+  rememberTour: () => {
+    unifiedTourSeen = true
+    persist()
+    send('unified-tour-seen')
+  },
   onSelection: ids => { if (!ids.length || !unifiedView.isComparing()) publishUnifiedSelection(ids) }
 }) : undefined
 
@@ -1214,4 +1218,4 @@ window.addEventListener('resize', () => {
 })
 
 render()
-send('ready')
+send('ready', unifiedView && unifiedTourSeen ? { unifiedTourSeen: true } : {})

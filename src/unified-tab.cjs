@@ -84,7 +84,9 @@ function indexedFiles(analysis, model) {
   return files;
 }
 
-function createUnifiedTab({ vscode, root, post, onAnalyze, engineOptions, initialComparison }) {
+const tourSeenKey = 'architectureAssessment.unifiedTourSeen';
+
+function createUnifiedTab({ vscode, root, post, onAnalyze, engineOptions, initialComparison, globalState }) {
   let ready = false;
   let disposed = false;
   let revision = 0;
@@ -112,6 +114,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, engineOptions, initia
       message.reveal = true;
       revealMap = false;
     }
+    if (message.type === 'unified') message.tourSeen = globalState?.get(tourSeenKey) === true;
     await post(message);
   }
 
@@ -331,9 +334,16 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, engineOptions, initia
     }
   }
 
+  async function rememberTour() {
+    if (globalState && globalState.get(tourSeenKey) !== true) await globalState.update(tourSeenKey, true);
+  }
+
   async function receive(message) {
     if (disposed) return;
+    if (message?.type === 'unified-tour-seen') return rememberTour();
     if (message?.type === 'unified-ready') {
+      if (message.tourSeen === true) await rememberTour();
+      if (disposed) return;
       ready = true;
       if (initialComparison) {
         const sides = initialComparison;

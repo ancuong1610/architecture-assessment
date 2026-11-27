@@ -17,6 +17,9 @@
   const outside = 'box:@cb-outside';
   const kindOnly = new Set(['actor', 'external', 'store']);
   const flowKinds = { runs: 'uses', http: 'HTTP', db: 'DB', llm: 'LLM', queue: 'queue', storage: 'storage' };
+  const titleFontSize = 14;
+  const readableZoom = 11 / titleFontSize;
+  const callSitePageSize = 50;
   const modes = [['same-level', 'Same level'], ['focused', 'Focused'], ['all', 'All']];
   const changeLabels = { added: 'Added', modified: 'Modified', deleted: 'Deleted', regrouped: 'Regrouped',
     unchanged: 'Unchanged', 'runtime-unavailable': 'Runtime unavailable', 'content-unknown': 'Content unknown' };
@@ -52,7 +55,7 @@
     ['Relations', 'Hover over a line to see its label and endpoints. Select a box to number its relations.'],
     ['Inspector', 'Open a numbered relation to see its evidence, then select a file and line to open the source.'],
     ['Edge modes', 'Use Edge mode to switch between sibling relations, focused relations and all visible relations.'],
-    ['Expand', 'Double-click a box or select its plus button to expand it. Use the frame controls to fit or open its subtree.']
+    ['Expand', 'Double-click a box or click + to expand it. Use the frame controls to fit or open its subtree.']
   ];
 
   function element(tag, className, text) {
@@ -83,6 +86,16 @@
     const files = node.files.length;
     return (change ? change + ' · ' : '') + (children ? `${children} component${children === 1 ? '' : 's'} · ` : '') +
       `${files} file${files === 1 ? '' : 's'}`;
+  }
+
+  function boxTitles(items, nodes) {
+    const unique = new Map(items.map(node => [node.id, node]));
+    const counts = new Map();
+    for (const { title } of unique.values()) counts.set(title, (counts.get(title) ?? 0) + 1);
+    return new Map([...unique.values()].map(({ id, title, parent }) => {
+      const parentTitle = nodes.get(nodes.get(id)?.parent ?? parent)?.title;
+      return [id, counts.get(title) > 1 && parentTitle ? `${title} · ${parentTitle}` : title];
+    }));
   }
 
   function titleLines(title, width, measure) {
@@ -192,17 +205,38 @@
     return result;
   }
 
-  async function arrangeGraph(elk, graph, sizes) {
-    const positions = graphPositions(await elk.layout(elkGraph(graph, sizes)));
+  function hasIndependentRoots(graph) {
+    const roots = new Map();
+    const parents = new Map(graph.nodes.map(node => [node.id, node.parent]));
+    if (graph.nodes.filter(node => !node.parent).length < 5) return false;
+    function rootOf(id) {
+      if (!roots.has(id)) roots.set(id, parents.get(id) ? rootOf(parents.get(id)) : id);
+      return roots.get(id);
+    }
+    return graph.edges.every(edge => rootOf(edge.from) === rootOf(edge.to));
+  }
+
+  async function arrangeGraph(elk, graph, sizes, aspectRatio) {
+    let layout = await elk.layout(elkGraph(graph, sizes));
+    const positions = graphPositions(layout);
     const extraWidth = new Map();
     for (const node of graph.nodes) {
       if (!node.expanded) continue;
       const missing = Math.ceil(sizes.get(node.id).width - positions.get(node.id).width);
       if (missing > 0) extraWidth.set(node.id, missing);
     }
-    if (!extraWidth.size) return positions;
     // The layered algorithm can ignore a compound minimum when it lays out the hierarchy together.
-    return graphPositions(await elk.layout(elkGraph(graph, sizes, extraWidth)));
+    if (extraWidth.size) layout = await elk.layout(elkGraph(graph, sizes, extraWidth));
+    if (aspectRatio) {
+      // Pack the independent top-level frames after ELK has sized their children.
+      const packed = await elk.layout({ id: layout.id, layoutOptions: {
+        'elk.algorithm': 'rectpacking', 'elk.aspectRatio': String(aspectRatio),
+        'elk.spacing.nodeNode': layoutOptions['elk.spacing.nodeNode']
+      }, children: layout.children.map(({ id, width, height }) => ({ id, width, height })) });
+      const locations = new Map(packed.children.map(({ id, x, y }) => [id, { x, y }]));
+      for (const node of layout.children) Object.assign(node, locations.get(node.id));
+    }
+    return extraWidth.size || aspectRatio ? graphPositions(layout) : positions;
   }
 
   function graphStyle(view) {
@@ -214,13 +248,13 @@
       { selector: 'node.unified-outside', style: { 'border-style': 'dotted', 'border-width': 2,
         'background-color': color('outside') } },
       { selector: 'node.unified-frame', style: { 'background-color': color('frame'), 'background-opacity': 0.74,
-        'border-style': 'dashed', 'z-compound-depth': 'bottom', 'z-index': 'data(depth)' } },
+        'z-compound-depth': 'bottom', 'z-index': 'data(depth)' } },
       { selector: 'edge', style: { width: 1.5, 'curve-style': 'taxi', 'taxi-direction': 'vertical',
         'line-color': color('edge'), 'target-arrow-color': color('edge'), 'target-arrow-shape': 'triangle',
         'arrow-scale': 0.9 } },
       { selector: 'edge.unified-call', style: { 'line-style': 'dashed' } },
-      { selector: 'edge.unified-active', style: { width: 2.6, 'line-color': color('accent'),
-        'target-arrow-color': color('accent'), 'z-index': 1 } },
+      { selector: 'edge.unified-active', style: { width: 2.6, 'z-index': 1 } },
+      { selector: 'edge.unified-accent-edge', style: { 'line-color': color('accent'), 'target-arrow-color': color('accent') } },
       { selector: 'node.unified-active', style: { 'border-color': color('accent'), 'border-width': 3 } },
       { selector: 'node.unified-dim', style: { 'background-opacity': 0.35, 'border-opacity': 0.42 } },
       { selector: 'edge.unified-dim', style: { opacity: 0.22 } },
@@ -232,12 +266,14 @@
         'background-opacity': 0.42 } },
       { selector: 'node.unified-active.change-added, node.unified-active.change-modified, node.unified-active.change-deleted',
         style: { 'border-width': 4 } },
+      { selector: 'node.unified-frame', style: { 'border-style': 'dashed' } },
       ...['added', 'modified', 'deleted'].map(status => ({ selector: 'edge.change-' + status, style: {
         'line-style': { added: 'solid', modified: 'dashed', deleted: 'dotted' }[status],
         'line-color': color(status), 'target-arrow-color': color(status), width: 2
       } })),
       { selector: 'edge.unified-inferred', style: { 'line-style': 'dotted' } },
-      { selector: 'edge.unified-faint', style: { opacity: 0.27 } }
+      { selector: 'edge.unified-faint', style: { opacity: 0.27 } },
+      { selector: 'edge.unified-hovered', style: { width: 3.2, 'z-index': 2 } }
     ];
   }
 
@@ -247,11 +283,14 @@
     let intent, intentError, intentNote, comparisonId, comparisonKind, focusBinding, boxDocumentCounts = {};
     let imported, runtimeBuild;
     let graph = { nodes: [], edges: [] };
+    let visibleTitles = new Map();
+    let layoutGraph, packingRatio;
     const expanded = new Set();
     const picked = new Set();
     let mode = 'focused';
     let step = -1;
     let layoutKey, layoutPending, placedKey, frameRequest, focusBox, centreBox;
+    let pendingFit = {}, lastToggled;
     let positions = new Map(), cardSizes = new Map();
     let measuringKey, measuringCards = new Map();
     let cardsDirty = true;
@@ -303,7 +342,7 @@
     help.append(element('h3', '', 'Map controls'));
     const shortcuts = element('dl');
     for (const [action, keys] of [['Select a box', 'Click or Enter'], ['Add to selection', 'Ctrl or Cmd + click'],
-      ['Expand a box', 'Double-click or +'], ['Pan', 'Drag canvas'], ['Zoom', 'Scroll or toolbar'],
+      ['Expand a box', 'Double-click or click +'], ['Pan', 'Drag canvas'], ['Zoom', 'Scroll or toolbar'],
       ['Clear selection', 'Escape or click canvas'], ['Show controls', 'Hold H']]) {
       shortcuts.append(element('dt', '', action), element('dd', '', keys));
     }
@@ -311,6 +350,7 @@
     const guide = element('section', 'unified-tour');
     guide.hidden = true;
     guide.setAttribute('aria-label', 'Map tour');
+    const tourCopy = element('p');
     board.append(canvas, overlay, measuringArea, state, help, guide);
     overlay.addEventListener('wheel', event => {
       if (!cy) return;
@@ -325,6 +365,8 @@
     const measure = document.createElement('canvas').getContext('2d');
     const resize = new ResizeObserver(() => {
       if (cy && root.isConnected) { cy.resize(); placeOverlays(); }
+      if (packingRatio && packingRatio !== canvasAspectRatio()) refresh(false);
+      if (pendingFit && layoutKey === placedKey && canvas.clientWidth && canvas.clientHeight) applyPendingFit();
     });
     resize.observe(canvas);
     const measureResize = new ResizeObserver(() => refresh(false));
@@ -332,15 +374,27 @@
       if (cy && root.isConnected) cy.style().fromJson(graphStyle(root)).update();
     }).observe(document.body, { attributes: true, attributeFilter: ['class', 'style', 'data-vscode-theme-id'] });
 
-    const editable = event => event.target instanceof Element && !!event.target.closest('input, select, textarea, [contenteditable]');
+    const editable = event => event.target !== menu && event.target instanceof Element &&
+      !!event.target.closest('input, select, textarea, [contenteditable]');
     window.addEventListener('keydown', event => {
       if (!root.isConnected || editable(event)) return;
       if (event.key.toLowerCase() === 'h' && !event.ctrlKey && !event.metaKey && !event.altKey) help.hidden = false;
-      if (event.key === 'Escape' && !guide.hidden) { step = -1; renderTour(); }
+      if (event.key === 'Escape' && !guide.hidden) {
+        const restoreFocus = guide.contains(document.activeElement);
+        step = -1;
+        renderTour();
+        if (restoreFocus) controls.lastElementChild.focus();
+      }
       else if (event.key === 'Escape') select();
     });
     window.addEventListener('keyup', event => { if (event.key.toLowerCase() === 'h') help.hidden = true; });
-    window.addEventListener('blur', () => { help.hidden = true; });
+    window.addEventListener('blur', () => { help.hidden = true; clearHover(); });
+    canvas.addEventListener('mouseleave', clearHover);
+    document.addEventListener('visibilitychange', maybeStartTour);
+
+    function maybeStartTour() {
+      if (tourSeen === false && root.isConnected && graph.nodes.length && document.visibilityState !== 'hidden') startTour();
+    }
 
     function startTour(event) {
       if (!tourSeen) { tourSeen = true; rememberTour(); }
@@ -349,13 +403,26 @@
       if (event) guide.querySelector('.unified-tour-next')?.focus();
     }
 
+    function updateTourCopy() {
+      const canExpand = step === 4 && graph.nodes.some(node => node.canExpand && !node.expanded);
+      root.classList.toggle('unified-tour-expand', canExpand);
+      if (step < 0) return;
+      let copy = tour[step][1];
+      if (step === 1 && !graph.edges.length) copy = 'This view has no visible relations.';
+      if (step === 2 && !graph.edges.length) copy = 'Select a box to see its description, files and document claims.';
+      if (step === 4 && !canExpand) copy = graph.nodes.some(node => node.expanded) ?
+        'Use the frame controls to collapse, fit or open its subtree.' :
+        'This view has no expandable boxes. Select a box to inspect it.';
+      tourCopy.textContent = copy;
+    }
+
     function renderTour() {
       guide.hidden = step < 0;
       for (const el of [board, panel, modeLabel]) el.classList.remove('unified-tour-target');
-      root.classList.toggle('unified-tour-expand', step === 4);
+      updateTourCopy();
       if (step < 0) return;
       [board, board, panel, modeLabel, board][step].classList.add('unified-tour-target');
-      const [title, copy] = tour[step];
+      const [title] = tour[step];
       const actions = element('div', 'unified-tour-actions');
       const back = button('Back', () => { step--; renderTour(); guide.querySelector('button:not(:disabled)')?.focus(); });
       back.disabled = step === 0;
@@ -368,7 +435,7 @@
       actions.append(back, next);
       const dismiss = icon('×', 'Close tour', () => { step = -1; renderTour(); controls.lastElementChild.focus(); });
       guide.replaceChildren(dismiss, element('p', 'unified-tour-progress', `${step + 1} of ${tour.length}`),
-        element('h3', '', title), element('p', '', copy), actions);
+        element('h3', '', title), tourCopy, actions);
     }
 
     function isWithin(id, ancestor) {
@@ -379,11 +446,15 @@
     function setScoped() {
       scoped = scope ? { ...model, nodes: model.nodes.filter(node => node.id !== scope && isWithin(node.id, scope))
         .map(node => node.parent === scope ? { ...node, parent: null } : node) } : model;
+    }
+
+    function renderBreadcrumb() {
       crumbs.replaceChildren(button('Repository', () => openScope(), 'unified-crumb'));
       const path = [];
       for (let node = nodes.get(scope); node; node = nodes.get(node.parent)) path.unshift(node);
+      const titles = boxTitles([...graph.nodes, ...path], nodes);
       for (const node of path) {
-        crumbs.append(element('span', 'unified-crumb-divider', '/'), button(node.title, () => openScope(node.id), 'unified-crumb'));
+        crumbs.append(element('span', 'unified-crumb-divider', '/'), button(titles.get(node.id), () => openScope(node.id), 'unified-crumb'));
       }
       crumbs.lastElementChild.setAttribute('aria-current', 'location');
     }
@@ -392,6 +463,8 @@
       if (scope === id) return;
       scope = id;
       activeEdge = hoveredEdge = undefined;
+      focusBox = centreBox = lastToggled = undefined;
+      pendingFit = {};
       const hadSelection = picked.size > 0;
       picked.clear();
       setScoped();
@@ -426,10 +499,30 @@
     }
 
     function toggle(id) {
-      if (!expanded.delete(id)) expanded.add(id);
+      let selectionChanged = false;
+      if (expanded.delete(id)) {
+        // Replace hidden selections in place so a visible primary selection stays primary.
+        const previous = [...picked];
+        const next = previous.map(selected => isWithin(selected, id) ? id : selected);
+        selectionChanged = next.some((selected, index) => selected !== previous[index]);
+        if (selectionChanged) {
+          const primary = next.at(-1);
+          picked.clear();
+          for (const selected of next) if (selected !== primary) picked.add(selected);
+          picked.add(primary);
+          activeEdge = undefined;
+        }
+      } else expanded.add(id);
       hoveredEdge = undefined;
-      focusBox = id;
+      focusBox = lastToggled = id;
       refresh();
+      if (selectionChanged) onSelection([...picked]);
+    }
+
+    function clearHover() {
+      if (hoveredEdge === undefined) return;
+      hoveredEdge = undefined;
+      highlight();
     }
 
     function initGraph() {
@@ -446,10 +539,11 @@
         if (node?.canExpand && !expanded.has(node.id)) toggle(node.id);
       });
       cy.on('tap', 'edge', event => selectEdge(event.target.id()));
-      cy.on('mouseover mouseout', 'edge', event => {
-        hoveredEdge = event.type === 'mouseover' ? event.target.id() : undefined;
+      cy.on('mouseover', 'edge', event => {
+        hoveredEdge = event.target.id();
         highlight();
       });
+      cy.on('mouseout', 'edge', clearHover);
     }
 
     function zoom(factor, renderedPosition = { x: canvas.clientWidth / 2, y: canvas.clientHeight / 2 }) {
@@ -457,9 +551,38 @@
     }
 
     function fit(id) {
+      if (layoutKey !== placedKey || !canvas.clientWidth || !canvas.clientHeight) {
+        pendingFit = { id };
+        return;
+      }
       if (!cy?.nodes().length) return;
-      const frame = id && cy.getElementById(id);
-      cy.fit(frame ?? cy.elements(), 38);
+      const visibleBox = id => {
+        const box = id && cy.getElementById(id);
+        if (box?.nonempty()) return box;
+      };
+      const frame = visibleBox(id);
+      const viewport = cy.getFitViewport(frame ?? cy.elements(), 38);
+      if (!viewport) return;
+      if (viewport.zoom >= readableZoom) {
+        cy.viewport(viewport);
+        return;
+      }
+      const target = frame ?? visibleBox([...picked].at(-1)) ?? visibleBox(lastToggled) ?? cy.nodes().first();
+      cy.zoom(readableZoom);
+      if (target.hasClass('unified-frame')) {
+        const bounds = cardBounds(target.id());
+        const header = cardSizes.get(target.id());
+        const width = bounds.w <= canvas.clientWidth ? bounds.w : header.width * readableZoom;
+        cy.panBy({ x: (canvas.clientWidth - width) / 2 - bounds.x1,
+          y: (canvas.clientHeight - header.height * readableZoom) / 2 - bounds.y1 });
+      } else cy.center(target);
+    }
+
+    function applyPendingFit() {
+      if (!pendingFit || !cy?.nodes().length) return;
+      const { id } = pendingFit;
+      pendingFit = undefined;
+      fit(id);
     }
 
     function card(node, cardSize, measuring = false) {
@@ -469,10 +592,11 @@
       if (!measuring) entry.style.height = `${height}px`;
       const text = element('div', 'unified-card-copy');
       const heading = element('div', 'unified-card-heading');
+      const label = visibleTitles.get(node.id);
       const title = button(lines.join('\n'), event => select(node.id, event.ctrlKey || event.metaKey), 'unified-box-title');
-      title.title = node.title;
+      title.title = label;
       if (node.change || badges.length) title.setAttribute('aria-label',
-        [node.title, changeLabels[node.change?.status], ...badges.map(([label]) => label)].filter(Boolean).join(' · '));
+        [label, changeLabels[node.change?.status], ...badges.map(([badge]) => badge)].filter(Boolean).join(' · '));
       title.addEventListener('dblclick', () => { if (node.canExpand && !node.expanded) toggle(node.id); });
       heading.append(title);
       if (kind) heading.append(element('span', 'unified-kind', kind));
@@ -489,11 +613,11 @@
       if (node.canExpand) {
         const buttons = element('div', 'unified-card-tools');
         if (node.expanded) {
-          buttons.append(icon('i', `Inspect ${node.title}`, () => select(node.id)),
-            icon('⌖', `Fit to ${node.title}`, () => fit(node.id)),
-            icon('↗', `Open ${node.title} as root`, () => openScope(node.id)));
+          buttons.append(icon('i', `Inspect ${label}`, () => select(node.id)),
+            icon('⌖', `Fit to ${label}`, () => fit(node.id)),
+            icon('↗', `Open ${label} as root`, () => openScope(node.id)));
         }
-        const expand = icon(node.expanded ? '−' : '+', `${node.expanded ? 'Collapse' : 'Expand'} ${node.title}`,
+        const expand = icon(node.expanded ? '−' : '+', `${node.expanded ? 'Collapse' : 'Expand'} ${label}`,
           event => { event.stopPropagation(); toggle(node.id); }, 'unified-icon unified-expand');
         expand.setAttribute('aria-expanded', String(node.expanded));
         buttons.append(expand);
@@ -556,11 +680,14 @@
         for (const edge of graph.edges) {
           const active = emphasized ? emphasized.id === edge.id : edge.number !== undefined;
           const line = cy.getElementById(edge.id);
-          const faint = mode === 'changes' && edge.change?.status === 'unchanged';
-          line.toggleClass('unified-active', active);
-          line.toggleClass('unified-faint', faint);
-          line.toggleClass('unified-dim', mode !== 'changes' && highlightBoxes && !active);
           const hover = edge.id === hoveredEdge;
+          const faint = mode === 'changes' && edge.change?.status === 'unchanged' && hoveredEdge === undefined;
+          const dim = !active && (hoveredEdge !== undefined || mode !== 'changes' && highlightBoxes);
+          line.toggleClass('unified-active', active);
+          line.toggleClass('unified-accent-edge', active && mode !== 'changes');
+          line.toggleClass('unified-hovered', hover);
+          line.toggleClass('unified-faint', faint);
+          line.toggleClass('unified-dim', dim);
           const { short, full } = edgeLabels(edge, hover);
           if (!line.length || (edge.number === undefined && !short && !full)) continue;
           const badge = element('div', 'unified-edge-badge');
@@ -568,7 +695,7 @@
           if (edge.number !== undefined) marker.append(element('span', 'unified-edge-number', edge.number));
           if (short) marker.append(element('span', 'unified-edge-kind', short));
           badge.append(marker);
-          badge.classList.toggle('unified-dim', faint || mode !== 'changes' && highlightBoxes && !active);
+          badge.classList.toggle('unified-dim', faint || dim);
           badge.classList.toggle('unified-hovered', hover);
           if (full) badge.append(element('span', 'unified-edge-label', full));
           badge.setAttribute('aria-hidden', 'true');
@@ -581,8 +708,7 @@
 
     function routeParallelEdges() {
       const tracks = new Map();
-      const all = UnifiedModel.visibleGraph(scoped, { expanded, mode: 'all', separateInferred: true });
-      for (const edge of all.edges) {
+      for (const edge of layoutGraph.edges) {
         const pair = JSON.stringify([edge.from, edge.to].sort());
         if (!tracks.has(pair)) tracks.set(pair, []);
         tracks.get(pair).push(edge.id);
@@ -620,8 +746,25 @@
 
     function mount() {
       if (!root.isConnected || layoutKey !== placedKey) return;
+      try {
+        draw();
+        state.hidden = true;
+      } catch (error) {
+        console.error('Could not draw the map.', error);
+        state.hidden = false;
+        state.textContent = 'Could not draw the map. Refresh the map.';
+        canvas.removeAttribute('data-layout');
+        overlay.replaceChildren();
+        cy?.destroy();
+        cy = undefined;
+        pendingFit ??= {};
+      }
+    }
+
+    function draw() {
       if (!cy) initGraph();
       const geometryChanged = canvas.dataset.layout !== placedKey;
+      const anchor = geometryChanged && focusBox && cardBounds(focusBox);
       const rebuild = geometryChanged || cardsDirty;
       cy.batch(() => {
         if (geometryChanged) cy.elements().remove();
@@ -659,9 +802,14 @@
         canvas.dataset.layout = placedKey;
       }
       cy.batch(routeParallelEdges);
+      if (anchor) {
+        const after = cardBounds(focusBox);
+        if (after) cy.panBy({ x: anchor.x1 - after.x1, y: anchor.y1 - after.y1 });
+      }
+      applyPendingFit();
+      if (geometryChanged && expanded.has(focusBox)) revealExpandedFrame(focusBox);
       const target = centreBox && cy.getElementById(centreBox);
       if (target && !target.empty()) cy.center(target);
-      else if (geometryChanged) fit();
       centreBox = undefined;
       highlight();
       if (focusBox) {
@@ -670,21 +818,53 @@
       }
     }
 
+    function cardBounds(id) {
+      const node = cy.getElementById(id);
+      if (node.nonempty()) return node.renderedBoundingBox({ includeLabels: false, includeOverlays: false });
+    }
+
+    function revealExpandedFrame(id) {
+      const width = canvas.clientWidth, height = canvas.clientHeight;
+      let bounds = cardBounds(id);
+      if (!bounds || !width || !height) return;
+      const scale = Math.min(width / bounds.w, height / bounds.h);
+      if (scale < 1) {
+        cy.zoom({ level: Math.max(readableZoom, cy.zoom() * scale),
+          renderedPosition: { x: bounds.x1, y: bounds.y1 } });
+        bounds = cardBounds(id);
+      }
+      const { x1, y1, w, h } = bounds;
+      const fits = w <= width + 0.01 && h <= height + 0.01;
+      const x = fits ? Math.min(Math.max(x1, 0), Math.max(0, width - w)) : 0;
+      const y = fits ? Math.min(Math.max(y1, 0), Math.max(0, height - h)) : 0;
+      cy.panBy({ x: x - x1, y: y - y1 });
+    }
+
+    function canvasAspectRatio() {
+      return Math.max(0.5, Math.round(4 * canvas.clientWidth / Math.max(1, canvas.clientHeight)) / 4);
+    }
+
     function refresh(updateInspector = true) {
       if (!root.isConnected || !scoped) return;
       const primary = [...picked].at(-1);
       graph = UnifiedModel.visibleGraph(scoped, { expanded, selected: primary, selectedIds: [...picked], mode,
-        separateInferred: true });
+        separateInferred: true, siteLimit: Infinity });
+      visibleTitles = boxTitles(graph.nodes, nodes);
+      if (step >= 0) updateTourCopy();
       if (!graph.edges.some(edge => edge.id === activeEdge)) activeEdge = undefined;
       if (!graph.edges.some(edge => edge.id === hoveredEdge)) hoveredEdge = undefined;
       const currentComparisonId = model.comparison ? comparisonId : undefined;
-      if (updateInspector) renderUnifiedInspector(panel, { model, intent, intentError, intentNote, nodes, graph, selected: primary,
-        edgeSelection: activeEdge, select, selectEdge,
-        runtimeBuild,
-        openCode: (file, line, side) => send('unified-open-code', evidencePayload(file, line, side, currentComparisonId)),
-        openDocument: claimId => send('unified-open-doc', { claimId }), extractClaims: () => send('extract-claims') });
+      if (updateInspector) {
+        renderBreadcrumb();
+        renderUnifiedInspector(panel, { model, intent, intentError, intentNote, nodes, graph, selected: primary,
+          edgeSelection: activeEdge, select, selectEdge,
+          runtimeBuild,
+          openCode: (file, line, side) => send('unified-open-code', evidencePayload(file, line, side, currentComparisonId)),
+          openDocument: claimId => send('unified-open-doc', { claimId }), extractClaims: () => send('extract-claims') });
+      }
       if (!graph.nodes.length) {
         layoutKey = placedKey = undefined;
+        packingRatio = undefined;
         measuringKey = undefined;
         measuringCards.clear();
         measureResize.disconnect();
@@ -700,15 +880,15 @@
       }
       const style = getComputedStyle(root);
       const mono = style.getPropertyValue('--mono').trim();
-      const fonts = { title: `600 14px ${style.fontFamily}`, kind: `10px ${mono}`, counts: `11px ${mono}` };
+      const fonts = { title: `600 ${titleFontSize}px ${style.fontFamily}`, kind: `10px ${mono}`, counts: `11px ${mono}` };
       const formatKey = JSON.stringify([fonts, graph.nodes.map(node =>
-        [node.id, node.parent, node.title, node.source, node.kind, node.canExpand, node.expanded,
+        [node.id, node.parent, visibleTitles.get(node.id), node.source, node.kind, node.canExpand, node.expanded,
           node.files.length, node.children.length, node.change?.status, boxDocumentCounts[node.id]])]);
       if (measuringKey !== formatKey) {
         measuringKey = formatKey;
         measureResize.disconnect();
         measuringCards = new Map(graph.nodes.map(node => {
-          const format = measureCard({ ...node, documentCounts: boxDocumentCounts[node.id] }, (text, part) => {
+          const format = measureCard({ ...node, title: visibleTitles.get(node.id), documentCounts: boxDocumentCounts[node.id] }, (text, part) => {
             measure.font = fonts[part];
             return measure.measureText(text).width;
           });
@@ -720,12 +900,16 @@
       }
       const sizes = new Map([...measuringCards].map(([id, { probe, format }]) =>
         [id, measuredCardSize(format, probe.getBoundingClientRect())]));
-      const key = JSON.stringify([formatKey, [...sizes.values()].map(({ width, height }) => [width, height])]);
+      // Use every visible connection so edge mode and selection leave positions alone.
+      layoutGraph = UnifiedModel.visibleGraph(scoped, { expanded, mode: 'all', separateInferred: true, siteLimit: 0 });
+      packingRatio = hasIndependentRoots(layoutGraph) ? canvasAspectRatio() : undefined;
+      const topology = layoutGraph.edges.map(edge => JSON.stringify([edge.id, edge.from, edge.to])).sort();
+      const key = JSON.stringify([formatKey, [...sizes.values()].map(({ width, height }) => [width, height]),
+        topology, packingRatio]);
       if (layoutKey === key && layoutPending) return;
       if (placedKey === key) {
         layoutKey = key;
-        state.hidden = true;
-        if (updateInspector) mount();
+        if (updateInspector || !state.hidden) mount();
         return;
       }
       layoutKey = key;
@@ -735,11 +919,11 @@
         state.textContent = 'Map layout libraries could not load. Reload the map or reinstall the extension.';
         return;
       }
-      // Use every visible connection for layout so edge mode and selection leave the positions alone.
-      const layoutGraph = UnifiedModel.visibleGraph(scoped, { expanded, mode: 'all', separateInferred: true });
+      const graphToArrange = layoutGraph;
+      const ratio = packingRatio;
       const pending = Promise.resolve().then(() => {
         elk ??= new ELK();
-        return arrangeGraph(elk, layoutGraph, sizes);
+        return arrangeGraph(elk, graphToArrange, sizes, ratio);
       });
       layoutPending = pending;
       pending.then(nextPositions => {
@@ -749,11 +933,12 @@
         positions = nextPositions;
         cardSizes = sizes;
         placedKey = key;
-        state.hidden = true;
         mount();
-      }).catch(() => {
-        if (layoutKey !== key || layoutPending && layoutPending !== pending) return;
-        layoutPending = placedKey = undefined;
+      }, () => {
+        if (layoutPending !== pending) return;
+        layoutPending = undefined;
+        if (layoutKey !== key) return;
+        placedKey = undefined;
         state.hidden = false;
         state.textContent = 'Could not arrange this graph. Collapse a frame, switch scope, or refresh the analysis and try again.';
       });
@@ -821,7 +1006,7 @@
       }
       setScoped();
       refresh();
-      if (!tourSeen) startTour();
+      maybeStartTour();
       return true;
     }
 
@@ -838,11 +1023,14 @@
       if (message.type === 'unified-compare-status') {
         compareStatus = message;
       } else if (message.type === 'unified') {
+        if (message.tourSeen === true) tourSeen = true;
+        else if (message.tourSeen === false && tourSeen === null) tourSeen = false;
         if ((message.model.comparison || model?.comparison) &&
             (message.comparisonId === undefined || message.comparisonId !== comparisonId)) {
           if (picked.size) onSelection([]);
           picked.clear();
           expanded.clear();
+          focusBox = centreBox = lastToggled = undefined;
           scope = activeEdge = hoveredEdge = undefined;
         }
         if (message.model.comparison && !model?.comparison) mode = 'changes';
@@ -870,7 +1058,9 @@
         status = { missing, reason: missing ? reason.replace(/ Run Analyze with CodeBoarding engine(?: again)?\.$/, '') : reason };
         if (picked.size) { picked.clear(); onSelection([]); }
         expanded.clear();
-        scope = activeEdge = hoveredEdge = placedKey = layoutKey = layoutPending = centreBox = undefined;
+        scope = activeEdge = hoveredEdge = placedKey = layoutKey = layoutPending = centreBox = focusBox =
+          lastToggled = packingRatio = undefined;
+        pendingFit = {};
         nodes.clear();
         canvas.removeAttribute('data-layout');
       } else return;
@@ -904,18 +1094,21 @@
       return result;
     };
     const within = (id, ancestor) => path(id).some(n => n.id === ancestor);
-    const title = id => nodes.get(id)?.title || id;
     const location = (parent, label, file, line, side) => {
       if (file && Number.isSafeInteger(line) && line >= 1) {
         parent.append(button(`${label}${file}:${line}`, () => openCode(file, line, side), 'unified-panel-location'));
       } else note(parent, `${label}${file || 'Location unavailable'}${line ? ':' + line : ''}`);
     };
     const counts = (parent, node) => note(parent, `${node.files?.length || 0} files · ${node.methods?.length || 0} methods`);
-    const endpoint = (parent, id, label) => {
+    const endpoint = (parent, id, label, titles) => {
       const row = add(parent, 'div', 'unified-panel-endpoint');
       add(row, 'span', 'unified-panel-label', label + ' ');
-      row.append(button(title(id), () => select(id), 'unified-panel-link'));
+      row.append(button(titles.get(id) ?? id, () => select(id), 'unified-panel-link'));
     };
+    const visible = graph.nodes ?? [];
+    const relationTitles = edges => boxTitles([
+      ...visible, ...edges.flatMap(edge => [nodes.get(edge.from), nodes.get(edge.to)]).filter(Boolean)
+    ], nodes);
     function statusChip(parent, status, reason, suffix = '') {
       const chip = add(parent, 'span', 'unified-doc-status');
       if (status === 'contradicted') chip.classList.add('unified-doc-contradicted');
@@ -1008,7 +1201,6 @@
         note(parent, 'Source · ' + (changeLabels[change.source.status] ?? change.source.status) +
           (unknown ? ` · ${unknown} without comparable source evidence` : ''));
       }
-      if (change.renamedFrom) note(parent, 'Renamed from ' + change.renamedFrom);
       if (!change.reasons.length) {
         if (change.status === 'unchanged') {
           note(parent, subject === 'box' ? 'Method membership and known content are unchanged.' : 'Evidence locations are unchanged.');
@@ -1040,26 +1232,54 @@
       note(parent, inferred ? inferredRelation(edge) : calls ? 'Static calls' : `Runtime flow · ${edge.kind}`);
       const rows = calls ? (edge.sites || []) : (edge.evidence || []);
       if (!rows.length && !inferred) note(parent, calls ? 'The analysis recorded no call lines for it.' : 'The runtime model recorded no evidence locations for this flow.');
-      for (const row of rows) {
-        const item = add(parent, 'div', 'unified-panel-evidence');
-        if (row.from?.qualifiedName) note(item, 'Caller · ' + row.from.qualifiedName);
-        location(item, calls ? 'Call site · ' : 'Evidence · ', row.file, row.line, row.revisionSide);
-        if (row.column !== undefined) note(item, 'Column ' + row.column);
-        if (row.to) {
-          if (row.to.qualifiedName) note(item, 'Callee · ' + row.to.qualifiedName);
-          location(item, 'Definition · ', row.to.file, row.to.line, row.revisionSide);
+      function renderRows(list, pageRows) {
+        for (const row of pageRows) {
+          const item = add(list, 'div', 'unified-panel-evidence');
+          if (row.from?.qualifiedName) note(item, 'Caller · ' + row.from.qualifiedName);
+          location(item, calls ? 'Call site · ' : 'Evidence · ', row.file, row.line, row.revisionSide);
+          if (row.column !== undefined) note(item, 'Column ' + row.column);
+          if (row.to) {
+            if (row.to.qualifiedName) note(item, 'Callee · ' + row.to.qualifiedName);
+            location(item, 'Definition · ', row.to.file, row.to.line, row.revisionSide);
+          }
+          for (const key of ['reason', 'snippet', 'description', 'detail', 'kind']) if (typeof row[key] === 'string' && row[key]) note(item, row[key]);
         }
-        for (const key of ['reason', 'snippet', 'description', 'detail', 'kind']) if (typeof row[key] === 'string' && row[key]) note(item, row[key]);
       }
       const total = calls ? edge.siteCount : edge.evidenceCount;
-      if (total > rows.length) note(parent, `Showing ${rows.length} of ${total} ${calls ? 'call sites' : 'evidence locations'}.`);
+      if (!calls || rows.length <= callSitePageSize) {
+        renderRows(parent, rows);
+        if (total > rows.length) note(parent, `Showing ${rows.length} of ${total} ${calls ? 'call sites' : 'evidence locations'}.`);
+        return;
+      }
+      const controls = add(parent, 'div', 'unified-page-controls');
+      const range = add(controls, 'span', 'unified-panel-note');
+      range.setAttribute('role', 'status');
+      let offset = 0;
+      const previous = button('Previous', () => showPage(offset - callSitePageSize, previous));
+      const next = button('Next', () => showPage(offset + callSitePageSize, next));
+      previous.setAttribute('aria-label', 'Previous call sites');
+      next.setAttribute('aria-label', 'Next call sites');
+      controls.append(previous, next);
+      const list = add(parent, 'div');
+      function showPage(start, active) {
+        offset = start;
+        const end = Math.min(rows.length, offset + callSitePageSize);
+        range.textContent = `Showing ${offset + 1}–${end} of ${total ?? rows.length} call sites.`;
+        previous.disabled = offset === 0;
+        next.disabled = end === rows.length;
+        list.replaceChildren();
+        renderRows(list, rows.slice(offset, end));
+        if (active?.disabled) (active === previous ? next : previous).focus();
+      }
+      showPage(0);
     }
     const activeEdge = (graph.edges || []).find(edge => edge.id === edgeSelection);
     if (activeEdge) {
       const label = activeEdge.kind === 'inferred' ? 'Inferred relation' : activeEdge.kind === 'calls' ? 'Calls' : activeEdge.kind;
       heading(panel, activeEdge.label || label);
-      endpoint(panel, activeEdge.from, 'From');
-      endpoint(panel, activeEdge.to, 'To');
+      const titles = relationTitles([activeEdge]);
+      endpoint(panel, activeEdge.from, 'From', titles);
+      endpoint(panel, activeEdge.to, 'To', titles);
       if (activeEdge.change) changes(section('Comparison'), activeEdge.change, 'relation');
       evidence(section(activeEdge.kind === 'inferred' ? 'Analysis relation' :
         activeEdge.kind === 'calls' ? 'Call sites' : 'Runtime evidence'), activeEdge);
@@ -1070,22 +1290,34 @@
       const crumb = add(panel, 'nav', 'unified-panel-breadcrumb');
       crumb.setAttribute('aria-label', 'Component breadcrumb');
       crumb.append(button('Repository', () => select(undefined), 'unified-panel-link'));
-      for (const ancestor of path(node.id)) {
+      const ancestors = path(node.id);
+      const breadcrumbTitles = boxTitles([...visible, ...ancestors], nodes);
+      for (const ancestor of ancestors) {
         add(crumb, 'span', '', ' / ');
-        crumb.append(button(ancestor.title, () => select(ancestor.id), 'unified-panel-link'));
+        crumb.append(button(breadcrumbTitles.get(ancestor.id), () => select(ancestor.id), 'unified-panel-link'));
       }
-      heading(panel, node.title);
+      heading(panel, breadcrumbTitles.get(node.id));
       if (node.source === 'runtime') note(panel, `Runtime ${node.kind}`);
       counts(panel, node);
       note(panel, node.description || 'No description was recorded for this box.');
-      if (node.change) changes(section('Comparison'), node.change, 'box');
+      if (node.change) {
+        const comparison = section('Comparison');
+        changes(comparison, node.change, 'box');
+        const renames = node.change.renames ?? (node.change.renamedFrom === undefined ? [] :
+          [{ base: node.change.renamedFrom, head: node.title }]);
+        if (model.comparison) for (const { base, head } of renames) {
+          note(comparison, head === node.title ? `Named ${base} in ${model.comparison.base}` :
+            `Analysis component ${head} was named ${base} in ${model.comparison.base}`);
+        }
+      }
       if (node.componentDescription) { heading(panel, 'Analysis description'); note(panel, node.componentDescription); }
       if (node.split) note(panel, 'This component contains files owned by more than one runtime box.');
       documents(node);
-      const files = section('Key files');
       // Runtime boxes can flatten an analysis component; collect surviving descendant key entities too.
       const entities = [...nodes.values()].filter(n => within(n.id, node.id))
         .flatMap(n => (n.keyEntities ?? []).map(entity => ({ ...entity, revisionSide: n.revisionSide })));
+      const ranked = !entities.length && node.mostCalledFiles?.length;
+      const files = section(ranked ? 'Most-called files' : 'Key files');
       const seenEntities = new Set();
       for (const entity of entities) {
         const key = JSON.stringify([entity.qualifiedName, entity.file, entity.line, entity.revisionSide]);
@@ -1095,7 +1327,12 @@
         note(item, entity.qualifiedName);
         location(item, '', entity.file, entity.line, entity.revisionSide);
       }
-      if (!seenEntities.size) note(files, 'The analysis recorded no key entities for this box.');
+      if (ranked) {
+        note(files, 'Derived from the call graph. Ranked by incoming calls from outside this box, then by method count.');
+        for (const file of node.mostCalledFiles) {
+          files.append(button(file, () => openCode(file, 1, node.revisionSide), 'unified-panel-location'));
+        }
+      } else if (!seenEntities.size) note(files, 'The analysis recorded no key entities for this box.');
       const allFiles = add(files, 'details', 'unified-panel-details');
       add(allFiles, 'summary', '', `All ${node.files?.length || 0} files`);
       allFiles.addEventListener('toggle', () => {
@@ -1106,6 +1343,7 @@
       const related = (graph.edges || []).filter(edge => edge.number !== undefined &&
         (edge.from === node.id || edge.to === node.id || within(edge.from, node.id) !== within(edge.to, node.id)))
         .sort((a, b) => a.number - b.number);
+      const titles = relationTitles(related);
       for (const [outgoing, label] of [[true, 'Outgoing'], [false, 'Incoming']]) {
         heading(relations, label);
         const items = related.filter(edge => (edge.from === node.id || (edge.to !== node.id && within(edge.from, node.id))) === outgoing);
@@ -1113,12 +1351,13 @@
         for (const edge of items) {
           const details = add(relations, 'details', 'unified-panel-relation');
           const label = edge.kind === 'inferred' ? edgeLabels(edge, true).full : edge.label || edge.kind;
-          const summary = add(details, 'summary', 'unified-panel-relation-summary', `${edge.number}. ${title(outgoing ? edge.to : edge.from)} · ${label}`);
+          const id = outgoing ? edge.to : edge.from;
+          const summary = add(details, 'summary', 'unified-panel-relation-summary', `${edge.number}. ${titles.get(id) ?? id} · ${label}`);
           summary.title = 'Expand relation evidence';
           details.addEventListener('toggle', () => {
             details.append(button('Select relation', () => selectEdge(edge.id), 'unified-panel-link'));
-            if (outgoing && edge.from !== node.id) endpoint(details, edge.from, 'From within box');
-            if (!outgoing && edge.to !== node.id) endpoint(details, edge.to, 'To within box');
+            if (outgoing && edge.from !== node.id) endpoint(details, edge.from, 'From within box', titles);
+            if (!outgoing && edge.to !== node.id) endpoint(details, edge.to, 'To within box', titles);
             if (edge.change) changes(details, edge.change, 'relation');
             evidence(details, edge);
           }, { once: true });
@@ -1135,8 +1374,9 @@
     const largest = section('Largest components');
     const components = (model.nodes || []).filter(n => n.kind === 'component')
       .sort((a, b) => (b.files?.length || 0) - (a.files?.length || 0) || (b.methods?.length || 0) - (a.methods?.length || 0) || a.title.localeCompare(b.title)).slice(0, 8);
+    const titles = boxTitles(components, nodes);
     for (const component of components) {
-      largest.append(button(component.title, () => select(component.id), 'unified-panel-link'));
+      largest.append(button(titles.get(component.id), () => select(component.id), 'unified-panel-link'));
       counts(largest, component);
     }
     if (!components.length) note(largest, 'No analysis components were recorded. Run Analyze with CodeBoarding engine.');
@@ -1152,7 +1392,7 @@
 
   if (typeof module === 'object' && module.exports) module.exports = {
     measureCard, measuredCardSize, edgeLabels, agentFocusTarget, groupDocumentClaims, documentCounts, evidencePayload,
-    renderUnifiedInspector
+    renderUnifiedInspector, boxTitles
   };
   else globalThis.createUnifiedView = createUnifiedView;
 })();
