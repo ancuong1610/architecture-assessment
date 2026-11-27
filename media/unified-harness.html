@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unified map harness</title>
+  <link rel="stylesheet" href="map.css">
+  <link rel="stylesheet" href="unified.css">
+</head>
+<body class="vscode-dark">
+  <main id="app"></main>
+  <script src="../node_modules/cytoscape/dist/cytoscape.min.js"></script>
+  <script src="../node_modules/elkjs/lib/elk.bundled.js"></script>
+  <script src="../src/unified-model.cjs"></script>
+  <script src="unified-view.js"></script>
+  <script>
+    window.acquireVsCodeApi = () => ({
+      postMessage(message) { window.dispatchEvent(new CustomEvent('harness-message', { detail: message })); },
+      getState() { return history.state ?? {}; },
+      setState(state) { history.replaceState(state, ''); }
+    });
+    const app = document.getElementById('app');
+    const vscode = acquireVsCodeApi();
+    const params = new URLSearchParams(location.search);
+    if (params.get('theme') === 'light') document.body.classList.remove('vscode-dark');
+    const view = createUnifiedView({
+      send: (type, data) => vscode.postMessage({ type, ...data }),
+      redraw: () => { app.replaceChildren(); view.render(app); },
+      tourSeen: vscode.getState().unifiedTourSeen,
+      rememberTour: () => vscode.setState({ unifiedTourSeen: true })
+    });
+    async function load() {
+      try {
+        const data = params.get('data');
+        if (!data || /^(?:[a-z][a-z0-9+.-]*:|\/|\\)/i.test(data)) {
+          throw new Error('Pass a relative JSON path in ?data= after running scripts/dump-unified.cjs.');
+        }
+        const url = new URL(data, location.href);
+        if (url.origin !== location.origin) throw new Error('Use a JSON file served from the harness origin.');
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`Could not read the model (${response.status}). Check ?data= and the local server.`);
+        const model = await response.json();
+        for (const field of ['nodes', 'relations', 'flows']) {
+          if (!Array.isArray(model[field])) throw new Error(`Model field ${field} must be an array. Re-run scripts/dump-unified.cjs.`);
+        }
+        view.receive({ type: 'unified', model });
+      } catch (error) {
+        view.receive({ type: 'unified-error', reason: error.message + ' Serve this directory over HTTP.' });
+      }
+    }
+    load();
+  </script>
+</body>
+</html>

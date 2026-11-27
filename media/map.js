@@ -1,4 +1,4 @@
-/* global acquireVsCodeApi, cytoscape, createArchitectureView, createGitView */
+/* global acquireVsCodeApi, cytoscape, createArchitectureView, createGitView, createUnifiedView */
 'use strict'
 
 const vscode = acquireVsCodeApi()
@@ -54,15 +54,22 @@ const architecture = createArchitectureView({
   send, redraw: render, rememberTurn: value => { state.lastTurnVisible = value }
 })
 const gitView = createGitView({ send, redraw: () => { if (state.tab === 'git') render() } })
+let unifiedTourSeen = remembered.unifiedTourSeen || false
+const unifiedView = typeof createUnifiedView === 'function' ? createUnifiedView({
+  send, redraw: () => { if (state.tab === 'architecture') render() }, tourSeen: unifiedTourSeen,
+  rememberTour: () => { unifiedTourSeen = true; persist() },
+  onSelection: publishUnifiedSelection
+}) : undefined
 
 function persist() {
   vscode.setState({ tab: state.tab, scope: state.scope, selected: state.selected,
-    selectedIds: [...state.selectedIds], lastTurnVisible: state.lastTurnVisible })
+    selectedIds: [...state.selectedIds], lastTurnVisible: state.lastTurnVisible, unifiedTourSeen })
 }
 
 function updateSnapshot(snapshot) {
   if (!snapshot || !Array.isArray(snapshot.nodes) || !Array.isArray(snapshot.edges)) return
   const priorProject = state.snapshot?.project
+  const hadIntent = Boolean(state.snapshot?.intent)
   if (priorProject && priorProject !== snapshot.project) {
     state.scope = null
     state.selected = null
@@ -91,6 +98,10 @@ function updateSnapshot(snapshot) {
   for (const id of state.selectedIds) if (!state.nodes.has(id)) state.selectedIds.delete(id)
   if (!state.nodes.has(state.selected)) state.selected = [...state.selectedIds].at(-1) || null
   architecture.setSnapshot(snapshot, state.nodes, state.children)
+  if (!hadIntent && snapshot.intent && unifiedView?.hasModel()) {
+    const ids = unifiedView.selection()
+    if (ids.length) publishUnifiedSelection(ids)
+  }
   const focusKey = snapshot.focus ? JSON.stringify(snapshot.focus) : null
   const openFocus = snapshot.focus && focusKey !== state.previousFocus &&
     (snapshot.focus.action === 'focus' || !snapshot.focus.action)
@@ -235,6 +246,7 @@ function render() {
   const copy = button(snapshot?.origin === 'CodeBoarding provider analysis' ? 'Copy map context' : 'Copy agent prompt', () => send('copy'))
   copy.disabled = !snapshot
   if (state.tab !== 'git') actions.append(refresh)
+  if (state.tab === 'architecture' && unifiedView?.hasModel()) actions.append(button('Re-analyse', () => send('unified-analyze')))
   actions.append(importMap)
   actions.append(button('Architecture history', () => send('open-history')))
   if (snapshot?.origin?.startsWith('CodeBoarding')) {
@@ -250,7 +262,11 @@ function render() {
     app.append(banner)
   }
 
-  if (!snapshot && !state.error && state.tab !== 'git') return
+  const unifiedArchitecture = state.tab === 'architecture' && unifiedView?.hasModel()
+  if (!snapshot && !state.error && state.tab !== 'git' && !unifiedArchitecture) {
+    if (state.tab === 'architecture') unifiedView?.render(app)
+    return
+  }
   const nav = element('nav', 'perspectives')
   nav.setAttribute('aria-label', 'Architecture perspectives')
   for (const [id, name] of tabs) {
@@ -264,13 +280,27 @@ function render() {
     nav.append(tab)
   }
   app.append(nav)
-  if (!snapshot && state.tab !== 'git') return
+  if (!snapshot && state.tab !== 'git' && !unifiedArchitecture) {
+    if (state.tab === 'architecture') unifiedView?.render(app)
+    return
+  }
 
   switch (state.tab) {
     case 'overview':
       renderProject()
       break
     case 'architecture':
+      if (unifiedArchitecture && snapshot?.systemStale > 0) {
+        const count = snapshot.systemStale
+        const banner = element('div', 'architecture-banner')
+        const status = element('p', '', `Code changed: update ${count} ${count === 1 ? 'box' : 'boxes'}`)
+        status.setAttribute('role', 'status')
+        const update = button('Update', () => send('build-system'))
+        update.disabled = state.buildingSystem
+        banner.append(status, update)
+        app.append(banner)
+      }
+      if (unifiedView?.render(app)) break
       if (legacyArchitecture()) renderMap()
       else architecture.render(app, { showLastTurn: state.lastTurnVisible, building: state.buildingSystem })
       break
@@ -289,14 +319,25 @@ function render() {
   }
 }
 
+function runtimeSelection(ids) {
+  const runtimeIds = new Set(state.snapshot?.system?.nodes.map(node => node.id))
+  return ids.filter(id => runtimeIds.has(id))
+}
+
+function publishUnifiedSelection(ids) {
+  if (state.snapshot?.intent) {
+    send('map-selection', { fingerprint: state.snapshot.fingerprint, ids: runtimeSelection(ids) })
+  }
+}
+
 function renderAgent() {
   const actions = element('div', 'actions')
   const box = architecture.selection()
   actions.append(button('Enter a question', () => send('ask-codex'), 'button primary'),
     button('Continue Codex chat', () => send('continue-codex')),
     button('Draft for coding agent', () => send('draft-in-harness', {
-      nodeIds: box ? [box]
-        : state.selectedIds.size ? [...state.selectedIds] : [state.scope].filter(Boolean)
+      nodeIds: unifiedView?.hasModel() ? runtimeSelection(unifiedView.selection())
+        : box ? [box] : state.selectedIds.size ? [...state.selectedIds] : [state.scope].filter(Boolean)
     })),
     button('Codex sidebar', () => send('open-codex-sidebar')))
   app.append(panelHeading('Ask Codex', 'Ask a question about the current architecture. Codex returns an explanation alongside a focused map.', actions))
@@ -1073,6 +1114,8 @@ function renderAssessment() {
 window.addEventListener('message', ({ data }) => {
   if (typeof data?.type === 'string' && data.type.startsWith('git-')) {
     gitView.receive(data)
+  } else if (['unified', 'unified-missing', 'unified-error'].includes(data?.type)) {
+    unifiedView?.receive(data)
   } else if (data?.type === 'snapshot') {
     state.refreshing = false
     state.error = null
@@ -1100,11 +1143,11 @@ window.addEventListener('message', ({ data }) => {
 })
 
 window.addEventListener('keydown', event => {
-  if (state.tab === 'architecture' && state.snapshot?.system) architecture.key(event)
+  if (state.tab === 'architecture' && state.snapshot?.system && !unifiedView?.hasModel()) architecture.key(event)
   if (state.tab === 'git') gitView.key(event)
 })
 window.addEventListener('resize', () => {
-  if (state.tab === 'architecture' && state.snapshot?.system) architecture.fit()
+  if (state.tab === 'architecture' && state.snapshot?.system && !unifiedView?.hasModel()) architecture.fit()
   if (state.tab === 'git') gitView.fit()
 })
 

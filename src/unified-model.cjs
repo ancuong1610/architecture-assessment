@@ -30,8 +30,10 @@ function addProjection(projections, from, to, rows) {
 
 const sortProjections = projections => [...projections.values()].sort((a, b) =>
   byId(a.from, b.from) || byId(a.to, b.to));
-const byLocation = (a, b) => byId(a.file ?? '', b.file ?? '') || a.line - b.line ||
-  (a.column ?? 0) - (b.column ?? 0) || byId(a.from?.id ?? '', b.from?.id ?? '') || byId(a.to?.id ?? '', b.to?.id ?? '');
+const byLocation = (a, b) => byId(a.file ?? '', b.file ?? '') || (a.line ?? 0) - (b.line ?? 0) ||
+  (a.column ?? 0) - (b.column ?? 0) || byId(a.from?.id ?? '', b.from?.id ?? '') ||
+  byId(a.to?.id ?? '', b.to?.id ?? '') || byId(a.side ?? '', b.side ?? '');
+const hasLine = site => site.file && Number.isSafeInteger(site.line) && site.line > 0;
 
 function composeUnified({ model, analysis }) {
   const nodes = new Map();
@@ -123,6 +125,7 @@ function composeUnified({ model, analysis }) {
         ![...nodes.values()].some(node => node.parent === only.id)) break;
       for (const node of nodes.values()) if (node.parent === only.id) node.parent = box.id;
       if (box.componentDescription === undefined) box.componentDescription = only.description;
+      if (only.keyEntities?.length) box.keyEntities = (box.keyEntities ?? []).concat(only.keyEntities);
       nodes.delete(only.id);
       replaced.set(only.id, box.id);
       for (const [id, members] of covers) covers.set(id, unique(members.map(member => member === only.id ? box.id : member)));
@@ -195,17 +198,28 @@ function composeUnified({ model, analysis }) {
   const runtimeEndpoint = id => runtimeIds.has(id) && id !== runtimeGroup && !id.startsWith(runtimeGroup + '/');
   const flows = hasRuntime ? (model.edges ?? []).filter(flow => runtimeEndpoint(flow.from) && runtimeEndpoint(flow.to))
     .map(flow => {
-      const evidence = [...(flow.evidence ?? [])].sort(byLocation);
+      const evidence = (flow.evidence ?? []).map(site => {
+        // A legacy HTTP location in the destination's own scope is target evidence.
+        return flow.kind === 'http' && !site.side && hasLine(site) && ownerByFile.get(site.file) === flow.to ?
+          { ...site, side: 'to' } : site;
+      }).sort(byLocation);
       const projections = new Map();
-      for (const site of evidence) {
-        const owners = analysis.ownerOfLine(site.file, site.line).map(componentId);
-        function attributed(endpoint) {
-          const candidates = owners.filter(id => ancestors(nodes, id).includes(endpoint));
-          return commonAncestor(nodes, candidates) ?? endpoint;
-        }
-        addProjection(projections, attributed(flow.from), attributed(flow.to), [site]);
+      function attributed(site, endpoint) {
+        if (!hasLine(site)) return;
+        const candidates = analysis.ownerOfLine(site.file, site.line).map(id => resolved(componentId(id)))
+          .filter(id => ancestors(nodes, id).includes(endpoint));
+        return commonAncestor(nodes, candidates);
       }
-      if (!evidence.length) addProjection(projections, flow.from, flow.to, []);
+      const targetSites = evidence.filter(site => site.side === 'to');
+      const otherSites = evidence.filter(site => site.side !== 'to');
+      // The runtime flow does not pair individual caller and target sites. Use their common target.
+      const target = commonAncestor(nodes, targetSites.map(site => attributed(site, flow.to)).filter(Boolean));
+      for (const site of otherSites) {
+        const legacyTarget = !site.side && flow.kind !== 'http' ? attributed(site, flow.to) : undefined;
+        addProjection(projections, attributed(site, flow.from) ?? flow.from, target ?? legacyTarget ?? flow.to,
+          [site, ...targetSites]);
+      }
+      if (!otherSites.length) addProjection(projections, flow.from, target ?? flow.to, targetSites);
       const id = JSON.stringify([flow.from, flow.to, flow.kind, flow.label, evidence]);
       return { ...flow, id, evidence, projections: sortProjections(projections) };
     }).sort((a, b) => byId(a.from, b.from) || byId(a.to, b.to) || byId(a.id, b.id)) : [];
@@ -245,17 +259,20 @@ function visibleGraph(unified, { expanded = [], selected, mode = 'focused' } = {
       const to = visibleEnd(projection.to);
       if (!from || !to || from === to) continue;
       const siblings = nodes.get(from).parent === nodes.get(to).parent;
-      if (!siblings && mode !== 'all' && !(mode === 'focused' && direction(from, to))) continue;
+      // Edge modes thin out call relations only; runtime flows are the system view and always stay visible.
+      if (member.kind === 'calls' && !siblings && mode !== 'all' &&
+          !(mode === 'focused' && direction(from, to))) continue;
       const { kind } = member;
       const id = edgeKey(from, to, kind);
       if (!merged.has(id)) merged.set(id, { id, from, to, kind, labels: new Set(), members: new Set(),
         sites: new Map(), evidence: new Map() });
       const edge = merged.get(id);
-      if (member.label) edge.labels.add(member.label);
+      const label = kind === 'calls' ? member.label : member.detail || member.label;
+      if (label) edge.labels.add(label);
       edge.members.add(member.id);
       const locations = kind === 'calls' ? edge.sites : edge.evidence;
       for (const row of projection.rows) {
-        const key = JSON.stringify([row.file, row.line, row.column, row.from?.id, row.to?.id]);
+        const key = JSON.stringify([row.file, row.line, row.column, row.from?.id, row.to?.id, row.side]);
         locations.set(key, row);
       }
     }
@@ -279,4 +296,6 @@ function visibleGraph(unified, { expanded = [], selected, mode = 'focused' } = {
   return { nodes: displayed, edges };
 }
 
-module.exports = { composeUnified, visibleGraph };
+const api = { composeUnified, visibleGraph };
+if (typeof module === 'object' && module.exports) module.exports = api;
+else globalThis.UnifiedModel = api;

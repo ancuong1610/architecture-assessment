@@ -64,6 +64,10 @@ test('files outside components under the no-calls group when no runtime box call
 test('flattens a sole component under its runtime box and keeps relations visible', () => {
   const data = structuredClone(fixture.analysis);
   data.components = data.components.filter(row => row.component_id !== '10');
+  data.components.find(row => row.component_id === '2').components
+    .find(row => row.component_id === '2.1').key_entities.push({
+      qualified_name: 'handlers', reference_file: 'web/handlers.js', reference_start_line: 4, reference_end_line: 12
+    });
   data.components_relations.push({ src_id: '2.1', dst_id: '11', relation: 'bare', is_static: true, key_edges: [] });
   const unified = composeUnified(options({ analysis: parseAnalysis(data) }));
   const nodes = new Map(unified.nodes.map(node => [node.id, node]));
@@ -71,6 +75,9 @@ test('flattens a sole component under its runtime box and keeps relations visibl
   assert.deepEqual(nodes.get(web).children, [outer, inner]);
   assert.equal(nodes.get(outer).parent, web);
   assert.equal(nodes.get(web).componentDescription, 'Web handlers description');
+  assert.deepEqual(nodes.get(web).keyEntities, [{
+    qualifiedName: 'handlers', file: 'web/handlers.js', line: 4, endLine: 12
+  }]);
   assert.notEqual(nodes.get(web).description, 'Web handlers description');
   const bare = unified.relations.find(row => row.label === 'bare');
   assert.deepEqual(bare.projections.map(({ from, to }) => [from, to]), [[web, 'cb:11']]);
@@ -136,6 +143,17 @@ test('deduplicates lifted calls, retaining labels, member refs, and call and def
   assert.equal(calls.evidenceCount, 0);
 });
 
+test('keeps full runtime edge details in merged labels for the hover tooltip', () => {
+  const model = { ...fixture.model, edges: [
+    { ...flow('web', 'api', 'http', 'Check availability and then', [site('web/handlers.js', 5)]),
+      detail: 'Check availability and then reserve seats' },
+    flow('web', 'api', 'http', 'Submit order', [site('web/handlers.js', 35)])
+  ] };
+  const http = edge(visibleGraph(composeUnified(options({ model }))), web, api, 'http');
+  assert.deepEqual(http.labels, ['Check availability and then reserve seats', 'Submit order']);
+  assert.equal(http.label, 'Check availability and then reserve seats / Submit order');
+});
+
 test('focuses and numbers boundary edges when the selected box is expanded', () => {
   const unified = composeUnified(options());
   const graph = visibleGraph(unified, { expanded: [web, handlers], selected: web });
@@ -154,6 +172,31 @@ test('attributes flow evidence within the evidenced runtime endpoint', () => {
   assert.deepEqual(edge(graph, route, store, 'db').evidence, [site('api/routes.js', 9)]);
   assert.deepEqual(edge(graph, user, outer, 'runs').evidence, [site('web/handlers.js', 2)]);
   assert.equal(edge(visibleGraph(unified), web, api, 'http').evidenceCount, 2);
+});
+
+test('projects a two-sided HTTP flow to the caller and route components when both are visible', () => {
+  const caller = { ...site('web/handlers.js', 5), side: 'from' };
+  const handler = { ...site('api/routes.js', 8), side: 'to' };
+  const missingLine = { file: 'api/routes.js', side: 'to' };
+  for (const target of [handler, site(handler.file, handler.line)]) {
+    const model = { ...fixture.model, edges: [flow('web', 'api', 'http', 'HTTP /items', [caller, target, missingLine])] };
+    const unified = composeUnified(options({ model }));
+    const expanded = visibleGraph(unified, { expanded: [web, handlers, api], selected: api });
+    assert.deepEqual(expanded.edges.filter(({ kind }) => kind === 'http').map(({ from, to }) => [from, to]), [[inner, route]]);
+    assert.deepEqual(edge(expanded, inner, route, 'http').evidence, [missingLine, handler, caller]);
+    assert.deepEqual(edge(visibleGraph(unified), web, api, 'http').evidence, [missingLine, handler, caller]);
+  }
+});
+
+test('keeps HTTP on the target frame when the target evidence has no line or is marked as source', () => {
+  const caller = site('web/handlers.js', 5);
+  for (const target of [{ file: 'api/routes.js', side: 'to' }, { ...site('api/routes.js', 8), side: 'from' }]) {
+    const model = { ...fixture.model, edges: [flow('web', 'api', 'http', 'HTTP /items', [caller, target])] };
+    const unified = composeUnified(options({ model }));
+    const graph = visibleGraph(unified, { expanded: [api], mode: 'all' });
+    assert.deepEqual(edge(graph, web, api, 'http').evidence, [target, caller]);
+    assert.equal(edge(graph, web, route, 'http'), undefined);
+  }
 });
 
 test('lifts actual runtime flows through Supporting without counting preprojected copies', () => {
@@ -202,4 +245,30 @@ test('keeps the visible graph stable when component, method, relation and flow r
   const state = { mode: 'all', expanded: [web, handlers, api], selected: inner };
   const expected = visibleGraph(composeUnified(options()), state);
   assert.deepEqual(visibleGraph(composeUnified(options({ model, analysis: parseAnalysis(data) })), state), expected);
+});
+
+test('runtime flows stay visible across levels in every edge mode', () => {
+  const { composeUnified, visibleGraph } = require('../src/unified-model.cjs');
+  const { parseAnalysis } = require('../src/cb-analysis.cjs');
+  const analysis = parseAnalysis(JSON.stringify({
+    metadata: { generated_at: 'x', repo_name: 'r', depth_level: 2, format_version: 'v1',
+      file_coverage_summary: { total_files: 2, analyzed: 2, not_analyzed: 0, not_analyzed_by_reason: {} } },
+    description: '', edges: [], components_relations: [],
+    files: { 'api/a.py': { content_hash: 'a', module_hash: 'a', methods: { 'api.a.f': [1, 9, 'FUNCTION', 'h1', 'm1'] } },
+      'api/b.py': { content_hash: 'b', module_hash: 'b', methods: { 'api.b.g': [1, 9, 'FUNCTION', 'h2', 'm2'] } } },
+    components: [{ name: 'API', component_id: '1', description: '', key_entities: [], can_expand: true,
+      components_relations: [], components: [
+        { name: 'A', component_id: '1.1', description: '', key_entities: [], can_expand: false, file_methods: ['m1'], components: [], components_relations: [] },
+        { name: 'B', component_id: '1.2', description: '', key_entities: [], can_expand: false, file_methods: ['m2'], components: [], components_relations: [] }] }]
+  }));
+  const model = { meta: { runtimeDetected: true }, nodes: [
+    { id: 'box:@runtime/api', kind: 'service', title: 'API', code: [], children: [] },
+    { id: 'box:@runtime/db', kind: 'store', title: 'DB', code: [], children: [] }],
+  edges: [{ from: 'box:@runtime/api', to: 'box:@runtime/db', kind: 'db', label: 'Query', evidence: [{ file: 'api/a.py', line: 3 }] }] };
+  const unified = composeUnified({ model, analysis });
+  for (const mode of ['same-level', 'focused', 'all']) {
+    const edges = visibleGraph(unified, { expanded: ['box:@runtime/api'], mode }).edges.filter(edge => edge.kind === 'db');
+    assert.equal(edges.length, 1, mode);
+    assert.equal(edges[0].from, 'cb:1.1', mode);
+  }
 });
