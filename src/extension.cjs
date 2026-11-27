@@ -2,7 +2,7 @@ const path = require('node:path');
 const { realpath } = require('node:fs/promises');
 const { Worker } = require('node:worker_threads');
 const vscode = require('vscode');
-const { localFile, INTENT, VIEW, git } = require('./snapshot.cjs');
+const { localFile, localStat, INTENT, VIEW, git } = require('./snapshot.cjs');
 const { CLAIMS, STATE } = require('./turns.cjs');
 const { selectionPayload, writeSelection, intentFixPrompt } = require('./map-state.cjs');
 const { renderer, boardingPage, renderBridge } = require('./boarding-view.cjs');
@@ -16,7 +16,7 @@ const { openHistoryPanel, historyDocument: committedDocument, historyDocuments, 
 const { createGitTab } = require('./git-tab.cjs');
 const { createUnifiedTab } = require('./unified-tab.cjs');
 const { branchComparison } = require('./unified-compare.cjs');
-const { runCodeBoarding, validateEngine } = require('./cb-engine.cjs');
+const { progressMessage, runCodeBoarding, validateEngine } = require('./cb-engine.cjs');
 const { GIT_FOCUS_FILE } = require('./branch-summary.cjs');
 const { askArchitecture, draftArchitecture, openCodexSidebar } = require('./codex-view.cjs');
 const { buildSystemModel } = require('./architect.cjs');
@@ -27,7 +27,7 @@ const selectionOwners = new Map();
 const systemBuilds = new Set();
 const ANALYZE_CODEBOARDING = 'architectureAssessment.analyzeCodeBoarding';
 const codeboardingRuns = new Map();
-const unifiedTabs = new Set();
+const unifiedTabs = new Map();
 
 function mapSelection(graph, ids) {
   const boxes = (graph.system?.nodes ?? []).map(box => ({
@@ -86,7 +86,7 @@ async function workspace() {
   return (await vscode.window.showQuickPick(options, { placeHolder: 'Select a workspace folder to analyze' }))?.folder;
 }
 
-async function analyzeCodeBoarding(selectedFolder, output) {
+async function analyzeCodeBoarding(context, selectedFolder, output) {
   if (!vscode.workspace.isTrusted) throw new Error('Trust the workspace before running CodeBoarding analysis.');
   const folder = selectedFolder ? vscode.workspace.workspaceFolders?.find(candidate =>
     candidate.uri.scheme === 'file' && candidate.uri.fsPath === selectedFolder.uri?.fsPath) : await workspace();
@@ -99,6 +99,7 @@ async function analyzeCodeBoarding(selectedFolder, output) {
   const controller = new AbortController();
   codeboardingRuns.set(root, controller);
   let failure;
+  let published = false;
   try {
     const config = vscode.workspace.getConfiguration('architectureAssessment', folder.uri);
     const engine = await validateEngine(config.get('codeboardingEngine', ''));
@@ -119,19 +120,39 @@ async function analyzeCodeBoarding(selectedFolder, output) {
       const cancellation = token.onCancellationRequested(() => controller.abort());
       try {
         if (token.isCancellationRequested) controller.abort();
-        return await runCodeBoarding(root, { engine, llm, safeStatic: false, signal: controller.signal,
-          onProgress: message => progress.report({ message }) });
+        const { signal } = controller;
+        await runCodeBoarding(root, { engine, llm, safeStatic: false, signal,
+          onProgress: line => progress.report({ message: progressMessage(line) }) });
+        published = true;
+        try {
+          if (!signal.aborted && !await localStat(root, MODEL_PATH)) {
+            progress.report({ message: 'Building the running-system layer' });
+            await buildSystemModel(root, { llm: false, signal, createOnly: true });
+          }
+        } catch (error) {
+          if (!signal.aborted) output().appendLine(`[${folder.name ?? path.basename(root)}] Could not build the running-system layer. ${error.message}`);
+        }
       } finally {
         cancellation.dispose();
       }
     });
-    await Promise.allSettled([...unifiedTabs].filter(tab => tab.root === root).map(tab => tab.reload()));
   } catch (error) {
     failure = error;
   } finally {
     codeboardingRuns.delete(root);
   }
-  if (!failure || controller.signal.aborted) return;
+  if (controller.signal.aborted && !published) return;
+  if (!failure) {
+    const tabs = [...unifiedTabs].filter(([tab, entry]) => tab.root === root && entry.isLocal());
+    const selected = tabs.find(([, { panel }]) => panel.active) ?? tabs.at(-1);
+    if (selected) {
+      selected[1].panel.reveal();
+      await Promise.allSettled(tabs.map(([tab]) => tab.reload(tab === selected[0])));
+    } else if (await vscode.window.showInformationMessage('CodeBoarding analysis complete.', 'Open map') === 'Open map') {
+      await openPanel(context, 'map', folder);
+    }
+    return;
+  }
   if (failure.code === 'ENGINE_PATH' || failure.code === 'ENGINE_COMPATIBILITY') {
     if (await vscode.window.showErrorMessage(failure.message, 'Open Settings') === 'Open Settings') {
       await vscode.commands.executeCommand('workbench.action.openSettings', 'architectureAssessment.codeboardingEngine');
@@ -428,10 +449,10 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
   }
 
   async function buildArchitecture() {
-    if (!current || active || agentRun || systemBuilds.has(root)) return;
+    if ((!unified && (!current || active)) || agentRun || systemBuilds.has(root)) return;
     if (!vscode.workspace.isTrusted) throw new Error('Trust the workspace before building its architecture map.');
     const controller = new AbortController();
-    const title = current.system ? 'Update architecture map' : 'Build architecture map';
+    const title = current?.system ? 'Update architecture map' : 'Build architecture map';
     const config = vscode.workspace.getConfiguration('architectureAssessment', folder.uri);
     const engine = config.get('claimsEngine', 'codex');
     const executable = config.get(engine === 'claude' ? 'claudeExecutable' : 'codexExecutable', engine);
@@ -471,7 +492,10 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
           stop.dispose();
         }
       });
-      if (ready && !controller.signal.aborted) refresh();
+      if (ready && !controller.signal.aborted) {
+        refresh();
+        await unifiedTab?.reload();
+      }
     } catch (error) {
       if (!controller.signal.aborted) throw error;
     } finally {
@@ -553,8 +577,10 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
   gitFocusWatcher?.onDidCreate(gitFocusChanged);
   gitFocusWatcher?.onDidChange(gitFocusChanged);
   const unifiedTab = unified ? createUnifiedTab({ vscode, root, post: message => panel.webview.postMessage(message),
-    engineOptions, initialComparison, onAnalyze: () => vscode.commands.executeCommand(ANALYZE_CODEBOARDING, folder) }) : undefined;
-  if (unifiedTab) unifiedTabs.add(unifiedTab);
+    engineOptions, initialComparison, globalState: context.globalState,
+    onTourSeen: () => Promise.allSettled([...unifiedTabs.keys()].map(tab => tab.notifyTourSeen())),
+    onAnalyze: () => vscode.commands.executeCommand(ANALYZE_CODEBOARDING, folder) }) : undefined;
+  if (unifiedTab) unifiedTabs.set(unifiedTab, { panel, isLocal: () => !importFile && unifiedTab.isLocal() });
   const saves = vscode.workspace.onDidSaveTextDocument(document => {
     if (document.uri.scheme !== 'file') return;
     const relative = path.relative(root, document.uri.fsPath);
@@ -655,9 +681,10 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
           ready = true;
           if (current) update('snapshot', current);
           else refresh();
-          await unifiedTab?.receive({ type: 'unified-ready' });
+          await unifiedTab?.receive({ type: 'unified-ready', tourSeen: message.unifiedTourSeen === true });
           break;
         case 'unified-ready':
+        case 'unified-tour-seen':
         case 'unified-open-code':
         case 'unified-open-doc':
         case 'unified-analyze':
@@ -916,7 +943,7 @@ function activate(context) {
     vscode.commands.registerCommand('architectureAssessment.openReview', ref => openPanel(context, 'review', undefined, ref).catch(error =>
       vscode.window.showErrorMessage('Architecture Assessment: ' + error.message))),
     register('architectureAssessment.generateCodeBoarding', 'generated'),
-    vscode.commands.registerCommand(ANALYZE_CODEBOARDING, folder => analyzeCodeBoarding(folder, output).catch(error =>
+    vscode.commands.registerCommand(ANALYZE_CODEBOARDING, folder => analyzeCodeBoarding(context, folder, output).catch(error =>
       vscode.window.showErrorMessage('Architecture Assessment: ' + error.message))),
     register('architectureAssessment.compare', 'compare'),
     register('architectureAssessment.importCodeBoarding', 'import'),

@@ -160,7 +160,8 @@ The Architecture tab switches to the unified map when the workspace has `.codebo
 - **What the documents say:** claims extracted from the project's Markdown are attached to the boxes they are about,
   with their status (holds, contradicted, not built, unchecked) and `doc:line`. Nothing is attached without a path.
 - **Compare:** another `analysis.json`, or a branch from the Git tab (**Show on the architecture map**). Components are
-  matched by their code, not their names, so a rename is not a change and moved-but-unchanged code is *regrouped*.
+  matched by code membership, and moved-but-unchanged code is *regrouped*.
+  The inspector shows the base label for a renamed component while its status continues to follow the code evidence.
 - Edge modes (Same level, Focused, All, Changes), numbered relations, hold **H** for help, and a short tour.
 
 **Analyze with CodeBoarding engine** requires the `research-nollm` checkout with `--safe-static` and `--no-llm`.

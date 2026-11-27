@@ -32,8 +32,34 @@ const sortProjections = projections => [...projections.values()].sort((a, b) =>
   byId(a.from, b.from) || byId(a.to, b.to));
 const byLocation = (a, b) => byId(a.file ?? '', b.file ?? '') || (a.line ?? 0) - (b.line ?? 0) ||
   (a.column ?? 0) - (b.column ?? 0) || byId(a.from?.id ?? '', b.from?.id ?? '') ||
-  byId(a.to?.id ?? '', b.to?.id ?? '') || byId(a.side ?? '', b.side ?? '');
+  byId(a.to?.id ?? '', b.to?.id ?? '') || byId(a.side ?? '', b.side ?? '') ||
+  byId(a.revisionSide ?? '', b.revisionSide ?? '');
 const hasLine = site => site.file && Number.isSafeInteger(site.line) && site.line > 0;
+
+function rankComponentFiles(analysis) {
+  const incoming = new Map();
+  for (const { from, to, sites } of analysis.edges) {
+    if (!from.file || !to.file || !sites.length) continue;
+    if (!incoming.has(to.id)) incoming.set(to.id, new Map());
+    const callers = incoming.get(to.id);
+    callers.set(from.id, (callers.get(from.id) ?? 0) + sites.length);
+  }
+  return (files, methods) => {
+    const indexed = [...new Set(files)].filter(file => analysis.files.has(file));
+    // Two components can own different methods in the same file.
+    const members = new Set(methods.length ? methods : indexed.flatMap(file => analysis.files.get(file).methods));
+    return indexed.map(file => {
+      const fileMethods = analysis.files.get(file).methods;
+      let calls = 0;
+      for (const method of fileMethods) {
+        if (!members.has(method)) continue;
+        for (const [caller, count] of incoming.get(method) ?? []) if (!members.has(caller)) calls += count;
+      }
+      return { file, calls, methods: fileMethods.length };
+    }).sort((a, b) => b.calls - a.calls || b.methods - a.methods || byId(a.file, b.file))
+      .slice(0, 5).map(({ file }) => file);
+  };
+}
 
 function composeUnified({ model, analysis, componentBoxes }) {
   const nodes = new Map();
@@ -266,6 +292,10 @@ function composeUnified({ model, analysis, componentBoxes }) {
       return { ...flow, id, evidence, projections: sortProjections(projections) };
     }).sort((a, b) => byId(a.from, b.from) || byId(a.to, b.to) || byId(a.id, b.id)) : [];
 
+  const rankFiles = rankComponentFiles(analysis);
+  for (const node of nodes.values()) if (!node.keyEntities?.length && node.files.length) {
+    node.mostCalledFiles = rankFiles(node.files, node.methods);
+  }
   if (componentBoxes) for (const [id, boxes] of covers) componentBoxes.set(id, boxes);
   const unified = {
     nodes: [...nodes.values()].sort((a, b) => byId(a.id, b.id)), relations, flows,
@@ -294,7 +324,7 @@ function edgeChange(statuses, reasons, presence) {
 }
 
 function visibleGraph(unified, { expanded = [], selected, selectedIds = selected ? [selected] : [],
-  mode = 'focused', separateInferred = false, preserveRelationProvenance = false } = {}) {
+  mode = 'focused', separateInferred = false, preserveRelationProvenance = false, siteLimit = 50 } = {}) {
   const open = new Set(expanded);
   const nodes = new Map(unified.nodes.map(node => [node.id, node]));
   const visible = new Map();
@@ -367,7 +397,7 @@ function visibleGraph(unified, { expanded = [], selected, selectedIds = selected
     return [{
       ...edge, label: ordered.join(' / '), labels: ordered, count: members.size, members: unique(members),
       ...(change && { change }),
-      sites: [...sites.values()].sort(byLocation).slice(0, 50), siteCount: sites.size,
+      sites: siteLimit ? [...sites.values()].sort(byLocation).slice(0, siteLimit) : [], siteCount: sites.size,
       evidence: [...evidence.values()].sort(byLocation).slice(0, 50), evidenceCount: evidence.size
     }];
   }).sort((a, b) => byId(a.from, b.from) || byId(a.to, b.to) || byId(a.kind, b.kind));
@@ -382,6 +412,6 @@ function visibleGraph(unified, { expanded = [], selected, selectedIds = selected
   return { nodes: displayed, edges };
 }
 
-const api = { composeUnified, visibleGraph };
+const api = { composeUnified, visibleGraph, rankComponentFiles };
 if (typeof module === 'object' && module.exports) module.exports = api;
 else globalThis.UnifiedModel = api;

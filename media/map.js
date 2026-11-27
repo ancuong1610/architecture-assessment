@@ -57,10 +57,14 @@ const gitView = createGitView({ send, redraw: () => { if (state.tab === 'git') r
 let pendingUnifiedFocus
 let showLegacyArchitecture = false
 let unifiedImport = false
-let unifiedTourSeen = remembered.unifiedTourSeen || false
+let unifiedTourSeen = remembered.unifiedTourSeen === true
 const unifiedView = typeof createUnifiedView === 'function' ? createUnifiedView({
-  send, redraw: () => { if (state.tab === 'architecture') render() }, tourSeen: unifiedTourSeen,
-  rememberTour: () => { unifiedTourSeen = true; persist() },
+  send, redraw: () => { if (state.tab === 'architecture') render() }, tourSeen: unifiedTourSeen ? true : null,
+  rememberTour: () => {
+    unifiedTourSeen = true
+    persist()
+    send('unified-tour-seen')
+  },
   onSelection: ids => { if (!ids.length || !unifiedView.isComparing()) publishUnifiedSelection(ids) }
 }) : undefined
 
@@ -341,7 +345,7 @@ function render() {
         banner.append(status, update)
         app.append(banner)
       }
-      if (!showLegacyArchitecture && unifiedView?.render(app)) break
+      if (!showLegacyArchitecture && unifiedView?.render(app, { building: state.buildingSystem })) break
       if (legacyArchitecture()) renderMap()
       else architecture.render(app, { showLastTurn: state.lastTurnVisible, building: state.buildingSystem })
       break
@@ -1155,6 +1159,8 @@ function renderAssessment() {
 window.addEventListener('message', ({ data }) => {
   if (typeof data?.type === 'string' && data.type.startsWith('git-')) {
     gitView.receive(data)
+  } else if (data?.type === 'unified-tour-seen') {
+    unifiedView?.receive(data)
   } else if (['unified', 'unified-missing', 'unified-error', 'unified-compare-status'].includes(data?.type)) {
     if (data.type !== 'unified-compare-status') unifiedImport = !!data.imported
     if (data.reveal && unifiedView) {
@@ -1214,4 +1220,4 @@ window.addEventListener('resize', () => {
 })
 
 render()
-send('ready')
+send('ready', unifiedView && unifiedTourSeen ? { unifiedTourSeen: true } : {})

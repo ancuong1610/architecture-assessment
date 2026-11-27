@@ -320,7 +320,7 @@ function compareRelations(base, head, resolve, evidence) {
   });
 }
 
-function diffAnalyses(base, head, { changedLines, changedFiles } = {}) {
+function diffAnalyses(base, head, { changedLines, changedFiles, fileComparison = false } = {}) {
   const git = gitEvidence(changedLines, changedFiles);
   const index = (analysis, side) => ({ files: analysis.files, methods: new Map([...analysis.methods.values()]
     .map(method => [methodKey(method, side, git), method])) });
@@ -357,6 +357,9 @@ function diffAnalyses(base, head, { changedLines, changedFiles } = {}) {
       unknown.push({ kind: 'content-unknown', name: file.file, detail: 'File membership changed without comparable methods',
         ...(hasLine(file) && file) });
     }
+    if (fileComparison && formation && !before.files.size && !after.files.size) {
+      unknown.push({ kind: 'content-unknown', detail: 'No source files were recorded for this component' });
+    }
     source.unknownCount = unknown.length;
     if (unknown.length && source.status === 'unchanged') source.status = 'content-unknown';
     const { movedIn, movedOut, indexedIn, indexedOut } = membership;
@@ -366,9 +369,10 @@ function diffAnalyses(base, head, { changedLines, changedFiles } = {}) {
       source.reasons.length === (formation === 'formed' ? after.methods.size : before.methods.size) &&
       source.reasons.every(reason => reason.kind === sourceIdentity);
     const anchor = moves[0] ?? indexedIn[0] ?? indexedOut[0] ?? [...membership.filesIn, ...membership.filesOut].find(hasLine);
-    const status = formation ? allSource ? (formation === 'formed' ? 'added' : 'deleted') :
-      anchor ? 'regrouped' : 'content-unknown' : source.reasons.length ? 'modified' : moves.length ? 'regrouped' :
-      source.unknownCount ? 'content-unknown' : 'unchanged';
+    const membershipChange = formation && (fileComparison || allSource);
+    const status = membershipChange ? (formation === 'formed' ? 'added' : 'deleted') :
+      formation ? (anchor ? 'regrouped' : 'content-unknown') :
+      source.reasons.length ? 'modified' : moves.length ? 'regrouped' : source.unknownCount ? 'content-unknown' : 'unchanged';
     const reasons = [...source.reasons, ...moves];
     if (formation && !allSource) {
       reasons.push({ ...anchor, kind: formation, detail: formation === 'formed' ? 'Component formed' : 'Component dissolved' });

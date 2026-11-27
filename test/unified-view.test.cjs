@@ -2,9 +2,17 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const Module = require('node:module');
+const { tmpdir } = require('node:os');
+const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
-const { measureCard, measuredCardSize, edgeLabels, agentFocusTarget, documentCounts, evidencePayload } =
+const cytoscape = require('cytoscape');
+const ELK = require('elkjs');
+const UnifiedModel = require('../src/unified-model.cjs');
+const { MODEL_PATH } = require('../src/system-model.cjs');
+const { analysis } = require('./fixtures/unified-map.cjs');
+const { measureCard, measuredCardSize, edgeLabels, agentFocusTarget, documentCounts, evidencePayload, boxTitles } =
   require('../media/unified-view.js');
 
 const measure = (text, part) => text.length * ({ title: 8, kind: 6, counts: 7 }[part]);
@@ -17,19 +25,198 @@ class InspectorElement {
   constructor(tag) {
     this.tag = tag;
     this.children = [];
-    this.classList = { add() {} };
+    this.dataset = {};
+    this.style = { setProperty() {} };
+    this.className = '';
+    this.classList = {
+      contains: name => this.className.split(' ').includes(name),
+      add: name => this.classList.toggle(name, true),
+      remove: name => this.classList.toggle(name, false),
+      toggle: (name, force) => {
+        const classes = new Set(this.className.split(' ').filter(Boolean));
+        if (force ?? !classes.has(name)) classes.add(name);
+        else classes.delete(name);
+        this.className = [...classes].join(' ');
+      }
+    };
     this.callbacks = new Map();
   }
-  append(...children) { this.children.push(...children); }
-  replaceChildren() { this.children = []; }
+  get childNodes() { return this.children; }
+  get isConnected() { return !!this.parentElement; }
+  get lastElementChild() { return this.children.at(-1); }
+  get clientWidth() { return 780; }
+  get clientHeight() { return 510; }
+  getContext() { return { measureText: text => ({ width: measure(text, 'title') }) }; }
+  getBoundingClientRect() { return { width: 200, height: 0 }; }
+  focus() { this.focused = true; }
+  append(...children) {
+    for (const child of children) {
+      if (child instanceof InspectorElement) {
+        child.remove();
+        child.parentElement = this;
+      }
+      this.children.push(child);
+    }
+  }
+  remove() {
+    if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(child => child !== this);
+    this.parentElement = undefined;
+  }
+  replaceChildren(...children) {
+    for (const child of this.children) if (child instanceof InspectorElement) child.parentElement = undefined;
+    this.children = [];
+    this.append(...children);
+  }
   setAttribute() {}
+  removeAttribute(name) { if (name === 'data-layout') delete this.dataset.layout; }
   addEventListener(event, callback) { this.callbacks.set(event, callback); }
+  dispatch(event, data = {}) { this.callbacks.get(event)?.({ stopPropagation() {}, ...data }); }
+  contains(node) { return this.matches(element => element === node).length > 0; }
+  closest(selector) {
+    const tags = selector.split(', ');
+    for (let node = this; node; node = node.parentElement) if (tags.includes(node.tag)) return node;
+  }
+  querySelectorAll(selector) {
+    if (selector === 'button:not(:disabled)') return this.matches(el => el.tag === 'button' && !el.disabled);
+    assert.ok(selector.startsWith('.'), selector);
+    return this.matches(el => el.classList.contains(selector.slice(1))).slice(this.classList.contains(selector.slice(1)) ? 1 : 0);
+  }
+  querySelector(selector) { return this.querySelectorAll(selector)[0]; }
+  matches(predicate) {
+    return [this, ...this.children.flatMap(child => child instanceof InspectorElement ? child.matches(predicate) : [])]
+      .filter(predicate);
+  }
   find(tag) {
-    return [this, ...this.children.flatMap(child => child instanceof InspectorElement ? child.find(tag) : [])]
-      .filter(element => element.tag === tag);
+    return this.matches(element => element.tag === tag);
   }
   get text() { return [this.textContent, ...this.children.map(child => child.text ?? child)].join(' '); }
 }
+
+function webview({ t, tourSeen = true, rememberTour, map = false, layoutError, mountError } = {}) {
+  const filename = require.resolve('../media/unified-view.js');
+  const container = new InspectorElement('main');
+  const window = new InspectorElement('window');
+  const document = new InspectorElement('document');
+  document.createElement = tag => new InspectorElement(tag);
+  const messages = [];
+  const selections = [];
+  const layouts = [];
+  const errors = [];
+  let cy;
+  let layoutRun;
+  const palette = { added: '#25754c', modified: '#865b12', deleted: '#a13e47', accent: '#005b9f' };
+  const context = {
+    document,
+    window,
+    console: { error: (...args) => errors.push(args) },
+    Element: InspectorElement,
+    MutationObserver: class { observe() {} },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    UnifiedModel: t ? UnifiedModel : { visibleGraph: () => ({ nodes: [], edges: [] }) },
+    getComputedStyle: () => ({
+      fontFamily: 'sans-serif',
+      getPropertyValue: name => name === '--mono' ? 'monospace' : palette[name.slice(10)] ?? '#333333'
+    }),
+    requestAnimationFrame: callback => setImmediate(callback),
+    ELK: class extends ELK {
+      layout(graph) {
+        layouts.push(graph.layoutOptions['elk.algorithm']);
+        layoutRun = layoutError ? Promise.reject(layoutError) : super.layout(structuredClone(graph));
+        return layoutRun;
+      }
+    },
+    cytoscape({ container: canvas, ...options }) {
+      if (mountError) throw mountError;
+      cy = cytoscape({ ...structuredClone(options), headless: true, styleEnabled: true });
+      const add = cy.add.bind(cy);
+      cy.add = elements => add(structuredClone(elements));
+      const layout = cy.layout.bind(cy);
+      cy.layout = ({ positions, ...options }) => layout({ ...options, positions: node => structuredClone(positions(node)) });
+      // Cytoscape tests the constructor of plain objects, which differ across VM realms.
+      const zoom = cy.zoom.bind(cy), panBy = cy.panBy.bind(cy);
+      cy.zoom = options => zoom(structuredClone(options));
+      cy.panBy = offset => panBy(structuredClone(offset));
+      cy.renderer().getEdgeMidpoint = edge => {
+        const from = edge.source().position(), to = edge.target().position();
+        return { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 };
+      };
+      cy.width = () => canvas.clientWidth;
+      cy.height = () => canvas.clientHeight;
+      t.after(() => cy.destroy());
+      return cy;
+    }
+  };
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync(filename, 'utf8'), context, { filename });
+  let view;
+  if (map) {
+    const filename = require.resolve('../media/map.js');
+    document.querySelector = selector => selector === '#app' ? container : null;
+    Object.assign(context, { acquireVsCodeApi: () => ({ getState: () => ({}), setState() {},
+      postMessage: message => messages.push(structuredClone(message)) }),
+      createArchitectureView: () => ({ setSnapshot() {}, render() {} }),
+      createGitView: () => ({}) });
+    vm.runInContext(fs.readFileSync(filename, 'utf8'), context, { filename });
+  } else {
+    view = context.createUnifiedView({ send: type => messages.push(type), redraw: () => view.render(container),
+      tourSeen, rememberTour, onSelection: ids => selections.push(Array.from(ids)) });
+  }
+  async function settled(error) {
+    await Promise.resolve();
+    let run;
+    do {
+      run = layoutRun;
+      await run?.catch(() => {});
+      await new Promise(resolve => setImmediate(resolve));
+    } while (run !== layoutRun);
+    const state = container.querySelector('.unified-state');
+    assert.equal(state.hidden, !error, state.textContent);
+    if (error) assert.match(state.textContent, error);
+  }
+  return { view, container, window, document, messages, selections, layouts, errors, settled, get cy() { return cy; } };
+}
+
+test('the local map offers a runtime build in the overview and canvas legend', () => {
+  const { view, container, messages } = webview();
+  const model = { nodes: [], flows: [] };
+  view.receive({ type: 'unified', model });
+  const buildButtons = () => container.find('button').filter(button => button.textContent === 'Build architecture map');
+  assert.equal(buildButtons().length, 2);
+  assert.match(container.find('aside')[0].text, /The running-system layer is unavailable for this workspace/);
+  for (const button of buildButtons()) button.callbacks.get('click')();
+  assert.deepEqual(messages, ['build-system', 'build-system']);
+  view.render(container, { building: true });
+  const busy = container.find('button').filter(button => button.textContent === 'Building architecture map…');
+  assert.equal(busy.length, 2);
+  assert.ok(busy.every(button => button.disabled));
+  view.receive({ type: 'unified', model, modelFingerprint: 'built' });
+  assert.match(container.text, /The running-system layer has no detected runtime boxes/);
+  view.receive({ type: 'unified', model, imported: true });
+  assert.equal(buildButtons().length, 0);
+  assert.doesNotMatch(container.text, /The running-system layer/);
+  view.receive({ type: 'unified', model: { nodes: [{ id: 'app', source: 'runtime' }] } });
+  assert.equal(buildButtons().length, 0);
+});
+
+test('comparison progress survives a same-ID document refresh and safe mode is Git-only', () => {
+  const { view, container } = webview();
+  const model = { nodes: [], flows: [], comparison: { base: 'base.json', head: 'head.json' } };
+  const controls = () => container.find('button').filter(button => ['Compare with…', 'Swap'].includes(button.textContent));
+  const compare = { type: 'unified', model, comparisonId: 1, comparisonKind: 'file' };
+  view.receive(compare);
+  assert.doesNotMatch(container.text, /Branch analyses use safe mode/);
+  view.receive({ type: 'unified-compare-status', state: 'running', message: 'Analyzing the committed trees…' });
+  assert.equal(controls().length, 2);
+  assert.ok(controls().every(button => button.disabled));
+  view.receive({ ...compare, intentNote: 'Document checks refreshed.' });
+  assert.ok(controls().every(button => button.disabled));
+  assert.match(container.text, /Analyzing the committed trees/);
+  view.receive({ ...compare, comparisonId: 2, comparisonKind: 'git' });
+  assert.match(container.text, /Branch analyses use safe mode/);
+  view.receive({ type: 'unified-compare-status', state: 'idle' });
+  assert.ok(controls().every(button => !button.disabled));
+  assert.doesNotMatch(container.text, /Analyzing the committed trees/);
+});
 
 function inspector(overrides) {
   const filename = require.resolve('../media/unified-view.js');
@@ -200,4 +387,664 @@ test('groups document claims in inspector order and budgets space for both card 
   assert.deepEqual(withDocs.badges.map(([label]) => label), ['docs 15', '3 contradicted']);
   assert.ok(withDocs.width > measureCard(card(), measure).width);
   assert.deepEqual(measureCard(card({ documentCounts: { total: 1, contradicted: 0 } }), measure).badges.map(([label]) => label), ['docs 1']);
+});
+
+const box = (id, children = [], parent = null) => ({
+  id, title: id, parent, children, canExpand: children.length > 0, files: [], kind: 'component', source: 'codeboarding'
+});
+const flow = (from, to, status, kind = 'http') => ({
+  id: from + to, kind, label: from + ' to ' + to, isStatic: true,
+  projections: [{ from, to, rows: [{ file: 'src/api.js', line: 1 }],
+    ...(status && { change: { status, reasons: [] } }) }]
+});
+const modelFor = (nodes, relations = [], flows = []) => ({ nodes, relations, flows, comparison: undefined });
+const receiveModel = (view, model) => view.receive({ type: 'unified', model, comparisonId: model.comparison && 1 });
+const byText = (container, text) => container.find('button').find(button => button.textContent === text);
+const currentCard = (container, id) => container.querySelector('.unified-overlay')
+  .querySelectorAll('.unified-card').find(card => card.dataset.node === id);
+
+test('duplicate titles use the original parent only when distinct listed boxes share a title', () => {
+  const customer = box('Customer app');
+  const staff = box('Staff app');
+  const a = { ...box('routes-a', [], customer.id), title: 'Routes' };
+  const b = { ...box('routes-b', [], staff.id), title: 'Routes' };
+  const nodes = new Map([customer, staff, a, b].map(node => [node.id, node]));
+  assert.deepEqual([...boxTitles([a, a, customer], nodes)], [[a.id, 'Routes'], [customer.id, 'Customer app']]);
+  assert.deepEqual([...boxTitles([{ ...a, parent: null }, b], nodes)],
+    [[a.id, 'Routes · Customer app'], [b.id, 'Routes · Staff app']]);
+  assert.equal(nodes.get(a.id).title, 'Routes');
+});
+
+test('duplicate sibling and root titles use the shortest distinguishing folder suffix or box ID', () => {
+  const backend = box('Backend');
+  const items = [
+    { ...box('users', [], backend.id), title: 'Routes', files: ['api/users/routes/a.js', 'api/users/routes/b.js'] },
+    { ...box('billing', [], backend.id), title: 'Routes', files: ['api/billing/routes/a.js'] },
+    { ...box('public', [], backend.id), title: 'Routes', files: ['api/public/index.js'] },
+    { ...box('cb:a'), title: 'Helper', files: ['tools/run.js'] },
+    { ...box('cb:b'), title: 'Helper', files: ['tools/read.js'] },
+    { ...box('cb:c'), title: 'Worker', files: ['api/jobs/start.js'] },
+    { ...box('cb:d'), title: 'Worker', files: ['api/runner/start.js'] }
+  ];
+  const nodes = new Map([backend, ...items].map(node => [node.id, node]));
+  assert.deepEqual([...boxTitles(items, nodes).values()], [
+    'Routes · users/routes', 'Routes · billing/routes', 'Routes · public', 'Helper · cb:a', 'Helper · cb:b',
+    'Worker · jobs', 'Worker · runner'
+  ]);
+});
+
+test('duplicate titles identify the parent in overview, cards, the inspector breadcrumb and relations', async t => {
+  const { view, container, settled } = webview({ t });
+  const nodes = [box('Customer app', ['routes-a']), box('Staff app', ['routes-b']), box('Peer'),
+    { ...box('routes-a', [], 'Customer app'), title: 'Routes' }, { ...box('routes-b', [], 'Staff app'), title: 'Routes' }];
+  receiveModel(view, modelFor(nodes, [], [flow('Peer', 'routes-a'), flow('routes-b', 'Peer')]));
+  await settled();
+  const panel = container.querySelector('.unified-panel');
+  const labels = ['Routes · Customer app', 'Routes · Staff app'];
+  for (const label of labels) assert.ok(byText(panel, label));
+  currentCard(container, 'Customer app').querySelector('.unified-expand').dispatch('click');
+  await settled();
+  assert.equal(currentCard(container, 'routes-a').querySelector('.unified-box-title').textContent, 'Routes');
+  currentCard(container, 'Staff app').querySelector('.unified-expand').dispatch('click');
+  await settled();
+  for (const [index, id] of ['routes-a', 'routes-b'].entries()) {
+    assert.equal(currentCard(container, id).querySelector('.unified-box-title').textContent, labels[index]);
+  }
+  currentCard(container, 'routes-a').querySelector('.unified-box-title').dispatch('click');
+  assert.ok(byText(panel.querySelector('.unified-panel-breadcrumb'), labels[0]));
+  currentCard(container, 'Peer').querySelector('.unified-box-title').dispatch('click');
+  const relations = panel.querySelectorAll('.unified-panel-relation-summary').map(summary => summary.textContent);
+  for (const label of labels) assert.ok(relations.some(title => title.includes(label)), relations.join('\n'));
+});
+
+test('collapsing a selected descendant publishes its frame once and preserves visible picks and edge numbering', async t => {
+  const { view, container, selections, settled } = webview({ t });
+  receiveModel(view, modelFor([box('Frame', ['Child']), box('Child', [], 'Frame'), box('Other')], [],
+    [flow('Child', 'Other')]));
+  await settled();
+  currentCard(container, 'Frame').querySelector('.unified-expand').dispatch('click');
+  await settled();
+  for (const name of ['Frame', 'Other', 'Child']) {
+    currentCard(container, name).querySelector('.unified-box-title').dispatch('click', { ctrlKey: true });
+  }
+  assert.deepEqual(selections.at(-1), ['Frame', 'Other', 'Child']);
+  const before = selections.length;
+  currentCard(container, 'Frame').querySelector('.unified-expand').dispatch('click');
+  await settled();
+  assert.equal(selections.length, before + 1);
+  assert.deepEqual(selections.at(-1), ['Other', 'Frame']);
+  assert.equal(currentCard(container, 'Child'), undefined);
+  assert.match(container.find('aside')[0].text, /1\. Other/);
+  assert.equal(container.querySelector('.unified-edge-number').textContent, 1);
+});
+
+test('layout ignores selection, edge mode and relation order and updates on endpoint changes', async t => {
+  const { view, container, layouts, settled } = webview({ t });
+  const nodes = [box('A'), box('B'), box('C')];
+  const relations = [flow('A', 'B', undefined, 'calls'), flow('B', 'C', undefined, 'calls')];
+  receiveModel(view, modelFor(nodes, relations));
+  await settled();
+  assert.deepEqual(layouts, ['layered']);
+  const menu = container.find('select')[0];
+  menu.value = 'all';
+  menu.dispatch('change');
+  currentCard(container, 'A').querySelector('.unified-box-title').dispatch('click');
+  receiveModel(view, modelFor(nodes, [...relations].reverse()));
+  await settled();
+  assert.deepEqual(layouts, ['layered']);
+  receiveModel(view, modelFor(nodes, [relations[0], flow('A', 'C', undefined, 'calls')]));
+  await settled();
+  assert.deepEqual(layouts, ['layered', 'layered']);
+});
+
+test('Changes hover dims unrelated statuses, preserves the active stroke colour and clears on exit and blur', async t => {
+  const web = webview({ t });
+  const { view, container, window } = web;
+  receiveModel(view, { ...modelFor([box('A'), box('B'), box('C')], [],
+    [flow('A', 'B', 'added'), flow('B', 'C', 'deleted')]), comparison: { base: 'old', head: 'new' } });
+  await web.settled();
+  const [added, deleted] = web.cy.edges();
+  const addedColor = added.style('line-color');
+  const baseWidth = added.numericStyle('width');
+  const canvas = container.querySelector('.unified-canvas');
+  for (const [target, event] of [[canvas, 'mouseleave'], [window, 'blur']]) {
+    added.emit('mousemove');
+    assert.ok(deleted.hasClass('unified-dim'));
+    assert.equal(added.style('line-color'), addedColor);
+    assert.ok(added.numericStyle('width') > baseWidth);
+    assert.match(container.querySelector('.unified-edge-label').textContent, /A to B/);
+    target.dispatch(event);
+    assert.equal(deleted.hasClass('unified-dim'), false);
+    assert.equal(added.hasClass('unified-hovered'), false);
+    assert.equal(container.querySelector('.unified-edge-label'), undefined);
+  }
+});
+
+test('pointer movement restores hover on the same edge after leaving or blurring', async t => {
+  const web = webview({ t });
+  receiveModel(web.view, modelFor([box('A'), box('B')], [], [flow('A', 'B')]));
+  await web.settled();
+  const edge = web.cy.edges().first();
+  const canvas = web.container.querySelector('.unified-canvas');
+  edge.emit('mousemove');
+  assert.ok(edge.hasClass('unified-hovered'));
+  for (const [target, event] of [[canvas, 'mouseleave'], [web.window, 'blur']]) {
+    target.dispatch(event);
+    assert.equal(edge.hasClass('unified-hovered'), false);
+    edge.emit('mousemove');
+    assert.equal(edge.hasClass('unified-hovered'), true);
+    const label = web.container.querySelector('.unified-edge-label');
+    assert.ok(label);
+    edge.emit('mousemove');
+    assert.equal(web.container.querySelector('.unified-edge-label'), label);
+  }
+  web.cy.emit('mousemove');
+  assert.equal(edge.hasClass('unified-hovered'), false);
+});
+
+test('call site pagination reaches site 51 and preserves its source side', () => {
+  const sites = Array.from({ length: 60 }, (_, i) => ({ file: 'src/api.js', line: i + 1, revisionSide: 'base' }));
+  const edge = { id: 'calls', kind: 'calls', label: 'Calls', from: 'cb:api', to: 'cb:domain', sites, siteCount: sites.length };
+  const opened = [];
+  const panel = inspector({ graph: { edges: [edge] }, edgeSelection: edge.id, openCode: (...args) => opened.push(args) });
+  assert.match(panel.text, /Showing 1–50 of 60 call sites/);
+  assert.equal(byText(panel, 'Call site · src/api.js:51'), undefined);
+  byText(panel, 'Next').dispatch('click');
+  assert.match(panel.text, /Showing 51–60 of 60 call sites/);
+  assert.equal(byText(panel, 'Next').disabled, true);
+  byText(panel, 'Call site · src/api.js:51').dispatch('click');
+  assert.deepEqual(opened, [['src/api.js', 51, 'base']]);
+  byText(panel, 'Previous').dispatch('click');
+  assert.equal(byText(panel, 'Previous').disabled, true);
+  assert.ok(byText(panel, 'Call site · src/api.js:1'));
+});
+
+test('expanded frames stay dashed for every comparison status', async t => {
+  const web = webview({ t });
+  const { view, container } = web;
+  const statuses = ['added', 'modified', 'deleted', 'regrouped', 'unchanged', 'runtime-unavailable', 'content-unknown'];
+  const nodes = statuses.flatMap(status => [
+    { ...box(status, [status + '-child']), change: { status, reasons: [] } }, box(status + '-child', [], status)
+  ]);
+  receiveModel(view, { ...modelFor(nodes), comparison: { base: 'old', head: 'new' } });
+  await web.settled();
+  for (const status of statuses) currentCard(container, status).querySelector('.unified-expand').dispatch('click');
+  await web.settled();
+  for (const status of statuses) {
+    const frame = web.cy.getElementById(status);
+    assert.ok(frame.hasClass('change-' + status));
+    assert.equal(frame.style('border-style'), 'dashed');
+  }
+});
+
+test('the edge mode select supports hold H and Escape and the tour handles a leaf without relations', async t => {
+  const { view, container, window, selections, settled } = webview({ t });
+  receiveModel(view, modelFor([box('Leaf')]));
+  await settled();
+  const target = container.find('select')[0];
+  target.focus();
+  const press = key => window.dispatch('keydown', { key, target });
+  const help = container.querySelector('.unified-help');
+  press('h');
+  assert.equal(help.hidden, false);
+  assert.match(help.text, /click \+/);
+  window.dispatch('keyup', { key: 'h', target });
+  assert.equal(help.hidden, true);
+  currentCard(container, 'Leaf').querySelector('.unified-box-title').dispatch('click');
+  press('Escape');
+  assert.deepEqual(selections.at(-1), []);
+  byText(container, 'Take a tour').dispatch('click');
+  const tour = container.querySelector('.unified-tour');
+  byText(tour, 'Next').dispatch('click');
+  assert.match(tour.text, /no visible relations/);
+  byText(tour, 'Next').dispatch('click');
+  assert.match(tour.text, /Select a box to see its description/);
+  byText(tour, 'Next').dispatch('click');
+  byText(tour, 'Next').dispatch('click');
+  assert.match(tour.text, /no expandable boxes/);
+  press('Escape');
+  assert.equal(tour.hidden, true);
+});
+
+test('an unseen panel waits for the host flag and visibility before starting the automatic tour', async t => {
+  let saved = 0;
+  const first = webview({ t, tourSeen: null, rememberTour: () => saved++ });
+  const model = modelFor([box('Leaf')]);
+  receiveModel(first.view, model);
+  assert.equal(first.container.querySelector('.unified-tour').hidden, true);
+  first.document.visibilityState = 'hidden';
+  first.view.receive({ type: 'unified', model, tourSeen: false });
+  assert.equal(first.container.querySelector('.unified-tour').hidden, true);
+  first.document.visibilityState = 'visible';
+  first.document.dispatch('visibilitychange');
+  assert.equal(first.container.querySelector('.unified-tour').hidden, false);
+  assert.equal(saved, 1);
+  await first.settled();
+});
+
+async function extensionHost(t, { seen = false, analysisOnDisk = true } = {}) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), 'unified-view-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const analysisFile = path.join(root, '.codeboarding', 'analysis.json');
+  function publishAnalysis() {
+    fs.mkdirSync(path.dirname(analysisFile), { recursive: true });
+    fs.writeFileSync(analysisFile, JSON.stringify(analysis));
+  }
+  if (analysisOnDisk) publishAnalysis();
+  const exportFile = path.join(root, 'export.json');
+  fs.writeFileSync(exportFile, JSON.stringify({ ...analysis, description: 'Imported export' }));
+  const tourKey = 'architectureAssessment.unifiedTourSeen';
+  const stored = new Map([[tourKey, seen]]);
+  stored.update = async (key, value) => stored.set(key, value);
+  const commands = new Map();
+  const panels = [];
+  const notices = [];
+  const errors = [];
+  const disposable = { dispose() {} };
+  const host = { panels, notices, errors, analysisFile, root, stored, tourKey, exportFile };
+  const vscode = {
+    ViewColumn: { Active: 1 },
+    ProgressLocation: { Notification: 15 },
+    Uri: { file: fsPath => ({ fsPath }), joinPath: (uri, ...parts) => ({ fsPath: path.join(uri.fsPath, ...parts) }) },
+    RelativePattern: class {},
+    commands: { registerCommand: (id, run) => commands.set(id, run) },
+    workspace: {
+      isTrusted: true,
+      workspaceFolders: [{ uri: { scheme: 'file', fsPath: root } }],
+      getConfiguration: () => ({ get: (_, fallback) => fallback }),
+      registerTextDocumentContentProvider: () => disposable,
+      onDidCloseTextDocument: () => disposable,
+      onDidSaveTextDocument: () => disposable,
+      createFileSystemWatcher: () => ({ onDidCreate() {}, onDidChange() {}, onDidDelete() {}, dispose() {} })
+    },
+    window: {
+      createWebviewPanel() {
+        const panel = {
+          sent: [], revealed: 0, reveal() { this.revealed++; },
+          webview: {
+            asWebviewUri: uri => uri.fsPath,
+            onDidReceiveMessage: fn => { panel.receive = fn; },
+            postMessage(data) {
+              panel.sent.push(data);
+              panel.client?.window.dispatch('message', { data });
+            }
+          },
+          onDidDispose: fn => { panel.dispose = fn; }
+        };
+        panels.push(panel);
+        return panel;
+      },
+      showQuickPick: () => 'Analysis file',
+      showOpenDialog: () => [{ fsPath: exportFile, scheme: 'file' }],
+      showInformationMessage(message, action) { notices.push([message, action]); return host.informationAction; },
+      showErrorMessage: message => errors.push(message),
+      withProgress(_options, run) {
+        let cancel;
+        return run({ report({ message }) { if (message === host.cancelOnProgress) cancel(); } },
+          { onCancellationRequested(fn) { cancel = fn; return disposable; } });
+      }
+    }
+  };
+  const extension = require.resolve('../src/extension.cjs');
+  const load = Module._load;
+  Module._load = function (id, ...args) {
+    if (id === 'vscode') return vscode;
+    const exports = load.call(this, id, ...args);
+    if (id !== './cb-engine.cjs') return exports;
+    return { ...exports, validateEngine: async () => 'test-engine', async runCodeBoarding(_root, { signal, onProgress }) {
+      onProgress('Analyzing source');
+      signal.throwIfAborted();
+      publishAnalysis();
+    } };
+  };
+  try {
+    require(extension).activate({ subscriptions: [], globalState: stored,
+      extensionUri: { fsPath: path.resolve(__dirname, '..') }, globalStorageUri: { fsPath: root } });
+  } finally {
+    Module._load = load;
+    delete require.cache[extension];
+  }
+  t.after(() => panels.forEach(panel => panel.dispose?.()));
+  host.open = async client => {
+    await commands.get('architectureAssessment.open')();
+    const panel = panels.at(-1);
+    panel.client = client;
+    return panel;
+  };
+  host.analyze = () => commands.get('architectureAssessment.analyzeCodeBoarding')();
+  return host;
+}
+
+test('a fresh map routes its ready message through the extension and uses the stored tour flag', async t => {
+  const web = webview({ t, map: true });
+  const { window, container, messages, settled } = web;
+  const host = await extensionHost(t, { seen: true });
+  const panel = await host.open(web);
+  assert.deepEqual(messages, [{ type: 'ready' }]);
+  for (const message of [...messages]) await panel.receive(message);
+  assert.equal(panel.sent.find(message => message.type === 'unified')?.tourSeen, true);
+  await settled();
+  const tour = container.querySelector('.unified-tour');
+  assert.equal(tour.hidden, true);
+  window.dispatch('message', { data: { type: 'snapshot', snapshot: { nodes: [], edges: [] } } });
+  assert.equal(tour.hidden, true);
+  assert.deepEqual(messages, [{ type: 'ready' }]);
+  byText(container, 'Take a tour').dispatch('click');
+  assert.equal(tour.hidden, false);
+  byText(tour, '×').dispatch('click');
+  assert.equal(tour.hidden, true);
+});
+
+test('a hidden map skips the automatic tour after another panel records it', async t => {
+  const host = await extensionHost(t);
+  const hidden = webview({ t, map: true });
+  const visible = webview({ t, map: true });
+  hidden.document.visibilityState = 'hidden';
+  const background = await host.open(hidden);
+  const foreground = await host.open(visible);
+  await background.receive(hidden.messages[0]);
+  await foreground.receive(visible.messages[0]);
+  await foreground.receive(visible.messages.find(message => message.type === 'unified-tour-seen'));
+  await hidden.settled();
+  await visible.settled();
+  assert.equal(host.stored.get(host.tourKey), true);
+  const tour = hidden.container.querySelector('.unified-tour');
+  assert.equal(tour.hidden, true);
+  hidden.document.visibilityState = 'visible';
+  hidden.document.dispatch('visibilitychange');
+  assert.equal(tour.hidden, true);
+  assert.deepEqual(hidden.messages, [{ type: 'ready' }]);
+});
+
+test('a corrupt stored model is shown as an unavailable running-system layer', async t => {
+  const host = await extensionHost(t, { seen: true });
+  const modelFile = path.join(host.root, MODEL_PATH);
+  fs.mkdirSync(path.dirname(modelFile));
+  fs.writeFileSync(modelFile, 'corrupt model');
+  const web = webview({ t, map: true });
+  const panel = await host.open(web);
+  await panel.receive(web.messages[0]);
+  await web.settled();
+  assert.match(web.container.querySelector('.unified-runtime-notice').text, /running-system layer is unavailable/);
+  assert.ok(byText(web.container, 'Build architecture map'));
+  assert.equal(fs.readFileSync(modelFile, 'utf8'), 'corrupt model');
+});
+
+test('analysis completion prefers a local panel and offers Open map when only imports and comparisons remain', async t => {
+  const host = await extensionHost(t);
+  const local = await host.open();
+  await local.receive({ type: 'ready' });
+  const imported = await host.open();
+  await imported.receive({ type: 'ready' });
+  await imported.receive({ type: 'import' });
+  assert.equal(imported.sent.findLast(message => message.type === 'unified').imported, true);
+  const compared = await host.open();
+  await compared.receive({ type: 'ready' });
+  await compared.receive({ type: 'unified-compare' });
+  assert.equal(compared.sent.findLast(message => message.type === 'unified').comparisonKind, 'file');
+  const lastComparison = compared.sent.findLast(message => message.type === 'unified');
+  const lastImport = imported.sent.findLast(message => message.type === 'unified');
+  compared.active = true;
+  await host.analyze();
+  assert.equal(local.revealed, 1);
+  assert.equal(local.sent.findLast(message => message.type === 'unified').reveal, true);
+  assert.equal(compared.revealed, 0);
+  assert.equal(compared.sent.findLast(message => message.type === 'unified'), lastComparison);
+  assert.equal(imported.sent.findLast(message => message.type === 'unified'), lastImport);
+  assert.deepEqual(host.notices, []);
+  local.dispose();
+  imported.active = true;
+  compared.active = false;
+  host.informationAction = 'Open map';
+  await host.analyze();
+  assert.deepEqual(host.notices, [['CodeBoarding analysis complete.', 'Open map']]);
+  assert.equal(imported.revealed, 0);
+  const fresh = host.panels.at(-1);
+  assert.notEqual(fresh, compared);
+  await fresh.receive({ type: 'ready' });
+  assert.equal(fresh.sent.findLast(message => message.type === 'unified').model.description, analysis.description);
+  assert.deepEqual(host.errors, []);
+});
+
+test('canceling the runtime build after publication still completes analysis', async t => {
+  const host = await extensionHost(t, { analysisOnDisk: false });
+  host.cancelOnProgress = 'Analyzing source';
+  await host.analyze();
+  assert.equal(fs.existsSync(host.analysisFile), false);
+  assert.deepEqual(host.notices, []);
+  host.cancelOnProgress = 'Building the running-system layer';
+  await host.analyze();
+  assert.equal(JSON.parse(fs.readFileSync(host.analysisFile, 'utf8')).description, analysis.description);
+  assert.equal(fs.existsSync(path.join(host.root, MODEL_PATH)), false);
+  assert.deepEqual(host.notices, [['CodeBoarding analysis complete.', 'Open map']]);
+  assert.deepEqual(host.errors, []);
+});
+
+test('the tour updates its current expansion step without replacing its controls', async t => {
+  const web = webview({ t, tourSeen: false });
+  const { view, container } = web;
+  receiveModel(view, modelFor([box('Frame', ['Child']), box('Child', [], 'Frame')]));
+  await web.settled();
+  const tour = container.querySelector('.unified-tour');
+  assert.equal(tour.hidden, false);
+  for (let i = 0; i < 4; i++) byText(tour, 'Next').dispatch('click');
+  const done = byText(tour, 'Done');
+  assert.match(tour.text, /click \+/);
+  currentCard(container, 'Frame').querySelector('.unified-expand').dispatch('click');
+  await web.settled();
+  assert.match(tour.text, /Use the frame controls to collapse/);
+  assert.equal(byText(tour, 'Done'), done);
+  assert.equal(container.querySelector('.unified-view').classList.contains('unified-tour-expand'), false);
+});
+
+test('expand and collapse preserve zoom and anchor the frame header after ELK reflow', async t => {
+  const web = webview({ t });
+  const { view, container } = web;
+  receiveModel(view, modelFor([box('Frame', ['Child']), box('Other'), box('Child', [], 'Frame')], [],
+    [flow('Child', 'Other')]));
+  await web.settled();
+  web.cy.viewport({ zoom: 0.52, pan: { x: 190, y: 106 } });
+  const anchor = () => {
+    const { x1, y1 } = web.cy.getElementById('Frame').renderedBoundingBox({ includeLabels: false, includeOverlays: false });
+    return [x1, y1];
+  };
+  const start = anchor();
+  for (const present of [true, false]) {
+    currentCard(container, 'Frame').querySelector('.unified-expand').dispatch('click');
+    await web.settled();
+    assert.equal(Boolean(currentCard(container, 'Child')), present);
+    assert.equal(web.cy.zoom(), 0.52);
+    anchor().forEach((coordinate, i) => assert.ok(Math.abs(coordinate - start[i]) < 0.01));
+  }
+});
+
+test('expanding fits only the frame when it exceeds the canvas, and collapse preserves that viewport', async t => {
+  const web = webview({ t });
+  const { view, container } = web;
+  const children = ['First', 'Second', 'Third'];
+  receiveModel(view, modelFor([box('Frame', children), box('Other'), ...children.map(id => box(id, [], 'Frame'))], [],
+    [flow('First', 'Second'), flow('Second', 'Third'), flow('Third', 'Other')]));
+  await web.settled();
+  const { cy } = web;
+  const bounds = () => cy.getElementById('Frame').renderedBoundingBox({ includeLabels: false, includeOverlays: false });
+  const toggle = () => currentCard(container, 'Frame').querySelector('.unified-expand').dispatch('click');
+  cy.viewport({ zoom: 2, pan: { x: 550, y: 350 } });
+  toggle();
+  await web.settled();
+  const { x1, y1, x2, y2, w, h } = bounds();
+  const fittedZoom = cy.zoom();
+  assert.ok(fittedZoom < 2 && fittedZoom > 11 / 14, `zoom ${fittedZoom}, frame ${JSON.stringify(bounds())}`);
+  assert.ok(Math.min(780 - w, 510 - h) < 0.01, 'one frame dimension should fill the canvas');
+  assert.ok(x1 >= -0.01 && y1 >= -0.01 && x2 <= 780.01 && y2 <= 510.01, JSON.stringify(bounds()));
+  toggle();
+  await web.settled();
+  assert.equal(cy.zoom(), fittedZoom);
+  assert.ok(Math.abs(bounds().x1 - x1) < 0.01 && Math.abs(bounds().y1 - y1) < 0.01);
+
+  cy.viewport({ zoom: 1, pan: { x: 680, y: 460 } });
+  toggle();
+  await web.settled();
+  assert.equal(cy.zoom(), 1);
+  assert.ok(bounds().x2 <= 780.01 && bounds().y2 <= 510.01);
+});
+
+test('Fit caps title shrinkage and centres the selected box, and scope navigation fits again', async t => {
+  const web = webview({ t });
+  const { view, container } = web;
+  const nodes = Array.from({ length: 12 }, (_, i) => box('Box ' + i));
+  nodes.push(box('Scope', ['Child']), box('Child', [], 'Scope'));
+  receiveModel(view, modelFor(nodes, [], nodes.slice(0, 12).map((node, i) => flow(node.id, nodes[i + 1].id))));
+  await web.settled();
+  assert.equal(web.cy.zoom(), 11 / 14);
+  const frame = () => currentCard(container, 'Scope');
+  frame().querySelector('.unified-box-title').dispatch('click');
+  web.cy.zoom(0.5);
+  byText(container, 'Fit').dispatch('click');
+  assert.equal(web.cy.zoom(), 11 / 14);
+  const { x, y } = web.cy.getElementById('Scope').renderedPosition();
+  assert.ok(Math.abs(x - 390) < 0.01 && Math.abs(y - 255) < 0.01);
+  frame().querySelector('.unified-expand').dispatch('click');
+  await web.settled();
+  web.cy.zoom(0.5);
+  frame().querySelector('.unified-card-tools').find('button')[2].dispatch('click');
+  await web.settled();
+  assert.ok(web.cy.zoom() > 11 / 14);
+  container.querySelector('.unified-breadcrumb').find('button')[0].dispatch('click');
+  await web.settled();
+  assert.equal(web.cy.zoom(), 11 / 14);
+});
+
+test('implicit scope exits fit the repository map again', async t => {
+  const web = webview({ t });
+  const { view, container } = web;
+  const model = modelFor([box('Scope', ['Child']), box('Child', [], 'Scope'), box('Other')], [],
+    [flow('Child', 'Other')]);
+  receiveModel(view, model);
+  await web.settled();
+  const inView = id => {
+    const { x, y } = web.cy.getElementById(id).renderedPosition();
+    assert.ok(x > 0 && x < 780 && y > 0 && y < 510, JSON.stringify({ x, y }));
+  };
+  const enterScope = async () => {
+    if (!currentCard(container, 'Child')) {
+      currentCard(container, 'Scope').querySelector('.unified-expand').dispatch('click');
+      await web.settled();
+    }
+    currentCard(container, 'Scope').querySelector('.unified-card-tools').find('button')[2].dispatch('click');
+    await web.settled();
+    assert.equal(web.cy.getElementById('Other').empty(), true);
+  };
+  await t.test('selecting a component in the overview', async () => {
+    await enterScope();
+    web.cy.viewport({ zoom: 3, pan: { x: 1100, y: 200 } });
+    byText(container.querySelector('.unified-panel'), 'Other').dispatch('click');
+    await web.settled();
+    inView('Other');
+  });
+  await t.test('refreshing after the scope disappears', async () => {
+    await enterScope();
+    web.cy.viewport({ zoom: 3, pan: { x: 1100, y: 200 } });
+    receiveModel(view, modelFor([box('Other')]));
+    await web.settled();
+    inView('Other');
+  });
+});
+
+test('starting, swapping and stopping a comparison fit the map again', async t => {
+  const web = webview({ t });
+  const model = modelFor([box('A'), box('B')], [], [flow('A', 'B')]);
+  const comparison = { ...model, comparison: { base: 'old', head: 'new' } };
+  receiveModel(web.view, model);
+  await web.settled();
+  for (const [name, next, comparisonId] of [
+    ['start', comparison, 1], ['swap', { ...comparison, comparison: { base: 'new', head: 'old' } }, 2],
+    ['stop', model, undefined]
+  ]) {
+    await t.test(name, async () => {
+      web.cy.viewport({ zoom: 2, pan: { x: -1600, y: -540 } });
+      web.view.receive({ type: 'unified', model: next, comparisonId });
+      await web.settled();
+      const { x1, x2, y1, y2 } = web.cy.nodes().renderedBoundingBox();
+      assert.ok(x1 >= 0 && x2 <= 780 && y1 >= 0 && y2 <= 510, JSON.stringify({ x1, x2, y1, y2 }));
+    });
+  }
+  web.view.receive({ type: 'unified', model: comparison, comparisonId: 3 });
+  await web.settled();
+  const pan = { x: -120, y: 80 };
+  web.cy.viewport({ zoom: 1.2, pan });
+  web.view.receive({ type: 'unified', model: comparison, comparisonId: 3, intentNote: 'Checked again.' });
+  await web.settled();
+  assert.equal(web.cy.zoom(), 1.2);
+  assert.deepEqual(web.cy.pan(), pan);
+});
+
+test('expansion and Fit keep the header of a tall frame visible at readable zoom', async t => {
+  const web = webview({ t });
+  const { view, container } = web;
+  const children = Array.from({ length: 21 }, (_, i) => box('Child ' + i, [], 'Frame'));
+  receiveModel(view, modelFor([box('Frame', children.map(node => node.id)), ...children], [],
+    children.slice(1).map((node, i) => flow(children[i].id, node.id))));
+  await web.settled();
+  currentCard(container, 'Frame').querySelector('.unified-expand').dispatch('click');
+  await web.settled();
+  const expanded = web.cy.getElementById('Frame').renderedBoundingBox({ includeLabels: false, includeOverlays: false });
+  assert.ok(expanded.h > 510 && expanded.w <= 780);
+  assert.ok(Math.abs(expanded.x1) < 0.01 && Math.abs(expanded.y1) < 0.01, JSON.stringify(expanded));
+  assert.equal(web.cy.zoom(), 11 / 14);
+  currentCard(container, 'Frame').querySelector('.unified-box-title').dispatch('click');
+  byText(container, 'Fit').dispatch('click');
+  const { y1, h } = web.cy.getElementById('Frame').renderedBoundingBox();
+  assert.ok(h > 510);
+  assert.ok(y1 >= 0 && y1 + 54 * web.cy.zoom() < 510);
+  assert.equal(web.cy.zoom(), 11 / 14);
+});
+
+test('a failed ELK layout retains the arrangement error', async t => {
+  const web = webview({ t, layoutError: new Error('ELK rejected the graph') });
+  receiveModel(web.view, modelFor([box('Frame')]));
+  await web.settled(/^Could not arrange this graph\./);
+  assert.deepEqual(web.layouts, ['layered']);
+  assert.equal(web.cy, undefined);
+  assert.deepEqual(web.errors, []);
+});
+
+test('a mount failure after successful ELK layout reports a draw error and logs the exception', async t => {
+  const error = new Error('Cytoscape failed to initialize');
+  const web = webview({ t, mountError: error });
+  receiveModel(web.view, modelFor([box('Frame')]));
+  await web.settled(/^Could not draw the map\. Refresh the map\.$/);
+  assert.deepEqual(web.layouts, ['layered']);
+  assert.deepEqual(web.errors, [['Could not draw the map.', error]]);
+});
+
+test('independent top-level boxes wrap across rows deterministically using ELK', async t => {
+  const web = webview({ t });
+  const nodes = Array.from({ length: 8 }, (_, index) => box('Box ' + index));
+  const position = () => web.cy.nodes().map(node => node.position());
+  receiveModel(web.view, modelFor(nodes));
+  await web.settled();
+  assert.deepEqual(web.layouts, ['layered', 'rectpacking']);
+  const initial = position();
+  assert.ok(new Set(initial.map(p => p.y)).size > 1);
+  assert.ok(new Set(initial.map(p => p.x)).size > 1);
+  receiveModel(web.view, modelFor(nodes, [], [flow(nodes[0].id, nodes[1].id)]));
+  await web.settled();
+  assert.deepEqual(web.layouts, ['layered', 'rectpacking', 'layered']);
+  receiveModel(web.view, modelFor(nodes));
+  await web.settled();
+  assert.deepEqual(position(), initial);
+});
+
+test('the inspector links ranked fallback files and shows a base name with the existing status', () => {
+  const node = { id: 'cb:api', title: 'API', files: ['src/api.js'], mostCalledFiles: ['src/api.js'], revisionSide: 'head',
+    change: { status: 'unchanged', renames: [{ base: 'Previous API', head: 'API' },
+      { base: 'Handlers', head: 'Request handlers' }], reasons: [] } };
+  const opened = [];
+  const panel = inspector({ selected: node.id, nodes: new Map([[node.id, node]]),
+    model: { nodes: [node], comparison: { base: 'main', head: 'feature' } }, openCode: (...args) => opened.push(args) });
+  assert.match(panel.text, /Unchanged.*Named Previous API in main/);
+  assert.match(panel.text, /Analysis component Request handlers was named Handlers in main/);
+  assert.match(panel.text, /Most-called files.*Derived from the call graph/);
+  byText(panel, 'src/api.js').dispatch('click');
+  assert.deepEqual(opened, [['src/api.js', 1, 'head']]);
 });

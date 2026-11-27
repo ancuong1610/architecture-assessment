@@ -7,9 +7,10 @@ const { testFile } = require('./system-facts.cjs');
 const { localPath } = require('./snapshot.cjs');
 const { modelAt } = require('./model-at.cjs');
 const { analysisAt } = require('./cb-at-commit.cjs');
+const { progressMessage } = require('./cb-engine.cjs');
 const { diffAnalyses, descendantStatus, rollupStatus, gitEvidence, callEvidence, evidenceChange, hasLine } =
   require('./cb-compare.cjs');
-const { composeUnified } = require('./unified-model.cjs');
+const { composeUnified, rankComponentFiles } = require('./unified-model.cjs');
 
 function mergedStatus(first, second) {
   if (first === 'unchanged') return second;
@@ -63,10 +64,11 @@ function runtimeChange(model, node, status, side) {
 
 function composeComparison(base, head, lines) {
   const git = gitEvidence(lines);
-  const diff = diffAnalyses(base.analysis, head.analysis, { changedLines: lines });
+  const diff = diffAnalyses(base.analysis, head.analysis, { changedLines: lines, fileComparison: lines === undefined });
   const beforeBoxes = new Map();
   const afterBoxes = new Map();
   const before = composeUnified({ model: base.model, analysis: base.analysis, componentBoxes: beforeBoxes });
+  const beforeNodes = new Map(before.nodes.map(node => [node.id, node]));
   const result = composeUnified({ model: head.model, analysis: head.analysis, componentBoxes: afterBoxes });
   const nodes = new Map(result.nodes.map(node => [node.id, node]));
   const remap = new Map(before.nodes.filter(node => nodes.has(node.id)).map(node => [node.id, node.id]));
@@ -117,26 +119,33 @@ function composeComparison(base, head, lines) {
     const previous = node.change;
     const status = ['added', 'deleted'].includes(previous.status) && node.source === 'runtime' ?
       previous.status : mergedStatus(previous.status, change.status);
+    const renames = [...(previous.renames ?? []), ...(change.renames ?? [])];
     node.change = { status, reasons: [...previous.reasons, ...change.reasons],
-      renamedFrom: change.renamedFrom ?? previous.renamedFrom,
+      ...(renames.length && { renames }),
       formation: change.formation ?? previous.formation,
       ...(change.membership && { membership: change.membership, source: change.source }) };
   }
 
   const ghosts = [];
+  let rankBaseFiles;
   for (const component of diff.components.values()) {
     const { status, reasons, renamedFrom, baseId, headId, membership, source, formation } = component;
-    const change = { status, reasons, renamedFrom, membership, source, formation };
+    const change = { status, reasons, membership, source, formation,
+      ...(renamedFrom !== undefined && { renames: [{ base: renamedFrom, head: component.title }] }) };
     const boxId = headId === undefined ? 'cb:' + component.id : commonBox(afterBoxes.get(headId) ?? []);
     if (!boxId) continue;
     if (headId === undefined) {
       const parent = component.parent === null ? null : diff.components.get(component.parent)?.headId === undefined
         ? 'cb:' + component.parent : commonBox(afterBoxes.get(component.parent) ?? []) ?? null;
-      const ghost = { id: boxId, parent, title: component.title, description: component.description,
+      const ghost = { id: boxId, parent: null, title: component.title, description: component.description,
         source: 'codeboarding', kind: 'component', files: component.files, methods: component.methods,
         keyEntities: component.keyEntities, children: [], canExpand: false, revisionSide: 'base', change };
+      if (!ghost.keyEntities?.length && ghost.files.length) {
+        rankBaseFiles ??= rankComponentFiles(base.analysis);
+        ghost.mostCalledFiles = rankBaseFiles(ghost.files, ghost.methods);
+      }
       nodes.set(boxId, ghost);
-      ghosts.push(ghost);
+      ghosts.push({ ghost, baseId, fallbackParent: parent });
     } else {
       const node = nodes.get(boxId);
       if (node.source === 'runtime' && change.status === 'added') change.status = 'modified';
@@ -147,7 +156,15 @@ function composeComparison(base, head, lines) {
       remap.set(previous, boxId);
     }
   }
-  for (const ghost of ghosts) {
+  for (const { ghost, baseId, fallbackParent } of ghosts) {
+    // A split logical component can be projected under a different runtime box from its siblings.
+    for (let id = beforeNodes.get('cb:' + baseId)?.parent; id; id = beforeNodes.get(id)?.parent) {
+      const mapped = remap.get(id);
+      if (!nodes.has(mapped)) continue;
+      ghost.parent = mapped;
+      break;
+    }
+    if (!ghost.parent && nodes.has(fallbackParent)) ghost.parent = fallbackParent;
     const parent = nodes.get(ghost.parent);
     if (parent) {
       parent.children.push(ghost.id);
@@ -330,7 +347,7 @@ async function branchComparison(root, { base, head, baseLabel, headLabel }, opti
     signal?.throwIfAborted();
     onProgress?.(role === 'base' ? 'Analyzing the merge base…' : 'Analyzing the branch head…');
     const [analysis, historical] = await Promise.allSettled([
-      analysisAt(root, commit, options),
+      analysisAt(root, commit, { ...options, onProgress: onProgress && (line => onProgress(progressMessage(line))) }),
       modelAt(root, commit, { pythonOptions, signal, describeFromWorkspace: false })
     ]);
     signal?.throwIfAborted();

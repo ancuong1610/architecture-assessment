@@ -14,6 +14,51 @@ const { analysis: fixture, model, box, runtimeId } = require('./fixtures/unified
 const analysis = parseAnalysis(fixture);
 const undetected = { meta: { runtimeDetected: false }, nodes: [], edges: [] };
 
+test('a removed component stays under its base runtime box and changes the parent rollup', () => {
+  const next = structuredClone(fixture);
+  next.components = next.components.filter(component => component.component_id !== '10');
+  const result = composeComparison({ analysis, model }, { analysis: parseAnalysis(next), model });
+  const ghost = result.nodes.find(node => node.id === 'cb:deleted:10');
+  const parent = result.nodes.find(node => node.id === runtimeId('web'));
+  assert.equal(ghost.parent, parent.id);
+  assert.ok(parent.children.includes(ghost.id));
+  assert.equal(parent.change.status, 'modified');
+  assert.ok(parent.change.reasons.some(reason => reason.kind === 'child' && reason.name === ghost.title));
+});
+
+test('deleting API routes from a split root keeps its ghost and collapsed calls under the API service', () => {
+  const next = structuredClone(fixture);
+  const root = next.components.find(component => component.component_id === '2');
+  root.components = root.components.filter(component => component.component_id !== '2.2');
+  root.components_relations = [];
+  next.components_relations = next.components_relations.filter(relation =>
+    relation.src_id !== '2.2' && relation.dst_id !== '2.2');
+  next.edges = next.edges.filter(([from, to]) => from !== 'route' && to !== 'route');
+  delete next.files['api/routes.js'];
+  const result = composeComparison({ analysis, model }, { analysis: parseAnalysis(next), model });
+  const ghost = result.nodes.find(node => node.id === 'cb:deleted:2.2');
+  const api = result.nodes.find(node => node.id === runtimeId('api'));
+  assert.equal(ghost.parent, api.id);
+  assert.ok(api.children.includes(ghost.id));
+  assert.equal(api.change.status, 'modified');
+  const { edges } = visibleGraph(result, { mode: 'changes' });
+  assert.ok(edges.some(edge => edge.kind === 'calls' && edge.from === runtimeId('web') &&
+    edge.to === api.id && edge.change.status === 'deleted'));
+});
+
+test('a rename projected onto a runtime box retains both component labels without affecting status', () => {
+  const previous = structuredClone(fixture);
+  previous.components = previous.components.filter(component => component.component_id !== '10');
+  const next = structuredClone(previous);
+  next.components.find(component => component.component_id === '2').components
+    .find(component => component.component_id === '2.1').name = 'Request handlers';
+  const result = composeComparison({ analysis: parseAnalysis(previous), model }, { analysis: parseAnalysis(next), model });
+  const web = result.nodes.find(node => node.id === runtimeId('web'));
+  assert.equal(web.title, 'Web app');
+  assert.equal(web.change.status, 'unchanged');
+  assert.deepEqual(web.change.renames, [{ base: 'Web handlers', head: 'Request handlers' }]);
+});
+
 test('unavailable runtime and a built model with no runtime are separate comparison states', () => {
   const absent = composeComparison({ analysis }, { analysis, model });
   assert.deepEqual(absent.runtimeComparison, { base: 'unavailable', head: 'detected' });
@@ -165,10 +210,16 @@ test('branch comparison keeps no-runtime and failed commit builds independent of
   await fs.writeFile(path.join(state, 'model.json'), JSON.stringify(model));
   await fs.writeFile(path.join(cache, commits.main + '.json'),
     JSON.stringify({ version: 2, model: undetected, facts: { runtime: [], tests: [] } }));
+  const messages = [];
   const compare = () => branchComparison(root, { base: commits.main, head: commits.main }, {
-    runEngine: async (_, { outputDir }) => fs.writeFile(path.join(outputDir, 'analysis.json'), JSON.stringify(fixture))
+    onProgress: message => messages.push(message),
+    runEngine: async (root, { outputDir, onProgress }) => {
+      onProgress('2026-11-27 22:54:00 INFO [infra.install:698] Scanning ' + root);
+      await fs.writeFile(path.join(outputDir, 'analysis.json'), JSON.stringify(fixture));
+    }
   });
   const built = await compare();
+  assert.deepEqual(messages, ['Analyzing the merge base…', 'Scanning <staging>']);
   assert.equal(built.base.model?.meta.runtimeDetected, false);
   assert.equal(built.base.runtimeState, 'not-detected');
   await fs.rm(cache, { recursive: true });

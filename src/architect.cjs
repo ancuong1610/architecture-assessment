@@ -252,7 +252,8 @@ function reuseCached(model, old, facts) {
   return [...changed];
 }
 
-async function buildSystemModel(root, { engine = 'codex', executable, llm = true, concurrency, signal, onConsent, dryRun = false } = {}) {
+async function buildSystemModel(root, { engine = 'codex', executable, llm = true, concurrency, signal, onConsent,
+  dryRun = false, createOnly = false } = {}) {
   signal?.throwIfAborted();
   root = await fs.realpath(root);
   const graph = await snapshot(root, { loadFocus: false });
@@ -269,7 +270,7 @@ async function buildSystemModel(root, { engine = 'codex', executable, llm = true
     }
   }
   signal?.throwIfAborted();
-  if (!dryRun) await saveModel(root, result.model);
+  if (!dryRun) await saveModel(root, result.model, { createOnly });
   return result;
 }
 

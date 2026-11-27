@@ -19,7 +19,7 @@ const { analysis, model } = require('./fixtures/unified-map.cjs');
 
 const analysisPath = '.codeboarding/analysis.json';
 
-async function fixture(t, onAnalyze, repository) {
+async function fixture(t, onAnalyze, repository, globalState) {
   const root = repository ?? await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'unified-tab-')));
   if (!repository) t.after(() => fs.rm(root, { recursive: true, force: true }));
   const messages = [];
@@ -67,7 +67,7 @@ async function fixture(t, onAnalyze, repository) {
     await fs.mkdir(path.dirname(target), { recursive: true });
     await fs.writeFile(target, typeof contents === 'string' ? contents : JSON.stringify(contents));
   }
-  const tab = createUnifiedTab({ vscode, root, post: message => messages.push(message), onAnalyze });
+  const tab = createUnifiedTab({ vscode, root, post: message => messages.push(message), onAnalyze, globalState });
   t.after(() => tab.dispose());
   return {
     root, tab, messages, opened, shown, watchers, warnings, write, vscode,
@@ -75,6 +75,41 @@ async function fixture(t, onAnalyze, repository) {
     open: (file, line) => tab.receive({ type: 'unified-open-code', file, line })
   };
 }
+
+test('ready includes the saved tour flag in the first model for a fresh panel', async t => {
+  const key = 'architectureAssessment.unifiedTourSeen';
+  const stored = new Map();
+  const updates = [];
+  const globalState = {
+    get: key => stored.get(key),
+    async update(key, value) { updates.push(value); stored.set(key, value); }
+  };
+  const first = await fixture(t, undefined, undefined, globalState);
+  await first.write(analysisPath, analysis);
+  await first.ready();
+  assert.equal(first.messages[0].type, 'unified');
+  assert.equal(first.messages[0].tourSeen, false);
+  await first.tab.receive({ type: 'unified-tour-seen' });
+  assert.equal(stored.get(key), true);
+  first.tab.dispose();
+
+  const later = await fixture(t, undefined, first.root, { ...globalState });
+  assert.deepEqual(later.messages, []);
+  await later.ready();
+  assert.deepEqual(later.messages.map(({ type, tourSeen }) => [type, tourSeen]), [['unified', true]]);
+  await later.tab.receive({ type: 'unified-tour-seen' });
+  assert.deepEqual(updates, [true]);
+});
+
+test('ready migrates an older WebView tour flag before posting its model', async t => {
+  const stored = new Map();
+  const globalState = { get: key => stored.get(key), async update(key, value) { stored.set(key, value); } };
+  const { tab, write, messages } = await fixture(t, undefined, undefined, globalState);
+  await write(analysisPath, analysis);
+  await tab.receive({ type: 'unified-ready', tourSeen: true });
+  assert.equal(stored.get('architectureAssessment.unifiedTourSeen'), true);
+  assert.equal(messages[0].tourSeen, true);
+});
 
 test('unified tab explains missing analysis, invalid fields and renders v1 without a runtime model', async t => {
   const { write, ready, messages } = await fixture(t);
@@ -117,6 +152,7 @@ test('unified code links accept indexed analysis and runtime evidence files and 
   await ready();
   assert.equal(messages.at(-1).type, 'unified');
   for (const target of [alias, '../outside.js', path.join(root, file), 'unlisted.js']) await open(target, 1);
+  assert.match(warnings.at(-1), /not indexed/);
   for (const line of [0, -1, 1.5, '1', null, Number.MAX_SAFE_INTEGER + 1]) await open(file, line);
   assert.deepEqual(opened, []);
   await open(file, 4);
@@ -126,7 +162,7 @@ test('unified code links accept indexed analysis and runtime evidence files and 
   await open(establishing, 1);
   assert.deepEqual(shown.map(item => item.document.uri.fsPath), [file, runtime, establishing].map(item => path.join(root, item)));
   assert.deepEqual(shown.map(item => item.options.selection?.start.line), [1, undefined, undefined]);
-  assert.match(warnings.at(-1), /file changed since the analysis/i);
+  assert.match(warnings.at(-1), /content hash is unavailable/i);
   await write(file, 'inserted\nfirst\nsecond');
   await open(file, 2);
   assert.equal(shown.at(-1).options.selection, undefined);
@@ -188,12 +224,16 @@ test('unified analysis requests dispatch the command and successful runs can rel
 test('importing v1 reveals the selected export and Use local map restores workspace analysis', async t => {
   const { root, tab, ready, write, messages } = await fixture(t);
   await write(analysisPath, analysis);
-  await write('export.json', { ...analysis, description: 'Imported description' });
+  const exported = JSON.stringify({ ...analysis, description: 'Imported description' }, null, 2);
+  await write('export.json', exported);
   await write('legacy.json', { components: [] });
+  await write('unsupported.json', { ...analysis, metadata: { ...analysis.metadata, format_version: 'v2' } });
   await ready();
   assert.equal(await tab.importAnalysis(path.join(root, 'legacy.json')), false);
+  await assert.rejects(tab.importAnalysis(path.join(root, 'unsupported.json')), /metadata\.format_version must be "v1"/);
   assert.equal(await tab.importAnalysis(path.join(root, 'export.json')), true);
   assert.equal(messages.at(-1).model.description, 'Imported description');
+  assert.equal(messages.at(-1).analysisFingerprint, parseAnalysis(exported).fingerprint);
   assert.equal(messages.at(-1).modelFingerprint, null);
   assert.equal(messages.at(-1).imported, true);
   assert.equal(messages.at(-1).reveal, true);

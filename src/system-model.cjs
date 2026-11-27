@@ -498,25 +498,51 @@ async function loadModel(root) {
     typeof node?.role === 'string' && node.role.trim() ? node : annotateRuntimeLeaf(node)) };
 }
 
-async function saveModel(root, model) {
+async function saveModel(root, model, { createOnly = false } = {}) {
   root = await fs.realpath(root);
-  const target = path.join(root, MODEL_PATH);
-  const directory = path.dirname(target);
-  await fs.mkdir(directory).catch(error => { if (error.code !== 'EEXIST') throw error; });
-  if (!(await fs.lstat(directory)).isDirectory() || await fs.realpath(directory) !== directory) {
+  const cache = path.dirname(path.join(root, MODEL_PATH));
+  await fs.mkdir(cache).catch(error => { if (error.code !== 'EEXIST') throw error; });
+  const identity = await fs.lstat(cache, { bigint: true });
+  const directory = await fs.realpath(cache);
+  if (!identity.isDirectory() || directory !== cache) {
     throw new Error('The model cache directory must be a regular directory inside the repository.');
   }
+  async function sameDirectory() {
+    try {
+      const current = await fs.lstat(directory, { bigint: true });
+      return current.isDirectory() && current.dev === identity.dev && current.ino === identity.ino;
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false;
+      throw error;
+    }
+  }
+  const target = path.join(directory, path.basename(MODEL_PATH));
   const temporary = assessmentTemporary(directory, 'model');
   const nodes = model.nodes.map(node => {
     if (node.kind === 'folder' && node.id.endsWith('/@config')) return { ...node, title: configGroupTitle };
     if (node.merged?.length) return { ...node, title: joinedTitle(node.merged, node.id) };
     return node;
   });
+  function changedDirectory() {
+    return new Error('The model cache directory changed while saving model.json.');
+  }
+  if (!await sameDirectory()) throw changedDirectory();
+  const handle = await fs.open(temporary, 'wx', 0o600);
   try {
-    await fs.writeFile(temporary, JSON.stringify({ ...model, nodes }) + '\n', { flag: 'wx', mode: 0o600 });
-    await fs.rename(temporary, target);
+    try {
+      await handle.writeFile(JSON.stringify({ ...model, nodes }) + '\n');
+    } finally {
+      await handle.close();
+    }
+    if (!await sameDirectory()) throw changedDirectory();
+    if (createOnly) {
+      // Publish the complete model atomically only if the target is still absent.
+      await fs.link(temporary, target).catch(error => { if (error.code !== 'EEXIST') throw error; });
+    } else {
+      await fs.rename(temporary, target);
+    }
   } finally {
-    await fs.rm(temporary, { force: true });
+    if (await sameDirectory()) await fs.rm(temporary, { force: true });
   }
 }
 

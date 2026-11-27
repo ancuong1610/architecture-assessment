@@ -24,6 +24,8 @@ test('Open Map handles model builds, selection, file updates, the latest turn an
   const consent = [];
   const question = [];
   let approval;
+  let informationAction;
+  let panelReveals = 0;
   const events = new EventEmitter();
   const disposables = { dispose() {} };
   const watchers = [];
@@ -56,6 +58,7 @@ test('Open Map handles model builds, selection, file updates, the latest turn an
     },
     window: {
       createWebviewPanel: () => panel = {
+        reveal() { panelReveals++; },
         webview: {
           cspSource: 'https://vscode.example',
           asWebviewUri: uri => uri.fsPath,
@@ -66,7 +69,7 @@ test('Open Map handles model builds, selection, file updates, the latest turn an
       },
       showOpenDialog: () => [{ fsPath: path.join(root, 'analysis.json'), scheme: 'file' }],
       showErrorMessage: message => errors.push(message),
-      showInformationMessage: message => notices.push(message),
+      showInformationMessage: message => { notices.push(message); return informationAction; },
       showWarningMessage: (message, options, ...buttons) => {
         if (!options?.modal) return errors.push(message);
         consent.push({ message, options, buttons });
@@ -80,7 +83,15 @@ test('Open Map handles model builds, selection, file updates, the latest turn an
     }
   };
   const load = Module._load;
-  Module._load = function (id, ...args) { return id === 'vscode' ? vscode : load.call(this, id, ...args); };
+  Module._load = function (id, ...args) {
+    if (id === 'vscode') return vscode;
+    const exports = load.call(this, id, ...args);
+    if (id !== './cb-engine.cjs') return exports;
+    return { ...exports, validateEngine: async () => 'engine', runCodeBoarding: async () => {
+      await fs.mkdir(path.join(root, '.codeboarding'), { recursive: true });
+      await fs.writeFile(path.join(root, '.codeboarding/analysis.json'), JSON.stringify(analysis));
+    } };
+  };
   let activate;
   try {
     ({ activate } = require('../src/extension.cjs'));
@@ -264,4 +275,31 @@ test('Open Map handles model builds, selection, file updates, the latest turn an
   assert.equal(unified.reveal, true);
   assert.equal(unified.imported, true);
   assert.deepEqual(errors, []);
+
+  await t.test('Import map reports the field-specific error for an unsupported version', async () => {
+    await write('analysis.json', { ...analysis, metadata: { ...analysis.metadata, format_version: 'v2' } });
+    await receive({ type: 'import' });
+    assert.match(errors.at(-1), /metadata\.format_version must be "v1"/);
+  });
+
+  await t.test('analysis reveals the Architecture tab or opens it from the completion action', async () => {
+    const analyze = commands.get('architectureAssessment.analyzeCodeBoarding');
+    await receive({ type: 'local' });
+    const original = panel;
+    const architecture = once(events, 'unified');
+    await analyze();
+    assert.equal(panel, original);
+    assert.equal(panelReveals, 1);
+    const [message] = await architecture;
+    assert.equal(message.reveal, true);
+    assert.equal(message.model.description, analysis.description);
+    assert.deepEqual(notices, ['Fix prompt copied']);
+
+    disposePanel();
+    informationAction = 'Open map';
+    await analyze();
+    assert.equal(notices.at(-1), 'CodeBoarding analysis complete.');
+    assert.notEqual(panel, original);
+    assert.match(panel.webview.html, /data-start-view="architecture"/);
+  });
 });
