@@ -7,6 +7,7 @@ const test = require('node:test');
 const { localGit } = require('../src/architecture-history.cjs');
 const { parseAnalysis } = require('../src/cb-analysis.cjs');
 const { branchComparison, comparisonLines, composeComparison } = require('../src/unified-compare.cjs');
+const { visibleGraph } = require('../src/unified-model.cjs');
 const { createCompareRepo } = require('./fixtures/git-compare.cjs');
 const { analysis: fixture, model, runtimeId } = require('./fixtures/unified-map.cjs');
 
@@ -18,6 +19,9 @@ test('unavailable runtime and a built model with no runtime are separate compari
   assert.deepEqual(absent.runtimeComparison, { base: 'unavailable', head: 'detected' });
   assert.equal(absent.nodes.find(node => node.id === runtimeId('api')).change.status, 'runtime-unavailable');
   assert.equal(absent.flows[0].change.status, 'runtime-unavailable');
+  const visible = visibleGraph(absent, { mode: 'changes' }).edges.find(edge => edge.kind === 'http');
+  assert.deepEqual(visible.presence, { base: null, head: true });
+  assert.equal(visible.change.status, 'runtime-unavailable');
 
   const built = composeComparison({ analysis, model: undetected }, { analysis, model });
   assert.deepEqual(built.runtimeComparison, { base: 'not-detected', head: 'detected' });
@@ -61,6 +65,59 @@ test('a runtime evidence edit only marks the projection containing its changed l
   const { flows } = composeComparison({ analysis, model: before }, { analysis, model: after }, lines);
   assert.equal(flows[0].change.status, 'modified');
   assert.deepEqual(flows[0].projections.map(projection => projection.change.status).sort(), ['modified', 'unchanged']);
+  const state = { expanded: [runtimeId('web'), 'cb:2.1'], mode: 'changes' };
+  const changed = visibleGraph(composeComparison({ analysis, model: before }, { analysis, model: after }, lines), state)
+    .edges.filter(edge => edge.kind === 'http');
+  assert.deepEqual(changed.map(edge => [edge.from, edge.change.status]), [['cb:2.1.10', 'modified']]);
+});
+
+test('Changes keeps a collapsed runtime edge modified when one caller survives', () => {
+  const edge = model.edges[0];
+  const both = { analysis, model: { ...model, edges: [edge] } };
+  const one = { analysis, model: { ...model, edges: [{ ...edge, evidence: [edge.evidence[0]] }] } };
+  for (const [base, head, before, after, status] of [
+    [one, both, [], [[35, 35]], 'added'], [both, one, [[35, 35]], [], 'deleted']
+  ]) {
+    const comparison = composeComparison(base, head, new Map([['web/handlers.js', { before, after }]]));
+    const [collapsed] = visibleGraph(comparison, { mode: 'changes' }).edges.filter(edge => edge.kind === 'http');
+    assert.equal(collapsed.change.status, 'modified');
+    assert.deepEqual(collapsed.presence, { base: true, head: true });
+    const expanded = visibleGraph(comparison, { mode: 'changes', expanded: [runtimeId('web'), 'cb:2.1'] });
+    assert.deepEqual(expanded.edges.filter(edge => edge.kind === 'http')
+      .map(edge => [edge.from, edge.change.status]), [['cb:2.1', status]]);
+  }
+});
+
+test('Changes keeps a collapsed static edge modified when one call member survives', () => {
+  const before = structuredClone(fixture);
+  before.components_relations = before.components_relations.filter(relation => relation.relation !== 'documents endpoint');
+  const after = structuredClone(fixture);
+  after.edges.push(['outer', 'route', [[14, 2]]]);
+  const one = { model, analysis: parseAnalysis(before) };
+  const both = { model, analysis: parseAnalysis(after) };
+  for (const [base, head, status] of [[one, both, 'added'], [both, one, 'deleted']]) {
+    const comparison = composeComparison(base, head);
+    const matches = (edge, from) => edge.from === from && edge.to === runtimeId('api') && edge.kind === 'calls';
+    const collapsed = visibleGraph(comparison, { mode: 'changes' }).edges.find(edge => matches(edge, runtimeId('web')));
+    assert.deepEqual([collapsed.change.status, collapsed.presence], ['modified', { base: true, head: true }]);
+    const expanded = visibleGraph(comparison, { mode: 'changes', expanded: [runtimeId('web'), 'cb:2.1'] });
+    assert.equal(expanded.edges.find(edge => matches(edge, 'cb:2.1.2')).change.status, status);
+  }
+});
+
+test('a changed paired target line marks only the projection belonging to its caller', () => {
+  const original = model.edges[0];
+  const callers = [7, 35].map(line => ({ file: 'web/handlers.js', line, side: 'from' }));
+  const at = line => ({ analysis, model: { ...model, edges: [{ ...original, evidence: [
+    ...callers, { file: 'api/routes.js', line, side: 'to' }
+  ] }] } });
+  const lines = new Map([['api/routes.js', { before: [[8, 9]], after: [[8, 9]] }]]);
+  const comparison = composeComparison(at(8), at(9), lines);
+  const state = { expanded: [runtimeId('web'), 'cb:2.1', runtimeId('api')], mode: 'changes' };
+  const changed = visibleGraph(comparison, state).edges.filter(edge => edge.kind === 'http');
+  assert.deepEqual(changed.map(edge => [edge.from, edge.to, edge.change.status]), [['cb:2.1.10', 'cb:2.2', 'modified']]);
+  assert.deepEqual(changed[0].change.reasons.map(reason => [reason.file, reason.line, reason.side]),
+    [['api/routes.js', 9, 'head'], ['api/routes.js', 8, 'base']]);
 });
 
 test('Git comparison carries a rename and translates unaffected lines in a renamed file', async t => {
@@ -89,7 +146,7 @@ test('branch comparison keeps no-runtime and failed commit builds independent of
   await fs.mkdir(cache, { recursive: true });
   await fs.writeFile(path.join(state, 'model.json'), JSON.stringify(model));
   await fs.writeFile(path.join(cache, commits.main + '.json'),
-    JSON.stringify({ version: 1, model: undetected, facts: { runtime: [], tests: [] } }));
+    JSON.stringify({ version: 2, model: undetected, facts: { runtime: [], tests: [] } }));
   const compare = () => branchComparison(root, { base: commits.main, head: commits.main }, {
     runEngine: async (_, { outputDir }) => fs.writeFile(path.join(outputDir, 'analysis.json'), JSON.stringify(fixture))
   });

@@ -209,19 +209,22 @@ function runtimeTopology(facts, structural, partition) {
   const byKind = new Map();
   const used = new Set();
   function add(kind, key, title, unit, evidence) {
-    const runtimeEvidence = [...new Set(evidence.map(site => site.file))];
-    const files = [...new Set([...(structural.get(unit)?.files ?? []), ...runtimeEvidence])].sort();
     const index = kind + ':' + key;
     const existing = byKind.get(index);
+    const establishingSites = [...new Map([...(existing?.establishingSites ?? []),
+      ...evidence.filter(site => localPath(site.file) && Number.isSafeInteger(site.line) && site.line > 0)
+        .map(({ file, line }) => ({ file, line }))].map(site => [site.file + '\0' + site.line, site])).values()];
+    const runtimeEvidence = [...new Set(establishingSites.map(site => site.file))];
+    const files = [...new Set([...(existing?.files ?? []), ...(structural.get(unit)?.files ?? []), ...runtimeEvidence])].sort();
     if (existing) {
-      existing.files = [...new Set([...existing.files, ...files])].sort();
-      existing.runtimeEvidence = [...new Set([...existing.runtimeEvidence, ...runtimeEvidence])];
+      Object.assign(existing, { files, runtimeEvidence, establishingSites });
       return existing;
     }
     let id = runtimePrefix + key;
     while (used.has(id)) id += '/' + kind;
     used.add(id);
-    const record = { id, path: unit ?? key, kind, title, files, runtimeEvidence, children: structural.get(unit)?.children ?? [] };
+    const record = { id, path: unit ?? key, kind, title, files, runtimeEvidence, establishingSites,
+      children: structural.get(unit)?.children ?? [] };
     byKind.set(index, record);
     records.push(record);
     return record;
@@ -477,6 +480,7 @@ function buildSkeleton(facts, graph) {
     nodes.set(item.id, annotateRuntimeLeaf({ id: item.id, level, kind: item.kind, title: item.title, role: '', responsibilities: [],
       tech: [], code: item.files, docs, behaviours: [], children: children.map(child => child.id), hash,
       ...(item.runtimeEvidence?.length ? { runtimeEvidence: item.runtimeEvidence } : {}),
+      ...(item.establishingSites?.length ? { establishingSites: item.establishingSites } : {}),
       ...(item.merged ? { merged: item.merged } : {}) }));
   }
   return { nodes: [...nodes.values()], edges: normalizeEdges([...runtimeEdges, ...structuralEdges(facts, graph, cohorts)]),

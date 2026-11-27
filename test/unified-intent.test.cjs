@@ -20,16 +20,19 @@ test('attributes resolved file operands and keeps current anchors, status and st
   assert.deepEqual([...attributed.keys()], ['cb:api']);
   assert.deepEqual(attributed.get('cb:api'), [{ claimId: 'api', doc: doc.doc, quote: 'a'.repeat(199) + '…',
     docKind: 'requirement', kind: 'structural', time: 'forward', status: 'contradicted', reason: 'Checked source differs',
-    stale: true, lines: [12, 13], linkedBy: 'operand' }]);
+    stale: true, lines: [12, 13], linkedBy: 'operand', attribution: ['file'] }]);
 });
 
-test('attributes folder prefixes at segment boundaries and gives operands precedence over evidence', () => {
-  const map = { nodes: [box('cb:api', ['backend/api/index.js']), box('cb:route', ['backend/api/routes/book.js']),
-    box('cb:other', ['backend/api2/index.js'])] };
+test('attributes a folder to its deepest covering box and attributes separate evidence to its owner', () => {
+  const map = { nodes: [box('service', ['backend/api/index.js', 'backend/api/routes/book.js', 'backend/api2/index.js']),
+    box('cb:api', [], 'service'), box('cb:index', ['backend/api/index.js'], 'cb:api'),
+    box('cb:route', ['backend/api/routes/book.js'], 'cb:api'), box('cb:other', ['backend/api2/index.js'], 'service')] };
   const checked = status('folder', { evidence: ['backend/api/index.js:61'] });
   const attributed = attributeClaims(map, intent([claim('folder', 'backend/api/')], [checked]));
-  assert.deepEqual([...attributed].map(([id, [entry]]) => [id, entry.linkedBy]),
-    [['cb:api', 'operand'], ['cb:route', 'operand']]);
+  assert.deepEqual([...attributed].map(([id, [entry]]) => [id, entry.attribution]),
+    [['cb:index', ['evidence line']], ['cb:api', ['folder']]]);
+  const split = { nodes: map.nodes.slice(2).map(node => ({ ...node, parent: null })) };
+  assert.deepEqual([...attributeClaims(split, intent([claim('folder', 'backend/api/')], [status('folder')]))], []);
 });
 
 test('attributes evidence files and ignores non-path predicate arguments, ambiguous operands and ghost boxes', () => {
@@ -56,6 +59,55 @@ test('prioritizes deepest boxes and caps each claim at five links', () => {
     ...Array.from({ length: 6 }, (_, i) => box('cb:' + i, [file], 'cb:mid'))] };
   assert.deepEqual([...attributeClaims(map, intent([claim('a', file)], [status('a')])).keys()],
     ['cb:0', 'cb:1', 'cb:2', 'cb:3', 'cb:4']);
+});
+
+test('resolves exact symbols and cited lines in a file assigned to several components', () => {
+  const file = 'backend/api.py';
+  const nested = { id: 'nested', file, qualifiedName: 'backend.api.Api.run', start: 8, end: 12 };
+  const container = { id: 'container', file, qualifiedName: 'backend.api.Api', start: 2, end: 20 };
+  const other = { id: 'other', file, qualifiedName: 'backend.api.Other.run', start: 30, end: 40 };
+  const analysis = { files: new Map([[file, { methods: ['nested', 'container', 'other'] }]]),
+    methods: new Map([nested, container, other].map(method => [method.id, method])), ownerOfMethod: id => id };
+  const map = { nodes: [box('service', [file]), ...['nested', 'container', 'other'].map(id => box('cb:' + id, [file], 'service'))] };
+  Object.defineProperty(map, 'intentAnalysis', { value: analysis });
+  const claims = [claim('symbol', file + '#Api.run'), claim('ambiguous', file + '#run'),
+    claim('defines', file, { predicate: { op: 'defines', args: [file, 'Api'] } }),
+    claim('test', null, { predicate: { op: 'tested_by', args: ['nonexistent.py', file + '::Other::run'] } }),
+    claim('cited', 'nonexistent.py'), claim('module-line', 'nonexistent.py')];
+  const statuses = claims.map(({ id }) => status(id, id === 'cited' ? { evidence: [file + ':10: matched', file + ':34'] } :
+    id === 'module-line' ? { evidence: [file + ':1'] } : {}));
+  const result = projectIntent(map, intent(claims, statuses));
+  assert.deepEqual(Object.fromEntries(Object.entries(result.byBox).map(([id, entries]) =>
+    [id, entries.map(entry => [entry.claimId, entry.attribution])])), {
+    'cb:nested': [['symbol', ['symbol']], ['cited', ['evidence line']]],
+    'cb:container': [['defines', ['symbol']]],
+    'cb:other': [['test', ['symbol']], ['cited', ['evidence line']]],
+    service: [['module-line', ['evidence line']]]
+  });
+  assert.deepEqual(result.unlinked.map(entry => entry.claimId), ['ambiguous']);
+
+  const flattened = { nodes: [{ ...box('service', [file]), methods: ['nested'] }] };
+  assert.deepEqual([...attributeClaims(flattened, intent([claims[0]], [statuses[0]]), analysis).keys()], ['service']);
+});
+
+test('retains the actual evidence owner before applying the five-box cap', () => {
+  const file = 'backend/api.js';
+  const evidence = 'backend/importer.js';
+  const map = { nodes: [box('cb:root', [file, evidence]), box('cb:evidence', [evidence], 'cb:root'),
+    box('cb:mid', [file], 'cb:root'), ...Array.from({ length: 6 }, (_, i) => box('cb:' + i, [file], 'cb:mid'))] };
+  const result = attributeClaims(map, intent([claim('a', file)], [status('a', { evidence: [evidence + ':14'] })]));
+  assert.deepEqual([...result.keys()], ['cb:evidence', 'cb:0', 'cb:1', 'cb:2', 'cb:3']);
+  assert.deepEqual(result.get('cb:evidence')[0].attribution, ['evidence line']);
+});
+
+test('keeps linked claims visible and marks missing document anchors', () => {
+  const map = { nodes: [box('api', ['api.js'])] };
+  const claims = [claim('moved', 'api.js'), claim('no-doc', 'api.js', { doc: undefined }),
+    claim('no-line', 'api.js', { lines: undefined })];
+  const statuses = [status('moved', { anchor: null, value: 'contradicted' }), status('no-doc'), status('no-line')];
+  const result = projectIntent(map, intent(claims, statuses));
+  assert.deepEqual(result.byBox.api.map(({ claimId, unanchored }) => [claimId, unanchored]),
+    [['moved', true], ['no-doc', true], ['no-line', true]]);
 });
 
 test('lists only the first 20 unlinked claims and counts all claims by status', () => {

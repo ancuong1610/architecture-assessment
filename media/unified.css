@@ -54,6 +54,7 @@
 .unified-compare-key .change-modified::before { border: 2px dashed var(--unified-modified); }
 .unified-compare-key .change-regrouped::before { border: 2px dashed var(--unified-border); }
 .unified-compare-key .change-deleted::before { border: 2px dotted var(--unified-deleted); background: var(--unified-frame); }
+.unified-compare-safe-mode { flex-basis: 100%; margin: 0; }
 .unified-compare-notice { margin: 0; overflow-wrap: anywhere; }
 .unified-breadcrumb { color: var(--quiet); min-width: 0; }
 .unified-crumb-divider { padding-inline: 2px; }
@@ -95,6 +96,14 @@
 
 .unified-canvas, .unified-overlay { position: absolute; inset: 0; }
 .unified-overlay { overflow: hidden; pointer-events: none; }
+.unified-measuring {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+.unified-measuring .unified-card { width: max-content; }
 .unified-canvas { cursor: grab; }
 .unified-canvas:active { cursor: grabbing; }
 .unified-card {

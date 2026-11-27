@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { parseAnalysis } = require('../src/cb-analysis.cjs');
-const { composeUnified, visibleGraph } = require('../src/unified-model.cjs');
+const { composeUnified, visibleGraph: projectGraph } = require('../src/unified-model.cjs');
 const fixture = require('./fixtures/unified-map.cjs');
 const { box, runtimeId, site, flow } = fixture;
 const web = runtimeId('web');
@@ -19,6 +19,7 @@ const route = 'cb:2.2';
 const options = (overrides = {}) => ({
   model: fixture.model, analysis: parseAnalysis(fixture.analysis), ...overrides
 });
+const visibleGraph = (unified, state) => projectGraph(unified, { ...state, separateInferred: true });
 const edge = (graph, from, to, kind) =>
   graph.edges.find(edge => edge.from === from && edge.to === to && edge.kind === kind);
 
@@ -48,17 +49,30 @@ test('groups components outside runtime folders without matching a partial path 
   assert.equal(unified.nodes.some(node => node.id === outside), false);
 });
 
-test('files outside components under the no-calls group when no runtime box calls them', () => {
+test('site-less relations do not put outside components under Shared code', () => {
   const data = structuredClone(fixture.analysis);
-  data.components_relations = data.components_relations.filter(row => row.dst_id !== '11');
-  data.components.find(row => row.component_id === '2').components_relations = [];
-  data.edges = data.edges.filter(row => row[1] !== 'run');
+  data.components_relations.find(row => row.relation === 'runs tool').is_static = false;
+  data.edges.find(row => row[1] === 'run')[2] = [];
   const unified = composeUnified(options({ analysis: parseAnalysis(data) }));
   const node = unified.nodes.find(node => node.id === outside);
-  assert.equal(node.title, 'No calls from the running system');
-  assert.equal(node.description, 'Static analysis found no calls into this code from the apps and services');
+  assert.equal(node.title, 'No recorded calls from the running system');
+  assert.equal(node.description, 'Static analysis coverage is partial (7 analyzed of 8 files, 1 not analyzed).');
   assert.deepEqual(node.children, ['cb:11']);
   assert.equal(unified.nodes.some(node => node.id === shared), false);
+  const inferred = edge(visibleGraph(unified), web, outside, 'inferred');
+  assert.deepEqual([inferred.isStatic, inferred.hasCallSites, inferred.siteCount], [false, false, 0]);
+  assert.equal(edge(visibleGraph(unified), web, outside, 'calls'), undefined);
+});
+
+test('non-static relation provenance stays inferred even with recorded call sites', () => {
+  const data = structuredClone(fixture.analysis);
+  data.components_relations.find(row => row.relation === 'runs tool').is_static = false;
+  const unified = composeUnified(options({ analysis: parseAnalysis(data) }));
+  const relation = unified.relations.find(row => row.label === 'runs tool');
+  assert.deepEqual([relation.isStatic, relation.hasCallSites], [false, true]);
+  const inferred = edge(visibleGraph(unified), web, shared, 'inferred');
+  assert.deepEqual([inferred.isStatic, inferred.hasCallSites], [false, true]);
+  assert.equal(edge(visibleGraph(unified), web, shared, 'calls'), undefined);
 });
 
 test('flattens a sole component under its runtime box and keeps relations visible', () => {
@@ -109,7 +123,8 @@ test('uses CodeBoarding roots directly when runtime detection is false', () => {
   const unified = composeUnified(options({ model }));
   assert.deepEqual(visibleGraph(unified).nodes.map(node => node.id), ['cb:2', 'cb:10', 'cb:11']);
   assert.deepEqual(unified.flows, []);
-  assert.equal(edge(visibleGraph(unified), 'cb:2', 'cb:11', 'calls').count, 2);
+  assert.equal(edge(visibleGraph(unified), 'cb:2', 'cb:11', 'calls').count, 1);
+  assert.equal(edge(visibleGraph(unified), 'cb:2', 'cb:11', 'inferred').count, 1);
 });
 
 test('lifts to the deepest displayed endpoints and applies all three modes', () => {
@@ -122,8 +137,8 @@ test('lifts to the deepest displayed endpoints and applies all three modes', () 
   const all = visibleGraph(unified, { expanded, selected: inner, mode: 'all' });
   assert.equal(edge(same, inner, api, 'calls'), undefined);
   assert.ok(edge(focused, inner, api, 'calls'));
-  assert.equal(edge(focused, outer, api, 'calls'), undefined);
-  assert.ok(edge(all, outer, api, 'calls'));
+  assert.equal(edge(focused, outer, api, 'inferred'), undefined);
+  assert.ok(edge(all, outer, api, 'inferred'));
   assert.equal(edge(focused, inner, api, 'calls').id, edge(all, inner, api, 'calls').id);
   const compound = all.nodes.find(node => node.id === handlers);
   assert.equal(compound.parent, web);
@@ -134,13 +149,15 @@ test('lifts to the deepest displayed endpoints and applies all three modes', () 
 test('deduplicates lifted calls, retaining labels, member refs, and call and definition sites', () => {
   const unified = composeUnified(options());
   const calls = edge(visibleGraph(unified), web, api, 'calls');
-  assert.deepEqual(calls.labels, ['calls API', 'dispatches', 'documents endpoint']);
-  assert.equal(calls.count, 3);
+  assert.deepEqual(calls.labels, ['calls API', 'dispatches']);
+  assert.equal(calls.count, 2);
   assert.ok(calls.members.every(id => unified.relations.some(relation => relation.id === id)));
   assert.equal(calls.siteCount, 1);
   const [call] = calls.sites;
   assert.deepEqual([call.file, call.line, call.column, call.to.file, call.to.line], ['web/handlers.js', 7, 2, 'api/routes.js', 8]);
   assert.equal(calls.evidenceCount, 0);
+  const inferred = edge(visibleGraph(unified), web, api, 'inferred');
+  assert.deepEqual([inferred.label, inferred.isStatic, inferred.hasCallSites], ['documents endpoint', true, false]);
 });
 
 test('keeps full runtime edge details in merged labels for the hover tooltip', () => {
@@ -182,8 +199,10 @@ test('projects a two-sided HTTP flow to the caller and route components when bot
     const model = { ...fixture.model, edges: [flow('web', 'api', 'http', 'HTTP /items', [caller, target, missingLine])] };
     const unified = composeUnified(options({ model }));
     const expanded = visibleGraph(unified, { expanded: [web, handlers, api], selected: api });
-    assert.deepEqual(expanded.edges.filter(({ kind }) => kind === 'http').map(({ from, to }) => [from, to]), [[inner, route]]);
-    assert.deepEqual(edge(expanded, inner, route, 'http').evidence, [missingLine, handler, caller]);
+    assert.deepEqual(expanded.edges.filter(({ kind }) => kind === 'http').map(({ from, to }) => [from, to]),
+      [[web, api], [inner, route]]);
+    assert.deepEqual(edge(expanded, inner, route, 'http').evidence, [handler, caller]);
+    assert.deepEqual(edge(expanded, web, api, 'http').evidence, [missingLine]);
     assert.deepEqual(edge(visibleGraph(unified), web, api, 'http').evidence, [missingLine, handler, caller]);
   }
 });
@@ -197,6 +216,30 @@ test('keeps HTTP on the target frame when the target evidence has no line or is 
     assert.deepEqual(edge(graph, web, api, 'http').evidence, [target, caller]);
     assert.equal(edge(graph, web, route, 'http'), undefined);
   }
+});
+
+test('only pairs a shared flow target with the caller at its recorded call site', () => {
+  const caller = { ...site('web/handlers.js', 7), side: 'from' };
+  const otherCaller = { ...site('web/handlers.js', 35), side: 'from' };
+  const handler = { ...site('api/routes.js', 8), side: 'to' };
+  const unpaired = { ...site('api/routes.js', 2), side: 'to' };
+  const model = { ...fixture.model, edges: [
+    flow('web', 'api', 'http', 'HTTP /items', [caller, otherCaller, handler, unpaired])
+  ] };
+  const graph = visibleGraph(composeUnified(options({ model })), { expanded: [web, handlers, api] });
+  assert.deepEqual(edge(graph, inner, route, 'http').evidence, [handler, caller]);
+  assert.deepEqual(edge(graph, handlers, api, 'http').evidence, [otherCaller]);
+  assert.deepEqual(edge(graph, web, api, 'http').evidence, [unpaired]);
+  assert.equal(edge(graph, handlers, route, 'http'), undefined);
+});
+
+test('keeps resolved HTTP targets at service scope when multiple callers are unpaired', () => {
+  const handler = { ...site('api/routes.js', 8), side: 'to' };
+  const model = { ...fixture.model, edges: [flow('web', 'api', 'http', 'HTTP /items',
+    [site('web/handlers.js', 5), site('web/handlers.js', 35), handler])] };
+  const graph = visibleGraph(composeUnified(options({ model })), { expanded: [web, handlers, api] });
+  assert.deepEqual(edge(graph, web, api, 'http').evidence, [handler]);
+  assert.ok(graph.edges.filter(edge => edge.kind === 'http').every(edge => edge.to === api));
 });
 
 test('lifts actual runtime flows through Supporting without counting preprojected copies', () => {
@@ -218,7 +261,8 @@ test('numbers outgoing edges first and sorts each direction by the other node ti
   const unified = composeUnified(options());
   const edges = visibleGraph(unified, { selected: web }).edges.filter(edge => edge.number).sort((a, b) => a.number - b.number);
   assert.deepEqual(edges.map(({ from, to, kind, number }) => [from, to, kind, number]), [
-    [web, api, 'calls', 1], [web, api, 'http', 2], [web, shared, 'calls', 3], [api, web, 'calls', 4], [user, web, 'runs', 5]
+    [web, api, 'calls', 1], [web, api, 'http', 2], [web, api, 'inferred', 3],
+    [web, shared, 'calls', 4], [api, web, 'calls', 5], [user, web, 'runs', 6]
   ]);
 });
 

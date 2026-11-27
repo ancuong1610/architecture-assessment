@@ -38,14 +38,15 @@ const hasLine = site => site.file && Number.isSafeInteger(site.line) && site.lin
 function composeUnified({ model, analysis, componentBoxes }) {
   const nodes = new Map();
   const hasRuntime = model?.meta?.runtimeDetected === true;
-  const runtime = hasRuntime ? (model.nodes ?? []).filter(node => node.id.startsWith(runtimePrefix))
+  const sharedId = runtimePrefix + '@shared';
+  const explicitShared = hasRuntime && model.nodes?.find(node => node.id === sharedId);
+  const sharedFiles = new Set(explicitShared?.code);
+  const runtime = hasRuntime ? (model.nodes ?? []).filter(node => node.id !== sharedId && node.id.startsWith(runtimePrefix))
     .sort((a, b) => byId(a.id, b.id)) : [];
   const runtimeIds = new Set(runtime.map(node => node.id));
   const parents = new Map(runtime.flatMap(node => (node.children ?? [])
     .filter(id => runtimeIds.has(id)).map(id => [id, node.id])));
   const scopes = [];
-  const sharedFiles = new Set();
-  const sharedId = runtimePrefix + '@shared';
   for (const node of runtime) {
     const files = unique(node.code ?? []);
     nodes.set(node.id, {
@@ -53,22 +54,20 @@ function composeUnified({ model, analysis, componentBoxes }) {
       description: node.role ?? '', files, methods: [], canExpand: false, source: 'runtime', split: false
     });
     const folder = node.id.slice(runtimePrefix.length);
-    if (node.id === sharedId) {
-      for (const file of files) sharedFiles.add(file);
-    } else if (['app', 'service', 'folder', 'package'].includes(node.kind) && folder && !folder.startsWith('@')) {
+    if (['app', 'service', 'folder', 'package'].includes(node.kind) && folder && !folder.startsWith('@')) {
       scopes.push({ id: node.id, folder });
     }
   }
   scopes.sort((a, b) => (b.folder === '.' ? 0 : b.folder.length) - (a.folder === '.' ? 0 : a.folder.length) ||
     byId(a.id, b.id));
   const ownerByFile = new Map([...analysis.files.keys()].map(file => [
-    file, sharedFiles.has(file) ? sharedId : scopes.find(({ folder }) => folder === '.' ||
+    file, sharedFiles.has(file) ? undefined : scopes.find(({ folder }) => folder === '.' ||
       file === folder || file.startsWith(folder + '/'))?.id
   ]));
 
   const ownedFiles = new Map();
   for (const [file, owner] of ownerByFile) {
-    if (!owner || owner === sharedId) continue;
+    if (!owner) continue;
     if (!ownedFiles.has(owner)) ownedFiles.set(owner, []);
     ownedFiles.get(owner).push(file);
   }
@@ -155,23 +154,28 @@ function composeUnified({ model, analysis, componentBoxes }) {
     if (!relation.edges.length) {
       addProjection(projections, callEndpoint(relation.from), callEndpoint(relation.to), []);
     }
-    return { ...relation, kind: 'calls', projections: sortProjections(projections) };
+    return { ...relation, kind: 'calls', hasCallSites: relation.edges.some(edge => edge.sites.some(hasLine)),
+      projections: sortProjections(projections) };
   });
 
   const insideRuntime = id => ancestors(nodes, id).some(a => runtimeIds.has(a) && a !== runtimeGroup && !a.startsWith(runtimeGroup + '/'));
+  const outsideIds = new Set(outsideMembers.map(member => member.id));
   const called = new Set();
   for (const relation of relations) {
-    for (const { from, to } of relation.projections) {
-      if (insideRuntime(from)) for (const member of outsideMembers) {
-        if (ancestors(nodes, to).includes(member.id)) called.add(member.id);
-      }
+    for (const { from, to, rows } of relation.projections) {
+      if (!rows.some(hasLine) || !insideRuntime(from)) continue;
+      const member = ancestors(nodes, to).find(id => outsideIds.has(id));
+      if (member) called.add(member);
     }
   }
   nodes.delete(outside);
+  const { analyzed, total_files: total, not_analyzed: skipped } = analysis.coverage;
+  const metric = value => Number.isFinite(value) ? value : 'not reported';
   const groups = [
-    [shared, 'Shared code', 'Called from the running system', outsideMembers.filter(node => called.has(node.id))],
-    [outside, 'No calls from the running system',
-      'Static analysis found no calls into this code from the apps and services',
+    [explicitShared ? sharedId : shared, 'Shared code', 'Called from the running system',
+      outsideMembers.filter(node => called.has(node.id))],
+    [outside, 'No recorded calls from the running system',
+      `Static analysis coverage is partial (${metric(analyzed)} analyzed of ${metric(total)} files, ${metric(skipped)} not analyzed).`,
       outsideMembers.filter(node => !called.has(node.id))]
   ];
   for (const [id, title, description, members] of groups) {
@@ -196,6 +200,20 @@ function composeUnified({ model, analysis, componentBoxes }) {
 
   // The runtime model includes copies already lifted to Supporting. Use the actual endpoints so expansion can lift them once.
   const runtimeEndpoint = id => runtimeIds.has(id) && id !== runtimeGroup && !id.startsWith(runtimeGroup + '/');
+  const location = ({ file, line }) => JSON.stringify([file, line]);
+  let staticTargets;
+  function targetsCalledAt(site) {
+    if (!staticTargets) {
+      staticTargets = new Map();
+      for (const edge of analysis.edges) for (const call of edge.sites) {
+        const key = location(call);
+        if (!staticTargets.has(key)) staticTargets.set(key, []);
+        staticTargets.get(key).push({ method: edge.to.id, column: call.column });
+      }
+    }
+    return (staticTargets.get(location(site)) ?? [])
+      .filter(call => site.column === undefined || site.column === call.column).map(call => call.method);
+  }
   const flows = hasRuntime ? (model.edges ?? []).filter(flow => runtimeEndpoint(flow.from) && runtimeEndpoint(flow.to))
     .map(flow => {
       const evidence = (flow.evidence ?? []).map(site => {
@@ -211,27 +229,72 @@ function composeUnified({ model, analysis, componentBoxes }) {
         return commonAncestor(nodes, candidates);
       }
       const targetSites = evidence.filter(site => site.side === 'to');
-      const otherSites = evidence.filter(site => site.side !== 'to');
-      // The runtime flow does not pair individual caller and target sites. Use their common target.
-      const target = commonAncestor(nodes, targetSites.map(site => attributed(site, flow.to)).filter(Boolean));
-      for (const site of otherSites) {
+      const callers = evidence.filter(site => site.side !== 'to');
+      const targets = targetSites.flatMap(site => {
+        if (!hasLine(site)) return [];
+        const [method] = (analysis.files.get(site.file)?.methods ?? []).map(id => analysis.methods.get(id))
+          .filter(({ start, end }) => start <= site.line && site.line <= end)
+          .sort((a, b) => (a.end - a.start) - (b.end - b.start) || b.start - a.start || byId(a.id, b.id));
+        const component = method && analysis.ownerOfMethod(method.id);
+        const owner = component && resolved(componentId(component));
+        return owner && ancestors(nodes, owner).includes(flow.to) ? [{ site, owner, method: method.id }] : [];
+      });
+      const paired = new Set();
+      const solePair = callers.length === 1 && targets.length === 1 && targetSites.filter(hasLine).length === 1;
+      for (const site of callers) {
+        const source = attributed(site, flow.from) ?? flow.from;
         const legacyTarget = !site.side && flow.kind !== 'http' ? attributed(site, flow.to) : undefined;
-        addProjection(projections, attributed(site, flow.from) ?? flow.from, target ?? legacyTarget ?? flow.to,
-          [site, ...targetSites]);
+        // A single caller and resolved destination in one flow form an unambiguous pair.
+        // With multiple candidates, require a matching static call at this caller's location.
+        let matches = [];
+        if (hasLine(site) && targets.length) {
+          if (solePair) matches = targets;
+          else {
+            const called = targetsCalledAt(site);
+            matches = targets.filter(target => called.includes(target.method));
+          }
+        }
+        if (!matches.length) addProjection(projections, source, legacyTarget ?? flow.to, [site]);
+        for (const target of matches) {
+          paired.add(target.site);
+          addProjection(projections, source, target.owner, [site, target.site]);
+        }
       }
-      if (!otherSites.length) addProjection(projections, flow.from, target ?? flow.to, targetSites);
+      const unpaired = targetSites.filter(site => !paired.has(site));
+      if (unpaired.length || !callers.length) addProjection(projections, flow.from, flow.to, unpaired);
       const id = JSON.stringify([flow.from, flow.to, flow.kind, flow.label, evidence]);
       return { ...flow, id, evidence, projections: sortProjections(projections) };
     }).sort((a, b) => byId(a.from, b.from) || byId(a.to, b.to) || byId(a.id, b.id)) : [];
 
   if (componentBoxes) for (const [id, boxes] of covers) componentBoxes.set(id, boxes);
-  return {
+  const unified = {
     nodes: [...nodes.values()].sort((a, b) => byId(a.id, b.id)), relations, flows,
     description: analysis.description, metadata: analysis.metadata, coverage: analysis.coverage, undeclared: analysis.undeclared
   };
+  Object.defineProperty(unified, 'intentAnalysis', { value: analysis });
+  return unified;
 }
 
-function visibleGraph(unified, { expanded = [], selected, selectedIds = selected ? [selected] : [], mode = 'focused' } = {}) {
+function mergePresence(first, second) {
+  if (first === true || second === true) return true;
+  return first === null || second === null ? null : false;
+}
+
+function edgeChange(statuses, reasons, presence) {
+  let status = 'unchanged';
+  if (presence?.base === null || presence?.head === null) status = 'runtime-unavailable';
+  else if (statuses.has('modified') || (statuses.has('added') || statuses.has('deleted')) &&
+      presence?.base && presence?.head) status = 'modified';
+  else if (statuses.has('added')) status = 'added';
+  else if (statuses.has('deleted')) status = 'deleted';
+  else if (statuses.has('runtime-unavailable')) status = 'runtime-unavailable';
+  else if (statuses.has('content-unknown')) status = 'content-unknown';
+  else if (statuses.has('regrouped')) status = 'regrouped';
+  return { status, reasons: [...reasons.values()] };
+}
+
+function visibleGraph(unified, { expanded = [], selected, selectedIds = selected ? [selected] : [],
+  mode = 'focused', separateInferred = false } = {}) {
   const open = new Set(expanded);
   const nodes = new Map(unified.nodes.map(node => [node.id, node]));
   const visible = new Map();
@@ -261,39 +324,52 @@ function visibleGraph(unified, { expanded = [], selected, selectedIds = selected
       const to = visibleEnd(projection.to);
       if (!from || !to || from === to) continue;
       const siblings = nodes.get(from).parent === nodes.get(to).parent;
-      const change = member.change;
-      if (mode === 'changes' && (!change || change.status === 'unchanged') &&
-          !touchesSelection(from) && !touchesSelection(to)) continue;
-      if (mode !== 'changes' && member.kind === 'calls' && !siblings && mode !== 'all' &&
+      const calls = member.kind === 'calls';
+      if (mode !== 'changes' && calls && !siblings && mode !== 'all' &&
           !(mode === 'focused' && direction(from, to))) continue;
-      const { kind } = member;
+      const hasCallSites = calls && projection.rows.some(hasLine);
+      const kind = separateInferred && calls && (!member.isStatic || !hasCallSites) ? 'inferred' : member.kind;
       const id = edgeKey(from, to, kind);
       if (!merged.has(id)) merged.set(id, { id, from, to, kind, labels: new Set(), members: new Set(),
-        sites: new Map(), evidence: new Map(), statuses: new Set(), reasons: new Map() });
+        sites: new Map(), evidence: new Map(), statuses: new Set(), reasons: new Map(),
+        ...(calls && { isStatic: true, hasCallSites: false }) });
       const edge = merged.get(id);
+      if (calls) {
+        edge.isStatic &&= member.isStatic;
+        edge.hasCallSites ||= hasCallSites;
+      }
+      const change = projection.change;
       if (change) {
         if (change.status !== 'unchanged') edge.statuses.add(change.status);
         for (const reason of change.reasons) edge.reasons.set(JSON.stringify(reason), reason);
       }
-      const label = kind === 'calls' ? member.label : member.detail || member.label;
+      if (projection.presence) {
+        edge.presence = {
+          base: mergePresence(edge.presence?.base, projection.presence.base),
+          head: mergePresence(edge.presence?.head, projection.presence.head)
+        };
+      }
+      const label = calls ? member.label : member.detail || member.label;
       if (label) edge.labels.add(label);
       edge.members.add(member.id);
-      const locations = kind === 'calls' ? edge.sites : edge.evidence;
+      const locations = calls ? edge.sites : edge.evidence;
       for (const row of projection.rows) {
         const key = JSON.stringify([row.file, row.line, row.column, row.from?.id, row.to?.id, row.side, row.revisionSide]);
         locations.set(key, row);
       }
     }
   }
-  const edges = [...merged.values()].map(({ labels, members, sites, evidence, statuses, reasons, ...edge }) => {
+  const edges = [...merged.values()].flatMap(({ labels, members, sites, evidence, statuses, reasons, ...edge }) => {
+    const change = unified.comparison && edgeChange(statuses, reasons, edge.presence);
+    if (mode === 'changes' && (!change || change.status === 'unchanged') &&
+        !touchesSelection(edge.from) && !touchesSelection(edge.to)) return [];
     const ordered = unique(labels);
-    return {
+    return [{
       ...edge, label: ordered.join(' / '), labels: ordered, count: members.size, members: unique(members),
-      ...(unified.comparison && { change: { status: statuses.size > 1 ? 'modified' : [...statuses][0] ?? 'unchanged',
-        reasons: [...reasons.values()] } }),
+      ...(change && { change }),
       sites: [...sites.values()].sort(byLocation).slice(0, 50), siteCount: sites.size,
       evidence: [...evidence.values()].sort(byLocation).slice(0, 50), evidenceCount: evidence.size
-    };
+    }];
   }).sort((a, b) => byId(a.from, b.from) || byId(a.to, b.to) || byId(a.kind, b.kind));
   const numbered = edges.flatMap(edge => {
     const side = direction(edge.from, edge.to);

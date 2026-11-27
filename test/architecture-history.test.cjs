@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { test } = require('node:test');
-const { historyRefs, historyCommits, historyFrame } = require('../src/architecture-history.cjs');
+const { changedLines, historyRefs, historyCommits, historyFrame } = require('../src/architecture-history.cjs');
 
 function runGit(root, ...args) {
   return execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trimEnd();
@@ -45,6 +45,10 @@ test('enumerates local and remote branches and compares a commit with its first 
   git('rm', '-q', 'legacy/end.ts');
   write('api/start.ts', 'import { finish } from "../service/finish";\nexport function start() { return finish() * 2; }\n');
   const featureHead = commit('Remove legacy endpoint');
+  const cancellation = new Error('Comparison changed');
+  await assert.rejects(changedLines(root, '', featureHead, featureFirst, ['api/start.ts'], {
+    signal: AbortSignal.abort(cancellation)
+  }), error => error === cancellation);
   git('switch', '-q', 'main');
   write('main/only.ts', 'export function mainOnly() {}\n');
   const mainHead = commit('Advance main separately');

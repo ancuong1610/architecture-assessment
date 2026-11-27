@@ -96,15 +96,18 @@ test('unified code links accept indexed analysis and runtime evidence files and 
   const alias = 'web/symlink.js';
   const file = 'web/handlers.js';
   const runtime = 'runtime-only.js';
+  const establishing = 'establishing-only.js';
   const contentHash = createHash('sha256').update('first\nsecond').digest('hex').slice(0, 16);
   await write(file, 'first\r\nsecond\r\n');
   await write(runtime, 'first');
+  await write(establishing, 'first');
   await write('unlisted.js', 'first');
   await fs.symlink(file.slice(4), path.join(root, alias));
   await write(analysisPath, { ...analysis, files: { ...analysis.files,
     [file]: { ...analysis.files[file], content_hash: contentHash },
     [alias]: { methods: {} }, '../outside.js': { methods: {} }, [path.join(root, file)]: { methods: {} } } });
-  await write(MODEL_PATH, { ...model, edges: model.edges.map((edge, index) =>
+  await write(MODEL_PATH, { ...model, nodes: model.nodes.map((node, index) =>
+    index === 0 ? { ...node, establishingSites: [{ file: establishing, line: 1 }] } : node), edges: model.edges.map((edge, index) =>
     index === 0 ? { ...edge, evidence: [...edge.evidence, { file: runtime, line: 1 }] } : edge) });
   await open(file, 1);
   assert.deepEqual(opened, []);
@@ -117,8 +120,9 @@ test('unified code links accept indexed analysis and runtime evidence files and 
   assert.deepEqual(shown, []);
   await open(file, 2);
   await open(runtime, 1);
-  assert.deepEqual(shown.map(item => item.document.uri.fsPath), [path.join(root, file), path.join(root, runtime)]);
-  assert.deepEqual(shown.map(item => item.options.selection?.start.line), [1, undefined]);
+  await open(establishing, 1);
+  assert.deepEqual(shown.map(item => item.document.uri.fsPath), [file, runtime, establishing].map(item => path.join(root, item)));
+  assert.deepEqual(shown.map(item => item.options.selection?.start.line), [1, undefined, undefined]);
   assert.match(warnings.at(-1), /file changed since the analysis/i);
   await write(file, 'inserted\nfirst\nsecond');
   await open(file, 2);

@@ -11,14 +11,17 @@ const { assessmentTemporary, ensureAssessmentIgnored } = require('./repository-h
 
 const OBJECT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
 const CACHE_LIMIT = 50;
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 2;
 
-async function validateCommit(root, commit) {
+async function validateCommit(root, commit, options) {
   if (typeof commit !== 'string' || !OBJECT_ID.test(commit)) throw new Error('Use a full Git commit ID.');
   const oid = commit.toLowerCase();
-  const format = (await snapshot.git(root, ['rev-parse', '--show-object-format'], GIT_OPTIONS)).trim();
+  const format = (await snapshot.git(root, ['rev-parse', '--show-object-format'], options)).trim();
   if (oid.length !== (format === 'sha256' ? 64 : 40)) throw new Error('Use a full Git commit ID.');
-  const type = await snapshot.git(root, ['cat-file', '-t', oid], GIT_OPTIONS).catch(() => '');
+  const type = await snapshot.git(root, ['cat-file', '-t', oid], options).catch(() => {
+    options.signal?.throwIfAborted();
+    return '';
+  });
   if (type.trim() !== 'commit') throw new Error('The selected Git commit is unavailable.');
   return oid;
 }
@@ -63,13 +66,14 @@ async function pruneCache(directory) {
   for (const entry of entries.slice(CACHE_LIMIT)) await fs.rm(entry.target, { force: true });
 }
 
-async function writeCache(root, commit, entry) {
+async function writeCache(root, commit, entry, signal) {
   const directory = await cacheDirectory(root, true);
   await ensureAssessmentIgnored(directory);
   const target = path.join(directory, commit + '.json');
   const temporary = assessmentTemporary(directory, 'git-model');
   try {
-    await fs.writeFile(temporary, JSON.stringify(entry) + '\n', { flag: 'wx', mode: 0o600 });
+    await fs.writeFile(temporary, JSON.stringify(entry) + '\n', { flag: 'wx', mode: 0o600, signal });
+    signal?.throwIfAborted();
     await fs.rename(temporary, target);
   } finally {
     await fs.rm(temporary, { force: true });
@@ -77,22 +81,28 @@ async function writeCache(root, commit, entry) {
   await pruneCache(directory);
 }
 
-async function modelAt(root, commit, { cache = true, pythonOptions } = {}) {
+async function modelAt(root, commit, { cache = true, pythonOptions, signal, describeFromWorkspace = true } = {}) {
+  signal?.throwIfAborted();
   root = await fs.realpath(root);
-  const oid = await validateCommit(root, commit);
+  const gitOptions = { ...GIT_OPTIONS, signal };
+  const oid = await validateCommit(root, commit, gitOptions);
   let entry = cache && await readCache(await cacheDirectory(root), oid);
+  signal?.throwIfAborted();
   if (!entry) {
-    entry = await snapshot.materializeTree(root, oid, GIT_OPTIONS, async (temp, { top }) => {
-      const graph = await snapshot.sourceGraph(temp, { ...pythonOptions, workspaceRoot: top });
+    entry = await snapshot.materializeTree(root, oid, gitOptions, async (temp, { top }) => {
+      const graph = await snapshot.sourceGraph(temp, { ...pythonOptions, workspaceRoot: top }, { signal });
+      signal?.throwIfAborted();
       const facts = await collectSystemFacts(temp, graph, { repositoryFiles });
+      signal?.throwIfAborted();
       return { version: CACHE_VERSION, model: buildSkeleton(facts, graph), facts: { ...facts } };
     });
-    if (cache) await writeCache(root, oid, entry);
+    if (cache) await writeCache(root, oid, entry, signal);
   }
 
   // The cache contains commit data. Descriptions come from the current map on every call.
   const { model, facts } = entry;
-  const current = await loadModel(root);
+  const current = describeFromWorkspace ? await loadModel(root) : null;
+  signal?.throwIfAborted();
   const byId = new Map((current?.nodes ?? []).filter(node => node?.id).map(node => [node.id, node]));
   const nodes = model.nodes.map(node => {
     const description = byId.get(node.id);

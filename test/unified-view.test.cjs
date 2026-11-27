@@ -2,7 +2,8 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { measureCard, edgeLabels, agentFocusTarget } = require('../media/unified-view.js');
+const { measureCard, measuredCardSize, edgeLabels, agentFocusTarget, documentCounts, evidencePayload } =
+  require('../media/unified-view.js');
 
 const measure = (text, part) => text.length * ({ title: 8, kind: 6, counts: 7 }[part]);
 const card = (overrides = {}) => ({
@@ -53,6 +54,46 @@ test('chooses short labels from runtime kinds and shows full labels on hover', (
   const calls = { kind: 'calls', label: 'calls REST endpoint' };
   assert.deepEqual(edgeLabels(calls, false), { short: '', full: '' });
   assert.deepEqual(edgeLabels(calls, true), { short: '', full: calls.label });
+  assert.deepEqual(edgeLabels({ kind: 'inferred' }, true),
+    { short: 'Inferred', full: 'Inferred relation (no call sites recorded)' });
+  assert.deepEqual(edgeLabels({ kind: 'inferred', label: 'Depends on domain' }, true),
+    { short: 'Inferred', full: 'Inferred relation (no call sites recorded) · Depends on domain' });
+});
+
+test('bound focus requires both current ordinary-map fingerprints and accepts a null runtime fingerprint', () => {
+  const nodes = new Map([['cb:root', { id: 'cb:root', parent: null }]]);
+  const binding = { analysisFingerprint: 'analysis', modelFingerprint: null };
+  const message = { type: 'agent-focus', focus: { nodes: ['cb:root'], ...binding } };
+  assert.deepEqual(agentFocusTarget(message, nodes, binding), { id: 'cb:root', ancestors: [] });
+  assert.equal(agentFocusTarget(message, nodes, undefined), undefined);
+  assert.equal(agentFocusTarget(message, nodes, { ...binding, analysisFingerprint: 'previous' }), undefined);
+  assert.equal(agentFocusTarget(message, nodes, { ...binding, modelFingerprint: 'runtime' }), undefined);
+  assert.equal(agentFocusTarget({ ...message, focus: { nodes: ['cb:root'], analysisFingerprint: 'analysis' } },
+    nodes, binding), undefined);
+  assert.equal(agentFocusTarget({ ...message, focus: { nodes: ['cb:root'], analysisFingerprint: 'analysis' } },
+    nodes, { analysisFingerprint: 'analysis' }), undefined);
+});
+
+test('uses final rendered badge dimensions and keeps the minimum header height', () => {
+  const format = measureCard(card({ expanded: true, documentCounts: { total: 999, contradicted: 50 } }), measure);
+  assert.deepEqual(measuredCardSize(format, { width: format.width + 20.4, height: 40 }),
+    { ...format, width: format.width + 21 });
+  assert.deepEqual(measuredCardSize(format, { width: 150, height: 64.3 }),
+    { ...format, width: 200, height: 65 });
+});
+
+test('evidence messages retain the explicit revision side and carry only the current comparison id', () => {
+  assert.deepEqual(evidencePayload('src/change.js', 42, 'base', 7),
+    { file: 'src/change.js', line: 42, side: 'base', comparisonId: 7 });
+  assert.deepEqual(evidencePayload('src/change.js', 42, undefined, 7),
+    { file: 'src/change.js', line: 42, side: 'head', comparisonId: 7 });
+  assert.deepEqual(evidencePayload('src/change.js', 42),
+    { file: 'src/change.js', line: 42, side: 'head' });
+});
+
+test('counts anchorless claims as documents without adding a contradiction badge', () => {
+  const byBox = { 'cb:root': [{ status: 'contradicted', unanchored: true }, { status: 'contradicted' }] };
+  assert.deepEqual(documentCounts({ byBox }), { 'cb:root': { total: 2, contradicted: 1 } });
 });
 
 test('agent-focus routes a known unified target with its ancestors and leaves legacy or highlight messages alone', () => {

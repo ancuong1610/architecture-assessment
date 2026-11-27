@@ -49,6 +49,7 @@ function indexedFiles(analysis, model) {
   for (const node of model?.nodes ?? []) {
     for (const file of node.code ?? []) files.add(file);
     for (const file of node.runtimeEvidence ?? []) files.add(file);
+    for (const site of node.establishingSites ?? []) files.add(site.file);
   }
   for (const edge of model?.edges ?? []) {
     for (const site of edge.evidence ?? []) files.add(site.file);
