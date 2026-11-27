@@ -13,7 +13,7 @@ your coding agent, so you and the agent talk about the same boxes.
 with AI labels.*
 
 > **Status:** research prototype (v0.10.0), built for a Master thesis on architecture-centric feedback in agentic
-> software development. Tested on macOS with VS Code 1.95+. 495 automated tests pass.
+> software development. Tested on macOS with VS Code 1.95+. 632 automated tests pass.
 
 ---
 
@@ -39,6 +39,7 @@ that mental model on demand and keeps it honest:
 | **Browser-like navigation** | Back and Forward, a clickable breadcrumb, Fit, Backspace, Alt+← and Alt+→. |
 | **Build with or without AI** | **Build without AI** stays entirely local. **Build** adds names, roles and arrow labels through the Codex or Claude CLI you already use. |
 | **Incremental updates** | The model is cached per box by a content hash. When code changes, a **Code changed: update N boxes** banner appears and only those boxes go back to the AI. |
+| **Unified map (with CodeBoarding)** | When `.codeboarding/analysis.json` exists, the Architecture tab combines CodeBoarding's code structure (11 languages, method-level calls) with our runtime view, evidenced flows and what the project's documents say about each box. See [Unified map](#unified-map-codeboarding-structure--runtime--documents). |
 | **Git tab** | Compare a branch with `main` or another branch on the map: what it adds, changes or touches, opened at the right level, with merge conflicts and an optional AI summary. See [Git tab](#git-tab-compare-branches). |
 | **Agent integration** | A Claude Code plugin adds MCP tools (`get_overview`, `get_component`, `get_element`, `get_dependencies`, `get_changes`, `compare_branches`, `focus_view`, …). With CodeBoarding analysis, agents can inspect the unified map and publish focus by unified ID. Hooks record which files each agent turn touched, shown with **Last turn**. |
 | **CLI** | Everything the map uses is also available as `architecture-assessment model / snapshot / review / serve`. |
@@ -115,6 +116,8 @@ Without an LLM the model is still complete: titles come from names and roles sta
 | `architectureAssessment.codexExecutable` | `codex` | Path to the Codex CLI if VS Code cannot find it. |
 | `architectureAssessment.claudeExecutable` | `claude` | Path to the Claude CLI. |
 | `architectureAssessment.pythonExecutable` | *(empty)* | Python used for analysis. Empty means it is found on PATH. |
+| `architectureAssessment.codeboardingEngine` | *(empty)* | Path to a checkout of the CodeBoarding engine (our fork adds `--no-llm`). Needed for **Analyze with CodeBoarding engine** and for branches on the unified map. |
+| `architectureAssessment.codeboardingLlm` | `none` | `none` analyses without any AI (deterministic names, no descriptions). `configured` uses the provider in `~/.codeboarding/config.toml`, after a consent dialog. |
 
 Older settings for CodeBoarding and the pull request dashboard are listed under [Other tools](#other-tools).
 
@@ -135,8 +138,46 @@ node bin/assessment.cjs --help
 - TS/JS and Python only. Other languages are shown but not analysed.
 - AI labels depend on the model and can change between builds. Structure and evidence do not.
 - Analysis has size limits, so very large repositories may be analysed only in part.
+- Unified map, known gaps (2026-11-27, from the independent reviews): runtime flow evidence is not re-checked when only
+  the CodeBoarding analysis is refreshed; very large analyses are bounded by size and depth but not by call-site
+  fan-out; the commit-analysis cache does not notice uncommitted engine edits or language-server updates, and VS Code
+  and the MCP server can each run the same cold analysis; cancelling during Python inspection waits for the inspector
+  to finish; branch analyses in safe mode skip Rust, Java/Kotlin, Go, C#, Dart, C++ and PHP and do not yet report that
+  per side in the comparison.
 - The agent's live "push into the open chat" path exists only for the Codex VS Code extension. Claude Code uses the MCP
   plugin.
+
+## Unified map: CodeBoarding structure + runtime + documents
+
+The Architecture tab switches to the unified map when the workspace has `.codeboarding/analysis.json`, written by the
+[CodeBoarding](https://github.com/CodeBoarding/CodeBoarding) engine (MIT). It keeps the best of both:
+
+- **Level 0 is the running system** from our analysis: user, apps, services, stores and external systems, with
+  evidenced flows (HTTP, DB, LLM, …). Flows always stay visible.
+- **Inside each app or service** sit CodeBoarding's components for that folder, expandable in place, with their
+  method-level call relations and call sites. Code used by the apps but outside them is grouped as **Shared code**;
+  code with no calls from the running system is grouped separately.
+- **What the documents say:** claims extracted from the project's Markdown are attached to the boxes they are about,
+  with their status (holds, contradicted, not built, unchecked) and `doc:line`. Nothing is attached without a path.
+- **Compare:** another `analysis.json`, or a branch from the Git tab (**Show on the architecture map**). Components are
+  matched by their code, not their names, so a rename is not a change and moved-but-unchanged code is *regrouped*.
+- Edge modes (Same level, Focused, All, Changes), numbered relations, hold **H** for help, and a short tour.
+
+**Analyze with CodeBoarding engine** requires the `research-nollm` checkout with `--safe-static` and `--no-llm`.
+Safe mode uses private staging and preinstalled language servers. The default disables the LLM and telemetry.
+
+Setup (once):
+
+```sh
+git clone -b research-nollm https://github.com/ancuong1610/CodeBoarding.git codeboarding-engine
+cd codeboarding-engine && uv sync --python 3.12
+uv run codeboarding-setup
+```
+
+Then set `architectureAssessment.codeboardingEngine` to that folder. For unified MCP branch comparisons, set
+`ARCHITECTURE_ASSESSMENT_CODEBOARDING_ENGINE` to the same absolute path in the MCP server environment.
+The viewer is our own implementation; it uses
+[elkjs](https://github.com/kieler/elkjs) (EPL-2.0) for layout. See `THIRD_PARTY_NOTICES.md`.
 
 ## Git tab: compare branches
 
@@ -168,7 +209,7 @@ The full description of these features is in this file's Git history before 2026
 ```sh
 npm ci
 npm run check      # syntax check of every entry point
-npm test           # node --test, 495 tests
+npm test           # node --test, 632 tests
 npm run package    # build the .vsix
 ```
 

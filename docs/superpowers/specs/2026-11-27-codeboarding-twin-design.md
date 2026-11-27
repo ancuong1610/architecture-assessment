@@ -28,7 +28,9 @@ enough that "before vs after" comparisons are meaningful.
   - fork `CodeBoarding/CodeBoarding` to `ancuong1610/CodeBoarding` (a GitHub action, which needs Daddy's OK at that
     step);
   - check it out at `~/Documents/ChatGPT/codeboarding-engine`;
-  - pin it to upstream `eca6bcb9` (v0.15.6);
+  - tag the unmodified baseline `baseline-v0.15.6` (= upstream `eca6bcb9`, v0.15.6) for reproducing CodeBoarding as
+    is; the extension itself requires branch `research-nollm`, which adds `--no-llm` and `--safe-static` (the baseline
+    tag fails the extension's compatibility probe by design);
   - keep an `upstream` remote, so later engine releases can be compared.
 - **Run:**
   - from source with `uv` (Python 3.12, PyPI only, no extra package index);

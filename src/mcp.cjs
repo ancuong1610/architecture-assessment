@@ -40,6 +40,7 @@ const index = { type: 'integer', minimum: 0, description: 'The turn index within
 const level = choice('Architecture level.', LEVELS);
 const note = string('A short note to display with the highlighted nodes.', 500);
 const ref = string('An exact local or remote-tracking branch ref, such as refs/heads/main.');
+const bindingFingerprint = description => ({ ...string(description, 64), pattern: '^[a-f0-9]{64}$' });
 
 function tool(description, properties, run, required = []) {
   return { description, inputSchema: { type: 'object', properties, required, additionalProperties: false }, run };
@@ -64,7 +65,10 @@ const TOOLS = new Map(Object.entries({
     {}, getViewState),
   focus_view: tool('Publish architecture focus on an element or unified map ID. Set view to git to open a box from the last branch comparison.',
     { id: nodeId, level, perspective: string('The requested perspective.', 80), type: string('The requested view type.', 80),
-      note, view: choice('The requested tab.', ['git']) },
+      note, view: choice('The requested tab.', ['git']),
+      analysisFingerprint: bindingFingerprint('Expected unified analysis fingerprint from get_component or get_overview.'),
+      modelFingerprint: { ...bindingFingerprint('Expected unified model fingerprint, or null when no model was loaded.'),
+        type: ['string', 'null'] } },
     focusView, ['id']),
   highlight: tool('Highlight up to 40 elements in the architecture view with an optional note.',
     { nodes: { type: 'array', minItems: 1, maxItems: 40, items: nodeId }, note }, highlight, ['nodes']),
@@ -89,6 +93,7 @@ function object(value) {
 }
 
 function valid(value, schema) {
+  if (value === null) return Array.isArray(schema.type) && schema.type.includes('null');
   if (schema.type === 'integer') return Number.isSafeInteger(value) && value >= schema.minimum;
   if (schema.type === 'array') {
     return Array.isArray(value) && value.length >= (schema.minItems ?? 0) && value.length <= (schema.maxItems ?? Infinity) &&
@@ -227,7 +232,7 @@ async function getOverview(context, { level = 'semantic', id }) {
   const overview = await architectureOverview(context, level, id);
   try {
     const unified = await context.unified();
-    return unified ? { ...overview, map: unifiedOverview(unified) } : overview;
+    return unified ? { ...overview, ...unifiedBinding(unified), map: unifiedOverview(unified) } : overview;
   } catch (error) {
     return { ...overview, mapError: error.message };
   }
@@ -266,6 +271,10 @@ function keyEntities(unified, id) {
 
 const location = ({ file, line }) => ({ file, line });
 
+function unifiedBinding({ analysisFingerprint, modelFingerprint }) {
+  return { analysisFingerprint, modelFingerprint };
+}
+
 async function getComponent(context, { id }) {
   const unified = await context.unified();
   const node = requireUnifiedNode(unified, id);
@@ -273,25 +282,27 @@ async function getComponent(context, { id }) {
   const entities = keyEntities(unified, id);
   // Collapse the selected subtree while retaining the exact external endpoints.
   const expanded = unified.nodes.filter(candidate => candidate.canExpand && candidate.id !== id).map(candidate => candidate.id);
-  const { edges } = visibleGraph(unified, { expanded, mode: 'all' });
+  const { edges } = visibleGraph(unified, { expanded, mode: 'all', separateInferred: true, preserveRelationProvenance: true });
   const touching = edges.filter(edge => edge.from === id || edge.to === id);
-  const relations = { calls: [], calledBy: [] };
+  const relations = { calls: [], calledBy: [], inferred: [] };
   const runtimeFlows = [];
   let truncated = files.length > FILE_LIMIT || entities.length > DETAIL_LIMIT ||
     children.length > LIMIT || touching.length > LIMIT;
-  for (const { from, to, kind, label, sites, siteCount, evidence, evidenceCount } of touching.slice(0, LIMIT)) {
-    if (kind === 'calls') {
+  for (const edge of touching.slice(0, LIMIT)) {
+    const { from, to, kind, label, sites, siteCount, isStatic, hasCallSites, evidence, evidenceCount } = edge;
+    if (kind === 'calls' || kind === 'inferred') {
       const outgoing = from === id;
-      relations[outgoing ? 'calls' : 'calledBy'].push({
-        other: outgoing ? to : from, label, callSites: sites.slice(0, CALL_SITE_LIMIT).map(location)
-      });
+      const relation = { other: outgoing ? to : from, label, isStatic, hasCallSites,
+        callSites: sites.slice(0, CALL_SITE_LIMIT).map(location) };
+      if (kind === 'inferred') relations.inferred.push({ direction: outgoing ? 'outgoing' : 'incoming', ...relation });
+      else relations[outgoing ? 'calls' : 'calledBy'].push(relation);
       truncated ||= siteCount > CALL_SITE_LIMIT;
     } else {
       runtimeFlows.push({ from, to, kind, label, evidence: evidence.slice(0, DETAIL_LIMIT).map(location) });
       truncated ||= evidenceCount > DETAIL_LIMIT;
     }
   }
-  return { id, title, kind, source, description, componentDescription: componentDescription ?? null,
+  return { id, ...unifiedBinding(unified), title, kind, source, description, componentDescription: componentDescription ?? null,
     fileCount: files.length, files: files.slice(0, FILE_LIMIT), methodCount: methods.length,
     keyEntities: entities.slice(0, DETAIL_LIMIT), relations, runtimeFlows, children: children.slice(0, LIMIT), truncated };
 }
@@ -573,7 +584,7 @@ async function publishView(context, { nodes, note, title, ...view }) {
       const unified = await (isRuntimeId(id) ? context.unified().catch(() => null) : context.unified());
       if (unified || !isRuntimeId(id)) {
         resolved.push(requireUnifiedNode(unified, id));
-        binding = { analysisFingerprint: unified.analysisFingerprint, modelFingerprint: unified.modelFingerprint };
+        binding = unifiedBinding(unified);
         continue;
       }
     }
@@ -586,8 +597,12 @@ async function publishView(context, { nodes, note, title, ...view }) {
   return { ...result, ...binding };
 }
 
-async function focusView(context, { id, note, view, ...settings }) {
+async function focusView(context, { id, note, view, analysisFingerprint, modelFingerprint, ...settings }) {
+  const expected = Object.entries({ analysisFingerprint, modelFingerprint }).filter(([, value]) => value !== undefined);
   if (view === 'git') {
+    if (expected.length) {
+      throw new ToolError('Unified map fingerprints apply only to live unified focus. Use the last branch comparison for Git focus.');
+    }
     const last = context.session.lastCompare;
     if (!last?.result.diff.boxes.some(box => box.id === id)) throw new ToolError('Select a box from the last branch comparison.');
     const { base, head, mode } = last.result;
@@ -595,7 +610,19 @@ async function focusView(context, { id, note, view, ...settings }) {
       ...last.refs, base, head, mode, note, publishedAt: Date.now() });
     return { focus: GIT_FOCUS_FILE, nodes: 1 };
   }
-  return publishView(context, { ...settings, nodes: [id], note, title: 'Architecture focus', action: 'focus' });
+  if (expected.length) {
+    const unified = isUnifiedId(id) ? await context.unified() : null;
+    for (const [key, value] of expected) {
+      if (unified?.[key] !== value) {
+        throw new ToolError(key + ' does not match the current unified map. Refresh with get_component or get_overview.');
+      }
+    }
+  }
+  const result = await publishView(context, { ...settings, nodes: [id], note, title: 'Architecture focus', action: 'focus' });
+  if (result.analysisFingerprint && !expected.length) {
+    result.note = 'Bound to the current unified analysis and model identified by the returned fingerprints.';
+  }
+  return result;
 }
 
 async function compareBranches(context, { target, branch, other, mode, level, id }) {

@@ -229,7 +229,7 @@ function parseAnalysis(json) {
   };
 }
 
-async function readAnalysisText(file) {
+async function readAnalysisText(file, { preserveBOM = false } = {}) {
   const handle = await fs.open(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   try {
     const stat = await handle.stat();
@@ -247,7 +247,7 @@ async function readAnalysisText(file) {
     if (offset !== stat.size || after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs) {
       throw new Error('CodeBoarding analysis: the file changed while reading. Refresh and try again.');
     }
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, offset));
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: preserveBOM }).decode(bytes.subarray(0, offset));
   } finally {
     await handle.close();
   }

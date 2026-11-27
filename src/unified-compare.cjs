@@ -199,8 +199,9 @@ function composeComparison(base, head, lines) {
 }
 
 function runtimeFlowEvidence(before, after, git) {
-  const rows = flow => flow.evidence.map(site => ({ ...site, flowKind: flow.kind, flowLabel: flow.label }));
-  const key = (site, side) => JSON.stringify([site.flowKind, site.flowLabel, git.fileKey(site.file, side),
+  const rows = flow => flow.evidence.map(site => ({ ...site,
+    flowEndpoints: memberKey(flow.from, flow.to, flow.kind), flowLabel: flow.label }));
+  const key = (site, side) => JSON.stringify([site.flowEndpoints, site.flowLabel, git.fileKey(site.file, side),
     git.lineKey(site.file, site.line, side), git.lineKey(site.file, site.endLine, side), site.kind, site.target]);
   const siteIndex = (flows, side) => new Set(flows.flatMap(rows).filter(hasLine).map(site => key(site, side)));
   return { key, rows, allBefore: siteIndex(before, 'base'), allAfter: siteIndex(after, 'head'),
@@ -307,6 +308,22 @@ async function comparisonLines(root, base, head, { signal } = {}) {
   return Object.defineProperty(lines, 'changedFiles', { value: files });
 }
 
+function reverseComparisonLines(lines) {
+  if (!lines) return undefined;
+  const renames = new Map();
+  const files = lines.changedFiles?.map(file => {
+    if (file.status === 'R') {
+      renames.set(file.path, file.from);
+      return { status: 'R', path: file.from, from: file.path };
+    }
+    const status = file.status === 'A' ? 'D' : file.status === 'D' ? 'A' : file.status;
+    return { ...file, status };
+  });
+  const reversed = new Map([...lines].map(([file, { before, after }]) =>
+    [renames.get(file) ?? file, { before: after, after: before }]));
+  return Object.defineProperty(reversed, 'changedFiles', { value: files });
+}
+
 async function branchComparison(root, { base, head, baseLabel, headLabel }, options = {}) {
   const { signal, pythonOptions, onProgress } = options;
   async function side(commit, label, role) {
@@ -328,4 +345,4 @@ async function branchComparison(root, { base, head, baseLabel, headLabel }, opti
   return { base: before, head: after, lines };
 }
 
-module.exports = { composeComparison, branchComparison, comparisonLines };
+module.exports = { composeComparison, branchComparison, comparisonLines, reverseComparisonLines };

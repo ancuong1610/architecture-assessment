@@ -97,7 +97,9 @@ function changedLine(start, end, ranges) {
   return range && Math.max(range[0], start);
 }
 
-function gitEvidence(changedLines = new Map(), files = changedLines.changedFiles) {
+function gitEvidence(changedLines, files = changedLines?.changedFiles) {
+  const knownLines = changedLines !== undefined;
+  changedLines ??= new Map();
   const changes = new Map((files ?? []).map(file => [file.path, file]));
   const renames = new Map((files ?? []).filter(file => file.status === 'R').map(file => [file.from, file.path]));
   const originals = new Map([...renames].map(([from, to]) => [to, from]));
@@ -125,7 +127,7 @@ function gitEvidence(changedLines = new Map(), files = changedLines.changedFiles
     return line - changed;
   }
 
-  return { fileKey, originals, changes, knownFiles: files !== undefined, ranges, pathChanged, siteChange, lineKey };
+  return { fileKey, originals, changes, knownFiles: files !== undefined, knownLines, ranges, pathChanged, siteChange, lineKey };
 }
 
 function methodLocation(method, side, kind, detail, line = method.start) {
@@ -176,9 +178,10 @@ function sourceFacts(before, after, base, head, git) {
 
     const side = current ? 'head' : 'base';
     const method = current ?? previous;
-    const line = current ? newLine : oldLine;
-    if (!sameFile && (git.pathChanged(method.file, side) || line !== undefined)) {
-      reasons.push(methodLocation(method, side, current ? 'added' : 'removed', undefined, line));
+    const ranges = current ? newRange : oldRange;
+    const spanChanged = ranges?.some(([first, last]) => first <= method.start && last >= method.end);
+    if (!sameFile && (git.pathChanged(method.file, side) || spanChanged)) {
+      reasons.push(methodLocation(method, side, current ? 'added' : 'removed'));
     } else {
       unknown.push(methodLocation(method, side, 'content-unknown',
         'Method appears in only one analysis; source addition or removal is unverified'));
@@ -206,43 +209,56 @@ function callRows(edges) {
 }
 
 function evidenceChange(before, after, { key, supportingLine, name, allBefore, allAfter }, basePresent, headPresent) {
-  function index(rows, side) {
+  function index(rows, side, totals) {
     const byIdentity = new Map();
     for (const row of rows) {
       const id = key(row, side);
       if (!byIdentity.has(id)) byIdentity.set(id, []);
-      byIdentity.get(id).push(row);
+      const group = byIdentity.get(id);
+      // Several relation declarations may refer to the same underlying sites.
+      if (!(totals instanceof Map) || group.length < (totals.get(id) ?? 1)) group.push(row);
     }
     return byIdentity;
   }
-  const base = index(before, 'base');
-  const head = index(after, 'head');
+  const base = index(before, 'base', allBefore);
+  const head = index(after, 'head', allAfter);
   const reasons = [];
   const regrouped = [];
+  const unknownSites = [];
   let unsupported = false;
   for (const [from, to, other, side, kind] of [
     [head, base, allBefore, 'head', 'added'], [base, head, allAfter, 'base', 'removed']
   ]) {
     for (const [id, rows] of from) {
-      if (to.has(id)) continue;
-      const moved = other?.has(id);
+      const matched = to.get(id)?.length ?? 0;
+      const counted = other instanceof Map;
+      if (counted ? matched >= rows.length : matched) continue;
+      const movedCount = counted ? Math.max(0, (other.get(id) ?? 0) - matched) : Number(other?.has(id));
       let witnessed = false;
-      for (const row of rows) {
+      for (let i = matched; i < rows.length; i++) {
+        const row = rows[i];
         if (!hasLine(row)) continue;
+        const moved = i - matched < movedCount;
         const line = moved ? row.line : supportingLine(row, side);
-        if (line === undefined) continue;
+        if (line === undefined) {
+          if (counted) unknownSites.push({ kind: 'content-unknown', side, name: name(row), file: row.file, line: row.line,
+            detail: 'The call site has no supporting Git change' });
+          continue;
+        }
         const reason = { kind, side, name: name(row), file: row.file, line };
         if (moved) regrouped.push({ ...reason, kind: 'projection', detail: 'Evidence projects to a different box' });
         else reasons.push(reason);
         witnessed = true;
-        break;
+        if (!counted) break;
       }
       unsupported ||= !witnessed;
     }
   }
   if (reasons.length) {
-    return { status: !basePresent ? 'added' : !headPresent ? 'deleted' : 'modified', reasons: [...reasons, ...regrouped] };
+    return { status: !basePresent ? 'added' : !headPresent ? 'deleted' : 'modified',
+      reasons: [...reasons, ...regrouped, ...unknownSites] };
   }
+  if (unknownSites.length) return { status: 'content-unknown', reasons: [...unknownSites, ...regrouped] };
   if (regrouped.length) return { status: 'regrouped', reasons: regrouped };
   if (unsupported || basePresent !== headPresent) {
     return { status: 'content-unknown', reasons: [{ kind: 'content-unknown', detail: 'The evidence does not establish a source change' }] };
@@ -251,13 +267,30 @@ function evidenceChange(before, after, { key, supportingLine, name, allBefore, a
 }
 
 function callEvidence(base, head, git) {
+  const methodPair = ({ from, to }, side) => pair(methodKey(from, side, git), methodKey(to, side, git));
   // A declared pair without a site is weaker evidence than an observed call.
-  const key = (site, side) => JSON.stringify([methodKey(site.from, side, git), methodKey(site.to, side, git), hasLine(site)]);
-  const index = (analysis, side) => new Set(callRows(analysis.edges).filter(hasLine).map(site => key(site, side)));
+  const key = (site, side) => JSON.stringify([methodPair(site, side), hasLine(site) ? [git.fileKey(site.file, side),
+    git.lineKey(site.file, site.line, side), site.column] : null]);
+  function index(analysis, side) {
+    const pairs = new Set(analysis.edges.map(edge => methodPair(edge, side)));
+    const totals = new Map();
+    for (const site of callRows(analysis.edges)) if (hasLine(site)) {
+      const id = key(site, side);
+      totals.set(id, (totals.get(id) ?? 0) + 1);
+    }
+    return { pairs, totals };
+  }
+  const before = index(base, 'base');
+  const after = index(head, 'head');
   return {
-    key, allBefore: index(base, 'base'), allAfter: index(head, 'head'),
+    key, allBefore: before.totals, allAfter: after.totals,
     name: site => site.from.qualifiedName + ' → ' + site.to.qualifiedName,
-    supportingLine: (site, side) => !git.knownFiles && !git.ranges(site.file, side) ? site.line : git.siteChange(site, side)
+    supportingLine(site, side) {
+      const other = side === 'base' ? after : before;
+      // Analysis-only callers can still compare a wholly new or missing method pair.
+      if (!git.knownFiles && !git.knownLines && !other.pairs.has(methodPair(site, side))) return site.line;
+      return git.siteChange(site, side);
+    }
   };
 }
 

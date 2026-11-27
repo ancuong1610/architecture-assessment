@@ -9,8 +9,11 @@ const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { createUnifiedTab } = require('../src/unified-tab.cjs');
 const { parseAnalysis } = require('../src/cb-analysis.cjs');
+const { localGit } = require('../src/architecture-history.cjs');
 const { historyDocuments, DIFF_SCHEME } = require('../src/history-view.cjs');
 const { MODEL_PATH } = require('../src/system-model.cjs');
+const { CLAIMS } = require('../src/turns.cjs');
+const { comparisonLines } = require('../src/unified-compare.cjs');
 const { createCompareRepo } = require('./fixtures/git-compare.cjs');
 const { analysis, model } = require('./fixtures/unified-map.cjs');
 
@@ -199,6 +202,86 @@ test('importing v1 reveals the selected export and Use local map restores worksp
   assert.equal(messages.at(-1).model.description, analysis.description);
 });
 
+test('unverified imports omit document checks and links in the map and both comparison directions', async t => {
+  const { root, tab, ready, write, messages, shown, vscode } = await fixture(t);
+  const doc = 'requirements.md';
+  const quote = 'The API routes are present.';
+  const file = 'api/routes.js';
+  const imported = 'export.json';
+  await write(doc, quote + '\n');
+  await write(file, 'export const route = "local";\n');
+  await write(CLAIMS, { claims: [{ id: 'routes', doc, quote, kind: 'structural', lines: [1, 1],
+    predicate: { op: 'exists', args: [file] } }] });
+  await write(analysisPath, analysis);
+  await write(imported, { ...analysis, files: { ...analysis.files,
+    [file]: { ...analysis.files[file], content_hash: '0123456789abcdef' } } });
+  await ready();
+  assert.equal(messages.at(-1).intent.linkedCount, 1);
+  const openDoc = () => tab.receive({ type: 'unified-open-doc', claimId: 'routes' });
+  await openDoc();
+  assert.equal(shown.length, 1);
+  const assertOmitted = () => {
+    const update = messages.findLast(message => message.type === 'unified');
+    assert.equal(update.intent, undefined);
+    assert.match(update.intentNote, /could not verify.*workspace/i);
+  };
+  await tab.importAnalysis(path.join(root, imported));
+  assertOmitted();
+  await openDoc();
+  assert.equal(shown.length, 1);
+  await tab.useLocal();
+  vscode.window.showOpenDialog = async () => [{ fsPath: path.join(root, imported) }];
+  await tab.receive({ type: 'unified-compare' });
+  assertOmitted();
+  await tab.receive({ type: 'unified-swap' });
+  assertOmitted();
+  await openDoc();
+  assert.equal(shown.length, 1);
+});
+
+test('imports attach documents after twenty sampled hashes match or every hash in a smaller export matches', async t => {
+  const { root, tab, ready, write, messages, shown } = await fixture(t);
+  const doc = 'requirements.md';
+  const quote = 'The API routes are present.';
+  const file = 'api/routes.js';
+  const exportPath = 'export.json';
+  const target = path.join(root, exportPath);
+  await write(doc, quote + '\n');
+  await write(CLAIMS, { claims: [{ id: 'routes', doc, quote, kind: 'structural', lines: [1, 1],
+    predicate: { op: 'exists', args: [file] } }] });
+  const files = {};
+  for (const [name, entry] of Object.entries(analysis.files)) {
+    const text = '// source for ' + name;
+    files[name] = { ...entry, content_hash: createHash('sha256').update(text).digest('hex').slice(0, 16) };
+    await write(name, text + '\r\n');
+  }
+  const importFiles = async () => {
+    await write(exportPath, { ...analysis, files });
+    await tab.importAnalysis(target);
+    return messages.at(-1);
+  };
+  await ready();
+  assert.equal((await importFiles()).intent.linkedCount, 1);
+  await tab.receive({ type: 'unified-open-doc', claimId: 'routes' });
+  assert.equal(shown[0].document.uri.fsPath, path.join(root, doc));
+  files[file].content_hash = '0123456789abcdef';
+  assert.equal((await importFiles()).intent, undefined);
+  files[file].content_hash = createHash('sha256').update('// source for ' + file).digest('hex').slice(0, 16);
+
+  // A larger export with only nineteen provable files must fail. The twentieth match is sufficient.
+  for (let index = 0; index < 14; index++) {
+    const name = 'sample-' + index + '.js';
+    const text = 'sample ' + index;
+    files[name] = { methods: {}, ...(index < 12 && {
+      content_hash: createHash('sha256').update(text).digest('hex').slice(0, 16)
+    }) };
+    await write(name, text);
+  }
+  assert.equal((await importFiles()).intent, undefined);
+  files['sample-12.js'].content_hash = createHash('sha256').update('sample 12').digest('hex').slice(0, 16);
+  assert.equal((await importFiles()).intent.linkedCount, 1);
+});
+
 test('file comparison, Swap, and Stop keep evidence with the correct analysis', async t => {
   const { root, tab, ready, write, messages, shown, warnings, vscode } = await fixture(t);
   const file = 'web/handlers.js';
@@ -267,6 +350,53 @@ test('branch comparison opens commit-local evidence for each side even on a diff
   assert.equal(shown.length, 2);
   await open('head', messages.at(-1).comparisonId);
   assert.equal(shown[2].document.content, shown[0].document.content);
+});
+
+test('Swap reverses whole-file changes and preserves component identity and hunk anchors across a rename', async t => {
+  const { root } = await createCompareRepo(t);
+  const { tab, ready, write, messages } = await fixture(t, undefined, root);
+  const old = 'before-name.js';
+  const renamed = 'after-name.js';
+  const dropped = 'dropped.js';
+  const added = 'added.js';
+  const contents = Array.from({ length: 24 }, (_, i) => 'export const item' + i + ' = ' + i + ';');
+  await write(old, contents.join('\n') + '\n');
+  await write(dropped, 'export function dropped() {}\n');
+  const commit = async label => {
+    await localGit(root, ['add', '--all']);
+    await localGit(root, ['-c', 'commit.gpgsign=false', 'commit', '-m', label]);
+    return (await localGit(root, ['rev-parse', 'HEAD'])).trim();
+  };
+  const base = await commit('Original source');
+  await fs.rename(path.join(root, old), path.join(root, renamed));
+  await fs.rm(path.join(root, dropped));
+  contents[10] = 'export const item10 = 100;';
+  await write(renamed, '\n' + contents.join('\n') + '\n');
+  await write(added, 'export function added() {}\n');
+  const head = await commit('Rename, edit, add and delete files');
+  const index = rows => parseAnalysis({
+    ...analysis,
+    files: Object.fromEntries(rows.map(([file, , method, start, end]) => [file,
+      { methods: { [method]: [start, end, 'FUNCTION', 'hash', method] } }])),
+    components: rows.map(([, id, method]) => ({ component_id: id, name: id === '1' || id === '3' ? 'Renamed' : method,
+      description: '', file_methods: [method], can_expand: false, components: [], components_relations: [], key_entities: [] })),
+    edges: [], components_relations: []
+  });
+  const before = index([[old, '1', 'before-name.work', 8, 15], [dropped, '2', 'dropped', 1, 1]]);
+  const after = index([[renamed, '3', 'after-name.work', 9, 16], [added, '4', 'added', 1, 1]]);
+  const lines = await comparisonLines(root, base, head);
+  await ready();
+  await tab.showComparison({ base: { commit: base, analysis: before }, head: { commit: head, analysis: after }, lines });
+  const read = () => Object.fromEntries(messages.at(-1).model.nodes.filter(node => node.kind === 'component')
+    .map(({ title, change }) => [title, [change.status, change.reasons[0].file, change.reasons[0].line, change.reasons[0].side]]));
+  const forward = { Renamed: ['modified', renamed, 12, 'head'], dropped: ['deleted', dropped, 1, 'base'],
+    added: ['added', added, 1, 'head'] };
+  assert.deepEqual(read(), forward);
+  await tab.receive({ type: 'unified-swap' });
+  assert.deepEqual(read(), { Renamed: ['modified', old, 11, 'head'], dropped: ['added', dropped, 1, 'head'],
+    added: ['deleted', added, 1, 'base'] });
+  await tab.receive({ type: 'unified-swap' });
+  assert.deepEqual(read(), forward);
 });
 
 async function waitForMessages(messages, count) {

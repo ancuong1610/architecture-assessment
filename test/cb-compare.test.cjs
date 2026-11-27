@@ -22,7 +22,7 @@ function analysis(components, { prefix = '', hashes = {}, calls = [] } = {}) {
   const entries = [...methods].map(name => [name + '.js', { methods: {
     [name]: [2, 8, 'FUNCTION', hashes[name] ?? 'stable', prefix + name]
   } }]);
-  const edges = calls.map(([from, to, site]) => [prefix + from[1], prefix + to[1], [site]]);
+  const edges = calls.map(([from, to, site, ...moreSites]) => [prefix + from[1], prefix + to[1], [site, ...moreSites]]);
   const relations = calls.map(([from, to]) => ({ src_id: from[0], dst_id: to[0],
     relation: 'calls', is_static: true, key_edges: [[prefix + from[1], prefix + to[1]]] }));
   return parseAnalysis({ metadata: { format_version: 'v1', file_coverage_summary: {} }, description: '',
@@ -121,7 +121,7 @@ test('relations follow matched endpoints and method pairs, retaining deleted rel
     [['a', 'a'], ['b', 'b'], [4, 1]], [['b', 'b'], ['c', 'c'], [5, 1]], [['c', 'c'], ['a', 'a'], [6, 1]]
   ] });
   const head = analysis([box('x', ['a']), box('y', ['b']), box('z', ['c'])], { prefix: 'new:', calls: [
-    [['x', 'a'], ['y', 'b'], [4, 1]], [['y', 'b'], ['z', 'c'], [5, 4]], [['z', 'c'], ['y', 'b'], [6, 1]]
+    [['x', 'a'], ['y', 'b'], [4, 1]], [['y', 'b'], ['z', 'c'], [5, 1]], [['z', 'c'], ['y', 'b'], [6, 1]]
   ] });
   const compare = diffAnalyses(base, head);
   assert.deepEqual(Object.fromEntries(compare.relations.map(({ from, to, status }) => [from + to, status])),
@@ -309,4 +309,70 @@ test('an inferred pair with no call site does not hide a newly observed call', (
     [['added', 'head', 'a.js', 4]]);
   const comparison = composeComparison({ analysis: base }, { analysis: head }, changedLines);
   assert.equal(comparison.relations[0].projections[0].change.status, 'modified');
+});
+
+test('a new call site on a surviving method pair cites its Git line after translation', () => {
+  const tree = [box('a', ['a']), box('b', ['b'])];
+  const at = (...sites) => analysis(tree, { calls: [[['a', 'a'], ['b', 'b'], ...sites]] });
+  const base = at([4, 1]);
+  const head = at([6, 1], [7, 4]);
+  for (const [left, right, before, after, kind, side] of [
+    [base, head, [], [[1, 2], [7, 7]], 'added', 'head'],
+    [head, base, [[1, 2], [7, 7]], [], 'removed', 'base']
+  ]) {
+    const changedLines = new Map([['a.js', { before, after }]]);
+    const result = diffAnalyses(left, right, { changedLines });
+    const comparison = composeComparison({ analysis: left }, { analysis: right }, changedLines);
+    for (const change of [result.relations[0], comparison.relations[0].projections[0].change]) {
+      assert.equal(change.status, 'modified');
+      assert.deepEqual(change.reasons.map(reason => [reason.kind, reason.side, reason.file, reason.line]),
+        [[kind, side, 'a.js', 7]]);
+    }
+  }
+});
+
+test('an unexplained call site on a surviving pair leaves the relation content unknown', () => {
+  const tree = [box('a', ['a']), box('b', ['b'])];
+  const base = analysis(tree, { calls: [[['a', 'a'], ['b', 'b'], [4, 1]]] });
+  for (const site of [[5, 1], [4, 4]]) {
+    const head = analysis(tree, { calls: [[['a', 'a'], ['b', 'b'], [4, 1], site]] });
+    const changedLines = new Map([['a.js', { before: [[2, 2]], after: [[2, 2]] }]]);
+    for (const options of [undefined, { changedLines }]) {
+      const [relation] = diffAnalyses(base, head, options).relations;
+      assert.equal(relation.status, 'content-unknown');
+      assert.equal(relation.reasons[0].kind, 'content-unknown');
+    }
+  }
+});
+
+test('call site comparison keeps multiplicity without counting key-edge declarations as new sites', () => {
+  const tree = [box('a', ['a']), box('b', ['b'])];
+  const base = analysis(tree, { calls: [[['a', 'a'], ['b', 'b'], [4, 1]]] });
+  const head = analysis(tree, { calls: [[['a', 'a'], ['b', 'b'], [4, 1], [4, 1]]] });
+  // The pair appears in both the static members and the separately declared key edges.
+  const changedLines = new Map([['a.js', { before: [[4, 4]], after: [[4, 4]] }]]);
+  const relation = diffAnalyses(base, head, { changedLines }).relations[0];
+  assert.equal(relation.status, 'modified');
+  assert.deepEqual(relation.reasons.map(({ kind, side, file, line }) => [kind, side, file, line]),
+    [['added', 'head', 'a.js', 4]]);
+});
+
+test('an indexed method in a modified file needs Git evidence covering its whole span', () => {
+  const absent = analysis([box('group', ['a', 'b'])]);
+  const present = analysis([box('group', ['a', 'b', 'method'])]);
+  absent.files.set('method.js', { contentHash: 'before', methods: [] });
+  present.files.get('method.js').contentHash = 'after';
+  const changedFiles = [{ status: 'M', path: 'method.js' }];
+  for (const [base, head, field, kind, side] of [
+    [absent, present, 'after', 'added', 'head'], [present, absent, 'before', 'removed', 'base']
+  ]) {
+    for (const [range, expected] of [[[4, 5], 'content-unknown'], [[2, 8], 'modified']]) {
+      const changedLines = new Map([['method.js', { before: [], after: [], [field]: [range] }]]);
+      const { status, source } = diffAnalyses(base, head, { changedLines, changedFiles }).components.get('group');
+      assert.equal(status, expected);
+      assert.equal(source.unknownCount, expected === 'content-unknown' ? 1 : 0);
+      assert.deepEqual(source.reasons.map(reason => [reason.kind, reason.side, reason.file, reason.line]),
+        expected === 'modified' ? [[kind, side, 'method.js', 2]] : []);
+    }
+  }
 });

@@ -1,6 +1,6 @@
 'use strict';
 
-const { claimPathOperands } = require('./intent.cjs');
+const { claimPathOperands, plainMarkdownLines } = require('./intent.cjs');
 const { localFile, localPath, snapshot } = require('./snapshot.cjs');
 const { CLAIMS, readCurrentIntent } = require('./turns.cjs');
 
@@ -75,21 +75,19 @@ function attributeClaims(unified, intent, analysis = unified.intentAnalysis) {
 
   function folderScope(folder) {
     const paths = folders.get(folder);
-    if (!paths) return;
-    let candidates;
-    for (const file of paths) {
-      const covering = new Set(fileOwners(file).flatMap(lineage));
-      candidates = candidates ? candidates.filter(id => covering.has(id)) : [...covering];
-      if (!candidates.length) return;
-    }
-    return candidates.sort(byDepth)[0];
+    // A file split across components first needs a scope covering each of its owners.
+    if (paths) return commonScope([...paths].map(fileScope));
+  }
+
+  function commonScope(owners) {
+    const [first, ...rest] = owners.map(lineage);
+    return first?.find(id => rest.every(chain => chain.includes(id)));
   }
 
   function fileScope(file) {
     const owners = fileOwners(file);
     const ancestors = new Set(owners.flatMap(id => lineage(id).slice(1)));
-    const [first, ...rest] = owners.filter(id => !ancestors.has(id)).map(lineage);
-    return first?.find(id => rest.every(chain => chain.includes(id)));
+    return commonScope(owners.filter(id => !ancestors.has(id)));
   }
 
   function methodOwner(method) {
@@ -170,23 +168,64 @@ function attributeClaims(unified, intent, analysis = unified.intentAnalysis) {
   return byBox;
 }
 
+function groupQuoteEntries(entries, claims, statuses) {
+  const groups = new Map();
+  for (const entry of entries) {
+    const claim = claims.get(entry.claimId);
+    const location = entry.unanchored ? [entry.claimId] : [
+      entry.doc, entry.lines, plainMarkdownLines(String(claim.quote ?? claim.text ?? '')).filter(Boolean).join(' ')
+    ];
+    const key = JSON.stringify(location);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(entry);
+  }
+  return [...groups.values()].map(entries => {
+    const [first] = entries;
+    if (entries.length === 1) return first;
+    const grouped = { ...first };
+    const attribution = [...new Set(entries.flatMap(entry => entry.attribution ?? []))];
+    if (attribution.length) {
+      grouped.attribution = attribution;
+      grouped.linkedBy = entries.some(entry => entry.linkedBy === 'operand') ? 'operand' : 'evidence';
+    }
+    if (entries.some(entry => entry.time === 'forward')) grouped.time = 'forward';
+    if (entries.some(entry => entry.stale)) grouped.stale = true;
+    const outcomes = new Set(entries.map(({ status, reason }) => JSON.stringify([status, reason])));
+    if (outcomes.size > 1) {
+      const verdicts = new Map();
+      for (const { claimId, status, reason } of entries) {
+        const declared = claims.get(claimId).predicate;
+        const args = statuses.get(claimId).resolvedArgs ?? declared?.args;
+        const predicate = typeof declared?.op === 'string' && Array.isArray(args) &&
+          args.every(arg => typeof arg === 'string') ? { op: declared.op, args } : undefined;
+        const verdict = { predicate, status, reason };
+        verdicts.set(JSON.stringify(verdict), verdict);
+      }
+      grouped.verdicts = [...verdicts.values()];
+    }
+    return grouped;
+  });
+}
+
 function projectIntent(unified, intent, analysis) {
   if (!intent.available) return;
   const byBox = attributeClaims(unified, intent, analysis);
   const linked = new Set([...byBox.values()].flatMap(entries => entries.map(entry => entry.claimId)));
   const claims = new Map(intent.claims.map(claim => [claim.id, claim]));
+  const statuses = new Map(intent.statuses.map(status => [status.claimId, status]));
   const totals = { holds: 0, contradicted: 0, 'not built': 0, unchecked: 0, pending: 0 };
   const unlinked = [];
-  let unlinkedCount = 0;
   for (const status of intent.statuses) {
     const claim = claims.get(status.claimId);
     if (!claim) continue;
     totals[status.value]++;
-    if (linked.has(claim.id)) continue;
-    unlinkedCount++;
-    if (unlinked.length < 20) unlinked.push(claimEntry(claim, status));
+    if (!linked.has(claim.id)) unlinked.push(claimEntry(claim, status));
   }
-  return { byBox: Object.fromEntries(byBox), totals, unlinked, linkedCount: linked.size, unlinkedCount };
+  const unlinkedQuotes = groupQuoteEntries(unlinked, claims, statuses);
+  return {
+    byBox: Object.fromEntries([...byBox].map(([id, entries]) => [id, groupQuoteEntries(entries, claims, statuses)])),
+    totals, unlinked: unlinkedQuotes.slice(0, 20), linkedCount: linked.size, unlinkedCount: unlinkedQuotes.length
+  };
 }
 
 async function loadUnifiedIntent(root, unified, options) {

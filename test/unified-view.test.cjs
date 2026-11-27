@@ -1,7 +1,9 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const test = require('node:test');
+const vm = require('node:vm');
 const { measureCard, measuredCardSize, edgeLabels, agentFocusTarget, documentCounts, evidencePayload } =
   require('../media/unified-view.js');
 
@@ -10,6 +12,38 @@ const card = (overrides = {}) => ({
   title: 'Customer app', kind: 'app', source: 'runtime', canExpand: true,
   expanded: false, files: Array(60), children: Array(4), ...overrides
 });
+
+class InspectorElement {
+  constructor(tag) {
+    this.tag = tag;
+    this.children = [];
+    this.classList = { add() {} };
+    this.callbacks = new Map();
+  }
+  append(...children) { this.children.push(...children); }
+  replaceChildren() { this.children = []; }
+  setAttribute() {}
+  addEventListener(event, callback) { this.callbacks.set(event, callback); }
+  find(tag) {
+    return [this, ...this.children.flatMap(child => child instanceof InspectorElement ? child.find(tag) : [])]
+      .filter(element => element.tag === tag);
+  }
+  get text() { return [this.textContent, ...this.children.map(child => child.text ?? child)].join(' '); }
+}
+
+function inspector(overrides) {
+  const filename = require.resolve('../media/unified-view.js');
+  const module = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(filename, 'utf8'), {
+    module, document: { createElement: tag => new InspectorElement(tag) }
+  }, { filename });
+  const panel = new InspectorElement('aside');
+  const node = { id: 'cb:api', title: 'API', files: ['src/api.js'] };
+  module.exports.renderUnifiedInspector(panel, {
+    model: { nodes: [node] }, nodes: new Map([[node.id, node]]), graph: { edges: [] }, ...overrides
+  });
+  return panel;
+}
 
 test('reserves room for counts and the control column and pluralizes both counters', () => {
   const collapsed = measureCard(card(), measure);
@@ -58,6 +92,51 @@ test('chooses short labels from runtime kinds and shows full labels on hover', (
     { short: 'Inferred', full: 'Inferred relation (no call sites recorded)' });
   assert.deepEqual(edgeLabels({ kind: 'inferred', label: 'Depends on domain' }, true),
     { short: 'Inferred', full: 'Inferred relation (no call sites recorded) · Depends on domain' });
+});
+
+test('labels an inferred relation and opens its recorded call sites from the inspector', () => {
+  const edge = { id: 'inferred', kind: 'inferred', from: 'cb:api', to: 'cb:domain', label: 'Depends on domain',
+    sites: [{ file: 'src/api.js', line: 12, from: { qualifiedName: 'api.main' },
+      to: { qualifiedName: 'domain.read', file: 'src/domain.js', line: 6 } }], siteCount: 1 };
+  const opened = [];
+  const panel = inspector({ graph: { edges: [edge] }, edgeSelection: edge.id,
+    openCode: (...location) => opened.push(location) });
+  assert.match(panel.text, /Inferred relation/);
+  assert.doesNotMatch(panel.text, /no call sites recorded/);
+  assert.match(panel.text, /Caller · api\.main/);
+  assert.match(panel.text, /Callee · domain\.read/);
+  panel.find('button').find(button => button.textContent === 'Call site · src/api.js:12').callbacks.get('click')();
+  assert.deepEqual(opened, [['src/api.js', 12, undefined]]);
+  assert.equal(edgeLabels(edge, true).full, 'Inferred relation · Depends on domain');
+});
+
+test('shows only a provenance note when document claims are withheld', () => {
+  const intentNote = 'Document claims are unavailable because this analysis could not be verified against the workspace.';
+  for (const selected of [undefined, 'cb:api']) {
+    const panel = inspector({ intentNote, selected });
+    assert.ok(panel.find('p').some(note => note.textContent === intentNote));
+    assert.doesNotMatch(panel.text, /What the documents say|Extract Intent Claims from Docs/);
+  }
+});
+
+test('renders one quote and location with separate predicate verdicts in the document inspector', () => {
+  const doc = 'docs/requirements/backend.md';
+  const intent = { byBox: { 'cb:api': [{ claimId: 'folder', doc, lines: [12, 12], docKind: 'requirement',
+    quote: 'The backend exposes a data endpoint.', attribution: ['folder', 'file'], status: 'holds',
+    verdicts: [
+      { predicate: { op: 'exists', args: ['api/'] }, status: 'holds', reason: null },
+      { predicate: { op: 'exists', args: ['api/routes.js'] }, status: 'contradicted', reason: 'File check differs' }
+    ] }] } };
+  const opened = [];
+  const panel = inspector({ intent, selected: 'cb:api', openDocument: id => opened.push(id) });
+  assert.equal(panel.find('blockquote').length, 1);
+  assert.match(panel.text, /Linked by folder, file/);
+  assert.match(panel.text, /exists\(api\/\).*holds/);
+  assert.match(panel.text, /exists\(api\/routes\.js\).*contradicted.*File check differs/);
+  const locations = panel.find('button').filter(button => button.textContent === doc + ':12');
+  assert.equal(locations.length, 1);
+  locations[0].callbacks.get('click')();
+  assert.deepEqual(opened, ['folder']);
 });
 
 test('bound focus requires both current ordinary-map fingerprints and accepts a null runtime fingerprint', () => {

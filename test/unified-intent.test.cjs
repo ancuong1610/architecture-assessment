@@ -3,10 +3,11 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { attributeClaims, documentKind, projectIntent } = require('../src/unified-intent.cjs');
+const { documentCounts } = require('../media/unified-view.js');
 
 const box = (id, files, parent = null) => ({ id, files, parent });
 const claim = (id, path, extra = {}) => ({ id, doc: 'docs/requirements/backend.md',
-  quote: 'The backend exposes a data endpoint.', kind: 'structural', time: 'forward', lines: [9, 10],
+  quote: `The document describes ${id}.`, kind: 'structural', time: 'forward', lines: [9, 10],
   ...(path && { predicate: { op: 'exists', args: [path] } }), ...extra });
 const status = (claimId, extra = {}) => ({ claimId, value: 'holds', reason: null, ...extra });
 const intent = (claims, statuses) => ({ available: true, claims, statuses });
@@ -33,6 +34,50 @@ test('attributes a folder to its deepest covering box and attributes separate ev
     [['cb:index', ['evidence line']], ['cb:api', ['folder']]]);
   const split = { nodes: map.nodes.slice(2).map(node => ({ ...node, parent: null })) };
   assert.deepEqual([...attributeClaims(split, intent([claim('folder', 'backend/api/')], [status('folder')]))], []);
+});
+
+test('attributes a folder shared by sibling file owners to their common ancestor', () => {
+  const file = 'api/routes.js';
+  const shared = [box('cb:a', [file], 'cb:api'), box('cb:b', [file], 'cb:api')];
+  const map = { nodes: [box('service', [file]), box('cb:api', [], 'service'), ...shared] };
+  const checks = intent([claim('folder', 'api/')], [status('folder')]);
+  assert.deepEqual(Object.keys(projectIntent(map, checks).byBox), ['cb:api']);
+  const disjoint = { nodes: shared.map(node => ({ ...node, parent: null })) };
+  const projected = projectIntent(disjoint, checks);
+  assert.deepEqual(projected.byBox, {});
+  assert.deepEqual(projected.unlinked.map(entry => entry.claimId), ['folder']);
+});
+
+test('groups file and folder checks of the same resolved quote and keeps their differing verdicts', () => {
+  const map = { nodes: [box('cb:api', ['api/routes.js'])] };
+  const quote = 'The backend exposes a data endpoint.';
+  const claims = [claim('folder', 'api/', { quote }), claim('file', 'api/routes.js', { quote })];
+  const checks = [status('folder', { lines: [12, 12] }),
+    status('file', { lines: [12, 12], value: 'contradicted', reason: 'File check differs' })];
+  const projection = projectIntent(map, intent(claims, checks));
+  const entries = projection.byBox['cb:api'];
+  assert.equal(entries.length, 1);
+  assert.deepEqual(entries[0].attribution, ['folder', 'file']);
+  assert.deepEqual(entries[0].verdicts, [
+    { predicate: { op: 'exists', args: ['api/'] }, status: 'holds', reason: null },
+    { predicate: { op: 'exists', args: ['api/routes.js'] }, status: 'contradicted', reason: 'File check differs' }
+  ]);
+  assert.deepEqual(documentCounts(projection), { 'cb:api': { total: 1, contradicted: 1 } });
+
+  const agreeing = projectIntent(map, intent(claims, [checks[0], status('file', { lines: [12, 12] })]));
+  assert.equal(agreeing.byBox['cb:api'].length, 1);
+  assert.deepEqual(agreeing.byBox['cb:api'][0].attribution, ['folder', 'file']);
+  assert.equal(agreeing.byBox['cb:api'][0].verdicts, undefined);
+});
+
+test('keeps identical wording separate at distinct resolved locations in one document', () => {
+  const map = { nodes: [box('cb:api', ['api/routes.js'])] };
+  const quote = 'The backend exposes a data endpoint.';
+  const claims = [claim('first', 'api/', { quote }), claim('second', 'api/routes.js', { quote })];
+  const checks = [status('first', { lines: [12, 12] }), status('second', { lines: [18, 18] })];
+  const projection = projectIntent(map, intent(claims, checks));
+  assert.deepEqual(projection.byBox['cb:api'].map(entry => entry.lines), [[12, 12], [18, 18]]);
+  assert.deepEqual(documentCounts(projection), { 'cb:api': { total: 2, contradicted: 0 } });
 });
 
 test('attributes evidence files and ignores non-path predicate arguments, ambiguous operands and ghost boxes', () => {

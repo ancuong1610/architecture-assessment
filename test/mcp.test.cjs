@@ -136,11 +136,15 @@ test('get_component returns unified membership, call directions, and runtime evi
       { qualifiedName: 'unlocated', file: null, line: null }],
     relations: {
       calls: [
-        { other: route, label: 'calls API / dispatches / documents endpoint',
+        { other: route, label: 'calls API / dispatches', isStatic: true, hasCallSites: true,
           callSites: [{ file: 'web/handlers.js', line: 7 }] },
-        { other: 'cb:11', label: 'runs tool', callSites: [{ file: 'web/handlers.js', line: 9 }] }
+        { other: 'cb:11', label: 'runs tool', isStatic: true, hasCallSites: true,
+          callSites: [{ file: 'web/handlers.js', line: 9 }] }
       ],
-      calledBy: [{ other: route, label: 'replies', callSites: [{ file: 'api/routes.js', line: 12 }] }]
+      calledBy: [{ other: route, label: 'replies', isStatic: true, hasCallSites: true,
+        callSites: [{ file: 'api/routes.js', line: 12 }] }],
+      inferred: [{ direction: 'outgoing', other: route, label: 'documents endpoint', isStatic: true,
+        hasCallSites: false, callSites: [] }]
     },
     runtimeFlows: [
       { from: unifiedFixture.runtimeId('user'), to: handlers, kind: 'runs', label: 'Uses',
@@ -148,7 +152,8 @@ test('get_component returns unified membership, call directions, and runtime evi
       { from: handlers, to: unifiedFixture.runtimeId('api'), kind: 'http', label: 'Request',
         evidence: [{ file: 'web/handlers.js', line: 5 }, { file: 'web/handlers.js', line: 35 }] }
     ],
-    children: ['cb:2.1.2', inner], truncated: false, fingerprint: component.fingerprint
+    children: ['cb:2.1.2', inner], truncated: false, fingerprint: component.fingerprint,
+    analysisFingerprint: component.analysisFingerprint, modelFingerprint: component.modelFingerprint
   });
   const runtime = await server.call('get_component', { id: web });
   assert.equal(runtime.source, 'runtime');
@@ -156,6 +161,28 @@ test('get_component returns unified membership, call directions, and runtime evi
   assert.deepEqual(runtime.children, [handlers, 'cb:10']);
   assert.deepEqual((await server.call('get_component', { id: shared })).children, ['cb:11']);
   assert.deepEqual((await server.call('get_component', { id: outside })).children, ['cb:12']);
+  await server.close();
+});
+
+test('get_component separates inferred relations and preserves their site provenance', async t => {
+  const { root } = await unifiedWorkspace(t, ({ analysis }) => {
+    analysis.components_relations.push(
+      { src_id: '2.1.10', dst_id: '2.2', relation: 'possible dispatch', is_static: false,
+        key_edges: [['inner', 'route']] },
+      { src_id: '10', dst_id: '2.1.10', relation: 'possible caller', is_static: true, key_edges: [] }
+    );
+  });
+  const server = client(t, root);
+  const { relations } = await server.call('get_component', { id: handlers });
+  assert.ok(relations.calls.some(edge => edge.other === route && edge.label.includes('dispatches')));
+  assert.ok(!relations.calls.some(edge => edge.label.includes('possible dispatch')));
+  assert.deepEqual(relations.inferred, [
+    { direction: 'outgoing', other: route, label: 'documents endpoint', isStatic: true, hasCallSites: false, callSites: [] },
+    { direction: 'outgoing', other: route, label: 'possible dispatch', isStatic: false,
+      hasCallSites: true, callSites: [{ file: 'web/handlers.js', line: 7 }] },
+    { direction: 'incoming', other: 'cb:10', label: 'possible caller', isStatic: true, hasCallSites: false,
+      callSites: [] }
+  ]);
   await server.close();
 });
 
@@ -232,6 +259,40 @@ test('focus_view publishes exact unified IDs and get_view_state resolves them', 
   await server.close();
 });
 
+test('focus_view rejects stale analysis or model fingerprints before publishing a unified focus', async t => {
+  const { root, write } = await unifiedWorkspace(t);
+  const server = client(t, root);
+  const { analysisFingerprint, modelFingerprint } = await server.call('get_overview');
+  assert.match(analysisFingerprint, /^[a-f0-9]{64}$/);
+  assert.match(modelFingerprint, /^[a-f0-9]{64}$/);
+  const component = await server.call('get_component', { id: inner });
+  assert.equal(component.analysisFingerprint, analysisFingerprint);
+  assert.equal(component.modelFingerprint, modelFingerprint);
+  await server.call('focus_view', { id: handlers, analysisFingerprint, modelFingerprint });
+  const saved = fs.readFileSync(path.join(root, VIEW), 'utf8');
+
+  write(analysisPath, JSON.stringify({ ...unifiedFixture.analysis, description: 'New analysis with the same IDs' }));
+  const analysisError = await server.call('focus_view', { id: inner, analysisFingerprint }, true);
+  assert.match(analysisError.error, /analysisFingerprint does not match.*get_component/);
+  const missingId = await server.call('focus_view', { id: 'cb:removed', analysisFingerprint }, true);
+  assert.match(missingId.error, /analysisFingerprint does not match.*get_component/);
+  assert.equal(fs.readFileSync(path.join(root, VIEW), 'utf8'), saved);
+  const fresh = await server.call('get_component', { id: inner });
+  assert.notEqual(fresh.analysisFingerprint, analysisFingerprint);
+
+  await saveModel(root, { ...unifiedFixture.model, meta: { ...unifiedFixture.model.meta, regenerated: true } });
+  const modelError = await server.call('focus_view', { id: inner, modelFingerprint }, true);
+  assert.match(modelError.error, /modelFingerprint does not match.*get_component/);
+  assert.equal(fs.readFileSync(path.join(root, VIEW), 'utf8'), saved);
+
+  const bare = await server.call('focus_view', { id: inner });
+  assert.match(bare.note, /Bound to the current unified analysis/);
+  assert.equal(bare.analysisFingerprint, fresh.analysisFingerprint);
+  assert.notEqual(bare.modelFingerprint, modelFingerprint);
+  assert.deepEqual((await server.call('get_view_state')).focus.nodes, [inner]);
+  await server.close();
+});
+
 test('compare_branches unified mode returns the commit-bound map scoped to a CodeBoarding component',
   { skip: process.platform === 'win32' }, async t => {
     const { root, git, write } = fixture(t);
@@ -291,9 +352,13 @@ test('unified MCP tools report missing analysis and support analysis without run
     assert.match((await server.call(name, { id: handlers }, true)).error, /Missing \.codeboarding\/analysis\.json/);
   }
   write(analysisPath, JSON.stringify(unifiedFixture.analysis));
-  assert.deepEqual((await server.call('get_overview')).map.nodes.map(node => node.id), ['cb:2', 'cb:10', 'cb:11']);
-  assert.deepEqual((await server.call('get_component', { id: handlers })).runtimeFlows, []);
-  await server.call('focus_view', { id: handlers });
+  const { map, analysisFingerprint, modelFingerprint } = await server.call('get_overview');
+  assert.deepEqual(map.nodes.map(node => node.id), ['cb:2', 'cb:10', 'cb:11']);
+  assert.equal(modelFingerprint, null);
+  const component = await server.call('get_component', { id: handlers });
+  assert.deepEqual(component.runtimeFlows, []);
+  assert.equal(component.modelFingerprint, null);
+  await server.call('focus_view', { id: handlers, analysisFingerprint, modelFingerprint });
   assert.deepEqual((await server.call('get_view_state')).focus.nodes, [handlers]);
   await server.close();
 });

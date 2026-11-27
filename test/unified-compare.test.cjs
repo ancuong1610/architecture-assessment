@@ -9,7 +9,7 @@ const { parseAnalysis } = require('../src/cb-analysis.cjs');
 const { branchComparison, comparisonLines, composeComparison } = require('../src/unified-compare.cjs');
 const { visibleGraph } = require('../src/unified-model.cjs');
 const { createCompareRepo } = require('./fixtures/git-compare.cjs');
-const { analysis: fixture, model, runtimeId } = require('./fixtures/unified-map.cjs');
+const { analysis: fixture, model, box, runtimeId } = require('./fixtures/unified-map.cjs');
 
 const analysis = parseAnalysis(fixture);
 const undetected = { meta: { runtimeDetected: false }, nodes: [], edges: [] };
@@ -69,6 +69,24 @@ test('a runtime evidence edit only marks the projection containing its changed l
   const changed = visibleGraph(composeComparison({ analysis, model: before }, { analysis, model: after }, lines), state)
     .edges.filter(edge => edge.kind === 'http');
   assert.deepEqual(changed.map(edge => [edge.from, edge.change.status]), [['cb:2.1.10', 'modified']]);
+});
+
+test('a runtime destination reroute on an edited line deletes and adds anchored flows', () => {
+  const edge = { ...model.edges[0], evidence: [{ file: 'web/handlers.js', line: 5, side: 'from' }] };
+  const nodes = [...model.nodes, box('new-api', 'service', 'New API service')];
+  const before = { analysis, model: { ...model, nodes, edges: [edge] } };
+  const after = { analysis, model: { ...model, nodes, edges: [{ ...edge, to: runtimeId('new-api') }] } };
+  const lines = new Map([['web/handlers.js', { before: [[5, 5]], after: [[5, 5]] }]]);
+  const comparison = composeComparison(before, after, lines);
+  const check = (flow, status, side) => {
+    assert.equal(flow.change.status, status);
+    for (const change of [flow.change, ...flow.projections.map(projection => projection.change)]) {
+      assert.equal(change.status, status);
+      assert.deepEqual(change.reasons.map(reason => [reason.file, reason.line, reason.side]), [['web/handlers.js', 5, side]]);
+    }
+  };
+  check(comparison.flows.find(flow => flow.to === runtimeId('api')), 'deleted', 'base');
+  check(comparison.flows.find(flow => flow.to === runtimeId('new-api')), 'added', 'head');
 });
 
 test('Changes keeps a collapsed runtime edge modified when one caller survives', () => {

@@ -294,7 +294,7 @@ function edgeChange(statuses, reasons, presence) {
 }
 
 function visibleGraph(unified, { expanded = [], selected, selectedIds = selected ? [selected] : [],
-  mode = 'focused', separateInferred = false } = {}) {
+  mode = 'focused', separateInferred = false, preserveRelationProvenance = false } = {}) {
   const open = new Set(expanded);
   const nodes = new Map(unified.nodes.map(node => [node.id, node]));
   const visible = new Map();
@@ -329,7 +329,7 @@ function visibleGraph(unified, { expanded = [], selected, selectedIds = selected
           !(mode === 'focused' && direction(from, to))) continue;
       const hasCallSites = calls && projection.rows.some(hasLine);
       const kind = separateInferred && calls && (!member.isStatic || !hasCallSites) ? 'inferred' : member.kind;
-      const id = edgeKey(from, to, kind);
+      const id = edgeKey(from, to, preserveRelationProvenance && calls ? [kind, member.isStatic, hasCallSites] : kind);
       if (!merged.has(id)) merged.set(id, { id, from, to, kind, labels: new Set(), members: new Set(),
         sites: new Map(), evidence: new Map(), statuses: new Set(), reasons: new Map(),
         ...(calls && { isStatic: true, hasCallSites: false }) });

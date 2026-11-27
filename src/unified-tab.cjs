@@ -2,28 +2,55 @@
 
 const path = require('node:path');
 const { createHash } = require('node:crypto');
-const { readAnalysis, unifiedFingerprints } = require('./cb-analysis.cjs');
+const { readAnalysis, readAnalysisText, unifiedFingerprints } = require('./cb-analysis.cjs');
 const { localFile, localStat } = require('./snapshot.cjs');
 const { loadModel, MODEL_PATH } = require('./system-model.cjs');
 const { loadUnifiedIntent } = require('./unified-intent.cjs');
 const { CLAIMS, STATE } = require('./turns.cjs');
 const { composeUnified } = require('./unified-model.cjs');
-const { composeComparison, branchComparison } = require('./unified-compare.cjs');
+const { composeComparison, branchComparison, reverseComparisonLines } = require('./unified-compare.cjs');
 const { comparisonCommits, listBranches } = require('./branch-overview.cjs');
 const { readBaselineText } = require('./git-evidence.cjs');
 const { historyDocument, historyDocuments } = require('./history-view.cjs');
 
 const ANALYSIS_PATH = '.codeboarding/analysis.json';
 const MAX_MODEL_BYTES = 8 * 1024 * 1024;
+const DOCUMENT_SAMPLE_SIZE = 20;
+const SOURCE_HASH = /^[a-f0-9]{16}$/;
+
+function sourceHash(text) {
+  const normalized = text.replace(/\r\n?|[\v\f\x1c-\x1e\x85\u2028\u2029]/g, '\n').replace(/\n$/, '');
+  return createHash('sha256').update(normalized).digest('hex').slice(0, 16);
+}
 
 function matchesAnalysisText(document, expected) {
-  if (!/^[a-f0-9]{16}$/.test(expected ?? '')) return false;
+  if (!SOURCE_HASH.test(expected ?? '')) return false;
   const text = document.getText();
   // CodeBoarding hashes the UTF-8 source by joining Python splitlines() with LF.
   // Python also counts these separators as lines, while the editor does not.
   if (/[\v\f\x1c-\x1e\x85\u2028\u2029\uFFFD]/u.test(text)) return false;
-  const normalized = text.replace(/\r\n?/g, '\n').replace(/\n$/, '');
-  return createHash('sha256').update(normalized).digest('hex').slice(0, 16) === expected;
+  return sourceHash(text) === expected;
+}
+
+async function verifiesWorkspaceImport(root, { analysis, importPath }) {
+  if (!importPath) return true;
+  if (path.resolve(importPath) === await localFile(root, ANALYSIS_PATH).catch(() => null)) return true;
+  const required = Math.min(analysis.files.size, DOCUMENT_SAMPLE_SIZE);
+  const candidates = [...analysis.files.keys()].filter(file => SOURCE_HASH.test(analysis.files.get(file).contentHash ?? '')).sort();
+  if (!required || candidates.length < required) return false;
+  for (let index = 0; index < required; index++) {
+    // Spread the sample over the sorted paths and keep it independent of export order.
+    const file = candidates[Math.floor(index * candidates.length / required)];
+    try {
+      const target = await localFile(root, file);
+      if (!target) return false;
+      const text = await readAnalysisText(target, { preserveBOM: true });
+      if (!text || sourceHash(text) !== analysis.files.get(file).contentHash) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 async function loadAnalysis(root) {
@@ -78,13 +105,18 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, engineOptions, initia
     files = nextFiles;
     source = nextSource;
     publishedComparisonId = message.comparisonId;
-    hasClaims = !!(message.intent || message.intentError);
+    hasClaims = !!(message.intent || message.intentError || message.intentNote);
     const entries = message.intent ? [...Object.values(message.intent.byBox).flat(), ...message.intent.unlinked] : [];
     claimLinks = new Map(entries.map(entry => [entry.claimId, entry]));
     await post(message);
   }
 
-  async function intentData(model, modelBytes) {
+  async function intentData(model, modelBytes, sides) {
+    for (const side of sides) {
+      if (!await verifiesWorkspaceImport(root, side)) {
+        return { intentNote: 'Document checks omitted because we could not verify the imported analysis against this workspace.' };
+      }
+    }
     try {
       const intent = await loadUnifiedIntent(root, model, engineOptions?.().pythonOptions);
       if (intent && modelBytes + Buffer.byteLength(JSON.stringify(intent)) > MAX_MODEL_BYTES) {
@@ -126,11 +158,11 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, engineOptions, initia
     } catch {
       return publish({ type: 'unified-error', reason: 'Could not build the unified view. Rebuild the map and run analysis again.' }, current);
     }
-    const documents = await intentData(model, bytes);
+    const documents = await intentData(model, bytes, imported ? [imported] : []);
     if (disposed || current !== revision) return;
     const reveal = revealMap;
     revealMap = false;
-    const nextSource = { root: imported?.root ?? root, label: imported?.label ?? ANALYSIS_PATH, analysis, model: stored };
+    const nextSource = imported ? { ...imported, model: stored } : { root, label: ANALYSIS_PATH, analysis, model: stored };
     return publish({ type: 'unified', model, imported: !!imported, ...(reveal && { reveal }), ...documents,
       ...unifiedFingerprints(analysis, stored) }, current, evidence, nextSource);
   }
@@ -178,7 +210,8 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, engineOptions, initia
     }
     if (disposed) return true;
     const folder = path.dirname(file);
-    imported = { analysis, label: file, root: path.basename(folder) === '.codeboarding' ? path.dirname(folder) : root };
+    imported = { analysis, label: file, importPath: file,
+      root: path.basename(folder) === '.codeboarding' ? path.dirname(folder) : root };
     comparison = undefined;
     selectionRun?.abort();
     await reload(true);
@@ -199,7 +232,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, engineOptions, initia
   async function refreshComparison(current) {
     const selected = comparison;
     const { model, bytes } = selected;
-    const documents = await intentData(model, bytes);
+    const documents = await intentData(model, bytes, [selected.base, selected.head]);
     if (disposed || current !== revision || selected !== comparison) return;
     const { reveal } = selected;
     selected.reveal = false;
@@ -253,7 +286,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, engineOptions, initia
         const relative = path.relative(root, analysisFile);
         const inside = relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
         const head = { root: path.basename(folder) === '.codeboarding' ? path.dirname(folder) : inside ? root : undefined,
-          label: inside ? relative : analysisFile, analysis: await readAnalysis(analysisFile), model: base.model };
+          label: inside ? relative : analysisFile, importPath: analysisFile, analysis: await readAnalysis(analysisFile), model: base.model };
         sides = { base, head };
       } else {
         if (vscode.workspace.isTrusted === false) throw new Error('Trust this workspace before running CodeBoarding analysis.');
@@ -312,10 +345,8 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, engineOptions, initia
     }
     if (message?.type === 'unified-swap' && comparison && !selectionRun) {
       const { base, head, lines } = comparison;
-      const swapped = lines && new Map([...lines].map(([file, { before, after }]) =>
-        [file, { before: after, after: before }]));
       try {
-        return await showComparison({ base: head, head: base, lines: swapped });
+        return await showComparison({ base: head, head: base, lines: reverseComparisonLines(lines) });
       } catch (error) {
         return compareStatus('error', error.message);
       }

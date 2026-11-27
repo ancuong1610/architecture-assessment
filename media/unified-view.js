@@ -22,7 +22,8 @@
     unchanged: 'Unchanged', 'runtime-unavailable': 'Runtime unavailable', 'content-unknown': 'Content unknown' };
   const runtimeLabels = { available: 'Runtime available', detected: 'Runtime available', unavailable: 'Runtime unavailable',
     'runtime-unavailable': 'Runtime unavailable', 'not-detected': 'Runtime not detected' };
-  const inferredRelation = 'Inferred relation (no call sites recorded)';
+  const inferredRelation = edge => edge.siteCount || edge.sites?.length ?
+    'Inferred relation' : 'Inferred relation (no call sites recorded)';
   const intentGroups = [['decision', 'Why'], ['requirement', 'Requires'], ['agent-rules', 'Rules'],
     ['plan/spec', 'Plans'], ['other', 'Described']];
   const statusIcons = { holds: '✓', contradicted: '!', 'not built': '○', unchecked: '?', pending: '…' };
@@ -35,7 +36,8 @@
 
   function documentCounts(intent) {
     return Object.fromEntries(Object.entries(intent?.byBox ?? {}).map(([id, entries]) =>
-      [id, { total: entries.length, contradicted: entries.filter(entry => !entry.unanchored && entry.status === 'contradicted').length }]));
+      [id, { total: entries.length, contradicted: entries.filter(entry =>
+        !entry.unanchored && (entry.verdicts ?? [entry]).some(verdict => verdict.status === 'contradicted')).length }]));
   }
 
   function documentBadges(counts) {
@@ -125,7 +127,7 @@
 
   function edgeLabels(edge, hovered) {
     if (edge.kind === 'inferred') return { short: 'Inferred',
-      full: hovered ? [inferredRelation, edge.label].filter(Boolean).join(' · ') : '' };
+      full: hovered ? [inferredRelation(edge), edge.label].filter(Boolean).join(' · ') : '' };
     return {
       short: edge.kind === 'calls' ? '' : (Object.hasOwn(flowKinds, edge.kind) ? flowKinds[edge.kind] : edge.kind),
       full: hovered ? edge.label || edge.kind : ''
@@ -242,7 +244,7 @@
   function createUnifiedView({ send, redraw, tourSeen = false, rememberTour = () => {}, onSelection = () => {} }) {
     let model, scoped, status, compareStatus, activeEdge, hoveredEdge, scope, elk, cy;
     let nodes = new Map();
-    let intent, intentError, comparisonId, focusBinding, boxDocumentCounts = {};
+    let intent, intentError, intentNote, comparisonId, focusBinding, boxDocumentCounts = {};
     let graph = { nodes: [], edges: [] };
     const expanded = new Set();
     const picked = new Set();
@@ -672,7 +674,7 @@
       if (!graph.edges.some(edge => edge.id === activeEdge)) activeEdge = undefined;
       if (!graph.edges.some(edge => edge.id === hoveredEdge)) hoveredEdge = undefined;
       const currentComparisonId = model.comparison ? comparisonId : undefined;
-      if (updateInspector) renderUnifiedInspector(panel, { model, intent, intentError, nodes, graph, selected: primary,
+      if (updateInspector) renderUnifiedInspector(panel, { model, intent, intentError, intentNote, nodes, graph, selected: primary,
         edgeSelection: activeEdge, select, selectEdge,
         openCode: (file, line, side) => send('unified-open-code', evidencePayload(file, line, side, currentComparisonId)),
         openDocument: claimId => send('unified-open-doc', { claimId }), extractClaims: () => send('extract-claims') });
@@ -833,7 +835,7 @@
         if (message.model.comparison && !model?.comparison) mode = 'changes';
         if (!message.model.comparison && mode === 'changes') mode = 'focused';
         model = message.model;
-        ({ intent, intentError, comparisonId } = message);
+        ({ intent, intentError, intentNote, comparisonId } = message);
         focusBinding = model.comparison ? undefined : {
           analysisFingerprint: message.analysisFingerprint, modelFingerprint: message.modelFingerprint
         };
@@ -867,7 +869,7 @@
       hasModel: () => !!model, isComparing: () => !!model?.comparison };
   }
 
-  function renderUnifiedInspector(panel, { model, intent, intentError, nodes, graph, selected, edgeSelection, select,
+  function renderUnifiedInspector(panel, { model, intent, intentError, intentNote, nodes, graph, selected, edgeSelection, select,
     selectEdge, openCode, openDocument, extractClaims }) {
     panel.replaceChildren();
     const add = (parent, tag, cls, text) => { const el = element(tag, cls, text); parent.append(el); return el; };
@@ -901,7 +903,7 @@
     }
     function claimRow(list, entry) {
       const item = add(list, 'li', 'unified-doc-claim');
-      if (!entry.unanchored) statusChip(item, entry.status, entry.reason);
+      if (!entry.unanchored && !entry.verdicts) statusChip(item, entry.status, entry.reason);
       if (entry.attribution?.length) add(item, 'span', 'unified-doc-meta', 'Linked by ' + entry.attribution.join(', '));
       if (entry.time === 'forward') add(item, 'span', 'unified-doc-meta', 'Forward');
       if (entry.stale) add(item, 'span', 'unified-doc-meta', 'Stale');
@@ -912,13 +914,24 @@
       } else if (entry.doc) {
         note(item, entry.doc + ' · quote location unavailable');
       }
-      if (entry.reason && !entry.unanchored) {
+      if (entry.verdicts && !entry.unanchored) {
+        for (const { predicate, status, reason } of entry.verdicts) {
+          const verdict = add(item, 'div', 'unified-panel-evidence');
+          if (predicate) note(verdict, `${predicate.op}(${predicate.args.join(', ')})`);
+          statusChip(verdict, status, reason);
+          if (reason) note(verdict, reason);
+        }
+      } else if (entry.reason && !entry.unanchored) {
         const details = add(item, 'details', 'unified-panel-details');
         add(details, 'summary', '', 'Status reason');
         note(details, entry.reason);
       }
     }
     function documents(node) {
+      if (intentNote) {
+        note(panel, intentNote);
+        return;
+      }
       const section = add(panel, 'section', 'unified-panel-section');
       heading(section, 'What the documents say');
       if (intentError) {
@@ -1000,14 +1013,11 @@
       }
     }
     function evidence(parent, edge) {
-      if (edge.kind === 'inferred') {
-        note(parent, inferredRelation);
-        return;
-      }
-      const calls = edge.kind === 'calls';
-      note(parent, calls ? 'Static calls' : `Runtime flow · ${edge.kind}`);
+      const inferred = edge.kind === 'inferred';
+      const calls = edge.kind === 'calls' || inferred;
+      note(parent, inferred ? inferredRelation(edge) : calls ? 'Static calls' : `Runtime flow · ${edge.kind}`);
       const rows = calls ? (edge.sites || []) : (edge.evidence || []);
-      if (!rows.length) note(parent, calls ? 'The analysis recorded no call lines for it.' : 'The runtime model recorded no evidence locations for this flow.');
+      if (!rows.length && !inferred) note(parent, calls ? 'The analysis recorded no call lines for it.' : 'The runtime model recorded no evidence locations for this flow.');
       for (const row of rows) {
         const item = add(parent, 'div', 'unified-panel-evidence');
         if (row.from?.qualifiedName) note(item, 'Caller · ' + row.from.qualifiedName);
@@ -1118,7 +1128,8 @@
   }
 
   if (typeof module === 'object' && module.exports) module.exports = {
-    measureCard, measuredCardSize, edgeLabels, agentFocusTarget, groupDocumentClaims, documentCounts, evidencePayload
+    measureCard, measuredCardSize, edgeLabels, agentFocusTarget, groupDocumentClaims, documentCounts, evidencePayload,
+    renderUnifiedInspector
   };
   else globalThis.createUnifiedView = createUnifiedView;
 })();
