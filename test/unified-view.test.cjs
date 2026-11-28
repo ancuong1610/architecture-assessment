@@ -335,8 +335,11 @@ test('renders module evidence with source links, head provenance and split claim
   const readme = { text: 'Package overview.', doc: 'api/README.md', line: 3 };
   const step = { title: 'Look up data', titleLine: 2, label: 'read()', from: 'MOD-API', to: 'MOD-DB',
     status: 'call recorded', doc: 'docs/uc.puml', line: 8, site: { file: 'src/api.js', line: 27 } };
+  const httpStep = { ...step, from: 'MOD-UI', to: 'MOD-API', status: 'HTTP', line: 9,
+    site: { file: 'frontend/app.ts', line: 4, handler: { file: 'backend/routes.py', line: 10, handlerLine: 14 } },
+    helperCall: { file: 'backend/routes.py', line: 16 }, moduleCall: { file: 'backend/routes.py', line: 24 } };
   const call = { from: 'MOD-API', to: 'MOD-OTHER', site: { file: 'src/api.js', line: 30 } };
-  const docStructure = { byBox: { 'cb:api': { catalog, readme, steps: [step], undescribedCalls: [call] } },
+  const docStructure = { byBox: { 'cb:api': { catalog, readme, steps: [step, httpStep], undescribedCalls: [call] } },
     matchedCount: 1, withoutCode: [{ id: 'MOD-ABSENT', name: 'Planned', reference: 'planned', doc: 'docs/map.md', line: 10 }],
     stepCounts: { 'call recorded': 1 }, undescribedCalls: [call] };
   const opened = [];
@@ -349,11 +352,14 @@ test('renders module evidence with source links, head provenance and split claim
     'Look up data', 'call recorded', 'Calls no use case describes', 'Path exists', 'location only; behaviour unchecked']) {
     assert.ok(panel.text.includes(text), text);
   }
-  for (const text of ['api/README.md:3', 'docs/map.md:9', 'docs/uc.puml:2', 'docs/uc.puml:8', 'Call site · src/api.js:27']) {
+  for (const text of ['api/README.md:3', 'docs/map.md:9', 'docs/uc.puml:2', 'docs/uc.puml:8', 'Call site · src/api.js:27',
+    'HTTP client · frontend/app.ts:4', 'Handler · backend/routes.py:14',
+    'Helper call · backend/routes.py:16', 'Module call · backend/routes.py:24']) {
     panel.find('button').find(button => button.textContent === text).callbacks.get('click')();
   }
   assert.deepEqual(opened, [['api/README.md', 3], ['docs/map.md', 9], ['docs/uc.puml', 2], ['docs/uc.puml', 8],
-    ['src/api.js', 27, 'head']]);
+    ['src/api.js', 27, 'head'], ['frontend/app.ts', 4, 'head'], ['backend/routes.py', 14, 'head'],
+    ['backend/routes.py', 16, 'head'], ['backend/routes.py', 24, 'head']]);
   const overview = inspector({ model, docStructure, intent, openDocStructure: doc, openCode: doc });
   for (const text of ['1 matched to boxes', 'Modules without analysed code · 1', 'documented, no matching folder',
     'call recorded · 1', 'holds 1', 'Path exists 1']) assert.ok(overview.text.includes(text), text);

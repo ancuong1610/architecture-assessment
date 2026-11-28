@@ -366,6 +366,37 @@ function commonFolder(files) {
   return folder;
 }
 
+const isFunction = method => method?.type === 'FUNCTION' || method?.type === 'METHOD';
+const containsLine = (method, line) => method.start <= line && line <= method.end;
+
+function httpHandlerMethod({ file, line, handlerLine }, analysis) {
+  const methods = (analysis.files.get(file)?.methods ?? []).map(id => analysis.methods.get(id)).filter(isFunction);
+  // B1 records the definition as well as the decorator, which can span multiple lines.
+  const location = handlerLine ?? line;
+  const containing = methods.filter(method => containsLine(method, location))
+    .sort((a, b) => (a.end - a.start) - (b.end - b.start) || b.start - a.start);
+  return containing[0] ?? (handlerLine === undefined ? methods.find(method => method.start === line + 1) : undefined);
+}
+
+function matchHttpStep(from, to, httpSites, analysis, callsByMethod) {
+  for (const site of httpSites) {
+    if (!inFolder(site.file, from)) continue;
+    const handler = httpHandlerMethod(site.handler, analysis);
+    if (!handler) continue;
+    const calls = callsByMethod.get(handler.id) ?? [];
+    const direct = calls.find(call => inFolder(call.to.file, to));
+    if (direct) return { site, moduleCall: direct.site };
+    for (const call of calls) {
+      if (call.to.file !== handler.file) continue;
+      const helper = analysis.methods.get(call.to.id);
+      const name = helper?.qualifiedName.split('.').at(-1);
+      if (!isFunction(helper) || !name.startsWith('_') || /^__.*__$/.test(name)) continue;
+      const moduleCall = callsByMethod.get(helper.id)?.find(call => inFolder(call.to.file, to));
+      if (moduleCall) return { site, helperCall: call.site, moduleCall: moduleCall.site };
+    }
+  }
+}
+
 function attachDocStructure(unified, structure, analysis, siteKinds) {
   const nodes = new Map(unified.nodes.filter(node => node.revisionSide !== 'base').map(node => [node.id, node]));
   const depth = node => {
@@ -475,11 +506,22 @@ function attachDocStructure(unified, structure, analysis, siteKinds) {
     [file, folders.map(folder => modulesByDirectory.get(folder)).filter(Boolean)]));
   const declared = new Set(structure.steps.map(step => pair(step.from, step.to)));
   const calls = new Map();
+  const callsByMethod = new Map();
   const undescribed = new Map();
+  const isCall = site => hasLine(site) && siteKinds?.get(site) === 'call';
   let inspectedPairs = 0;
   for (const edge of analysis.edges) {
-    const site = edge.sites.find(site => hasLine(site) && siteKinds?.get(site) === 'call');
+    const site = edge.sites.find(isCall);
     if (!site) continue;
+    const caller = analysis.methods?.get(edge.from.id);
+    if (isFunction(caller) && localPath(edge.to.file)) {
+      // CodeBoarding can attribute decorator expressions to the function they decorate.
+      const bodyCall = edge.sites.find(site => isCall(site) && site.file === caller.file && containsLine(caller, site.line));
+      if (bodyCall) {
+        if (!callsByMethod.has(caller.id)) callsByMethod.set(caller.id, []);
+        callsByMethod.get(caller.id).push({ to: edge.to, site: bodyCall });
+      }
+    }
     const sources = fileModules.get(edge.from.file) ?? [];
     const targets = fileModules.get(edge.to.file) ?? [];
     for (const [i, source] of sources.entries()) for (const [j, target] of targets.entries()) {
@@ -506,26 +548,25 @@ function attachDocStructure(unified, structure, analysis, siteKinds) {
   const hasCode = id => [...(modules.get(id) ?? [])].some(dir => analysedCounts.has(dir));
   for (const step of structure.steps) {
     const key = pair(step.from, step.to);
-    let site;
+    let evidence;
     let status = STEP_STATUS.unrecorded;
     if (!hasCode(step.from) || !hasCode(step.to)) status = STEP_STATUS.missing;
-    else if (calls.has(key)) {
-      status = STEP_STATUS.call;
-      site = calls.get(key);
-    } else {
+    else {
       const from = moduleDirectory(step.from);
       const to = moduleDirectory(step.to);
       if (!matchedHttp.has(key)) {
-        matchedHttp.set(key, from && to && httpSites.find(site =>
-          inFolder(site.file, from) && inFolder(site.handler.file, to)));
+        matchedHttp.set(key, from && to && matchHttpStep(from, to, httpSites, analysis, callsByMethod));
       }
-      site = matchedHttp.get(key);
-      if (site) status = STEP_STATUS.http;
-      else if (isFrontend(step.from, from) && !isFrontend(step.to, to) && isBackend(to)) status = STEP_STATUS.unmatchedHttp;
+      evidence = matchedHttp.get(key);
+      if (evidence) status = STEP_STATUS.http;
+      else if (calls.has(key)) {
+        status = STEP_STATUS.call;
+        evidence = { site: calls.get(key) };
+      } else if (isFrontend(step.from, from) && !isFrontend(step.to, to) && isBackend(to)) status = STEP_STATUS.unmatchedHttp;
     }
     stepCounts[status]++;
     for (const id of new Set([attachedModules.get(step.from), attachedModules.get(step.to)])) {
-      if (id) (box(id).steps ??= []).push({ ...step, status, site });
+      if (id) (box(id).steps ??= []).push({ ...step, status, ...evidence });
     }
   }
   const undescribedCalls = [...undescribed.values()].map(call => ({

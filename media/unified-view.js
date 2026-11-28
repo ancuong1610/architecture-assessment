@@ -17,6 +17,7 @@
   };
   const outside = 'box:@cb-outside';
   const kindOnly = new Set(['actor', 'external', 'store']);
+  const stepStatusLabels = { 'call recorded': 'module call recorded', HTTP: 'module HTTP recorded' };
   const flowKinds = { runs: 'uses', http: 'HTTP', db: 'DB', llm: 'LLM', queue: 'queue', storage: 'storage' };
   const titleFontSize = 14;
   const readableZoom = 11 / titleFontSize;
@@ -1553,6 +1554,8 @@
       if (steps?.length) {
         const cases = group(parent, 'Use cases');
         if (!catalog && !readme) headNote(cases);
+        // Evidence links module pairs, not the named operation, so say so before any status chip.
+        note(cases, 'Status checks the module pair in code, not the named operation.');
         let previousDoc;
         let list;
         for (const step of steps) {
@@ -1564,13 +1567,15 @@
           }
           const item = add(list, 'li', 'unified-doc-claim');
           note(item, `${step.from} → ${step.to} · ${step.label}`);
-          add(item, 'span', 'unified-doc-status', step.status);
+          add(item, 'span', 'unified-doc-status', stepStatusLabels[step.status] ?? step.status);
           docLink(item, step);
           if (step.status === 'call recorded') callSite(item, step.site);
           if (step.status === 'HTTP' && step.site?.handler) {
             location(item, 'HTTP client · ', step.site.file, step.site.line, 'head');
             const { file, line, handlerLine } = step.site.handler;
             location(item, 'Handler · ', file, handlerLine ?? line, 'head');
+            if (step.helperCall) location(item, 'Helper call · ', step.helperCall.file, step.helperCall.line, 'head');
+            if (step.moduleCall) location(item, 'Module call · ', step.moduleCall.file, step.moduleCall.line, 'head');
           }
         }
       }
@@ -1588,7 +1593,7 @@
       add(overview, 'h4', 'unified-doc-heading', 'Use-case steps');
       const totals = add(overview, 'div', 'unified-doc-totals');
       for (const [status, count] of Object.entries(stepCounts)) {
-        add(totals, 'span', 'unified-doc-status', `${status} · ${count}`);
+        add(totals, 'span', 'unified-doc-status', `${stepStatusLabels[status] ?? status} · ${count}`);
       }
       if (undescribedCalls?.length) {
         const calls = add(overview, 'details', 'unified-panel-details');

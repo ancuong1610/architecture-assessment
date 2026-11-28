@@ -134,10 +134,10 @@ test('attaches catalogs and READMEs by coverage, purity, and then the higher box
   assert.equal(result.byBox.ghost, undefined);
   assert.deepEqual(result.withoutCode.map(x => x.id), ['MOD-EMPTY', 'MOD-ABSENT']);
   assert.deepEqual(result.stepCounts, {
-    'call recorded': 1, HTTP: 1, 'module has no analysed code': 1, 'no call recorded': 2, 'no HTTP call recorded': 0
+    'call recorded': 1, HTTP: 0, 'module has no analysed code': 1, 'no call recorded': 2, 'no HTTP call recorded': 1
   });
   assert.deepEqual(result.byBox.api.steps.map(s => [s.status, s.site?.line]), [
-    ['HTTP', 3], ['call recorded', 20], ['module has no analysed code', undefined],
+    ['no HTTP call recorded', undefined], ['call recorded', 20], ['module has no analysed code', undefined],
     ['no call recorded', undefined], ['no call recorded', undefined]
   ]);
   assert.deepEqual(result.undescribedCalls.map(({ from, to, site }) => [from, to, site.line]), [['MOD-LOGIC', 'MOD-DATA', 5]]);
@@ -158,6 +158,70 @@ test('requires a client and handler within the documented folders and checks mis
   const { byBox } = attachDocStructure({ nodes, flows }, { catalog, readmes: [], steps }, analysis);
   assert.deepEqual(byBox[nodes[0].id].steps.map(step => step.status),
     ['no HTTP call recorded', 'module has no analysed code']);
+});
+
+test('HTTP use-case steps require a cited path from the recorded handler into the module', async t => {
+  const client = 'frontend/app.ts';
+  const adapter = 'backend/api/routes.py';
+  const service = 'backend/customer/service.py';
+  const route = { file: client, line: 3, handler: { file: adapter, line: 6, handlerLine: 10 } };
+  const method = (file, name, start, end) => ({ file, qualifiedName: name, id: name, start, end, type: 'FUNCTION' });
+  const handler = method(adapter, 'routes.customer', 10, 18);
+  const other = method(adapter, 'routes.other', 20, 24);
+  const helper = method(adapter, 'routes._lookup', 26, 29);
+  const secondHelper = method(adapter, 'routes._load', 31, 34);
+  const target = method(service, 'customer.fetch', 4, 8);
+  const methods = new Map([handler, other, helper, secondHelper, target].map(method => [method.id, method]));
+  const files = new Map([client, adapter, service].map(file => [file, {
+    methods: [...methods.values()].filter(method => method.file === file).map(method => method.id)
+  }]));
+  const nodes = [{ id: 'ui', files: [client] }, { id: 'customer', files: [service] }];
+  const structure = {
+    catalog: [{ id: 'MOD-UI', directory: 'frontend' }, { id: 'MOD-CUSTOMER', directory: 'backend/customer' }],
+    readmes: [], steps: [{ from: 'MOD-UI', to: 'MOD-CUSTOMER' }]
+  };
+  const moduleSite = { file: adapter, line: 13 };
+  const helperSite = { file: adapter, line: 12 };
+  const helperModuleSite = { file: adapter, line: 28 };
+  const attach = (calls, evidence = route) => {
+    const siteKinds = new WeakMap();
+    const edges = calls.map(([from, to, site, kind = 'call']) => {
+      siteKinds.set(site, kind);
+      return { from, to, sites: [site] };
+    });
+    const flows = [{ kind: 'http', evidence: [evidence] }];
+    return attachDocStructure({ nodes, flows }, structure, { files, methods, edges }, siteKinds).byBox.customer.steps[0];
+  };
+
+  await t.test('cites the client and the call from a handler in a separate adapter', () => {
+    const step = attach([[handler, target, moduleSite]]);
+    assert.deepEqual(step, { ...structure.steps[0], status: 'HTTP', site: route, moduleCall: moduleSite });
+    for (const line of [9, 11]) {
+      assert.equal(attach([[handler, target, moduleSite]], { ...route, handler: { file: adapter, line } }).status, 'HTTP');
+    }
+  });
+  await t.test('requires a call by the handler itself', () => {
+    assert.equal(attach([[other, target, { file: adapter, line: 21 }]]).status, 'no HTTP call recorded');
+    assert.equal(attach([[handler, target, { file: adapter, line: 7 }]]).status, 'no HTTP call recorded');
+    assert.equal(attach([[handler, target, moduleSite]], { ...route, file: 'frontend-shared/app.ts' }).status,
+      'no HTTP call recorded');
+  });
+  await t.test('omits reference-only paths', () => {
+    assert.equal(attach([[handler, target, moduleSite, 'reference']]).status, 'no HTTP call recorded');
+    assert.equal(attach([[handler, helper, helperSite, 'reference'], [helper, target, helperModuleSite]]).status,
+      'no HTTP call recorded');
+    assert.equal(attach([[handler, helper, helperSite], [helper, target, helperModuleSite, 'reference']]).status,
+      'no HTTP call recorded');
+  });
+  await t.test('cites one private same-file helper hop', () => {
+    const step = attach([[handler, helper, helperSite], [helper, target, helperModuleSite]]);
+    assert.deepEqual(step, { ...structure.steps[0], status: 'HTTP', site: route,
+      helperCall: helperSite, moduleCall: helperModuleSite });
+    assert.equal(attach([[handler, other, helperSite], [other, target, { file: adapter, line: 21 }]]).status,
+      'no HTTP call recorded');
+    assert.equal(attach([[handler, helper, helperSite], [helper, secondHelper, helperModuleSite],
+      [secondHelper, target, { file: adapter, line: 32 }]]).status, 'no HTTP call recorded');
+  });
 });
 
 test('keeps both repository overview READMEs out of box descriptions', () => {
