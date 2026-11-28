@@ -9,6 +9,8 @@ const { readJson } = require('../src/snapshot.cjs');
 const { composeComparison } = require('../src/unified-compare.cjs');
 const { loadUnifiedIntent } = require('../src/unified-intent.cjs');
 const { composeUnified } = require('../src/unified-model.cjs');
+const { createDocStructureLoader, attachDocStructure } = require('../src/doc-structure.cjs');
+const { verifiesWorkspaceImport } = require('../src/unified-tab.cjs');
 
 async function main() {
   const { positionals: [repo, out, ...extra], values } = parseArgs({
@@ -38,7 +40,16 @@ async function main() {
     result = composeUnified({ model, analysis });
   }
   const intent = await loadUnifiedIntent(repo, result);
-  await writeFile(out, JSON.stringify({ ...result, intent }) + '\n');
+  let docs;
+  if (await verifiesWorkspaceImport(path.resolve(repo), { analysis, importPath: values.analysis })) {
+    try {
+      const structure = await createDocStructureLoader()(repo);
+      docs = { docStructure: attachDocStructure(result, structure, analysis), docStructureNote: structure.note };
+    } catch {
+      docs = { docStructureNote: 'Document structure could not be read.' };
+    }
+  }
+  await writeFile(out, JSON.stringify({ ...result, intent, ...docs }) + '\n');
 }
 
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

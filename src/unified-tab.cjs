@@ -6,6 +6,7 @@ const { parseAnalysis, readAnalysis, readAnalysisText, unifiedFingerprints } = r
 const { localFile, localStat } = require('./snapshot.cjs');
 const { loadModel, MODEL_PATH } = require('./system-model.cjs');
 const { loadUnifiedIntent } = require('./unified-intent.cjs');
+const { createDocStructureLoader, attachDocStructure } = require('./doc-structure.cjs');
 const { CLAIMS, STATE } = require('./turns.cjs');
 const { composeUnified } = require('./unified-model.cjs');
 const { composeComparison, branchComparison, reverseComparisonLines } = require('./unified-compare.cjs');
@@ -93,6 +94,8 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
   let scheduled;
   let files = new Set();
   let claimLinks = new Map();
+  let docLinks = new Set();
+  const loadDocStructure = createDocStructureLoader();
   let hasClaims = false;
   let comparison;
   let comparisonId = 0;
@@ -110,6 +113,25 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     hasClaims = !!(message.intent || message.intentError || message.intentNote);
     const entries = message.intent ? [...Object.values(message.intent.byBox).flat(), ...message.intent.unlinked] : [];
     claimLinks = new Map(entries.map(entry => [entry.claimId, entry]));
+    docLinks = new Set();
+    if (message.docStructure) {
+      const { withoutCode, byBox, undescribedCalls } = message.docStructure;
+      const add = (entry, line = entry?.line) => { if (entry) docLinks.add(JSON.stringify([entry.doc, line])); };
+      for (const entry of withoutCode) add(entry);
+      for (const { fromDoc, toDoc } of undescribedCalls) {
+        add(fromDoc);
+        add(toDoc);
+      }
+      for (const { catalog, readme, steps } of Object.values(byBox)) {
+        add(catalog);
+        add(readme);
+        for (const step of steps ?? []) {
+          add(step);
+          add(step, step.titleLine);
+        }
+      }
+      message.docStructureRevision = current;
+    }
     if (revealMap) {
       message.reveal = true;
       revealMap = false;
@@ -118,11 +140,9 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     await post(message);
   }
 
-  async function intentData(model, modelBytes, sides) {
-    for (const side of sides) {
-      if (!await verifiesWorkspaceImport(root, side)) {
-        return { intentNote: 'Document checks omitted because we could not verify the imported analysis against this workspace.' };
-      }
+  async function intentData(model, modelBytes, verified) {
+    if (!verified) {
+      return { intentNote: 'Document checks omitted because we could not verify the imported analysis against this workspace.' };
     }
     try {
       const intent = await loadUnifiedIntent(root, model, engineOptions?.().pythonOptions);
@@ -132,6 +152,24 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
       return intent ? { intent } : {};
     } catch (error) {
       return { intentError: 'Could not check document claims. ' + error.message };
+    }
+  }
+
+  async function documentData(model, modelBytes, head, base) {
+    const headVerified = await verifiesWorkspaceImport(root, head);
+    const verified = headVerified && (!base || await verifiesWorkspaceImport(root, base));
+    const claims = await intentData(model, modelBytes, verified);
+    if (!verified) return claims;
+    try {
+      const structure = await loadDocStructure(root, head.commit);
+      const docStructure = attachDocStructure(model, structure, head.analysis);
+      if (modelBytes + Buffer.byteLength(JSON.stringify({ ...claims, docStructure })) > MAX_MODEL_BYTES) {
+        return { ...claims, docStructureNote: 'Document structure exceeds the 8 MiB map limit.' };
+      }
+      const visible = structure.catalog.length || structure.steps.length || Object.keys(docStructure.byBox).length;
+      return { ...claims, ...(visible && { docStructure }), docStructureNote: structure.note };
+    } catch {
+      return { ...claims, docStructureNote: 'Document structure could not be read.' };
     }
   }
 
@@ -165,9 +203,9 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     } catch {
       return publish({ type: 'unified-error', reason: 'Could not build the unified view. Rebuild the map and run analysis again.' }, current);
     }
-    const documents = await intentData(model, bytes, imported ? [imported] : []);
-    if (disposed || current !== revision) return;
     const nextSource = imported ? { ...imported, model: stored } : { root, label: ANALYSIS_PATH, analysis, model: stored };
+    const documents = await documentData(model, bytes, nextSource);
+    if (disposed || current !== revision) return;
     return publish({ type: 'unified', model, imported: !!imported, ...documents,
       ...unifiedFingerprints(analysis, stored) }, current, evidence, nextSource);
   }
@@ -191,6 +229,14 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     watcher.onDidDelete(changed);
     return watcher;
   });
+  for (const pattern of ['*.md', 'docs/**/*.{md,puml}', '**/README.md']) {
+    const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(root), pattern));
+    const changed = () => { if (!comparison?.head.commit) schedule(false); };
+    watcher.onDidCreate(changed);
+    watcher.onDidChange(changed);
+    watcher.onDidDelete(changed);
+    watchers.push(watcher);
+  }
 
   function sourceChanged() {
     if (hasClaims) schedule(false);
@@ -241,7 +287,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
   async function refreshComparison(current) {
     const selected = comparison;
     const { model, bytes } = selected;
-    const documents = await intentData(model, bytes, [selected.base, selected.head]);
+    const documents = await documentData(model, bytes, selected.head, selected.base);
     if (disposed || current !== revision || selected !== comparison) return;
     const { reveal } = selected;
     selected.reveal = false;
@@ -383,6 +429,14 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
       }
       return openLocation(claim.doc, line);
     }
+    if (message?.type === 'unified-open-doc-structure') {
+      const { file, line, docStructureRevision } = message;
+      if (docStructureRevision !== revision || !docLinks.has(JSON.stringify([file, line]))) {
+        vscode.window.showWarningMessage('The document location is unavailable on the current map.');
+        return;
+      }
+      return openLocation(file, line, comparison?.head.commit ? comparison.head : undefined, true);
+    }
     if (message?.type !== 'unified-open-code') return;
     const { file, line, side = 'head' } = message;
     if (!['base', 'head'].includes(side) || !Number.isSafeInteger(line) || line < 1) {
@@ -401,7 +455,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     return openLocation(file, line, comparison ? comparison[side] : source);
   }
 
-  async function openLocation(file, line, source) {
+  async function openLocation(file, line, source, documentEvidence = false) {
     const current = revision;
     function mapStillCurrent() {
       if (disposed) return false;
@@ -430,7 +484,8 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
         if (source?.commit) historyDocuments.delete(uri.query);
         return;
       }
-      const warning = source && !source.commit && sourceLineWarning(document, source.analysis.files.get(file)?.contentHash);
+      const warning = !documentEvidence && source && !source.commit &&
+        sourceLineWarning(document, source.analysis.files.get(file)?.contentHash);
       if (!warning && line > document.lineCount) {
         if (source?.commit) historyDocuments.delete(uri.query);
         vscode.window.showWarningMessage('The line is unavailable for this map.');
@@ -460,4 +515,4 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     isLocal: () => !imported && !comparison && !initialComparison };
 }
 
-module.exports = { createUnifiedTab, loadAnalysis };
+module.exports = { createUnifiedTab, loadAnalysis, verifiesWorkspaceImport };

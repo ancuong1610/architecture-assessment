@@ -29,7 +29,9 @@
     'Inferred relation' : 'Inferred relation (no call sites recorded)';
   const intentGroups = [['decision', 'Why'], ['requirement', 'Requires'], ['agent-rules', 'Rules'],
     ['plan/spec', 'Plans'], ['other', 'Described']];
-  const statusIcons = { holds: '✓', contradicted: '!', 'not built': '○', unchecked: '?', pending: '…' };
+  const statusIcons = { holds: '✓', 'Path exists': '↳', contradicted: '!', 'not built': '○', unchecked: '?', pending: '…' };
+  const claimLabel = ({ status, reason, locationOnly }) =>
+    status === 'holds' && (locationOnly || /\blocation[- ]only\b/i.test(reason ?? '')) ? 'Path exists' : status;
 
   function groupDocumentClaims(entries) {
     const groups = new Map(intentGroups.map(([kind, label]) => [kind, { label, entries: [] }]));
@@ -158,6 +160,7 @@
     const lines = titleLines(node.title, 420 - horizontalSpace - headingSpace, measureTitle);
     const counts = countLabel(node);
     const badges = documentBadges(node.documentCounts);
+    if (node.moduleId) badges.unshift([node.moduleId, 'unified-doc-count unified-module-id']);
     const countText = [counts, ...badges.map(([label]) => label)].filter(Boolean).join(' · ');
     const countWidth = measure(countText, 'counts') + badges.length * 10;
     const contentWidth = Math.max(...lines.map(measureTitle)) + headingSpace;
@@ -314,6 +317,7 @@
     let model, scoped, status, compareStatus, activeEdge, hoveredEdge, scope, elk, cy;
     let nodes = new Map();
     let intent, intentError, intentNote, comparisonId, comparisonKind, focusBinding, boxDocumentCounts = {};
+    let docStructure, docStructureNote, docStructureRevision;
     let imported, runtimeBuild;
     let graph = { nodes: [], edges: [] };
     let visibleTitles = new Map();
@@ -642,7 +646,12 @@
         const summary = element('span', 'unified-count', counts);
         for (const [label, className] of badges) {
           if (summary.childNodes.length) summary.append(' · ');
-          summary.append(element('span', className, label));
+          const chip = element('span', className, label);
+          if (className.includes('unified-module-id')) {
+            const { doc, line } = docStructure.byBox[node.id].catalog;
+            chip.title = `${doc}:${line}`;
+          }
+          summary.append(chip);
         }
         text.append(summary);
       }
@@ -893,10 +902,13 @@
       const currentComparisonId = model.comparison ? comparisonId : undefined;
       if (updateInspector) {
         renderBreadcrumb();
+        const currentDocStructureRevision = docStructureRevision;
         renderUnifiedInspector(panel, { model, intent, intentError, intentNote, nodes, graph, selected: primary,
-          edgeSelection: activeEdge, select, selectEdge,
+          edgeSelection: activeEdge, select, selectEdge, docStructure, docStructureNote,
           runtimeBuild,
           openCode: (file, line, side) => send('unified-open-code', evidencePayload(file, line, side, currentComparisonId)),
+          openDocStructure: (file, line) => send('unified-open-doc-structure',
+            { file, line, docStructureRevision: currentDocStructureRevision }),
           openDocument: claimId => send('unified-open-doc', { claimId }), extractClaims: () => send('extract-claims') });
       }
       if (!graph.nodes.length) {
@@ -918,14 +930,16 @@
       const style = getComputedStyle(root);
       const mono = style.getPropertyValue('--mono').trim();
       const fonts = { title: `600 ${titleFontSize}px ${style.fontFamily}`, kind: `10px ${mono}`, counts: `11px ${mono}` };
+      const moduleId = node => docStructure?.byBox[node.id]?.catalog?.id;
       const formatKey = JSON.stringify([fonts, graph.nodes.map(node =>
         [node.id, node.parent, visibleTitles.get(node.id), node.source, node.kind, node.canExpand, node.expanded,
-          node.files.length, node.children.length, node.change?.status, boxDocumentCounts[node.id]])]);
+          node.files.length, node.children.length, node.change?.status, boxDocumentCounts[node.id], moduleId(node)])]);
       if (measuringKey !== formatKey) {
         measuringKey = formatKey;
         measureResize.disconnect();
         measuringCards = new Map(graph.nodes.map(node => {
-          const format = measureCard({ ...node, title: visibleTitles.get(node.id), documentCounts: boxDocumentCounts[node.id] }, (text, part) => {
+          const format = measureCard({ ...node, title: visibleTitles.get(node.id),
+            documentCounts: boxDocumentCounts[node.id], moduleId: moduleId(node) }, (text, part) => {
             measure.font = fonts[part];
             return measure.measureText(text).width;
           });
@@ -1079,6 +1093,7 @@
         if (!message.model.comparison && mode === 'changes') mode = 'focused';
         model = message.model;
         ({ intent, intentError, intentNote, comparisonId, comparisonKind, imported } = message);
+        ({ docStructure, docStructureNote, docStructureRevision } = message);
         focusBinding = model.comparison ? undefined : {
           analysisFingerprint: message.analysisFingerprint, modelFingerprint: message.modelFingerprint
         };
@@ -1127,7 +1142,7 @@
   }
 
   function renderUnifiedInspector(panel, { model, intent, intentError, intentNote, nodes, graph, selected, edgeSelection, select,
-    selectEdge, openCode, openDocument, extractClaims, runtimeBuild }) {
+    selectEdge, openCode, openDocument, extractClaims, runtimeBuild, docStructure, docStructureNote, openDocStructure }) {
     panel.replaceChildren();
     const add = (parent, tag, cls, text) => { const el = element(tag, cls, text); parent.append(el); return el; };
     const heading = (parent, title) => add(parent, 'h3', 'unified-panel-heading', title);
@@ -1163,7 +1178,9 @@
     }
     function claimRow(list, entry) {
       const item = add(list, 'li', 'unified-doc-claim');
-      if (!entry.unanchored && !entry.verdicts) statusChip(item, entry.status, entry.reason);
+      const label = claimLabel(entry);
+      const reason = entry.reason || (label === 'Path exists' ? 'Only the path was checked.' : undefined);
+      if (!entry.unanchored && !entry.verdicts) statusChip(item, label, reason);
       if (entry.attribution?.length) add(item, 'span', 'unified-doc-meta', 'Linked by ' + entry.attribution.join(', '));
       if (entry.time === 'forward') add(item, 'span', 'unified-doc-meta', 'Forward');
       if (entry.stale) add(item, 'span', 'unified-doc-meta', 'Stale');
@@ -1175,16 +1192,116 @@
         note(item, entry.doc + ' · quote location unavailable');
       }
       if (entry.verdicts && !entry.unanchored) {
-        for (const { predicate, status, reason } of entry.verdicts) {
+        for (const outcome of entry.verdicts) {
+          const { predicate } = outcome;
+          const label = claimLabel(outcome);
+          const reason = outcome.reason || (label === 'Path exists' ? 'Only the path was checked.' : undefined);
           const verdict = add(item, 'div', 'unified-panel-evidence');
           if (predicate) note(verdict, `${predicate.op}(${predicate.args.join(', ')})`);
-          statusChip(verdict, status, reason);
+          statusChip(verdict, label, reason);
           if (reason) note(verdict, reason);
         }
-      } else if (entry.reason && !entry.unanchored) {
+      } else if (reason && !entry.unanchored) {
         const details = add(item, 'details', 'unified-panel-details');
         add(details, 'summary', '', 'Status reason');
-        note(details, entry.reason);
+        note(details, reason);
+      }
+    }
+    const docLink = (parent, entry, line = entry.line, label) => {
+      const source = `${entry.doc}:${line}`;
+      const link = button(label ?? source, () => openDocStructure(entry.doc, line),
+        label ? 'unified-panel-link unified-module-id' : 'unified-panel-location');
+      if (label) {
+        link.title = source;
+        link.setAttribute('aria-label', `${label} · ${source}`);
+      }
+      parent.append(link);
+    };
+    const catalogLabel = entry => [entry.id, entry.name === entry.id ? undefined : entry.name].filter(Boolean).join(' · ');
+    const headNote = parent => { if (model.comparison) note(parent, 'Head documentation · ' + model.comparison.head); };
+    const callSite = (parent, site) => {
+      if (site) location(parent, 'Call site · ', site.file, site.line, 'head');
+      else note(parent, 'Call site location unavailable.');
+    };
+    function undescribed(parent, calls) {
+      const list = add(parent, 'ul', 'unified-doc-list');
+      for (const { from, to, site, fromDoc, toDoc } of calls) {
+        const item = add(list, 'li', 'unified-doc-claim');
+        const direction = add(item, 'div', 'unified-call-modules');
+        if (fromDoc) docLink(direction, fromDoc, fromDoc.line, from);
+        else direction.append(from);
+        direction.append(' → ');
+        if (toDoc) docLink(direction, toDoc, toDoc.line, to);
+        else direction.append(to);
+        callSite(item, site);
+      }
+    }
+    function structureForBox(details) {
+      if (!details) return;
+      const { catalog, readme, steps, undescribedCalls } = details;
+      if (catalog) {
+        const documented = section('Documented as');
+        headNote(documented);
+        note(documented, [catalogLabel(catalog), catalog.responsibility].filter(Boolean).join(' · '));
+        docLink(documented, catalog);
+        if (catalog.outsideCount) {
+          note(documented, `${catalog.outsideCount} analysed ${catalog.outsideCount === 1 ? 'file lies' : 'files lie'} outside ` +
+            `the documented folder: ${catalog.outside.join(', ')}${catalog.outsideCount > catalog.outside.length ? ', …' : ''}`);
+        }
+      }
+      if (readme) {
+        const summary = section('README');
+        if (!catalog) headNote(summary);
+        note(summary, readme.text);
+        docLink(summary, readme);
+      }
+      if (steps?.length) {
+        const cases = section('Use cases');
+        if (!catalog && !readme) headNote(cases);
+        let previousDoc;
+        let list;
+        for (const step of steps) {
+          if (previousDoc !== step.doc) {
+            add(cases, 'h4', 'unified-doc-heading', step.title);
+            docLink(cases, step, step.titleLine);
+            list = add(cases, 'ul', 'unified-doc-list');
+            previousDoc = step.doc;
+          }
+          const item = add(list, 'li', 'unified-doc-claim');
+          note(item, `${step.from} → ${step.to} · ${step.label}`);
+          add(item, 'span', 'unified-doc-status', step.status);
+          docLink(item, step);
+          if (step.status === 'call recorded') callSite(item, step.site);
+        }
+      }
+      if (undescribedCalls?.length) undescribed(section('Calls no use case describes'), undescribedCalls);
+    }
+    function structureOverview() {
+      if (!docStructure && !docStructureNote) return;
+      const overview = section('Documented modules');
+      headNote(overview);
+      if (docStructureNote) note(overview, docStructureNote);
+      if (!docStructure) return;
+      const { matchedCount, withoutCode, stepCounts, undescribedCalls } = docStructure;
+      note(overview, `${matchedCount} matched to boxes`);
+      const missing = add(overview, 'details', 'unified-panel-details');
+      add(missing, 'summary', '', `Modules without analysed code · ${withoutCode.length}`);
+      const list = add(missing, 'ul', 'unified-doc-list');
+      for (const entry of withoutCode) {
+        const item = add(list, 'li', 'unified-doc-claim');
+        note(item, catalogLabel(entry));
+        if (!entry.directory) note(item, `${entry.reference} · documented, no matching folder`);
+        docLink(item, entry);
+      }
+      add(overview, 'h4', 'unified-doc-heading', 'Use-case steps');
+      const totals = add(overview, 'div', 'unified-doc-totals');
+      for (const [status, count] of Object.entries(stepCounts)) {
+        add(totals, 'span', 'unified-doc-status', `${status} · ${count}`);
+      }
+      if (undescribedCalls?.length) {
+        const calls = add(overview, 'details', 'unified-panel-details');
+        add(calls, 'summary', '', `Calls no use case describes · ${undescribedCalls.length}`);
+        undescribed(calls, undescribedCalls);
       }
     }
     function documents(node) {
@@ -1344,7 +1461,14 @@
       heading(panel, breadcrumbTitles.get(node.id));
       if (node.source === 'runtime') note(panel, `Runtime ${node.kind}`);
       counts(panel, node);
-      note(panel, node.description || 'No description was recorded for this box.');
+      const structure = docStructure?.byBox[node.id];
+      const fallback = structure?.readme?.text || structure?.catalog?.responsibility;
+      const analysisDescription = node.source === 'runtime' ? node.componentDescription : node.description;
+      if (node.description) note(panel, node.description);
+      if (!analysisDescription && fallback) {
+        note(panel, 'From docs: ' + fallback);
+        docLink(panel, structure.readme ?? structure.catalog);
+      } else if (!node.description && !analysisDescription) note(panel, 'No description was recorded for this box.');
       if (node.change) {
         const comparison = section('Comparison');
         changes(comparison, node.change, 'box');
@@ -1357,6 +1481,7 @@
       }
       if (node.componentDescription) { heading(panel, 'Analysis description'); note(panel, node.componentDescription); }
       if (node.split) note(panel, 'This component contains files owned by more than one runtime box.');
+      structureForBox(structure);
       documents(node);
       // Runtime boxes can flatten an analysis component; collect surviving descendant key entities too.
       const entities = [...nodes.values()].filter(n => within(n.id, node.id))
@@ -1415,6 +1540,7 @@
     const runtime = (model.nodes || []).filter(n => n.source === 'runtime');
     if (runtimeBuild) panel.append(runtimeBuildNotice(runtimeBuild));
     else note(panel, `${runtime.length} runtime boxes · ${(model.flows || []).length} runtime flows`);
+    structureOverview();
     documents();
     const largest = section('Largest components');
     const components = (model.nodes || []).filter(n => n.kind === 'component')

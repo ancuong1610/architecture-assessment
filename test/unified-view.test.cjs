@@ -326,6 +326,36 @@ test('renders one quote and location with separate predicate verdicts in the doc
   assert.deepEqual(opened, ['folder']);
 });
 
+test('renders module evidence with source links, head provenance and split claim counts', () => {
+  const catalog = { id: 'MOD-API', name: 'API', responsibility: 'Handles requests', doc: 'docs/map.md', line: 9 };
+  const readme = { text: 'Package overview.', doc: 'api/README.md', line: 3 };
+  const step = { title: 'Look up data', titleLine: 2, label: 'read()', from: 'MOD-API', to: 'MOD-DB',
+    status: 'call recorded', doc: 'docs/uc.puml', line: 8, site: { file: 'src/api.js', line: 27 } };
+  const call = { from: 'MOD-API', to: 'MOD-OTHER', site: { file: 'src/api.js', line: 30 } };
+  const docStructure = { byBox: { 'cb:api': { catalog, readme, steps: [step], undescribedCalls: [call] } },
+    matchedCount: 1, withoutCode: [{ id: 'MOD-ABSENT', name: 'Planned', reference: 'planned', doc: 'docs/map.md', line: 10 }],
+    stepCounts: { 'call recorded': 1 }, undescribedCalls: [call] };
+  const opened = [];
+  const doc = (...args) => opened.push(args);
+  const model = { nodes: [], comparison: { base: 'Before', head: 'After' } };
+  const intent = { totals: { holds: 1, 'Path exists': 1 }, unlinkedCount: 0,
+    byBox: { 'cb:api': [{ status: 'holds', reason: 'location only; behaviour unchecked' }] } };
+  const panel = inspector({ model, selected: 'cb:api', docStructure, intent, openDocStructure: doc, openCode: doc });
+  for (const text of ['From docs: Package overview.', 'Documented as', 'Head documentation · After', 'MOD-API · API · Handles requests',
+    'Look up data', 'call recorded', 'Calls no use case describes', 'Path exists', 'location only; behaviour unchecked']) {
+    assert.ok(panel.text.includes(text), text);
+  }
+  for (const text of ['api/README.md:3', 'docs/map.md:9', 'docs/uc.puml:2', 'docs/uc.puml:8', 'Call site · src/api.js:27']) {
+    panel.find('button').find(button => button.textContent === text).callbacks.get('click')();
+  }
+  assert.deepEqual(opened, [['api/README.md', 3], ['docs/map.md', 9], ['docs/uc.puml', 2], ['docs/uc.puml', 8],
+    ['src/api.js', 27, 'head']]);
+  const overview = inspector({ model, docStructure, intent, openDocStructure: doc, openCode: doc });
+  for (const text of ['1 matched to boxes', 'Modules without analysed code · 1', 'documented, no matching folder',
+    'call recorded · 1', 'holds 1', 'Path exists 1']) assert.ok(overview.text.includes(text), text);
+  assert.ok(measureCard(card({ moduleId: 'MOD-API' }), measure).badges.some(([id]) => id === 'MOD-API'));
+});
+
 test('bound focus requires both current ordinary-map fingerprints and accepts a null runtime fingerprint', () => {
   const nodes = new Map([['cb:root', { id: 'cb:root', parent: null }]]);
   const binding = { analysisFingerprint: 'analysis', modelFingerprint: null };

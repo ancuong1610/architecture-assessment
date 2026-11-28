@@ -70,6 +70,19 @@ test('groups file and folder checks of the same resolved quote and keeps their d
   assert.equal(agreeing.byBox['cb:api'][0].verdicts, undefined);
 });
 
+test('counts location-only holds separately without rewriting the checker verdict', () => {
+  const map = { nodes: [box('cb:api', ['api/routes.js'])] };
+  const quote = 'The backend exposes a data endpoint.';
+  const claims = [claim('a', 'api/', { quote }), claim('b', 'api/routes.js', { quote }), claim('c', 'api/other.js')];
+  const checks = [status('a', { reason: 'location only; behaviour unchecked' }), status('b'), status('c', { locationOnly: true })];
+  const { totals, byBox, unlinked } = projectIntent(map, intent(claims, checks));
+  assert.equal(totals.holds, 1);
+  assert.equal(totals['Path exists'], 2);
+  assert.deepEqual(byBox['cb:api'][0].verdicts.map(v => [v.status, v.locationOnly]), [['holds', true], ['holds', undefined]]);
+  assert.equal(unlinked[0].locationOnly, true);
+  assert.ok(checks.every(check => check.value === 'holds'));
+});
+
 test('keeps identical wording separate at distinct resolved locations in one document', () => {
   const map = { nodes: [box('cb:api', ['api/routes.js'])] };
   const quote = 'The backend exposes a data endpoint.';

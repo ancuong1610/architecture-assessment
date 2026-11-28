@@ -1,0 +1,147 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const { attachDocStructure, createDocStructureLoader } = require('../src/doc-structure.cjs');
+
+async function fixture(t) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'doc-structure-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const mkdir = file => fs.mkdir(path.join(root, file), { recursive: true });
+  const write = async (file, text) => {
+    await mkdir(path.posix.dirname(file));
+    await fs.writeFile(path.join(root, file), text);
+  };
+  return { root, mkdir, write, load: createDocStructureLoader() };
+}
+
+test('discovers directory tables, package README summaries and diagram steps with locations', async t => {
+  const { root, mkdir, write, load } = await fixture(t);
+  for (const dir of ['backend/src/cct/api', 'examples/cct/api', 'apps/client', 'a/cct/shared', 'b/cct/shared']) await mkdir(dir);
+  await fs.symlink('apps/client', path.join(root, 'alias'));
+  await write('Map.md', [
+    '| Module | Package or path | Responsibility |', '| --- | --- | --- |',
+    '| **MOD-API** / Backend | `cct.api` | Handles [requests](requests.md) |',
+    '| MOD-UI · Client | `./apps/client/` | Renders pages |',
+    '| MOD-MISSING / Planned | `backend/not-yet` | Planned module |',
+    '| MOD-AMB / Shared | `cct.shared` | Ambiguous package |',
+    '| MOD-LINK / Link | `alias` | Directory symlink |',
+    '| MOD-OUT / Outside | `../outside` | Escape is invalid |',
+    '', '```md', '| Module | Path |', '| --- | --- |', '| MOD-DEMO | `apps/client` |', '```'
+  ].join('\n'));
+  await write('apps/client/README.md', [
+    '# Client', '', '<!-- Internal note', 'This is not prose.', '-->', '```html', '<!-- inside a code block', '```',
+    '## Overview', '', 'A **summary** on', 'two lines.', '', 'Another paragraph.'
+  ].join('\r\n'));
+  await write('backend/src/cct/api/README.md', '# API\n\n' + 'a'.repeat(350));
+  await write('docs/uc.puml', [
+    '@startuml', 'title Example use case', 'actor User', 'participant "MOD-UI\\nClient" as UI',
+    'participant API as "Backend MOD-API"', 'participant "MOD-MISSING" as Missing',
+    'User -> UI: open', 'UI -> API: query', 'API --> UI: response',
+    'API -> Missing: notify', 'UI -> UI: render', 'Unknown -> API: ignore', '@enduml'
+  ].join('\n'));
+  await fs.symlink('../Map.md', path.join(root, 'docs/link.md'));
+  await write('docs/too-big.md', Buffer.alloc(2 * 1024 * 1024 + 1));
+  const value = await load(root);
+  assert.deepEqual(value.catalog.map(({ id, name, directory, line }) => [id, name, directory, line]), [
+    ['MOD-API', 'Backend', 'backend/src/cct/api', 3], ['MOD-UI', 'Client', 'apps/client', 4],
+    ['MOD-MISSING', 'Planned', undefined, 5], ['MOD-AMB', 'Shared', undefined, 6],
+    ['MOD-LINK', 'Link', undefined, 7]
+  ]);
+  assert.equal(value.catalog[0].responsibility, 'Handles requests');
+  assert.deepEqual(value.readmes.map(({ doc, line, text }) => [doc, line, text]), [
+    ['apps/client/README.md', 11, 'A summary on two lines.'],
+    ['backend/src/cct/api/README.md', 3, 'a'.repeat(299) + '…']
+  ]);
+  assert.deepEqual(value.steps.map(({ title, titleLine, from, to, label, line }) => [title, titleLine, from, to, label, line]), [
+    ['Example use case', 2, 'MOD-UI', 'MOD-API', 'query', 8],
+    ['Example use case', 2, 'MOD-API', 'MOD-MISSING', 'notify', 10]
+  ]);
+  assert.match(value.note, /partial/);
+  assert.equal(await load(root), value);
+  await mkdir('backend/not-yet');
+  assert.equal((await load(root)).catalog[2].directory, 'backend/not-yet');
+  await write('docs/uc.puml', '');
+  assert.deepEqual((await load(root)).steps, []);
+});
+
+test('reads at most 400 documents, including package READMEs', async t => {
+  const { root, write, load } = await fixture(t);
+  await write('pkg/README.md', '# Package\n\nPackage summary.');
+  for (let index = 0; index <= 399; index++) await write(`docs/${index}.md`, '# Document\n');
+  const value = await load(root);
+  assert.deepEqual(value.readmes, []);
+  assert.match(value.note, /partial/);
+});
+
+test('attaches the largest pure box, picks a higher box on equal coverage and a deeper README box', () => {
+  const files = ['apps/client/index.js', 'apps/client/ui.js', 'backend/src/api/route.py',
+    'backend/src/logic/main.py', 'backend/src/data/store.py', 'outside.js'];
+  const [appIndex, appUi, api, logic, data, outside] = files;
+  const node = (id, files, extra) => ({ id, files, ...extra });
+  const nodes = [
+    node('app', [appIndex, appUi], { source: 'runtime', kind: 'app' }),
+    node('app-code', [appIndex, appUi], { parent: 'app' }),
+    node('box:@runtime/backend', [api, logic, data], { source: 'runtime', kind: 'service' }),
+    node('mixed', [api, outside], { parent: 'box:@runtime/backend' }),
+    node('api', [api], { parent: 'mixed' }),
+    node('logic', [logic, 'backend/src/logic/static.json']),
+    node('data', [data]),
+    node('ghost', [logic, data], { revisionSide: 'base' })
+  ];
+  const catalog = [
+    ['MOD-APP', 'apps/client'], ['MOD-API', 'backend/src/api'],
+    ['MOD-LOGIC', 'backend/src/logic'], ['MOD-DATA', 'backend/src/data'],
+    ['MOD-EMPTY', 'backend/src/empty'], ['MOD-ABSENT']
+  ].map(([id, directory], index) => ({ id, directory, doc: 'docs/map.md', line: index + 3 }));
+  const readme = { text: 'Client package', directory: 'apps/client', doc: 'apps/client/README.md', line: 3 };
+  const step = (from, to, line) => ({ from: 'MOD-' + from, to: 'MOD-' + to, doc: 'docs/uc.puml', line });
+  const steps = [step('APP', 'API', 3), step('API', 'LOGIC', 4), step('API', 'EMPTY', 5), step('API', 'DATA', 6),
+    step('LOGIC', 'API', 7)];
+  const edge = (from, to, line) => ({ from: { file: from }, to: { file: to },
+    sites: line ? [{ file: from, line }] : [] });
+  const analysis = { files: new Map(files.map(file => [file, {}])),
+    edges: [edge(api, logic, 20), edge(api, data), edge(logic, data, 5), edge(logic, data, 7)] };
+  const result = attachDocStructure({ nodes }, { catalog, readmes: [readme], steps }, analysis);
+  assert.equal(result.matchedCount, 4);
+  assert.equal(result.byBox.app.catalog.id, 'MOD-APP');
+  assert.equal(result.byBox.api.catalog.id, 'MOD-API');
+  assert.deepEqual(result.byBox['app-code'], { readme });
+  assert.equal(result.byBox.mixed, undefined);
+  assert.equal(result.byBox.ghost, undefined);
+  assert.deepEqual(result.withoutCode.map(x => x.id), ['MOD-EMPTY', 'MOD-ABSENT']);
+  assert.deepEqual(result.stepCounts, {
+    'call recorded': 2, HTTP: 1, 'module has no analysed code': 1, 'no call recorded': 1
+  });
+  assert.deepEqual(result.byBox.api.steps.map(s => [s.status, s.site?.line]), [
+    ['HTTP', undefined], ['call recorded', 20], ['module has no analysed code', undefined],
+    ['call recorded', undefined], ['no call recorded', undefined]
+  ]);
+  assert.deepEqual(result.undescribedCalls.map(({ from, to, site }) => [from, to, site.line]), [['MOD-LOGIC', 'MOD-DATA', 5]]);
+});
+
+test('a runtime box with root config still represents its folder, and a mostly-pure box reports files outside', () => {
+  const files = ['backend/src/kernel/ports.py', 'backend/src/kernel/orders/service.py',
+    'backend/src/kernel/orders/model.py', 'backend/src/kernel/stock/service.py'];
+  const [ports, orders, model, stock] = files;
+  const nodes = [
+    // Runtime boxes also list unanalysed config at the repository root.
+    { id: 'box:@runtime/backend', files: [...files, 'docker-compose.yml', 'backend/README.md'], source: 'runtime', kind: 'service' },
+    { id: 'kernel', parent: 'box:@runtime/backend', files },
+    { id: 'orders', parent: 'kernel', files: [orders, model, ports] },
+    { id: 'stock', parent: 'kernel', files: [stock] }
+  ];
+  const catalog = [['', 'backend'], ['MOD-OM', 'backend/src/kernel/orders'], ['MOD-INV', 'backend/src/kernel/stock']]
+    .map(([id, directory], index) => ({ id: id || undefined, name: directory, directory, doc: 'docs/map.md', line: index + 1 }));
+  const analysis = { files: new Map(files.map(file => [file, {}])), edges: [] };
+  const result = attachDocStructure({ nodes }, { catalog, readmes: [], steps: [] }, analysis);
+  assert.equal(result.byBox['box:@runtime/backend'].catalog.directory, 'backend');
+  assert.equal(result.byBox.kernel, undefined);
+  assert.equal(result.byBox.orders.catalog.id, 'MOD-OM');
+  assert.deepEqual(result.byBox.orders.catalog.outside, [ports]);
+  assert.equal(result.byBox.orders.catalog.outsideCount, 1);
+  assert.equal(result.byBox.stock.catalog.id, 'MOD-INV');
+});

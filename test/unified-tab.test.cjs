@@ -250,6 +250,7 @@ test('unverified imports omit document checks and links in the map and both comp
   const imported = 'export.json';
   await write(doc, quote + '\n');
   await write(file, 'export const route = "local";\n');
+  await write('api/README.md', '# API\n\nLocal API documentation.');
   await write(CLAIMS, { claims: [{ id: 'routes', doc, quote, kind: 'structural', lines: [1, 1],
     predicate: { op: 'exists', args: [file] } }] });
   await write(analysisPath, analysis);
@@ -257,12 +258,14 @@ test('unverified imports omit document checks and links in the map and both comp
     [file]: { ...analysis.files[file], content_hash: '0123456789abcdef' } } });
   await ready();
   assert.equal(messages.at(-1).intent.linkedCount, 1);
+  assert.ok(messages.at(-1).docStructure);
   const openDoc = () => tab.receive({ type: 'unified-open-doc', claimId: 'routes' });
   await openDoc();
   assert.equal(shown.length, 1);
   const assertOmitted = () => {
     const update = messages.findLast(message => message.type === 'unified');
     assert.equal(update.intent, undefined);
+    assert.equal(update.docStructure, undefined);
     assert.match(update.intentNote, /could not verify.*workspace/i);
   };
   await tab.importAnalysis(path.join(root, imported));
@@ -290,6 +293,7 @@ test('imports attach documents after twenty sampled hashes match or every hash i
   await write(CLAIMS, { claims: [{ id: 'routes', doc, quote, kind: 'structural', lines: [1, 1],
     predicate: { op: 'exists', args: [file] } }] });
   const files = {};
+  await write('api/README.md', '# API\n\nLocal API documentation.');
   for (const [name, entry] of Object.entries(analysis.files)) {
     const text = '// source for ' + name;
     files[name] = { ...entry, content_hash: createHash('sha256').update(text).digest('hex').slice(0, 16) };
@@ -301,11 +305,15 @@ test('imports attach documents after twenty sampled hashes match or every hash i
     return messages.at(-1);
   };
   await ready();
-  assert.equal((await importFiles()).intent.linkedCount, 1);
+  const verified = await importFiles();
+  assert.equal(verified.intent.linkedCount, 1);
+  assert.ok(verified.docStructure);
   await tab.receive({ type: 'unified-open-doc', claimId: 'routes' });
   assert.equal(shown[0].document.uri.fsPath, path.join(root, doc));
   files[file].content_hash = '0123456789abcdef';
-  assert.equal((await importFiles()).intent, undefined);
+  const unverified = await importFiles();
+  assert.equal(unverified.intent, undefined);
+  assert.equal(unverified.docStructure, undefined);
   files[file].content_hash = createHash('sha256').update('// source for ' + file).digest('hex').slice(0, 16);
 
   // A larger export with only nineteen provable files must fail. The twentieth match is sufficient.
@@ -390,6 +398,68 @@ test('branch comparison opens commit-local evidence for each side even on a diff
   assert.equal(shown.length, 2);
   await open('head', messages.at(-1).comparisonId);
   assert.equal(shown[2].document.content, shown[0].document.content);
+});
+
+test('links only current published doc structure locations and refreshes without claims.json', async t => {
+  const { tab, write, ready, messages, watchers, warnings, shown } = await fixture(t);
+  const doc = 'docs/map.md';
+  const table = '| Module | Path | Responsibility |\n| --- | --- | --- |\n| MOD-API | `api` | ';
+  await write(doc, table + 'Original API |');
+  await write('api/routes.js', 'source');
+  await write(analysisPath, analysis);
+  await ready();
+  const before = messages.at(-1);
+  assert.equal(before.intent, undefined);
+  assert.equal(before.docStructure.matchedCount, 1);
+  const open = (line, { docStructureRevision } = before) =>
+    tab.receive({ type: 'unified-open-doc-structure', file: doc, line, docStructureRevision });
+  await open(1);
+  assert.match(warnings.at(-1), /unavailable on the current map/);
+  await open(3);
+  assert.equal(shown.at(-1).options.selection.start.line, 2);
+
+  await write(doc, '# Current map\n\n' + table + 'Updated API |');
+  watchers.get('docs/**/*.{md,puml}').change();
+  await open(3);
+  assert.equal(shown.length, 1);
+  await delay(175);
+  const after = messages.at(-1);
+  assert.notEqual(after.docStructureRevision, before.docStructureRevision);
+  assert.equal(Object.values(after.docStructure.byBox)[0].catalog.responsibility, 'Updated API');
+  await open(5, after);
+  assert.equal(shown.at(-1).options.selection.start.line, 4);
+});
+
+test('Git comparison loads and opens documentation from the selected head commit after Swap', async t => {
+  const { root } = await createCompareRepo(t);
+  const { tab, write, ready, messages, shown } = await fixture(t, undefined, root);
+  const file = 'frontend/apps/customer/app/client.ts';
+  const doc = 'docs/modules.md';
+  await write(doc, '| Module | Path |\n| --- | --- |\n| MOD-APP · Original | `frontend/apps/customer` |');
+  await localGit(root, ['add', '--', doc]);
+  await localGit(root, ['-c', 'commit.gpgsign=false', 'commit', '-m', 'Document the customer app']);
+  const first = (await localGit(root, ['rev-parse', 'HEAD'])).trim();
+  await write(doc, '| Module | Path |\n| --- | --- |\n| MOD-APP · Revised | `frontend/apps/customer` |');
+  await localGit(root, ['add', '--', doc]);
+  await localGit(root, ['-c', 'commit.gpgsign=false', 'commit', '-m', 'Revise the customer app docs']);
+  const second = (await localGit(root, ['rev-parse', 'HEAD'])).trim();
+  await write(doc, 'Uncommitted text');
+  const parsed = parseAnalysis({ ...analysis, files: { ...analysis.files, [file]: { methods: {} } } });
+  const runtime = { nodes: [{ id: 'box:@runtime/frontend/apps/customer', title: 'Customer app', kind: 'app', code: [file] }],
+    edges: [], meta: { runtimeDetected: true } };
+  const side = (label, commit) => ({ label, commit, analysis: parsed, model: runtime });
+  await ready();
+  await tab.showComparison({ base: side('Original', first), head: side('Revised', second) }, true);
+  const openHeadDoc = async name => {
+    const { docStructure, docStructureRevision } = messages.at(-1);
+    assert.equal(docStructure.byBox['box:@runtime/frontend/apps/customer'].catalog.name, name);
+    await tab.receive({ type: 'unified-open-doc-structure', file: doc, line: 3, docStructureRevision });
+    assert.match(shown.at(-1).document.content, new RegExp('MOD-APP · ' + name));
+    assert.equal(shown.at(-1).options.selection.start.line, 2);
+  };
+  await openHeadDoc('Revised');
+  await tab.receive({ type: 'unified-swap' });
+  await openHeadDoc('Original');
 });
 
 test('Swap reverses whole-file changes and preserves component identity and hunk anchors across a rename', async t => {

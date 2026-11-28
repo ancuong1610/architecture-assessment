@@ -687,6 +687,7 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
         case 'unified-tour-seen':
         case 'unified-open-code':
         case 'unified-open-doc':
+        case 'unified-open-doc-structure':
         case 'unified-analyze':
         case 'unified-compare':
         case 'unified-swap':
