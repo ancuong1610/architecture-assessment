@@ -253,3 +253,25 @@ test('overview leaves the object store unchanged for clean and conflicting diver
   assert.deepEqual(conflictBranch.conflict, { state: 'conflict', files: [shared] });
   assert.equal(await localGit(root, ['count-objects', '-v']), before);
 });
+
+test('a unified-map resolver replaces package boxes, counts evidence files and uses one identity for overlap', async t => {
+  const { root, commits } = await createCompareRepo(t);
+  const model = await modelAt(root, commits.main);
+  const seen = [];
+  const boxResolver = file => {
+    seen.push(file);
+    if (/(?:^|\/)tests?\//.test(file) || /\.test\./.test(file)) return { kind: 'tests' };
+    if (file.startsWith('backend/')) return { kind: 'box', id: 'cb:api', title: 'Backend service › Api', parentId: 'box:@runtime/backend' };
+    return { kind: 'outside' };
+  };
+  const overview = await branchOverview(root, { model, boxResolver });
+  const rows = new Map(overview.branches.map(branch => [branch.label, branch]));
+  const route = rows.get(EXPECTED.a.branch);
+  assert.deepEqual(route.boxes, ['cb:api']);
+  assert.equal(route.outsideMap, 1);
+  assert.deepEqual(route.evidenceFiles, { tests: 0, docs: 0 });
+  assert.equal(rows.get(EXPECTED.c.branch).evidenceFiles.tests, 2);
+  assert.deepEqual(overview.mapTitles, { 'cb:api': 'Backend service › Api' });
+  assert.deepEqual(route.overlaps.map(entry => entry.boxes), [['cb:api']]);
+  assert.ok(seen.length > 0);
+});

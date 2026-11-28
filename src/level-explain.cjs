@@ -31,6 +31,7 @@ const explainSchema = {
 const explainInstructions = [
   'Explain this level of a software architecture map to a developer or project manager in at most 6 sentences.',
   'Cover what this level is for, its main parts and how they talk to each other, and where documented intent and analysed code disagree or proof (tests) is missing.',
+  'Write at most 260 characters per sentence, one idea per sentence; longer sentences are cut.',
   'Use plain product language. Use only the facts below. Every sentence must cite one or more fact IDs in refs.',
   'Do not claim behaviour, correctness, performance, quality or that tests pass: test files show what is exercised, not that it passes.',
   'Also return up to 4 gaps: things a reader might wrongly assume that the facts do not establish. Each gap cites the fact IDs it relates to.',
@@ -39,6 +40,19 @@ const explainInstructions = [
 
 const clean = (text, limit = TEXT_LIMIT) =>
   [...String(text ?? '').replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/\s+/g, ' ').trim()].slice(0, limit).join('');
+// Shorten at a sentence end, else at a word boundary, and never leave a partial word.
+function fit(text, limit) {
+  const chars = [...clean(text, 4000)];
+  if (chars.length <= limit) return chars.join('');
+  const head = chars.slice(0, limit).join('');
+  let end = -1;
+  for (const match of head.matchAll(/[.!?](?=\s|$)/g)) end = match.index + 1;
+  if (end > 0 && end < chars.length) return head.slice(0, end);
+  if (chars[limit] === ' ') return head.trimEnd().replace(/[\s,;:\-–—]+$/, '') + '…';
+  const room = [...head].slice(0, limit - 1).join('');
+  const space = room.search(/\s\S*$/);
+  return (space > 0 ? room.slice(0, space) : room).trimEnd().replace(/[\s,;:\-–—]+$/, '') + '…';
+}
 const plural = (count, one, many = one + 's') => `${count} ${count === 1 ? one : many}`;
 const firstSentence = text => {
   const flat = clean(text, 1000);
@@ -117,6 +131,13 @@ function levelFacts(unified, { scope, selected, expanded = [], docStructure, int
     add('box', `${label} is ${/^[aeiou]/.test(kind) ? 'an' : 'a'} ${kind} with ${plural(box.files?.length ?? 0, 'file')}` +
       (parts ? ` and ${plural(parts, 'part')}` : '') + '.', [box.id],
       box.mostCalledFiles?.[0] ? { file: box.mostCalledFiles[0], line: 1 } : undefined);
+    for (const moved of box.movedIn ?? []) {
+      add('box', `${moved.file.split('/').at(-1)} sits directly in ${moved.file.split('/').slice(0, -1).join('/')}/; ` +
+        `the analysis grouped it with ${moved.fromTitle}, and the map shows it here.`, [box.id], { file: moved.file, line: 1 });
+    }
+    for (const file of box.strays ?? []) {
+      add('box', `${label} includes ${file}, which lies outside its folder.`, [box.id], { file, line: 1 });
+    }
     const details = byBox[box.id] ?? {};
     const { catalog, readme } = details;
     if (catalog) {
@@ -125,12 +146,17 @@ function levelFacts(unified, { scope, selected, expanded = [], docStructure, int
       [box.id], docCite(catalog));
     }
     if (readme?.text) add('intent', `README of ${label}: ${firstSentence(readme.text)}`, [box.id], docCite(readme));
+    const mentions = details.mentions ?? [];
+    if (mentions[0]) {
+      add('intent', `A document mentions a file of ${label}: "${firstSentence(mentions[0].text)}"` +
+        (mentions.length > 1 ? ` (${plural(mentions.length - 1, 'more mention')}).` : ''), [box.id], docCite(mentions[0]));
+    }
     const entries = intent?.byBox?.[box.id] ?? [];
     const contradicted = entries.filter(entry => !entry.unanchored &&
       (entry.verdicts ?? [entry]).some(verdict => verdict.status === 'contradicted')).length;
     if (entries.length) {
       add('intent', `${plural(entries.length, 'document claim')} ${entries.length === 1 ? 'links' : 'link'} to ${label}; ${contradicted} contradicted by the code.`, [box.id]);
-    } else if (!catalog && !readme?.text) add('intent', `No catalog entry, README or document claim describes ${label}.`, [box.id]);
+    } else if (!catalog && !readme?.text && !mentions.length) add('intent', `No catalog entry, README, document mention or claim describes ${label}.`, [box.id]);
     const inParts = partsTests(box.id);
     if (inParts) {
       // A level-0 box usually holds no test itself; its parts do. Say so, or the summary reports missing proof.
@@ -210,7 +236,7 @@ function validateExplanation(raw, facts) {
       if (kept.length === limit) break;
       if (typeof item?.text !== 'string' || !Array.isArray(item.refs) || !item.refs.length ||
           !item.refs.every(ref => typeof ref === 'string' && known.has(ref))) continue;
-      const text = clean(item.text, ITEM_LIMIT);
+      const text = fit(item.text, ITEM_LIMIT);
       if (text) kept.push({ text, refs: [...new Set(item.refs)], ai: true });
     }
     return { kept, dropped: proposed.length - kept.length };

@@ -1,11 +1,12 @@
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { Worker } = require('node:worker_threads');
-const { historyRefs, historyCommits } = require('./architecture-history.cjs');
+const { historyRefs, historyCommits, localGit } = require('./architecture-history.cjs');
 const { readBaselineText } = require('./git-evidence.cjs');
 const { askArchitecture, draftArchitecture, openCodexSidebar } = require('./codex-view.cjs');
 const { HISTORY_VIEW, historyFingerprint, historyFocus } = require('./visual-focus.cjs');
 const { buildHistoryPatch } = require('./history-patch.cjs');
+const { selectEngine } = require('./engine-select.cjs');
 
 const DIFF_SCHEME = 'architecture-assessment-git';
 const historyDocuments = new Map();
@@ -17,7 +18,7 @@ function historyDocument(vscode, file, content) {
   return uri;
 }
 
-function historyPage(webview, extensionUri, vscode) {
+function historyPage(webview, extensionUri, vscode, engine = 'codex') {
   const resource = (...parts) => webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, ...parts));
   return `<!doctype html>
 <html lang="en">
@@ -30,8 +31,9 @@ function historyPage(webview, extensionUri, vscode) {
 <link rel="stylesheet" href="${resource('media', 'history.css')}">
 </head>
 <body>
-<main id="app"></main>
+<main id="app" data-engine="${engine === 'claude' ? 'claude' : 'codex'}"></main>
 <script src="${resource('node_modules', 'cytoscape', 'dist', 'cytoscape.min.js')}"></script>
+<script src="${resource('media', 'markdown.js')}"></script>
 <script src="${resource('media', 'history.js')}"></script>
 </body>
 </html>`;
@@ -46,7 +48,22 @@ function analyzeFrame(root, head, base, mode, pythonOptions) {
   });
 }
 
-function openHistoryPanel(vscode, context, root, historyDocument) {
+// One History panel per workspace root: opening it again reveals the existing panel instead of a duplicate.
+const openHistoryPanels = new Map();
+
+function openHistoryPanel(vscode, context, root, historyDocument, options = {}) {
+  const existing = openHistoryPanels.get(root);
+  if (existing) {
+    existing.reveal?.();
+    return existing;
+  }
+  const panel = createHistoryPanel(vscode, context, root, historyDocument, options);
+  openHistoryPanels.set(root, panel);
+  panel.onDidDispose(() => { if (openHistoryPanels.get(root) === panel) openHistoryPanels.delete(root); });
+  return panel;
+}
+
+function createHistoryPanel(vscode, context, root, historyDocument, { showArchitecture } = {}) {
   const panel = vscode.window.createWebviewPanel('architectureAssessmentHistory', 'Architecture History', vscode.ViewColumn.Active, {
     enableScripts: true,
     retainContextWhenHidden: true,
@@ -84,6 +101,43 @@ function openHistoryPanel(vscode, context, root, historyDocument) {
       if (active !== focusRequest || frame !== selected || disposed) return;
       post('agent-focus-clear', { source: 'harness' });
       if (announce) post('error', { scope: 'agent', message: error.message });
+    }
+  }
+
+  // Opens the Architecture tab comparing the selected commit with the checked-out HEAD commit (the Git tab's
+  // two-commit flow). An uncommitted working tree is not part of that comparison. At HEAD itself the commit is
+  // compared with its first parent so the map shows what the commit changed.
+  async function openInMap() {
+    const selected = frame;
+    const commit = selected?.history?.head;
+    if (!showArchitecture || !commit) return;
+    try {
+      if (vscode.workspace.isTrusted === false) throw new Error('Trust this workspace before running CodeBoarding analysis.');
+      const head = (await localGit(root, ['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
+      let base = commit;
+      let headLabel = 'HEAD · ' + head.slice(0, 7);
+      let baseLabel = 'Commit · ' + commit.slice(0, 7);
+      let target = head;
+      if (head === commit) {
+        const parent = (selected.history.base ?? '').trim();
+        if (!parent) throw new Error('This commit has no parent to compare with.');
+        base = parent;
+        baseLabel = 'Parent · ' + parent.slice(0, 7);
+        headLabel = 'Commit · ' + commit.slice(0, 7);
+      }
+      const controller = new AbortController();
+      await vscode.window.withProgress({ title: 'Comparing a commit on the architecture map',
+        location: vscode.ProgressLocation.Notification, cancellable: true }, async (progress, token) => {
+        const registration = token.onCancellationRequested(() => controller.abort());
+        try {
+          await showArchitecture({ base, head: target, baseLabel, headLabel },
+            { signal: controller.signal, onProgress: text => progress.report({ message: text }) });
+        } finally {
+          registration.dispose();
+        }
+      });
+    } catch (error) {
+      if (!disposed) post('error', { scope: 'agent', message: error.message });
     }
   }
 
@@ -226,6 +280,7 @@ function openHistoryPanel(vscode, context, root, historyDocument) {
     if (message?.type === 'branch') return selectBranch(message.ref);
     if (message?.type === 'commit') return selectFrame(message.sha, message.parent);
     if (message?.type === 'older') return loadOlder();
+    if (message?.type === 'open-in-map') return openInMap();
     if (message?.type === 'draft-in-harness') return draftInHarness(message.nodeIds);
     if (message?.type === 'import-harness-answer') return loadHarnessAnswer(true);
     if (message?.type === 'open-codex-sidebar') {
@@ -254,7 +309,9 @@ function openHistoryPanel(vscode, context, root, historyDocument) {
         const preview = withPreview ? await buildHistoryPatch(root, selected, message.file, message.symbolId) : undefined;
         if (frame !== selected || controller.signal.aborted) return;
         if (preview && !preview.hunks.some(hunk => hunk.lines.some(line => line.kind !== 'context'))) throw new Error('This selection has no text changes available for explanation.');
-        const focus = await askArchitecture(vscode, selected, controller, () => post('agent-loading'), preview, resumed ? root : undefined);
+        const choice = await selectEngine(vscode, vscode.Uri.file(root));
+        if (choice.engine === 'claude' && resumed) return;
+        const focus = await askArchitecture(vscode, selected, controller, () => post('agent-loading'), preview, resumed ? root : undefined, choice);
         if (frame === selected && focus) post('agent-focus', { focus, source: resumed ? 'session' : undefined });
       } catch (error) {
         if (frame === selected) post('error', { scope: 'agent', message: error.message });
@@ -303,7 +360,10 @@ function openHistoryPanel(vscode, context, root, historyDocument) {
   watch.onDidChange(() => void loadHarnessAnswer());
   watch.onDidDelete(() => void loadHarnessAnswer());
   panel.onDidDispose(() => { disposed = true; pending = undefined; agentRun?.abort(); receive.dispose(); watch.dispose(); });
-  panel.webview.html = historyPage(panel.webview, context.extensionUri, vscode);
+  selectEngine(vscode, vscode.Uri.file(root)).catch(() => ({ engine: 'codex' })).then(({ engine }) => {
+    if (!disposed) panel.webview.html = historyPage(panel.webview, context.extensionUri, vscode, engine);
+  });
+  return panel;
 }
 
 module.exports = { openHistoryPanel, historyDocument, historyDocuments, DIFF_SCHEME };

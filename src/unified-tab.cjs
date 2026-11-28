@@ -10,7 +10,7 @@ const { loadUnifiedIntent } = require('./unified-intent.cjs');
 const { createDocStructureLoader, attachDocStructure } = require('./doc-structure.cjs');
 const { CLAIMS, STATE } = require('./turns.cjs');
 const { composeUnified } = require('./unified-model.cjs');
-const { prepareUnifiedSide, attachTestFiles, unifiedOverview, sourceHash, evidenceSourcePath } = require('./unified-evidence.cjs');
+const { prepareUnifiedSide, attachTestFiles, attachUnanalysedFiles, unifiedOverview, sourceHash, evidenceSourcePath } = require('./unified-evidence.cjs');
 const { composeComparison, branchComparison, reverseComparisonLines } = require('./unified-compare.cjs');
 const { comparisonCommits, listBranches } = require('./branch-overview.cjs');
 const { readBaselineText } = require('./git-evidence.cjs');
@@ -91,11 +91,23 @@ function indexedFiles(analysis, model, unified) {
 }
 
 const tourSeenKey = 'architectureAssessment.unifiedTourSeen';
+const VIEW_STATE_IDS = 500;
+const viewStateKey = root => 'architectureAssessment.unifiedViewState:' + root;
+const idList = value => Array.isArray(value) && value.length <= VIEW_STATE_IDS &&
+  value.every(id => typeof id === 'string' && id.length > 0 && id.length <= 1000);
+// The map view the reader left: open boxes, level, selection and arrow mode. Anything else is dropped.
+function validViewState(state) {
+  if (!state || typeof state !== 'object' || Array.isArray(state)) return;
+  const { expanded, scope, selected, edgeMode, showReferences } = state;
+  if (!idList(expanded) || !idList(selected) || !(scope === null || (typeof scope === 'string' && scope.length <= 1000)) ||
+      typeof edgeMode !== 'string' || edgeMode.length > 40 || typeof showReferences !== 'boolean') return;
+  return { expanded: [...expanded], scope, selected: [...selected], edgeMode, showReferences };
+}
 const EXPLAIN_IDS = 500;
 const engineNames = { claude: 'Claude', codex: 'Codex' };
 const digest = value => createHash('sha256').update(JSON.stringify(value) ?? '').digest('hex').slice(0, 16);
 
-function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOptions, initialComparison, globalState, runEngine }) {
+function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOptions, initialComparison, globalState, workspaceState, runEngine }) {
   let ready = false;
   let disposed = false;
   let revision = 0;
@@ -115,6 +127,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
   let selectionRun;
   let latest;
   let explainRun;
+  let viewStateSent = false;
   const explainCache = new Map();
 
   async function publish(message, current, nextFiles = new Set(), nextSource) {
@@ -154,6 +167,11 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
       revealMap = false;
     }
     if (message.type === 'unified') message.tourSeen = globalState?.get(tourSeenKey) === true;
+    if (message.type === 'unified' && !viewStateSent) {
+      viewStateSent = true;
+      const saved = !message.model?.comparison && !message.imported && !comparison ? validViewState(workspaceState?.get(viewStateKey(root))) : undefined;
+      if (saved) message.viewState = saved;
+    }
     latest = message.type === 'unified' ? { message, source: nextSource, comparison: !!message.model?.comparison } : undefined;
     await post(message);
   }
@@ -222,6 +240,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
       const side = await prepareSide(nextSource);
       model = composeUnified({ ...side, model: side.runtimeModel ?? stored });
       const testSourceHashes = await attachTestFiles(model, side.proof);
+      if (side.workspaceVerified !== false) await attachUnanalysedFiles(model, side);
       nextSource = { ...nextSource, root: side.root, workspaceVerified: side.workspaceVerified,
         siteKinds: side.siteKinds, testSourceHashes };
       bytes = Buffer.byteLength(JSON.stringify(model));
@@ -339,8 +358,11 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
 
   async function buildComparison(sides, signal) {
     const [base, head] = await Promise.all([prepareSide(sides.base, signal), prepareSide(sides.head, signal)]);
-    const model = composeComparison(base, head, sides.lines);
+    // The workspace analysis is the normal map; imported or file comparisons have no such reference.
+    const normal = imported ? undefined : { analysis: (await loadAnalysis(root).catch(() => null)) ?? undefined };
+    const model = composeComparison(base, head, sides.lines, { normal: normal?.analysis ? normal : undefined });
     const testSourceHashes = await attachTestFiles(model, head.proof);
+    if (head.workspaceVerified !== false) await attachUnanalysedFiles(model, head);
     const bytes = Buffer.byteLength(JSON.stringify(model));
     if (bytes > MAX_MODEL_BYTES) {
       throw new Error('The comparison exceeds the 8 MiB map limit. Compare a smaller workspace folder.');
@@ -514,11 +536,24 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     }
   }
 
+  // The map the user is looking at, for Ask. Comparisons are not asked: their ids and facts mix two revisions.
+  function askContext() {
+    const view = latest;
+    if (disposed || !view?.message?.model || view.comparison || comparison) return undefined;
+    const { model, docStructure, intent, analysisFingerprint, modelFingerprint } = view.message;
+    return { model, docStructure, intent, analysisFingerprint, modelFingerprint: modelFingerprint ?? null };
+  }
+
   async function receive(message) {
     if (disposed) return;
     if (message?.type === 'unified-explain') return explain(message);
     if (message?.type === 'unified-explain-cancel') return void explainRun?.abort();
     if (message?.type === 'unified-tour-seen') return rememberTour();
+    if (message?.type === 'unified-view-state') {
+      const state = validViewState(message.state);
+      if (state && workspaceState) await Promise.resolve(workspaceState.update(viewStateKey(root), state)).catch(() => {});
+      return;
+    }
     if (message?.type === 'unified-ready') {
       if (message.tourSeen === true) await rememberTour();
       if (disposed) return;
@@ -639,7 +674,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     for (const watcher of watchers) watcher.dispose();
   }
 
-  return { root, receive, reload, importAnalysis, useLocal, showComparison, sourceChanged, notifyTourSeen, dispose,
+  return { root, receive, reload, importAnalysis, useLocal, showComparison, sourceChanged, notifyTourSeen, dispose, askContext,
     isLocal: () => !imported && !comparison && !initialComparison };
 }
 

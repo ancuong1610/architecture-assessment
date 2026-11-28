@@ -10,7 +10,7 @@ const { analysisAt } = require('./cb-at-commit.cjs');
 const { progressMessage } = require('./cb-engine.cjs');
 const { diffAnalyses, descendantStatus, rollupStatus, gitEvidence, callEvidence, evidenceChange, hasLine } =
   require('./cb-compare.cjs');
-const { composeUnified, rankComponentFiles } = require('./unified-model.cjs');
+const { composeUnified, rankComponentFiles, parseManifest } = require('./unified-model.cjs');
 
 function mergedStatus(first, second) {
   if (first === 'unchanged') return second;
@@ -62,7 +62,40 @@ function runtimeChange(model, node, status, side) {
       { detail: 'Difference between detected models' }) }] };
 }
 
-function composeComparison(base, head, lines) {
+// Distinct directed call arrows at level 0 (top boxes) and level 1 (their children), as "from -> to" keys.
+function arrowsOf(unified) {
+  const nodes = new Map(unified.nodes.map(node => [node.id, node]));
+  const chain = id => {
+    const path = [];
+    for (let node = nodes.get(id); node; node = nodes.get(node.parent)) path.unshift(node);
+    return path;
+  };
+  const arrows = new Map();
+  for (const relation of unified.relations) for (const { from, to } of relation.projections) {
+    const a = chain(from);
+    const b = chain(to);
+    for (const depth of [1, 2]) {
+      const source = a[Math.min(depth, a.length) - 1];
+      const target = b[Math.min(depth, b.length) - 1];
+      if (!source || !target || source.id === target.id) continue;
+      arrows.set(JSON.stringify([source.id, target.id]), `${source.title} → ${target.title}`);
+    }
+  }
+  return arrows;
+}
+
+// Arrows of the normal map that safe-static analysis of the same source tree does not resolve.
+// Safe mode never launches project tooling, so cross-package calls can be missing.
+function safeModeLoss(normal, base, before) {
+  const same = normal?.analysis?.metadata?.source_tree_hash;
+  if (!same || same !== base.analysis?.metadata?.source_tree_hash || !base.commit) return null;
+  const full = composeUnified({ ...base, analysis: normal.analysis, model: base.runtimeModel ?? base.model });
+  const safe = arrowsOf(before);
+  const missing = [...arrowsOf(full)].filter(([key]) => !safe.has(key)).map(([, label]) => label);
+  return { arrows: missing.length, examples: missing.slice(0, 3) };
+}
+
+function composeComparison(base, head, lines, { normal } = {}) {
   const git = gitEvidence(lines);
   const diff = diffAnalyses(base.analysis, head.analysis, { changedLines: lines, fileComparison: lines === undefined });
   const beforeBoxes = new Map();
@@ -210,7 +243,7 @@ function composeComparison(base, head, lines) {
     result.flows = result.flows.map(flow => ({ ...flow, change: unavailable, projections: flow.projections.map(projection =>
       ({ ...projection, change: unavailable, presence: { base: null, head: true } })) }));
   }
-  result.comparison = { base: base.label, head: head.label };
+  result.comparison = { base: base.label, head: head.label, safeModeLoss: safeModeLoss(normal, base, before) };
   result.runtimeComparison = runtime;
   return result;
 }
@@ -347,6 +380,32 @@ function reverseComparisonLines(lines) {
   return Object.defineProperty(reversed, 'changedFiles', { value: files });
 }
 
+const MAX_MANIFESTS = 200;
+const MAX_MANIFEST_BYTES = 256 * 1024;
+
+// package.json files of one committed tree, so Shared code can be decided where no calls were resolved.
+async function manifestsAt(root, commit, signal) {
+  try {
+    const listing = await localGit(root, ['ls-tree', '-r', '-z', '--name-only', commit, '--'],
+      { signal, maxBuffer: 64 * 1024 * 1024 });
+    const files = listing.split('\0').filter(file => /(?:^|\/)package\.json$/.test(file) &&
+      !/(?:^|\/)node_modules\//.test(file)).slice(0, MAX_MANIFESTS);
+    const parsed = await Promise.all(files.map(async file => {
+      try {
+        const text = await localGit(root, ['show', commit + ':./' + file], { signal, maxBuffer: MAX_MANIFEST_BYTES });
+        return parseManifest(file, text);
+      } catch (error) {
+        signal?.throwIfAborted();
+        return null;
+      }
+    }));
+    return parsed.filter(Boolean);
+  } catch (error) {
+    signal?.throwIfAborted();
+    return [];
+  }
+}
+
 async function branchComparison(root, { base, head, baseLabel, headLabel }, options = {}) {
   const { signal, pythonOptions, onProgress } = options;
   async function side(commit, label, role) {
@@ -359,7 +418,8 @@ async function branchComparison(root, { base, head, baseLabel, headLabel }, opti
     signal?.throwIfAborted();
     if (analysis.status === 'rejected') throw analysis.reason;
     const model = historical.status === 'fulfilled' ? historical.value : null;
-    return { root, commit, label, analysis: analysis.value, model, runtimeState: runtimeState(model) };
+    const manifests = await manifestsAt(root, commit, signal);
+    return { root, commit, label, analysis: analysis.value, model, manifests, runtimeState: runtimeState(model) };
   }
   // The engine owns its language servers. Run the two committed trees in order.
   const before = await side(base, baseLabel, 'base');
@@ -368,4 +428,4 @@ async function branchComparison(root, { base, head, baseLabel, headLabel }, opti
   return { base: before, head: after, lines };
 }
 
-module.exports = { composeComparison, branchComparison, comparisonLines, reverseComparisonLines };
+module.exports = { manifestsAt, composeComparison, branchComparison, comparisonLines, reverseComparisonLines };

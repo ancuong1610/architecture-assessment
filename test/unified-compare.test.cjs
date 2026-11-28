@@ -228,3 +228,24 @@ test('branch comparison keeps no-runtime and failed commit builds independent of
   assert.equal(failed.base.model, null);
   assert.equal(failed.base.runtimeState, 'unavailable');
 });
+
+test('safeModeLoss counts normal-map arrows that safe-mode analysis of the same tree misses', () => {
+  const data = structuredClone(fixture);
+  const hash = { ...data.metadata, source_tree_hash: 'same-tree' };
+  data.metadata = hash;
+  const safe = structuredClone(data);
+  safe.components_relations.find(row => row.relation === 'runs tool').is_static = false;
+  safe.edges.find(row => row[1] === 'run')[2] = [];
+  const base = { commit: 'abc', analysis: parseAnalysis(safe), model };
+  const lost = composeComparison(base, { ...base }, undefined, { normal: { analysis: parseAnalysis(data) } });
+  assert.ok(lost.comparison.safeModeLoss.arrows >= 1);
+  assert.ok(lost.comparison.safeModeLoss.examples.length <= 3);
+  assert.ok(lost.comparison.safeModeLoss.examples.some(example => example.includes('→')));
+  const other = structuredClone(data);
+  other.metadata = { ...hash, source_tree_hash: 'another-tree' };
+  assert.equal(composeComparison(base, { ...base }, undefined, { normal: { analysis: parseAnalysis(other) } })
+    .comparison.safeModeLoss, null);
+  assert.equal(composeComparison(base, { ...base }).comparison.safeModeLoss, null);
+  assert.equal(composeComparison({ ...base, commit: undefined }, { ...base }, undefined,
+    { normal: { analysis: parseAnalysis(data) } }).comparison.safeModeLoss, null);
+});

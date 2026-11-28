@@ -25,10 +25,14 @@ async function openCodexSidebar(vscode) {
   }
 }
 
-async function askArchitecture(vscode, graph, controller, onStart, preview, workspaceRoot) {
-  const executable = vscode.workspace.getConfiguration('architectureAssessment').get('codexExecutable');
+// choice: { engine, executable, run } from selectEngine. Without it the Codex CLI from the settings is used.
+// unified: the unified map context ({ model, docStructure, intent, fingerprints }) that grounds the answer when it exists.
+async function askArchitecture(vscode, graph, controller, onStart, preview, workspaceRoot, choice, unified) {
+  const engine = choice?.engine === 'claude' ? 'claude' : 'codex';
+  const name = engine === 'claude' ? 'Claude' : 'Codex';
+  const executable = engine === 'claude' ? choice.executable : choice?.executable ?? vscode.workspace.getConfiguration('architectureAssessment').get('codexExecutable');
   let session;
-  if (workspaceRoot) {
+  if (workspaceRoot && engine === 'codex') {
     let sessions;
     try {
       sessions = await listCodexSessions(workspaceRoot, { executable, signal: controller.signal });
@@ -48,19 +52,20 @@ async function askArchitecture(vscode, graph, controller, onStart, preview, work
     if (!session || controller.signal.aborted) return undefined;
   }
   const question = await vscode.window.showInputBox({
-    title: session ? `Continue ${session.label}` : preview ? 'Ask Codex about the selected change' : 'Ask Codex about this architecture',
+    title: session ? `Continue ${session.label}` : preview ? `Ask ${name} about the selected change` : `Ask ${name} about this architecture`,
     prompt: session ? (preview ? 'Submitting adds a read-only turn with the map and up to 6 KiB of the selected committed diff to this saved chat.' :
       'Submitting adds a read-only turn with the question and a bounded architecture snapshot to this saved chat.') :
-      preview ? 'Codex receives the question, a bounded map, and up to 6 KiB of the selected committed diff.' :
-      'Codex receives the question and a bounded architecture snapshot.',
+      preview ? `${name} receives the question, a bounded map, and up to 6 KiB of the selected committed diff.` :
+      unified ? `${name} receives the question and a bounded excerpt of the map you see: box names, file paths, flows and relations. No source code.` :
+      `${name} receives the question and a bounded architecture snapshot.`,
     placeHolder: preview ? 'What behavior do these changed lines introduce?' :
-      graph.history ? 'What changed in this revision?' : 'How does catalogue search reach the backend?',
+      graph?.history && !unified ? 'What changed in this revision?' : 'How does catalogue search reach the backend?',
     validateInput: value => !value.trim() || value.length > 1000 ? 'Enter a question of 1 to 1,000 characters.' : undefined
   });
   if (!question?.trim() || controller.signal.aborted) return undefined;
   onStart?.();
   return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
-    title: 'Codex is exploring the architecture', cancellable: true }, async (_progress, cancellation) => {
+    title: `${name} is exploring the architecture`, cancellable: true }, async (_progress, cancellation) => {
     const listener = cancellation.onCancellationRequested(() => controller.abort());
     try {
       if (cancellation.isCancellationRequested) controller.abort();
@@ -70,7 +75,8 @@ async function askArchitecture(vscode, graph, controller, onStart, preview, work
           throw new Error('The selected Codex chat is no longer available in this workspace. Choose a chat again.');
         }
       }
-      return await askCodexFocus(graph, question.trim(), { executable, signal: controller.signal, preview, sessionId: session?.sessionId, workspaceRoot });
+      return await askCodexFocus(graph, question.trim(), { engine, ...(executable && { executable }), ...(choice?.run && { run: choice.run }),
+        signal: controller.signal, preview, sessionId: session?.sessionId, workspaceRoot, ...(unified && { unified }) });
     } catch (error) {
       if (!controller.signal.aborted) throw error;
     } finally {

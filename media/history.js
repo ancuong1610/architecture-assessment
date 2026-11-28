@@ -36,6 +36,8 @@ const statusText = status => ({
 })[status] || ({ R: 'Renamed', C: 'Copied' })[status?.[0]] || status || ''
 const statusClass = status => ({ Added: 'is-added', Deleted: 'is-removed', Removed: 'is-removed' })[statusText(status)] || 'is-modified'
 
+const engineName = app.dataset.engine === 'claude' ? 'Claude' : 'Codex'
+const codexOnly = engineName === 'Codex'
 app.classList.add('history-app')
 const heading = el('h1', '', 'Architecture History')
 const branch = el('select')
@@ -97,7 +99,10 @@ const draft = button('Draft for coding agent', () => send('draft-in-harness', {
 }))
 const importAnswer = button('Load agent answer', () => send('import-harness-answer'))
 const continueChat = button('Continue Codex chat', () => send('continue-codex'))
-handoffControls.append(continueChat, draft, importAnswer)
+const openInMap = button('Open in map', () => send('open-in-map'))
+openInMap.title = 'Open the Architecture tab comparing this commit with the checked-out HEAD commit'
+openInMap.hidden = true
+handoffControls.append(...(codexOnly ? [continueChat] : []), draft, importAnswer, openInMap)
 const mapPanel = el('section', 'history-map')
 const inspector = el('section', 'history-inspector')
 const inspectorHeading = el('h2', '', 'Inspector')
@@ -107,7 +112,8 @@ const inspectorBody = el('div', 'history-inspector-body')
 inspector.append(inspectorHeading, handoffControls, codexStatus, codexPanel, inspectorBody)
 
 const mapHeader = el('div', 'history-section-heading')
-const scopeHeading = el('h2', '', 'Architecture')
+const rootHeading = 'Packages at this commit'
+const scopeHeading = el('h2', '', rootHeading)
 scopeHeading.id = 'history-scope'
 scopeHeading.tabIndex = -1
 mapPanel.setAttribute('aria-labelledby', scopeHeading.id)
@@ -116,11 +122,12 @@ const zoomOut = button('−', () => zoomGraph(1 / 1.25))
 const zoomIn = button('+', () => zoomGraph(1.25))
 zoomOut.setAttribute('aria-label', 'Zoom graph out')
 zoomIn.setAttribute('aria-label', 'Zoom graph in')
-const ask = button('Ask Codex', () => send('ask-codex'))
+const ask = button(`Ask ${engineName}`, () => send('ask-codex'))
 const sidebar = button('Codex sidebar', () => send('open-codex-sidebar'))
 const mapControls = el('div', 'history-actions')
-mapControls.append(zoomOut, zoomIn, fit, ask, sidebar)
+mapControls.append(zoomOut, zoomIn, fit, ask, ...(codexOnly ? [sidebar] : []))
 mapHeader.append(scopeHeading, mapControls)
+const packagesNote = el('p', 'history-quiet', 'Built from package manifests and imports at this commit. The Architecture tab shows the running system.')
 const breadcrumbs = el('nav', 'history-breadcrumbs')
 breadcrumbs.setAttribute('aria-label', 'Architecture scope')
 const graphHost = el('div', 'history-graph')
@@ -128,7 +135,9 @@ graphHost.setAttribute('aria-hidden', 'true')
 const graphEmpty = el('p', 'history-graph-empty')
 const graphSurface = el('div', 'history-graph-surface')
 graphSurface.append(graphHost, graphEmpty)
-mapPanel.append(mapHeader, breadcrumbs, graphSurface)
+const graphNote = el('p', 'history-quiet history-graph-note')
+graphNote.hidden = true
+mapPanel.append(mapHeader, packagesNote, breadcrumbs, graphSurface, graphNote)
 lenses.append(mapPanel, inspector)
 lenses.hidden = true
 app.append(masthead, timeline, notice, lenses)
@@ -386,6 +395,7 @@ function acceptFrame(frame) {
   }
   notice.textContent = details.filter(Boolean).join(' · ')
   lenses.hidden = false
+  openInMap.hidden = state.sha === null
   renderScope()
 }
 
@@ -450,11 +460,11 @@ function renderCodex(message) {
   codexStatus.textContent = message || ''
   codexPanel.replaceChildren()
   if (!focus) return
-  const origin = state.agentOrigin === 'harness' ? 'Coding agent' : state.agentOrigin === 'session' ? 'Codex chat' : 'Codex'
+  const origin = state.agentOrigin === 'harness' ? 'Coding agent' : state.agentOrigin === 'session' ? 'Codex chat' : engineName
   const heading = el('h2', '', focus.title ? `${origin} · ${focus.title}` : origin)
   heading.tabIndex = -1
   codexPanel.append(heading)
-  if (focus.summary) codexPanel.append(el('p', '', focus.summary))
+  if (focus.summary) codexPanel.append(...(globalThis.renderMarkdown ? renderMarkdown(focus.summary, tag => el(tag)) : [el('p', '', focus.summary)]))
   const actions = el('div', 'history-actions')
   for (const id of new Set(focus.nodes ?? [])) {
     const node = state.nodes.get(id)
@@ -473,7 +483,7 @@ function selectNode(id, focus = false) {
 
 function renderScope(preservePreviews) {
   const node = state.nodes.get(state.scope)
-  scopeHeading.textContent = node ? `${node.label} · ${node.kind}` : 'Architecture'
+  scopeHeading.textContent = node ? `${node.label} · ${node.kind}` : rootHeading
   const path = []
   const seen = new Set()
   let cursor = node
@@ -501,11 +511,33 @@ function renderScope(preservePreviews) {
   renderInspector(preservePreviews)
 }
 
+const documentPath = file => /\.(?:md|mdx|rst|adoc|puml|txt)$/i.test(file) || /(?:^|\/)docs?\//i.test(file)
+const testPath = file => /(?:^|\/)(?:tests?|__tests__|__mocks__|__fixtures__)\//i.test(file) ||
+  /(?:^|\/)test_[^/]+\.py$|_test\.(?:py|go)$|\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(file)
+
+// A node is drawn only when it has code. Nodes whose files are all documents or tests are evidence, not boxes.
+function evidenceOnly(node, seen = new Set()) {
+  const files = []
+  const pending = [node]
+  while (pending.length) {
+    const item = pending.pop()
+    if (seen.has(item.id)) continue
+    seen.add(item.id)
+    if (item.file) files.push(item.file)
+    pending.push(...(state.children.get(item.id) || []))
+  }
+  return files.length > 0 && files.every(file => documentPath(file) || testPath(file))
+}
+
 function graphElements() {
-  const nodes = (state.children.get(state.scope) || []).map(node => {
+  const children = state.children.get(state.scope) || []
+  const hidden = children.filter(node => evidenceOnly(node))
+  const hiddenIds = new Set(hidden.map(node => node.id))
+  state.hiddenEvidence = hidden.length
+  const nodes = children.filter(node => !hiddenIds.has(node.id)).map(node => {
     const status = statusOf(node)
     const codex = isCodexNode(node.id)
-    const label = [node.label, status && `[${statusText(status)}]`, codex && '[Codex]'].filter(Boolean).join(' ')
+    const label = [node.label, status && `[${statusText(status)}]`, codex && `[${engineName}]`].filter(Boolean).join(' ')
     return { data: { id: node.id, label },
       classes: [status && statusClass(status), codex && 'is-codex', node.id === state.selected && 'is-selected'].filter(Boolean).join(' ') }
   })
@@ -543,6 +575,8 @@ function renderGraph() {
   zoomOut.disabled = !canDraw
   graphEmpty.hidden = Boolean(canDraw)
   graphEmpty.textContent = elements.length ? 'Graph unavailable. Browse this scope in the inspector.' : 'No architecture nodes in this scope.'
+  graphNote.hidden = !state.hiddenEvidence
+  graphNote.textContent = state.hiddenEvidence ? `Documents and tests are not drawn (${state.hiddenEvidence} ${state.hiddenEvidence === 1 ? 'item' : 'items'})` : ''
   if (!canDraw) return
   const style = getComputedStyle(app)
   const color = (name, fallback) => style.getPropertyValue(name).trim() || fallback
@@ -566,7 +600,7 @@ function renderGraph() {
       { selector: 'node', style: { label: 'data(label)', color: ink, 'background-color': fill, 'border-color': border,
         'border-width': 1, shape: 'roundrectangle', width: 150, height: 50, 'text-valign': 'center', 'text-wrap': 'wrap',
         'text-max-width': 138, 'font-size': 12 } },
-      { selector: 'edge', style: { width: 1.2, 'curve-style': 'bezier', 'line-color': border,
+      { selector: 'edge', style: { width: 1.2, 'curve-style': 'taxi', 'taxi-direction': 'downward', 'taxi-radius': 12, 'taxi-turn': '50%', 'line-color': border,
         'target-arrow-color': border, 'target-arrow-shape': 'triangle', opacity: 0.68 } },
       { selector: 'node.is-added', style: { 'border-color': added, 'border-width': 2 } },
       { selector: 'node.is-modified', style: { 'border-color': modified, 'border-width': 2 } },
@@ -662,8 +696,8 @@ function renderChangePreview(panel, change, result) {
   }
   if (visibleHunks.some(hunk => hunk.lines.some(line => line.kind !== 'context'))) {
     const actions = el('div', 'history-actions')
-    actions.append(button('Explain these lines with Codex', () => send('explain-change', change)),
-      button('Continue chat with these lines', () => send('continue-codex', change)))
+    actions.append(button(`Explain these lines with ${engineName}`, () => send('explain-change', change)))
+    if (codexOnly) actions.append(button('Continue chat with these lines', () => send('continue-codex', change)))
     content.append(actions)
   }
 }
@@ -775,7 +809,8 @@ function renderInspector(preservePreviews) {
   if (selected || impact) selectedDetails(inspectorBody, selected, impact)
   else if (scope) selectedDetails(inspectorBody, scope, state.impacts.get(scope.id))
 
-  const children = [...(state.children.get(state.scope) || [])].sort(byLabel)
+  // Same rule as the graph: documents and tests are evidence, not architecture items.
+  const children = [...(state.children.get(state.scope) || [])].filter(node => !evidenceOnly(node)).sort(byLabel)
   const list = el('ul', 'history-items')
   for (const node of children) {
     const item = el('li')
@@ -785,7 +820,7 @@ function renderInspector(preservePreviews) {
     const meta = el('span', 'history-quiet', node.kind)
     item.append(control, meta)
     if (status) item.append(el('span', `history-status ${statusClass(status)}`, statusText(status)))
-    if (isCodexNode(node.id)) item.append(el('span', 'history-quiet', 'Codex'))
+    if (isCodexNode(node.id)) item.append(el('span', 'history-quiet', engineName))
     list.append(item)
   }
   if (children.length) inspectorBody.append(el('h3', '', scope ? 'In this scope' : 'Top-level architecture'), list)
@@ -898,7 +933,7 @@ window.addEventListener('message', event => {
     }
   } else if (type === 'agent-loading' && !lenses.hidden) {
     ask.disabled = true
-    renderCodex('Codex is reviewing this revision…')
+    renderCodex(`${engineName} is reviewing this revision…`)
   } else if (type === 'agent-focus' && !lenses.hidden) {
     ask.disabled = false
     state.agentFocus = focus
@@ -917,10 +952,10 @@ window.addEventListener('message', event => {
     renderScope(true)
   } else if (type === 'agent-settled') {
     ask.disabled = false
-    if (codexStatus.textContent === 'Codex is reviewing this revision…') renderCodex()
+    if (codexStatus.textContent === `${engineName} is reviewing this revision…`) renderCodex()
   } else if (type === 'error' && scope === 'agent') {
     ask.disabled = false
-    renderCodex(message || 'Unable to load the Codex explanation.')
+    renderCodex(message || `Unable to load the ${engineName} explanation.`)
   } else if (type === 'error' && scope === 'older') {
     setOlderLoading(false, message || 'Unable to load older commits.')
   } else if (type === 'error') {

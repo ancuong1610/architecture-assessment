@@ -19,6 +19,7 @@ const { branchComparison } = require('./unified-compare.cjs');
 const { progressMessage, runCodeBoarding, validateEngine } = require('./cb-engine.cjs');
 const { GIT_FOCUS_FILE } = require('./branch-summary.cjs');
 const { askArchitecture, draftArchitecture, openCodexSidebar } = require('./codex-view.cjs');
+const { selectEngine } = require('./engine-select.cjs');
 const { buildSystemModel } = require('./architect.cjs');
 const { MODEL_PATH } = require('./system-model.cjs');
 
@@ -47,7 +48,7 @@ function publishSelection(root, payload) {
 
 const historyDocument = committedDocument.bind(null, vscode);
 
-function page(webview, extensionUri, startView, unified) {
+function page(webview, extensionUri, startView, unified, engine = 'codex') {
   const resource = (...parts) => webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, ...parts));
   const csp = webview.cspSource;
   return `<!doctype html>
@@ -63,8 +64,9 @@ function page(webview, extensionUri, startView, unified) {
 ${unified ? `<link rel="stylesheet" href="${resource('media', 'unified.css')}">` : ''}
 </head>
 <body>
-<main id="app" data-start-view="${startView}"></main>
+<main id="app" data-start-view="${startView}" data-engine="${engine === 'claude' ? 'claude' : 'codex'}"></main>
 <script src="${resource('node_modules', 'cytoscape', 'dist', 'cytoscape.min.js')}"></script>
+<script src="${resource('media', 'markdown.js')}"></script>
 <script src="${resource('media', 'architecture-view.js')}"></script>
 <script src="${resource('media', 'git-view.js')}"></script>
 ${unified ? `<script src="${resource('node_modules', 'elkjs', 'lib', 'elk.bundled.js')}"></script>
@@ -167,7 +169,16 @@ async function analyzeCodeBoarding(context, selectedFolder, output) {
 
 async function openHistory(context, selectedFolder) {
   const folder = selectedFolder ?? await workspace();
-  if (folder) openHistoryPanel(vscode, context, await realpath(folder.uri.fsPath), historyDocument);
+  if (!folder) return;
+  const root = await realpath(folder.uri.fsPath);
+  async function showArchitecture(pair, options) {
+    const config = vscode.workspace.getConfiguration('architectureAssessment', folder.uri);
+    const sides = await branchComparison(root, pair, { engine: config.get('codeboardingEngine', ''),
+      pythonOptions: { pythonExecutable: config.get('pythonExecutable', '') }, ...options });
+    options.signal.throwIfAborted();
+    await openPanel(context, 'map', folder, undefined, sides);
+  }
+  openHistoryPanel(vscode, context, root, historyDocument, { showArchitecture });
 }
 
 async function extractWorkspaceClaims(selectedFolder) {
@@ -310,7 +321,9 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
   const rendererAssets = ['compare', 'generated', 'import'].includes(mode) ? await renderer(vscode) : undefined;
   const unified = mode === 'map';
   if (mode === 'compare' && !rendererAssets) throw new Error('Comparison requires installed CodeBoarding 0.14.3.');
-  const title = { guide: 'Project Guide', assessment: 'Evidence and Requirements', review: 'Change Review', agent: 'Ask Codex' }[mode] ?? 'Architecture Assessment';
+  const { engine: askEngine } = await selectEngine(vscode, folder.uri);
+  const askName = askEngine === 'claude' ? 'Claude' : 'Codex';
+  const title = { guide: 'Project Guide', assessment: 'Evidence and Requirements', review: 'Change Review', agent: 'Ask ' + askName }[mode] ?? 'Architecture Assessment';
   const panel = vscode.window.createWebviewPanel('architectureAssessment', title,
     vscode.ViewColumn.Active, {
       enableScripts: true,
@@ -577,7 +590,7 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
   gitFocusWatcher?.onDidCreate(gitFocusChanged);
   gitFocusWatcher?.onDidChange(gitFocusChanged);
   const unifiedTab = unified ? createUnifiedTab({ vscode, root, post: message => panel.webview.postMessage(message),
-    engineOptions, initialComparison, globalState: context.globalState,
+    engineOptions, initialComparison, globalState: context.globalState, workspaceState: context.workspaceState,
     onTourSeen: () => Promise.allSettled([...unifiedTabs.keys()].map(tab => tab.notifyTourSeen())),
     onAnalyze: () => vscode.commands.executeCommand(ANALYZE_CODEBOARDING, folder) }) : undefined;
   if (unifiedTab) unifiedTabs.set(unifiedTab, { panel, isLocal: () => !importFile && unifiedTab.isLocal() });
@@ -694,6 +707,7 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
         case 'unified-stop':
         case 'unified-explain':
         case 'unified-explain-cancel':
+        case 'unified-view-state':
           await unifiedTab?.receive(message);
           break;
         case 'refresh':
@@ -806,9 +820,11 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
         case 'ask-codex':
         case 'continue-codex':
         case 'explain': {
-          if (!current || active || officialRun || agentRun || systemRun) break;
+          // With a unified map on screen the answer is grounded in that map, not in the older snapshot graph.
+          const grounded = message.type === 'explain' ? undefined : unifiedTab?.askContext();
+          if ((!current && !grounded) || active || officialRun || agentRun || systemRun) break;
           const graph = current;
-          const box = message.type === 'explain' && graph.system?.nodes.find(node => node.id === message.id);
+          const box = message.type === 'explain' && graph?.system?.nodes.find(node => node.id === message.id);
           if (message.type === 'explain' && !box) break;
           let api = vscode;
           if (box) {
@@ -819,15 +835,25 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
               ...vscode.window, showInputBox: options => vscode.window.showInputBox({ ...options, value })
             } };
           }
+          const choice = await selectEngine(vscode, folder.uri);
+          if (choice.engine === 'claude' && message.type === 'continue-codex') break;
           const controller = new AbortController();
           agentRun = controller;
           try {
-            const focus = await askArchitecture(api, graph, controller, undefined, undefined, message.type === 'continue-codex' ? root : undefined);
-            if (focus && !controller.signal.aborted && !active && graph.fingerprint === current?.fingerprint) {
+            const focus = await askArchitecture(api, graph, controller, undefined, undefined, message.type === 'continue-codex' ? root : undefined,
+              choice, grounded);
+            if (focus && !controller.signal.aborted && grounded) {
+              const latest = unifiedTab?.askContext();
+              if (latest?.analysisFingerprint === focus.analysisFingerprint && latest.modelFingerprint === focus.modelFingerprint) {
+                await panel.webview.postMessage({ type: 'agent-focus', focus });
+              } else {
+                vscode.window.showInformationMessage('The map changed during the run. Ask again to use the latest map.');
+              }
+            } else if (focus && !controller.signal.aborted && !active && graph.fingerprint === current?.fingerprint) {
               current = { ...current, focus };
               await panel.webview.postMessage({ type: 'agent-focus', focus });
             } else if (focus && !controller.signal.aborted) {
-              vscode.window.showInformationMessage('The architecture changed during the Codex run. Ask again to use the latest map.');
+              vscode.window.showInformationMessage('The architecture changed during the run. Ask again to use the latest map.');
             }
           } finally {
             agentRun = undefined;
@@ -899,7 +925,7 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
   });
   const startView = { guide: 'overview', assessment: 'assessment', review: 'review', agent: 'agent' }[mode] ?? 'architecture';
   panel.webview.html = rendererAssets ? boardingPage(panel.webview, rendererAssets, vscode) :
-    page(panel.webview, context.extensionUri, startView, unified);
+    page(panel.webview, context.extensionUri, startView, unified, askEngine);
   if (mode === 'compare' && !base) await compare();
 }
 

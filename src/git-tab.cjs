@@ -7,17 +7,34 @@ const { resolveTarget, assertKnownRef, branchOverview, compareRefs, mergeBase } 
 const { modelAt } = require('./model-at.cjs');
 const { FILE_LIMIT, changedFilesFromNameStatus, claimStrength, testOnlyEdge } = require('./model-diff.cjs');
 const { loadModel } = require('./system-model.cjs');
+const { composeUnified } = require('./unified-model.cjs');
+const { createBoxResolver } = require('./unified-boxes.cjs');
 const { readBaselineText } = require('./git-evidence.cjs');
 const { historyDocument, historyDocuments } = require('./history-view.cjs');
 const { selectEngine } = require('./engine-select.cjs');
 const { summariseWithEngine, requestAgentSummary, waitForAgentSummary, GIT_FOCUS_FILE, readBranchArtifact, SHA } = require('./branch-summary.cjs');
+
+// The unified map of the working tree, as the Architecture tab shows it. Undefined when it cannot be built.
+async function unifiedBoxResolver(root, model) {
+  try {
+    const { loadAnalysis } = require('./unified-tab.cjs');
+    const analysis = await loadAnalysis(root);
+    const stored = await loadModel(root);
+    if (!analysis) return undefined;
+    return createBoxResolver(composeUnified({ model: stored ?? model, analysis }));
+  } catch {
+    return undefined;
+  }
+}
 
 async function overview(root, signal) {
   const target = await resolveTarget(root);
   signal.throwIfAborted();
   const model = await loadModel(root) ?? await modelAt(root, target.commit);
   signal.throwIfAborted();
-  const result = await branchOverview(root, { target: target.ref, model });
+  const boxResolver = await unifiedBoxResolver(root, model);
+  signal.throwIfAborted();
+  const result = await branchOverview(root, { target: target.ref, model, boxResolver });
   signal.throwIfAborted();
   if (result.branches.some(branch => !branch.lastCommit)) {
     const dates = await localGit(root, ['for-each-ref', '--format=%(objectname)%00%(committerdate:iso-strict)',
@@ -29,7 +46,8 @@ async function overview(root, signal) {
       branch.stale = Date.parse(branch.lastCommit) < staleBefore;
     }
   }
-  return { ...result, boxTitles: Object.fromEntries(model.nodes.map(node => [node.id, node.title])) };
+  const packageTitles = Object.fromEntries(model.nodes.map(node => [node.id, node.title]));
+  return { ...result, boxView: boxResolver ? 'map' : 'package', boxTitles: { ...packageTitles, ...result.mapTitles } };
 }
 
 async function comparisonFiles(root, { base, head, diff }, signal) {

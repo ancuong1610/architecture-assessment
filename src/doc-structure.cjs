@@ -30,8 +30,8 @@ const linesOf = text => text.split(/\r\n?|\n/);
 const pair = (from, to) => JSON.stringify([from, to]);
 
 const STEP_STATUS = {
-  call: 'call recorded',
-  http: 'HTTP',
+  call: 'module call recorded',
+  http: 'module HTTP recorded',
   missing: 'module has no analysed code',
   unrecorded: 'no call recorded',
   unmatchedHttp: 'no HTTP call recorded'
@@ -258,6 +258,46 @@ function readmeParagraph(doc, lines) {
     text: paragraph.length > 300 ? paragraph.slice(0, 299).trimEnd() + '…' : paragraph };
 }
 
+const SOURCE_NAME = /(?<![\w/.-])((?:[\w.-]+\/)*[\w.-]+\.(?:tsx?|jsx?|mjs|cjs|py|go|java|kt))(?![\w/-])/g;
+const MENTION_LIMIT = 200;
+
+// Source file names a README writes down, each with the sentence that holds it.
+function readmeNames(doc, lines) {
+  const found = [];
+  let start = 0;
+  const flush = end => {
+    const block = lines.slice(start, end);
+    const plainLines = plainMarkdownLines(block.join('\n'));
+    const sentences = [];
+    plainLines.forEach((raw, offset) => {
+      const item = /^(?:[-*+]|\d+\.)\s+/.test(raw);
+      const text = raw.replace(/^(?:[-*+]|\d+\.)\s+/, '');
+      for (const [index, part] of text.split(/(?<=[.!?])\s+(?=[A-Z`])/).entries()) {
+        if (part) sentences.push({ text: part, line: start + offset + 1, fresh: item && !index });
+      }
+    });
+    // Rejoin sentences that wrap across lines so the whole sentence is quoted.
+    const joined = [];
+    for (const sentence of sentences) {
+      const last = joined.at(-1);
+      if (last && !sentence.fresh && !/[.!?]$/.test(last.text)) last.text += ' ' + sentence.text;
+      else joined.push({ ...sentence });
+    }
+    for (const sentence of joined) {
+      const names = new Set([...sentence.text.matchAll(SOURCE_NAME)].map(match => match[1]));
+      const text = sentence.text.length > MENTION_LIMIT ? sentence.text.slice(0, MENTION_LIMIT - 1).trimEnd() + '…' : sentence.text;
+      for (const name of names) found.push({ doc, directory: parent(doc), name, line: sentence.line, text });
+    }
+  };
+  for (let index = 0; index <= lines.length; index++) {
+    if (index === lines.length || !lines[index].trim()) {
+      if (index > start) flush(index);
+      start = index + 1;
+    }
+  }
+  return found;
+}
+
 function useCaseSteps(doc, text, catalogIds) {
   const lines = linesOf(text);
   const aliases = new Map();
@@ -297,6 +337,7 @@ function useCaseSteps(doc, text, catalogIds) {
 async function parseInventory(root, inventory, candidates, commit) {
   const catalog = [];
   const readmes = [];
+  const mentionNames = [];
   const diagrams = [];
   const resolve = directoryResolver(inventory.directories);
   let total = 0;
@@ -324,6 +365,7 @@ async function parseInventory(root, inventory, candidates, commit) {
         if (docKind(doc) === 'readme') {
           const readme = readmeParagraph(doc, lines);
           if (readme) readmes.push(readme);
+          addRecords(mentionNames, readmeNames(doc, lines));
         }
       }
     } catch {
@@ -333,7 +375,7 @@ async function parseInventory(root, inventory, candidates, commit) {
   const ids = new Set(catalog.map(row => row.id).filter(Boolean));
   const steps = [];
   for (const { doc, text } of diagrams) addRecords(steps, useCaseSteps(doc, text, ids));
-  return { catalog, readmes, steps, ...(partial && { note: PAGE_LIMIT_NOTE }) };
+  return { catalog, readmes, steps, ...(mentionNames.length && { mentionNames }), ...(partial && { note: PAGE_LIMIT_NOTE }) };
 }
 
 // The inventory is cheap to refresh and includes additions/removals of folders used by catalog paths.
@@ -401,6 +443,11 @@ function matchHttpStep(from, to, httpSites, analysis, callsByMethod) {
 
 function attachDocStructure(unified, structure, analysis, siteKinds) {
   const nodes = new Map(unified.nodes.filter(node => node.revisionSide !== 'base').map(node => [node.id, node]));
+  const chainOf = id => {
+    const chain = [];
+    for (let current = nodes.get(id); current && !chain.includes(current.id); current = nodes.get(current.parent)) chain.push(current.id);
+    return chain;
+  };
   const depth = node => {
     let count = 0;
     for (let current = nodes.get(node.parent); current; current = nodes.get(current.parent)) count++;
@@ -477,6 +524,29 @@ function attachDocStructure(unified, structure, analysis, siteKinds) {
     const docs = box(match.node.id);
     if (!docs.readme || readme.directory.length > docs.readme.directory.length) docs.readme = readme;
   }
+
+  // A README that names a source file describes the box that holds the file, not only the README's own box.
+  const analysedFiles = [...foldersByFile.keys()];
+  const mentions = new Map();
+  for (const { doc, directory, name, line, text } of structure.mentionNames ?? []) {
+    const own = bestBox.get(directory)?.node;
+    if (!own || own.revisionSide === 'base') continue;
+    const candidates = analysedFiles.filter(file => inFolder(file, directory) && (name.includes('/') ?
+      file === (directory === '.' ? name : directory + '/' + name) || file.endsWith('/' + name) :
+      file.split('/').at(-1) === name));
+    if (candidates.length !== 1) continue;
+    const holders = [...nodes.values()].filter(node => node.id !== own.id && node.files?.includes(candidates[0]) &&
+      chainOf(node.id).includes(own.id));
+    const deepest = Math.max(...holders.map(depth));
+    const [holder, ...rest] = holders.filter(node => depth(node) === deepest);
+    if (!holder || rest.length) continue;
+    const list = mentions.get(holder.id) ?? [];
+    if (list.length < 10 && !list.some(item => item.doc === doc && item.line === line && item.text === text)) {
+      list.push({ doc, line, text });
+      mentions.set(holder.id, list);
+    }
+  }
+  for (const [id, list] of mentions) box(id).mentions = list;
 
   const modules = new Map();
   for (const entry of structure.catalog) {

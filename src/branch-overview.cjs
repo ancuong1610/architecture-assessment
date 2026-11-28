@@ -176,7 +176,47 @@ async function branchRow(root, branch, target, options) {
     stale: lastCommit !== null && options.now - Date.parse(lastCommit) > STALE_AFTER, mine };
 }
 
-async function addOverlap(root, branches, model, target) {
+function addMapOverlap(branches, classify) {
+  // Boxes are the ones the unified map shows. Tests and documents are counted, never boxed.
+  const titles = {};
+  const identities = [];
+  for (const branch of branches) {
+    const boxes = new Set();
+    const parents = new Set();
+    branch.outsideMap = 0;
+    branch.evidenceFiles = { tests: 0, docs: 0 };
+    for (const file of branch.changes) {
+      const found = classify(file.status === 'A' ? file.path : pathOnSide(file, 'base'));
+      if (found.kind === 'box') {
+        boxes.add(found.id);
+        if (found.parentId) parents.add(found.parentId);
+        titles[found.id] = found.title;
+      } else if (found.kind === 'outside') branch.outsideMap++;
+      else branch.evidenceFiles[found.kind]++;
+    }
+    // A level-0 box is redundant next to one of its own children.
+    for (const parent of parents) boxes.delete(parent);
+    branch.boxes = [...boxes];
+    identities.push(boxes);
+    branch.overlaps = [];
+    branch.heuristic = true;
+    delete branch.changes;
+    delete branch.mergeBase;
+  }
+  for (let i = 0; i < branches.length; i++) {
+    for (let j = i + 1; j < branches.length; j++) {
+      const shared = [...identities[i]].filter(id => identities[j].has(id));
+      if (shared.length) {
+        branches[i].overlaps.push({ branch: branches[j].ref, boxes: shared });
+        branches[j].overlaps.push({ branch: branches[i].ref, boxes: shared });
+      }
+    }
+  }
+  return titles;
+}
+
+async function addOverlap(root, branches, model, target, classify) {
+  if (classify) return addMapOverlap(branches, classify);
   // The overview maps files through one model only (the target's), never a model per branch.
   const files = new Set(branches.flatMap(branch => branch.changes.map(file => file.status === 'A' ? file.path : pathOnSide(file, 'base'))));
   const index = indexModel(model ?? await modelAt(root, target), files);
@@ -223,7 +263,7 @@ async function addOverlap(root, branches, model, target) {
   }
 }
 
-async function branchOverview(root, { target: targetRef, model } = {}) {
+async function branchOverview(root, { target: targetRef, model, boxResolver } = {}) {
   const target = await (targetRef === undefined ? resolveTarget(root) : resolveKnownRef(root, targetRef));
   const pullRequests = openPullRequests(root);
   const [listed, supported, safeMerge, email] = await Promise.all([
@@ -241,7 +281,7 @@ async function branchOverview(root, { target: targetRef, model } = {}) {
       branches[i] = await branchRow(root, candidates[i], target.commit, options);
     }
   }));
-  await addOverlap(root, branches, model, target.commit);
+  const mapTitles = await addOverlap(root, branches, model, target.commit, boxResolver);
   const prs = await pullRequests;
   for (const branch of branches) {
     const remote = branch.remote ?? branch.ref;
@@ -249,7 +289,7 @@ async function branchOverview(root, { target: targetRef, model } = {}) {
     const pr = prs.get(name);
     if (pr) branch.pr = pr;
   }
-  return { target, branches, gitSupportsMergeTree: supported };
+  return { target, branches, gitSupportsMergeTree: supported, ...(mapTitles && { mapTitles }) };
 }
 
 function lineStatsFromNumstat(output) {

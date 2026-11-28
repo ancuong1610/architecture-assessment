@@ -1,11 +1,12 @@
-/* global acquireVsCodeApi, cytoscape, createArchitectureView, createGitView, createUnifiedView */
+/* global acquireVsCodeApi, cytoscape, createArchitectureView, createGitView, createUnifiedView, renderMarkdown */
 'use strict'
 
 const vscode = acquireVsCodeApi()
 const app = document.querySelector('#app')
 const remembered = vscode.getState() || {}
 const startView = app?.dataset.startView
-const tabs = [['overview', 'Project'], ['architecture', 'Architecture'], ['git', 'Git'], ['agent', 'Ask Codex']]
+const engineName = app?.dataset.engine === 'claude' ? 'Claude' : 'Codex'
+const tabs = [['overview', 'Project'], ['architecture', 'Architecture'], ['git', 'Git'], ['agent', 'Ask ' + engineName]]
 const availableViews = new Set(tabs.map(([id]) => id))
 if (['assessment', 'review'].includes(startView)) availableViews.add(startView)
 const state = {
@@ -39,6 +40,12 @@ function element(tag, className, label) {
   return node
 }
 
+// AI answers use a small safe Markdown subset (media/markdown.js); plain text if that script is absent.
+function appendMarkdown(parent, text) {
+  if (typeof renderMarkdown === 'function') parent.append(...renderMarkdown(String(text), element))
+  else parent.append(element('p', '', String(text)))
+}
+
 function button(label, action, className = 'button') {
   const control = element('button', className, label)
   control.type = 'button'
@@ -58,6 +65,7 @@ let pendingUnifiedFocus
 let showLegacyArchitecture = false
 let unifiedImport = false
 let unifiedTourSeen = remembered.unifiedTourSeen === true
+let unifiedLegendOpen = typeof remembered.unifiedLegendOpen === 'boolean' ? remembered.unifiedLegendOpen : undefined
 const unifiedView = typeof createUnifiedView === 'function' ? createUnifiedView({
   send, redraw: () => { if (state.tab === 'architecture') render() }, tourSeen: unifiedTourSeen ? true : null,
   rememberTour: () => {
@@ -65,12 +73,14 @@ const unifiedView = typeof createUnifiedView === 'function' ? createUnifiedView(
     persist()
     send('unified-tour-seen')
   },
+  legendOpen: unifiedLegendOpen,
+  rememberLegend: open => { unifiedLegendOpen = open; persist() },
   onSelection: ids => { if (!ids.length || !unifiedView.isComparing()) publishUnifiedSelection(ids) }
 }) : undefined
 
 function persist() {
   vscode.setState({ tab: state.tab, scope: state.scope, selected: state.selected,
-    selectedIds: [...state.selectedIds], lastTurnVisible: state.lastTurnVisible, unifiedTourSeen })
+    selectedIds: [...state.selectedIds], lastTurnVisible: state.lastTurnVisible, unifiedTourSeen, unifiedLegendOpen })
 }
 
 function revealUnifiedFocus(focus) {
@@ -134,6 +144,7 @@ function updateSnapshot(snapshot) {
   if (openFocus && snapshot.focus.nodes?.[0]) {
     const revealed = revealUnifiedFocus(snapshot.focus)
     pendingUnifiedFocus = unifiedView && !revealed ? snapshot.focus : undefined
+    // Ask answers carry the unified fingerprints and are never routed here; only an unbound agent focus on legacy ids is.
     if (!revealed && !snapshot.focus.analysisFingerprint && (snapshot.system || legacyArchitecture())) {
       showLegacyArchitecture = true
       architecture.reveal(snapshot.focus.nodes[0])
@@ -379,13 +390,13 @@ function renderAgent() {
   const actions = element('div', 'actions')
   const box = architecture.selection()
   actions.append(button('Enter a question', () => send('ask-codex'), 'button primary'),
-    button('Continue Codex chat', () => send('continue-codex')),
+    ...(engineName === 'Codex' ? [button('Continue Codex chat', () => send('continue-codex'))] : []),
     button('Draft for coding agent', () => send('draft-in-harness', {
       nodeIds: unifiedView?.hasModel() ? runtimeSelection(unifiedView.selection())
         : box ? [box] : state.selectedIds.size ? [...state.selectedIds] : [state.scope].filter(Boolean)
     })),
-    button('Codex sidebar', () => send('open-codex-sidebar')))
-  app.append(panelHeading('Ask Codex', 'Ask a question about the current architecture. Codex returns an explanation alongside a focused map.', actions))
+    ...(engineName === 'Codex' ? [button('Codex sidebar', () => send('open-codex-sidebar'))] : []))
+  app.append(panelHeading('Ask ' + engineName, `Ask a question about the current architecture. ${engineName} returns an explanation alongside a focused map.`, actions))
 }
 
 function renderProject() {
@@ -592,11 +603,19 @@ function renderMap() {
   name.id = 'scope-heading'
   name.tabIndex = -1
   heading.append(name)
-  if (focus?.summary) heading.append(element('p', 'view-summary', focus.summary))
+  if (focus?.summary) {
+    const summary = element('div', 'view-summary')
+    appendMarkdown(summary, focus.summary)
+    heading.append(summary)
+  }
   const notes = [...new Set(focus?.notes || [])].filter(note => note.trim() && note !== focus.summary)
   if (notes.length) {
     const list = element('ul', 'focus-notes')
-    for (const note of notes) list.append(element('li', '', note))
+    for (const note of notes) {
+      const item = element('li')
+      appendMarkdown(item, note)
+      list.append(item)
+    }
     heading.append(list)
   }
   app.append(heading)

@@ -40,3 +40,29 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   await assert.rejects(askArchitecture(vscode, {}, new AbortController(), undefined, undefined, root), /no longer available/);
   await assert.rejects(fs.access(marker), { code: 'ENOENT' });
 });
+
+test('the selected claude engine reaches the ask flow, names itself and skips saved Codex chats', async () => {
+  const titles = [];
+  const calls = [];
+  const vscode = {
+    workspace: { getConfiguration: () => ({ get: () => { throw new Error('the Codex setting must not be read'); } }) },
+    ProgressLocation: { Notification: 1 },
+    window: {
+      showQuickPick: async () => { throw new Error('no chat picker for Claude'); },
+      showInputBox: async options => { titles.push(options.title, options.prompt); return 'Where does search start?'; },
+      withProgress: async (options, run) => { titles.push(options.title); return run({}, { onCancellationRequested: () => ({ dispose() {} }), isCancellationRequested: false }); }
+    }
+  };
+  const graph = { nodes: [{ id: 'a', label: 'Search', kind: 'component' }], edges: [] };
+  const run = async (engine, prompt, options) => {
+    calls.push({ engine, executable: options.executable });
+    return { nodes: ['a'], version: 1, title: 'Search', summary: 'Starts here.' };
+  };
+  const focus = await askArchitecture(vscode, graph, new AbortController(), undefined, undefined, '/work',
+    { engine: 'claude', executable: '/bin/claude', run });
+  assert.deepEqual(focus, { title: 'Search', summary: 'Starts here.', nodes: ['a'] });
+  assert.deepEqual(calls, [{ engine: 'claude', executable: '/bin/claude' }]);
+  assert.equal(titles[0], 'Ask Claude about this architecture');
+  assert.match(titles[1], /^Claude receives the question/);
+  assert.equal(titles[2], 'Claude is exploring the architecture');
+});

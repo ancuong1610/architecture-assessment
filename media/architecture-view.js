@@ -478,7 +478,7 @@ function createArchitectureView({ send, redraw, rememberTurn, renderBoxDetails, 
     if (notes.length) {
       const annotation = element('section', 'architecture-note')
       annotation.append(element('h3', '', focus.title || 'Agent focus'))
-      for (const note of notes) annotation.append(element('p', '', note))
+      for (const note of notes) annotation.append(...(globalThis.renderMarkdown ? renderMarkdown(note, tag => element(tag)) : [element('p', '', note)]))
       view.append(annotation)
     }
     if (!snapshot.system) {

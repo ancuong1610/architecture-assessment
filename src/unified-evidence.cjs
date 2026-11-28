@@ -4,13 +4,14 @@ const fs = require('node:fs/promises');
 const { createHash } = require('node:crypto');
 const { posix: path, join } = require('node:path');
 const ts = require('typescript');
-const { localPath, sourceGraph } = require('./snapshot.cjs');
+const { localPath, localFile, sourceGraph } = require('./snapshot.cjs');
+const { localGit } = require('./architecture-history.cjs');
 const { readSource } = require('./polyglot.cjs');
 const { readBaselineText } = require('./git-evidence.cjs');
 const { commonFolder, gitInventory, localInventory, markdownLines, readmeParagraph, OVERVIEW_READMES } = require('./doc-structure.cjs');
 const { httpHandler, neo4jOperations, testFile } = require('./system-facts.cjs');
 const { boundedFlowEvidence } = require('./system-model.cjs');
-const { isNamedTest, testDirectory } = require('./unified-model.cjs');
+const { isNamedTest, testDirectory, evidenceOnlyFile } = require('./unified-model.cjs');
 
 const FILE_BYTES = 2 * 1024 * 1024;
 const TOTAL_BYTES = 48 * 1024 * 1024;
@@ -429,6 +430,119 @@ function unifiedOverview(model, intent, docs) {
   };
 }
 
+const listedSource = /\.(?:tsx?|jsx?|mjs|cjs|py|go|java|kt)$/i;
+const SHOWN_LIMIT = 200;
+const COVERAGE_EXPLANATION = 'Files without functions or classes (for example configuration, route tables, shared client objects), ' +
+  'and files excluded by .codeboardingignore, are not analysed.';
+const parentFolder = file => file.includes('/') ? file.slice(0, file.lastIndexOf('/')) : '.';
+
+// A small gitignore subset: comments, negation, trailing slash, anchoring, *, ** and ?.
+function ignoreMatcher(text) {
+  const rules = [];
+  for (const raw of String(text ?? '').split(/\r?\n/)) {
+    let line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const negated = line.startsWith('!');
+    if (negated) line = line.slice(1);
+    const directory = line.endsWith('/');
+    line = line.replace(/\/+$/, '');
+    if (!line) continue;
+    const anchored = line.includes('/');
+    const body = line.replace(/^\//, '').replace(/[.+^${}()|[\]\\]/g, '\\$&')
+      .replace(/\*\*\//g, '\u0000').replace(/\*\*/g, '\u0001').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]')
+      .replace(/\u0000/g, '(?:.*/)?').replace(/\u0001/g, '.*');
+    rules.push({ negated, directory, pattern: new RegExp('^' + (anchored ? '' : '(?:.*/)?') + body + '(/.*)?$') });
+  }
+  return file => {
+    let ignored = false;
+    for (const { negated, directory, pattern } of rules) {
+      const match = pattern.exec(file);
+      if (match && (!directory || match[1])) ignored = !negated;
+    }
+    return ignored;
+  };
+}
+
+async function trackedFiles(root, commit) {
+  if (commit) return [...(await gitInventory(root, commit, file => listedSource.test(file))).files.keys()];
+  const listing = await localGit(root, ['ls-files', '-z', '--', '.'], { maxBuffer: 16 * 1024 * 1024 });
+  return listing.split('\0').filter(file => file && listedSource.test(file));
+}
+
+// The engine indexes only files with functions or classes. Name the tracked source files it left out on the box they sit in.
+async function attachUnanalysedFiles(unified, { root, commit, analysis } = {}) {
+  if (!root || !analysis) return;
+  const resolved = await fs.realpath(root).catch(() => undefined);
+  if (!resolved) return;
+  let tracked;
+  try {
+    tracked = await trackedFiles(resolved, commit);
+  } catch {
+    return;
+  }
+  let ignored = () => false;
+  if (!commit) {
+    const target = await localFile(resolved, '.codeboardingignore').catch(() => null);
+    const text = target && await fs.readFile(target, 'utf8').then(value => value.slice(0, 256 * 1024), () => undefined);
+    if (text) ignored = ignoreMatcher(text);
+  }
+  const nodes = unified.nodes.filter(node => node.revisionSide !== 'base');
+  const byId = new Map(nodes.map(node => [node.id, node]));
+  const depth = node => { let count = 0; for (let next = byId.get(node.parent); next; next = byId.get(next.parent)) count++; return count; };
+  const byFolder = new Map();
+  for (const node of nodes) {
+    const here = new Map();
+    for (const file of node.files ?? []) here.set(parentFolder(file), (here.get(parentFolder(file)) ?? 0) + 1);
+    for (const [folder, count] of here) {
+      if (!byFolder.has(folder)) byFolder.set(folder, []);
+      byFolder.get(folder).push({ node, count, depth: depth(node) });
+    }
+  }
+  const runtime = nodes.filter(node => node.source === 'runtime' && node.id.startsWith(runtimePrefix) &&
+    !node.id.slice(runtimePrefix.length).startsWith('@')).map(node => ({ node, folder: node.id.slice(runtimePrefix.length) }))
+    .sort((a, b) => b.folder.length - a.folder.length);
+  const home = file => {
+    const [best] = (byFolder.get(parentFolder(file)) ?? []).filter(({ node }) => node.id !== 'box:@cb-outside')
+      .sort((a, b) => b.depth - a.depth || b.count - a.count || a.node.id.localeCompare(b.node.id));
+    if (best) return best.node;
+    return runtime.find(({ folder }) => folder === '.' || file.startsWith(folder + '/'))?.node;
+  };
+  const known = analysis.files;
+  const by = { unanalysed: 0, ignored: 0, unplaced: 0 };
+  const attached = new Map();
+  for (const file of [...new Set(tracked)].sort()) {
+    // Package markers carry no code to show.
+    if (!localPath(file) || known.has(file) || evidenceOnlyFile(file) || file.split('/').at(-1) === '__init__.py') continue;
+    if (ignored(file)) {
+      by.ignored++;
+      continue;
+    }
+    const node = home(file);
+    if (!node) {
+      by.unplaced++;
+      continue;
+    }
+    by.unanalysed++;
+    if (!attached.has(node)) attached.set(node, []);
+    attached.get(node).push(file);
+  }
+  for (const [node, files] of attached) {
+    node.unanalysedFiles = files.slice(0, SHOWN_LIMIT);
+    if (files.length > SHOWN_LIMIT) node.unanalysedFilesMore = files.length - SHOWN_LIMIT;
+  }
+  const engine = analysis.coverage?.not_analyzed_by_reason ?? {};
+  const engineLabels = { codeboardingignore: 'excluded by .codeboardingignore', other: 'other (no functions or classes, or not source code)' };
+  const reasons = [
+    { id: 'no-functions', label: 'tracked source {files} without functions or classes, shown on their boxes', count: by.unanalysed },
+    ...(by.ignored ? [{ id: 'ignored', label: 'tracked source {files} excluded by .codeboardingignore', count: by.ignored }] : []),
+    ...(by.unplaced ? [{ id: 'unplaced', label: 'tracked source {files} not placed in any box', count: by.unplaced }] : []),
+    ...Object.entries(engine).filter(([, count]) => Number.isFinite(count) && count > 0).map(([reason, count]) =>
+      ({ id: 'engine-' + reason, label: '{files} reported by the engine as ' + (engineLabels[reason] ?? reason), count }))
+  ].map(({ label, count, ...rest }) => ({ ...rest, count, label: label.replace('{files}', count === 1 ? 'file' : 'files') }));
+  unified.coverageNote = { explanation: COVERAGE_EXPLANATION, reasons,
+    text: reasons.map(({ count, label }) => `${count} ${label}`).join('; ') + '. ' + COVERAGE_EXPLANATION };
+}
+
 const evidenceSourcePath = file => sourcePath.test(file) || isNamedTest(file) || reportPath.test(file);
 
-module.exports = { prepareUnifiedSide, attachTestFiles, unifiedOverview, sourceHash, callSiteClassifier, evidenceSourcePath };
+module.exports = { prepareUnifiedSide, attachTestFiles, attachUnanalysedFiles, ignoreMatcher, unifiedOverview, sourceHash, callSiteClassifier, evidenceSourcePath };

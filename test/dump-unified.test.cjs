@@ -30,7 +30,7 @@ test('unified dump includes the comparison consumed by the harness and supports 
   const script = path.resolve(__dirname, '../scripts/dump-unified.cjs');
   await run(process.execPath, [script, repo, out, '--compare', base, '--base-model', baseModel]);
   const result = JSON.parse(await fs.readFile(out, 'utf8'));
-  assert.deepEqual(result.comparison, { base: 'base.json', head: 'analysis.json' });
+  assert.deepEqual(result.comparison, { base: 'base.json', head: 'analysis.json', safeModeLoss: null });
   assert.equal(result.nodes.find(node => node.id === 'cb:2.1.2').change.status, 'modified');
   assert.equal(result.nodes.find(node => node.id === runtimeId('store')).change.status, 'added');
 

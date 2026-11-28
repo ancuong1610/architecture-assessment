@@ -1,4 +1,4 @@
-/* global cytoscape, ELK, UnifiedModel */
+/* global cytoscape, ELK, UnifiedModel, renderMarkdown */
 'use strict';
 
 (function () {
@@ -17,7 +17,22 @@
   };
   const outside = 'box:@cb-outside';
   const kindOnly = new Set(['actor', 'external', 'store']);
-  const stepStatusLabels = { 'call recorded': 'module call recorded', HTTP: 'module HTTP recorded' };
+  const stepStatusLabels = { 'module has no analysed code': 'module not in analysed code' };
+  const stepStatusHelp = {
+    'module call recorded': 'The analysis recorded a call between these two modules. It does not prove the named operation runs.',
+    'module HTTP recorded': 'The analysis found an HTTP call from one module to a route handler in the other.',
+    'module has no analysed code': 'One of the two modules has no analysed code, so this step cannot be checked.',
+    'no call recorded': 'Both modules have code, but no call between them was recorded. It may still be wired through configuration or events.',
+    'no HTTP call recorded': 'A frontend-to-backend step, but no matching HTTP call was found in the analysed code.'
+  };
+  const testMatchLabels = { import: 'matched by import', name: 'matched by file name', colocated: 'matched by folder',
+    mirrored: 'matched by mirrored path' };
+  const testMatchHelp = {
+    import: 'The test file imports code from this box.',
+    name: 'The test file name matches a source file name in this box, for example api.test.ts and api.ts.',
+    colocated: 'The test file sits in the same folder as this box\'s source files.',
+    mirrored: 'The test file path mirrors a source path in this box, for example test/api/user.test.js and src/api/user.js.'
+  };
   const flowKinds = { runs: 'uses', http: 'HTTP', db: 'DB', llm: 'LLM', queue: 'queue', storage: 'storage' };
   const titleFontSize = 14;
   const readableZoom = 11 / titleFontSize;
@@ -29,7 +44,7 @@
     'runtime-unavailable': 'Runtime unavailable', 'not-detected': 'Runtime not detected' };
   const rootCaption = 'Level 0 · Running system — boxes are apps, services, stores and external systems found in code and config; ' +
     'arrows are HTTP, database and LLM flows with code evidence.';
-  const outsideCaption = 'Outside the running system · tools and scripts';
+  const outsideCaption = 'Outside the running system · no recorded calls';
   const relationKinds = { call: 'calls', render: 'renders', reference: 'references' };
   const inferredRelation = edge => edge.siteCount || edge.sites?.length ?
     'Inferred relation' : 'Inferred relation (no call sites recorded)';
@@ -92,19 +107,29 @@
     return element_;
   }
 
+  // Seven steps, two short sentences at most.
   const tour = [
-    ['Map', 'Read the map from top to bottom. Scroll to zoom and drag the canvas to pan.'],
-    ['Relations', 'Hover over a line to see its label and endpoints. Select a box to number its relations.'],
-    ['Inspector', 'Open a numbered relation to see its evidence, then select a file and line to open the source.'],
-    ['Edge modes', 'Use Edge mode to switch between sibling relations, focused relations and all visible relations.'],
-    ['Expand', 'Double-click a box or click + to expand it. Use the frame controls to fit or open its subtree.']
+    ['Levels', 'Level 0 is the running system: apps, services, stores and external systems. The caption above the map names what every level shows.'],
+    ['Boxes are code', 'Only code is drawn as boxes. The marks read: circle Intent (documents), square Code, diamond Proof (tests).'],
+    ['Arrows', 'Hover an arrow for its label. Select a box to number its arrows; References adds weaker links.'],
+    ['Drill down', 'Click + or double-click a box to open it. Use ↗ to open it as root and the breadcrumb to go back.'],
+    ['Inspector', 'The panel sums up a box as Intent, Code and Proof. Click an evidence line to open the source.'],
+    ['Explain this level', 'This asks Claude or Codex to summarise the facts at this level. Nothing is sent until you confirm, and gaps are listed.'],
+    ['Compare with a branch', 'Compare with… marks what changed against another branch. Swap or stop from the same toolbar.']
   ];
+  const tourArrowStep = 2, tourDrillStep = 3, tourInspectorStep = 4;
 
   function element(tag, className, text) {
     const el = document.createElement(tag);
     if (className) el.className = className;
     if (text !== undefined) el.textContent = text;
     return el;
+  }
+
+  // AI answers use a small safe Markdown subset (media/markdown.js). Plain text when that script is absent.
+  function markdownInto(parent, text) {
+    if (typeof renderMarkdown === 'function') parent.append(...renderMarkdown(String(text), element));
+    else parent.append(element('p', '', String(text)));
   }
 
   function button(text, action, className = 'button') {
@@ -269,11 +294,11 @@
     if (edge.kind !== 'calls') return { [edge.kind]: isRuntimeEdge(edge) ? (edge.evidenceCount ?? 0) : (edge.siteCount ?? 0) };
     const counts = {};
     const fallback = edgeKind(edge);
-    for (const row of edge.sites) {
+    for (const row of edge.sites ?? []) {
       const kind = Object.hasOwn(relationKinds, row.kind) ? relationKinds[row.kind] : fallback;
       counts[kind] = (counts[kind] ?? 0) + 1;
     }
-    if (!edge.sites.length) counts[fallback] = edge.siteCount;
+    if (!edge.sites?.length) counts[fallback] = edge.siteCount ?? 0;
     return counts;
   }
 
@@ -428,6 +453,43 @@
     return !boxes.some(box => rect.x1 < box.x2 && rect.x2 > box.x1 && rect.y1 < box.y2 && rect.y2 > box.y1);
   }
 
+  const bandHit = (point, half, band) => point.x - half.x < band.x2 && point.x + half.x > band.x1 &&
+    point.y - half.y < band.y2 && point.y + half.y > band.y1;
+
+  // The route's rendered polyline is walked outward from its middle until the badge clears every band
+  // (a collapsed card, or the header and tool row of an expanded frame). It falls back to the middle.
+  function badgePoint(points, bands, half = { x: 14, y: 11 }) {
+    if (!points?.length) return;
+    const lengths = [0];
+    for (let i = 1; i < points.length; i++) lengths.push(lengths[i - 1] + Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y));
+    const total = lengths.at(-1);
+    const at = distance => {
+      if (!total) return points[0];
+      const d = Math.min(total, Math.max(0, distance));
+      let i = 1;
+      while (i < points.length - 1 && lengths[i] < d) i++;
+      const span = lengths[i] - lengths[i - 1] || 1;
+      const t = (d - lengths[i - 1]) / span;
+      return { x: points[i - 1].x + (points[i].x - points[i - 1].x) * t, y: points[i - 1].y + (points[i].y - points[i - 1].y) * t };
+    };
+    const middle = total / 2;
+    for (let offset = 0; offset <= middle; offset += 4) {
+      for (const distance of offset ? [middle - offset, middle + offset] : [middle]) {
+        const point = at(distance);
+        if (!bands.some(band => bandHit(point, half, band))) return point;
+      }
+    }
+    return at(middle);
+  }
+
+  function renderedRoute(cy, line, routes) {
+    const route = routes.get(line.id());
+    if (!route) return;
+    const points = route.from === line.source().id() ? route.points : [...route.points].reverse();
+    const zoom = cy.zoom(), pan = cy.pan();
+    return points.map(({ x, y }) => ({ x: x * zoom + pan.x, y: y * zoom + pan.y }));
+  }
+
   function edgeWidth(edge) {
     const base = edgeKind(edge) === 'references' ? 0.9 : 1.25;
     return base + Math.min(1, Math.log1p(edge.callCount) * 0.25);
@@ -447,6 +509,11 @@
       ancestors.unshift(node.id);
     }
     return { id, ancestors };
+  }
+
+  // Every box the answer names that exists on this map, first one first, at most 12.
+  function agentFocusNodes(focus, nodes) {
+    return [...new Set((focus?.nodes ?? []).filter(id => typeof id === 'string' && nodes.has(id)))].slice(0, 12);
   }
 
   function evidencePayload(file, line, side = 'head', comparisonId) {
@@ -628,13 +695,16 @@
     ];
   }
 
-  function createUnifiedView({ send, redraw, tourSeen = false, rememberTour = () => {}, onSelection = () => {} }) {
+  function createUnifiedView({ send, redraw, tourSeen = false, rememberTour = () => {}, onSelection = () => {},
+    legendOpen, rememberLegend }) {
     let model, scoped, status, compareStatus, activeEdge, hoveredEdge, scope, elk, cy;
     let nodes = new Map();
     let intent, intentError, intentNote, comparisonId, comparisonKind, focusBinding, boxDocumentCounts = {};
     let docStructure, docStructureNote, docStructureRevision, overview;
     let imported, runtimeBuild;
     let explainState;
+    let answer;
+    let viewKey, viewTimer, viewRestored = false;
     const explainResults = new Map();
     let graph = { nodes: [], edges: [] };
     let visibleTitles = new Map();
@@ -676,7 +746,24 @@
       markKey.append(item);
     }
     const explainBar = element('div', 'unified-explain-bar');
-    context.append(caption, edgeKey, markKey, explainBar);
+    const legendBody = element('div', 'unified-legend-body');
+    legendBody.id = 'unified-legend';
+    const legendToggle = button('Legend', () => {
+      legendOpen = !legendOpen;
+      applyLegend();
+      try {
+        if (rememberLegend) rememberLegend(legendOpen);
+        else globalThis.localStorage?.setItem('unified-legend', JSON.stringify(legendOpen));
+      } catch { /* A legend preference is optional. */ }
+    }, 'button unified-legend-toggle');
+    legendToggle.setAttribute('aria-controls', 'unified-legend');
+    legendToggle.title = 'Show or hide the line styles, the Intent / Code / Proof marks and the comparison key';
+    function applyLegend() {
+      legendBody.hidden = !legendOpen;
+      legendToggle.setAttribute('aria-expanded', String(!!legendOpen));
+      legendToggle.classList.toggle('is-open', !!legendOpen);
+    }
+    context.append(caption, legendToggle, explainBar, legendBody);
     const controls = element('div', 'unified-tools');
     const modeLabel = element('label', 'unified-mode', 'Edge mode');
     const menu = element('select');
@@ -702,7 +789,7 @@
     references.classList.add('unified-references');
     modeLabel.append(menu);
     controls.append(compare, swap, stop, modeLabel, references, icon('−', 'Zoom out', () => zoom(1 / 1.25)),
-      icon('+', 'Zoom in', () => zoom(1.25)), button('Fit', () => fit()), button('Take a tour', startTour));
+      icon('+', 'Zoom in', () => zoom(1.25)), button('Fit', () => fit(undefined, { whole: true })), button('Take a tour', startTour));
     toolbar.append(crumbs, controls);
     const workspace = element('div', 'unified-workspace');
     const board = element('div', 'unified-board');
@@ -728,7 +815,7 @@
     guide.hidden = true;
     guide.setAttribute('aria-label', 'Map tour');
     const tourCopy = element('p');
-    board.append(canvas, overlay, measuringArea, state, help, guide);
+    board.append(canvas, overlay, measuringArea, state, help);
     overlay.addEventListener('wheel', event => {
       if (!cy) return;
       event.preventDefault();
@@ -736,8 +823,11 @@
       const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
       zoom(factor, { x: event.clientX - left, y: event.clientY - top });
     }, { passive: false });
-    workspace.append(board, panel);
-    root.append(toolbar, context, legend, runtimeLegend, compareNotice, workspace);
+    workspace.append(board, panel, guide);
+    // The colour keys fold away; the comparison line (which sides, safe mode) stays visible while comparing.
+    legendBody.append(edgeKey, markKey);
+    context.append(legend);
+    root.append(toolbar, context, runtimeLegend, compareNotice, workspace);
 
     const measure = document.createElement('canvas').getContext('2d');
     const resize = new ResizeObserver(() => {
@@ -781,24 +871,25 @@
     }
 
     function updateTourCopy() {
-      const canExpand = step === 4 && graph.nodes.some(node => node.canExpand && !node.expanded);
+      const canExpand = step === tourDrillStep && graph.nodes.some(node => node.canExpand && !node.expanded);
       root.classList.toggle('unified-tour-expand', canExpand);
       if (step < 0) return;
       let copy = tour[step][1];
-      if (step === 1 && !graph.edges.length) copy = 'This view has no visible relations.';
-      if (step === 2 && !graph.edges.length) copy = 'Select a box to see its description, files and document claims.';
-      if (step === 4 && !canExpand) copy = graph.nodes.some(node => node.expanded) ?
-        'Use the frame controls to collapse, fit or open its subtree.' :
+      if (step === tourArrowStep && !graph.edges.length) copy = 'This view has no visible arrows. Select a box to number its arrows; References adds weaker links.';
+      if (step === tourDrillStep && !canExpand) copy = graph.nodes.some(node => node.expanded) ?
+        'Use the frame controls to collapse, fit or open it as root. The breadcrumb takes you back.' :
         'This view has no expandable boxes. Select a box to inspect it.';
       tourCopy.textContent = copy;
     }
 
     function renderTour() {
       guide.hidden = step < 0;
-      for (const el of [board, panel, modeLabel]) el.classList.remove('unified-tour-target');
+      for (const el of [context, board, panel, explainBar, compare]) el.classList.remove('unified-tour-target');
       updateTourCopy();
       if (step < 0) return;
-      [board, board, panel, modeLabel, board][step].classList.add('unified-tour-target');
+      // The card sits over the inspector, or over the board's empty corner when the step is about the inspector.
+      guide.classList.toggle('unified-tour-corner', step === tourInspectorStep);
+      [context, board, board, board, panel, explainBar, compare][step].classList.add('unified-tour-target');
       const [title] = tour[step];
       const actions = element('div', 'unified-tour-actions');
       const back = button('Back', () => { step--; renderTour(); guide.querySelector('button:not(:disabled)')?.focus(); });
@@ -909,6 +1000,44 @@
       if (graph.hiddenEdges.length) caption.textContent += ` +${graph.hiddenEdges.length} weaker relations hidden`;
     }
 
+    const viewStateOf = () => ({ expanded: [...expanded], scope: scope ?? null, selected: [...picked], edgeMode: mode,
+      showReferences });
+    const viewStateKey = () => JSON.stringify(viewStateOf());
+
+    // Tell the host what the user has open (debounced) so a reload or a narrow re-layout can bring it back.
+    function publishViewState() {
+      if (!model || model.comparison || !viewRestored) return;
+      const key = viewStateKey();
+      if (key === viewKey) return;
+      viewKey = key;
+      clearTimeout(viewTimer);
+      const state = viewStateOf();
+      viewTimer = setTimeout(() => send('unified-view-state', { state }), 400);
+    }
+
+    // Keep only what still exists in this analysis, then fit the restored view.
+    function restoreView(saved) {
+      const known = id => typeof id === 'string' && nodes.has(id);
+      scope = known(saved.scope) && nodes.get(saved.scope).canExpand ? saved.scope : undefined;
+      const inScope = id => !scope || (id !== scope && isWithin(id, scope));
+      expanded.clear();
+      for (const id of Array.isArray(saved.expanded) ? saved.expanded : []) {
+        if (known(id) && nodes.get(id).canExpand && inScope(id)) expanded.add(id);
+      }
+      picked.clear();
+      for (const id of [].concat(saved.selected ?? [])) {
+        if (!known(id) || !inScope(id)) continue;
+        picked.add(id);
+        for (let parent = nodes.get(nodes.get(id).parent); parent && parent.id !== scope; parent = nodes.get(parent.parent)) {
+          expanded.add(parent.id);
+        }
+      }
+      if (modes.some(([value]) => value === saved.edgeMode)) mode = saved.edgeMode;
+      showReferences = saved.showReferences === true;
+      pendingFit = {};
+      if (picked.size) onSelection([...picked]);
+    }
+
     function openScope(id) {
       if (scope === id) return;
       scope = id;
@@ -1004,9 +1133,11 @@
       if (cy) cy.zoom({ level: cy.zoom() * factor, renderedPosition });
     }
 
-    function fit(id) {
+    // The Fit button shows the whole map (down to a floor zoom); automatic fits keep text readable.
+    const wholeMapZoom = 0.3;
+    function fit(id, { whole = false } = {}) {
       if (layoutKey !== placedKey || !canvas.clientWidth || !canvas.clientHeight) {
-        pendingFit = { id };
+        pendingFit = { id, whole };
         return;
       }
       if (!cy?.nodes().length) return;
@@ -1017,7 +1148,12 @@
       const frame = visibleBox(id);
       const viewport = cy.getFitViewport(frame ?? cy.elements(), 38);
       if (!viewport) return;
-      if (viewport.zoom >= readableZoom) {
+      if (whole && viewport.zoom >= wholeMapZoom) {
+        cy.viewport(viewport);
+        return;
+      }
+      // A map only slightly taller than the canvas is shown whole instead of clipping its bottom box.
+      if (viewport.zoom >= readableZoom || readableZoom / viewport.zoom < 1.15) {
         cy.viewport(viewport);
         return;
       }
@@ -1040,9 +1176,9 @@
 
     function applyPendingFit() {
       if (!pendingFit || !cy?.nodes().length) return;
-      const { id } = pendingFit;
+      const { id, whole } = pendingFit;
       pendingFit = undefined;
-      fit(id);
+      fit(id, { whole });
     }
 
     function card(node, cardSize, measuring = false) {
@@ -1101,14 +1237,25 @@
       const scale = cy.zoom();
       overlay.style.setProperty('--unified-badge-scale', Math.min(1, scale));
       const boxes = [];
+      const bands = [];
       for (const [id, el] of cards) {
         const box = cy.getElementById(id).renderedBoundingBox({ includeLabels: false, includeOverlays: false });
         el.style.transform = `translate(${box.x1}px, ${box.y1}px) scale(${scale})`;
         el.style.width = `${box.w / scale}px`;
         boxes.push(box);
+        // A frame's header row holds the title and the i, fit, open and collapse tools; badges keep off it.
+        const header = cardSizes.get(id)?.height;
+        bands.push(cards.get(id).classList.contains('unified-frame') && header ?
+          { x1: box.x1, x2: box.x2, y1: box.y1, y2: box.y1 + header * scale } : box);
       }
       for (const [id, el] of badges) {
-        const p = cy.getElementById(id).renderedMidpoint();
+        const line = cy.getElementById(id);
+        let p = line.renderedMidpoint();
+        if (!el.classList.contains('unified-runtime-label')) {
+          const route = renderedRoute(cy, line, routes);
+          const half = { x: 14 * Math.min(1, scale) + 2, y: 11 * Math.min(1, scale) + 2 };
+          p = badgePoint(route, bands, half) ?? p;
+        }
         if (Number.isFinite(p?.x) && Number.isFinite(p.y)) {
           el.style.left = p.x + 'px';
           el.style.top = p.y + 'px';
@@ -1303,6 +1450,7 @@
 
     function refresh(updateInspector = true) {
       if (!root.isConnected || !scoped) return;
+      publishViewState();
       const primary = [...picked].at(-1);
       graph = mapGraph(scoped, { expanded, selected: primary, selectedIds: [...picked], mode, references: showReferences },
         UnifiedModel.visibleGraph);
@@ -1318,7 +1466,8 @@
         renderExplainBar();
         const currentDocStructureRevision = docStructureRevision;
         for (const el of cards.values()) el.classList.remove('unified-explain-hit');
-        renderUnifiedInspector(panel, { model, intent, explain: explainView(), intentError, intentNote, nodes, graph, selected: primary,
+        renderUnifiedInspector(panel, { model, intent, explain: explainView(), answer,
+          dismissAnswer: () => { answer = undefined; refresh(); }, intentError, intentNote, nodes, graph, selected: primary,
           scope, openScope,
           edgeSelection: activeEdge, select, selectEdge, docStructure, docStructureNote,
           runtimeBuild, overview,
@@ -1354,7 +1503,8 @@
         if (!own) continue;
         for (let at = item; at; at = nodes.get(at.parent)) subtreeTests.set(at.id, (subtreeTests.get(at.id) ?? 0) + own);
       }
-      const markInputs = node => ({ documented: Boolean(docStructure?.byBox[node.id]?.catalog || docStructure?.byBox[node.id]?.readme),
+      const markInputs = node => ({ documented: Boolean(docStructure?.byBox[node.id]?.catalog || docStructure?.byBox[node.id]?.readme ||
+          docStructure?.byBox[node.id]?.mentions?.length),
         outsideRunning: isWithin(node.id, outside), subtreeTests: subtreeTests.get(node.id) ?? 0 });
       const formatKey = JSON.stringify([fonts, graph.nodes.map(node =>
         [node.id, node.parent, visibleTitles.get(node.id), node.source, node.kind, node.canExpand, node.expanded,
@@ -1448,8 +1598,12 @@
         }
         legend.replaceChildren(names, key);
         if (comparisonKind === 'git') {
+          const loss = model.comparison?.safeModeLoss;
           legend.append(element('p', 'unified-compare-safe-mode',
-            'Branch analyses use safe mode: project tooling is not run, so fewer TypeScript calls are resolved.'));
+            'Branch analyses use safe mode: project tooling is not run, so fewer TypeScript calls are resolved.' +
+            (loss?.arrows ? ` Here ${loss.arrows} ${loss.arrows === 1 ? 'arrow' : 'arrows'} of the normal map ` +
+              `${loss.arrows === 1 ? 'is' : 'are'} not resolved` +
+              (loss.examples?.length ? ` (for example ${loss.examples.join(', ')}).` : '.') : '')));
         }
       } else {
         changesOption.remove();
@@ -1504,6 +1658,29 @@
         for (const id of target.ancestors) expanded.add(id);
         centreBox = target.id;
         select(target.id);
+        // The other boxes of the answer join the selection; the first stays primary.
+        const others = agentFocusNodes(message.focus, nodes).filter(id => id !== target.id &&
+          (!scope || (id !== scope && isWithin(id, scope))));
+        if (others.length) {
+          for (const id of others) {
+            for (let parent = nodes.get(nodes.get(id).parent); parent && parent.id !== scope; parent = nodes.get(parent.parent)) {
+              expanded.add(parent.id);
+            }
+          }
+          picked.clear();
+          for (const id of others) picked.add(id);
+          picked.add(target.id);
+          refresh();
+          onSelection([...picked]);
+        }
+        const { focus } = message;
+        const text = [focus.summary, ...(focus.notes ?? [])].filter(item => typeof item === 'string' && item.trim());
+        answer = text.length || focus.title ? {
+          title: typeof focus.title === 'string' ? focus.title : undefined, text,
+          engine: typeof focus.engine === 'string' ? focus.engine : undefined,
+          grounded: Object.hasOwn(focus, 'analysisFingerprint'),
+          boxes: agentFocusNodes(focus, nodes), binding: { ...focusBinding }
+        } : undefined;
         redraw();
         return true;
       }
@@ -1537,6 +1714,8 @@
         focusBinding = model.comparison ? undefined : {
           analysisFingerprint: message.analysisFingerprint, modelFingerprint: message.modelFingerprint
         };
+        if (answer && (!focusBinding || answer.binding.analysisFingerprint !== focusBinding.analysisFingerprint ||
+            answer.binding.modelFingerprint !== focusBinding.modelFingerprint)) answer = undefined;
         boxDocumentCounts = documentCounts(intent);
         status = undefined;
         nodes = new Map(model.nodes.map(node => [node.id, node]));
@@ -1549,9 +1728,20 @@
         for (const id of picked) if (!nodes.has(id) || scope && (id === scope || !isWithin(id, scope))) picked.delete(id);
         if (picked.size !== lastCount) onSelection([...picked]);
         cardsDirty = true;
+        if (!viewRestored) {
+          viewRestored = true;
+          if (message.viewState && !model.comparison) restoreView(message.viewState);
+          viewKey = viewStateKey();
+        }
+        if (legendOpen === undefined) {
+          try { legendOpen = JSON.parse(globalThis.localStorage?.getItem('unified-legend') ?? 'null') ?? undefined; } catch { /* Optional. */ }
+          legendOpen ??= tourSeen !== true;
+        }
+        applyLegend();
       } else if (message.type === 'unified-missing' || message.type === 'unified-error') {
         model = undefined;
         focusBinding = undefined;
+        answer = undefined;
         explainState = undefined;
         explainResults.clear();
         mode = 'focused';
@@ -1614,17 +1804,29 @@
       }
       explain.focusFact(fact);
     };
+    const citationLimit = 3;
     const refs = (parent, ids) => {
-      for (const id of ids) {
+      const cited = ids.filter(id => facts.has(id));
+      const addRef = id => {
         const fact = facts.get(id);
-        if (!fact) continue;
         const ref = element('sup', 'unified-explain-sup');
         const link = button(id.replace(/^f/, ''), () => showFact(fact), 'unified-panel-link unified-explain-ref');
         link.setAttribute('aria-label', `Evidence ${id.replace(/^f/, '')}: ${fact.text}`);
         link.title = fact.text;
         ref.append(link);
         parent.append(ref);
-      }
+      };
+      cited.slice(0, citationLimit).forEach(addRef);
+      if (cited.length <= citationLimit) return;
+      // A long run of numbers reads as a wall; keep three and fold the rest behind +N.
+      const more = button(`+${cited.length - citationLimit}`, () => {
+        const rest = cited.slice(citationLimit);
+        more.remove();
+        rest.forEach(addRef);
+      }, 'unified-panel-link unified-explain-more');
+      more.title = `Show ${cited.length - citationLimit} more citations`;
+      more.setAttribute('aria-label', more.title);
+      parent.append(more);
     };
     if (explain.stale) block.append(element('p', 'unified-panel-note unified-explain-stale',
       'The map changed after this summary was written. Explain again to refresh it.'));
@@ -1652,7 +1854,7 @@
 
   function renderUnifiedInspector(panel, { model, intent, intentError, intentNote, nodes, graph, selected, edgeSelection, select,
     selectEdge, openCode, openDocument, extractClaims, runtimeBuild, docStructure, docStructureNote, openDocStructure,
-    overview = model.overview, explain, scope, openScope }) {
+    overview = model.overview, explain, scope, openScope, answer, dismissAnswer }) {
     panel.replaceChildren();
     const add = (parent, tag, cls, text) => { const el = element(tag, cls, text); parent.append(el); return el; };
     const heading = (parent, title) => add(parent, 'h3', 'unified-panel-heading', title);
@@ -1663,6 +1865,26 @@
       add(el, 'h4', 'unified-doc-heading', title);
       return el;
     };
+    // An AI answer to the user's question, shown above everything else and dismissible. It never replaces the map facts.
+    if (answer) {
+      const box = add(panel, 'section', 'unified-panel-section unified-answer');
+      box.setAttribute('aria-label', 'AI answer');
+      const head = add(box, 'div', 'unified-answer-head');
+      add(head, 'h3', 'unified-panel-heading', 'AI answer' + (answer.engine ? ' · ' + answer.engine : ''));
+      head.append(button('Dismiss', dismissAnswer, 'unified-panel-link unified-answer-dismiss'));
+      note(box, answer.grounded ? 'Grounded in the facts of this map: boxes, runtime flows and static relations. Verify before acting.' :
+        'Written by an agent about this map. Verify before acting.');
+      if (answer.title) add(box, 'h4', 'unified-doc-heading', answer.title);
+      const body = add(box, 'div', 'unified-answer-text');
+      for (const text of answer.text) markdownInto(body, text);
+      const named = answer.boxes.filter(id => nodes.has(id));
+      if (named.length) {
+        const titles = boxTitles(named.map(id => nodes.get(id)), nodes);
+        const list = add(box, 'div', 'unified-answer-boxes');
+        add(list, 'span', 'unified-panel-label', 'Boxes in this answer ');
+        for (const id of named) list.append(button(titles.get(id) ?? id, () => select(id), 'unified-panel-link'));
+      }
+    }
     const path = id => {
       const result = [], seen = new Set();
       for (let n = nodes.get(id); n && !seen.has(n.id); n = nodes.get(n.parent)) { seen.add(n.id); result.unshift(n); }
@@ -1753,7 +1975,7 @@
     }
     function structureForBox(parent, details) {
       if (!details) return;
-      const { catalog, readme, steps } = details;
+      const { catalog, readme, steps, mentions } = details;
       if (catalog) {
         const documented = group(parent, 'Documented as');
         headNote(documented);
@@ -1786,16 +2008,26 @@
           }
           const item = add(list, 'li', 'unified-doc-claim');
           note(item, `${step.from} → ${step.to} · ${step.label}`);
-          add(item, 'span', 'unified-doc-status', stepStatusLabels[step.status] ?? step.status);
+          const chip = add(item, 'span', 'unified-doc-status', stepStatusLabels[step.status] ?? step.status);
+          if (stepStatusHelp[step.status]) chip.title = stepStatusHelp[step.status];
           docLink(item, step);
-          if (step.status === 'call recorded') callSite(item, step.site);
-          if (step.status === 'HTTP' && step.site?.handler) {
+          if (step.status === 'module call recorded' || step.status === 'call recorded') callSite(item, step.site);
+          if ((step.status === 'module HTTP recorded' || step.status === 'HTTP') && step.site?.handler) {
             location(item, 'HTTP client · ', step.site.file, step.site.line, 'head');
             const { file, line, handlerLine } = step.site.handler;
             location(item, 'Handler · ', file, handlerLine ?? line, 'head');
             if (step.helperCall) location(item, 'Helper call · ', step.helperCall.file, step.helperCall.line, 'head');
             if (step.moduleCall) location(item, 'Module call · ', step.moduleCall.file, step.moduleCall.line, 'head');
           }
+        });
+      }
+      if (mentions?.length) {
+        const mentioned = group(parent, 'Mentioned in documents');
+        if (!catalog && !readme && !steps?.length) headNote(mentioned);
+        capped(mentioned, mentions, (mention, host) => {
+          const item = add(host, 'div', 'unified-panel-evidence');
+          note(item, mention.text);
+          docLink(item, mention, mention.line);
         });
       }
     }
@@ -1812,7 +2044,8 @@
       add(overview, 'h4', 'unified-doc-heading', 'Use-case steps');
       const totals = add(overview, 'div', 'unified-doc-totals');
       for (const [status, count] of Object.entries(stepCounts)) {
-        add(totals, 'span', 'unified-doc-status', `${stepStatusLabels[status] ?? status} · ${count}`);
+        const chip = add(totals, 'span', 'unified-doc-status', `${stepStatusLabels[status] ?? status} · ${count}`);
+        if (stepStatusHelp[status]) chip.title = stepStatusHelp[status];
       }
       if (undescribedCalls?.length) {
         const calls = add(overview, 'details', 'unified-panel-details');
@@ -1964,6 +2197,12 @@
             if (row.to.qualifiedName) note(item, 'Callee · ' + row.to.qualifiedName);
             location(item, 'Definition · ', row.to.file, row.to.line, row.revisionSide);
           }
+          if (row.targets?.length > 1) {
+            // One call site can resolve to several definitions; name the alternatives to the one shown.
+            const others = row.targets.filter(target => target.qualifiedName !== row.to?.qualifiedName);
+            note(item, 'also resolves to: ' + (others.length ? others : row.targets)
+              .map(target => `${target.qualifiedName} (${target.file}:${target.line})`).join(', '));
+          }
           for (const key of ['reason', 'snippet', 'description', 'detail', 'kind']) if (typeof row[key] === 'string' && row[key]) note(item, row[key]);
         }
       }
@@ -2030,44 +2269,78 @@
         for (const edge of groups.values()) runtimeEdges.push({ ...edge, evidenceCount: edge.evidence.size,
           evidence: [...edge.evidence.values()].slice(0, 50) });
       }
-      const titles = relationTitles([...staticEdges, ...runtimeEdges, ...hidden]);
-      const outgoingFor = edge => (edge.directions ?? [edge]).some(dir => crossesBox(dir) && direction(dir));
-      function render(parent, edge, outgoing) {
+      // Runtime flows of one kind that cross the box both ways to the same box become one row with a direction for each way.
+      const merged = new Map();
+      const flowEdges = [];
+      for (const edge of runtimeEdges) {
+        if (edge.directions || !edge.id) { flowEdges.push(edge); continue; }
+        const other = edge.from === node.id || (within(edge.from, node.id) && !within(edge.to, node.id)) ? edge.to : edge.from;
+        const key = JSON.stringify([edge.kind, other]);
+        if (!merged.has(key)) merged.set(key, []);
+        merged.get(key).push(edge);
+      }
+      for (const group of merged.values()) {
+        if (group.length < 2) { flowEdges.push(group[0]); continue; }
+        const directions = group.map(edge => ({ from: edge.from, to: edge.to, counts: edgeCounts(edge), relations: [edge] }));
+        flowEdges.push({ ...group[0], directions, bidirectional: true });
+      }
+      const titles = relationTitles([...staticEdges, ...flowEdges, ...hidden]);
+      const crossing = edge => (edge.directions ?? [edge]).filter(crossesBox);
+      const directionKind = edge => {
+        const dirs = crossing(edge);
+        const out = dirs.filter(direction), inc = dirs.filter(dir => !direction(dir));
+        return out.length && inc.length ? 'both' : out.length ? 'outgoing' : 'incoming';
+      };
+      const strength = dir => Object.values(dir.counts ?? edgeCounts(dir)).reduce((sum, count) => sum + count, 0);
+      const describe = dir => Object.entries(dir.counts ?? edgeCounts(dir)).filter(([, count]) => count)
+        .map(([kind, count]) => `${kindName(kind)} ${count}`).join(', ') || 'no sites';
+      // The stronger direction comes first so the row reads as mostly outgoing or mostly incoming.
+      const bothSummary = edge => {
+        const dirs = crossing(edge).map(dir => ({ dir, out: direction(dir) }));
+        dirs.sort((a, b) => strength(b.dir) - strength(a.dir) || Number(b.out) - Number(a.out));
+        return dirs.map(({ dir, out }) => `${out ? '→' : '←'} ${describe(dir)}`).join(' · ');
+      };
+      function render(parent, edge, kind = directionKind(edge)) {
         const details = add(parent, 'details', 'unified-panel-relation');
-        const matching = (edge.directions ?? [edge]).find(dir => crossesBox(dir) && direction(dir) === outgoing) ?? edge;
+        const outgoing = kind === 'both' ? direction(crossing(edge).sort((a, b) => strength(b) - strength(a))[0]) :
+          kind === 'outgoing';
+        const matching = crossing(edge).find(dir => direction(dir) === outgoing) ?? edge;
         const id = outgoing ? matching.to : matching.from;
         const number = edge.number === undefined ? '' : `${edge.number}. `;
         const summary = add(details, 'summary', 'unified-panel-relation-summary',
-          `${number}${titles.get(id) ?? id} · ${edgeLabels(edge, true).full}`);
-        summary.title = 'Expand relation evidence';
+          `${number}${titles.get(id) ?? id} · ${kind === 'both' ? bothSummary(edge) : edgeLabels(edge, true).full}`);
+        summary.title = kind === 'both' ? 'This box and that box call each other. Expand for evidence in both directions.' :
+          'Expand relation evidence';
         details.addEventListener('toggle', () => {
           if (edge.number !== undefined) details.append(button('Select relation', () => selectEdge(edge.id), 'unified-panel-link'));
           renderEvidence(details, edge, titles, node.id);
         }, { once: true });
       }
+      const groups = [['outgoing', 'Outgoing'], ['incoming', 'Incoming'], ['both', 'Both directions']];
       const relations = group(parent, 'Relations');
-      for (const [outgoing, label] of [[true, 'Outgoing'], [false, 'Incoming']]) {
+      for (const [kind, label] of groups) {
+        const items = staticEdges.filter(edge => directionKind(edge) === kind);
+        if (kind === 'both' && !items.length) continue;
         add(relations, 'h5', 'unified-panel-direction', label);
-        const items = staticEdges.filter(edge => outgoingFor(edge) === outgoing);
         if (!items.length) note(relations, 'No visible static relations in this direction.');
-        capped(relations, items, (edge, host) => render(host, edge, outgoing));
+        capped(relations, items, (edge, host) => render(host, edge, kind));
       }
-      if (!visible.length && !hidden.length && !runtimeEdges.length) {
+      if (!visible.length && !hidden.length && !flowEdges.length) {
         note(relations, 'No calls, renders or references to other boxes were recorded. Code can also be connected through ' +
           'configuration (for example a router file), dependency injection, events or framework conventions, which static ' +
           'analysis does not record.');
       }
       if (hidden.length) {
         const weaker = group(parent, 'Weaker relations hidden from the map');
-        capped(weaker, hidden, (edge, host) => render(host, edge, outgoingFor(edge)));
+        capped(weaker, hidden, (edge, host) => render(host, edge));
       }
-      if (runtimeEdges.length) {
+      if (flowEdges.length) {
         const flows = group(parent, 'Runtime flows');
-        for (const [outgoing, label] of [[true, 'Outgoing'], [false, 'Incoming']]) {
-          const items = runtimeEdges.filter(edge => outgoingFor(edge) === outgoing);
+        for (const [kind, label] of groups) {
+          const items = flowEdges.filter(edge => directionKind(edge) === kind);
           if (!items.length) continue;
           add(flows, 'h5', 'unified-panel-direction', label);
-          capped(flows, items, (edge, host) => render(host, edge, outgoing));
+          capped(flows, items, (edge, host) => render(host, edge, kind));
         }
       }
     }
@@ -2138,7 +2411,8 @@
       const summary = add(panel, 'div', 'unified-panel-summary');
       const intentSection = section('Intent · documents');
       const structure = docStructure?.byBox[node.id];
-      if (!(structure?.catalog || structure?.readme || structure?.steps?.length || intent?.byBox[node.id]?.length)) {
+      if (!(structure?.catalog || structure?.readme || structure?.steps?.length || structure?.mentions?.length ||
+          intent?.byBox[node.id]?.length)) {
         note(intentSection, 'No document describes this box.');
       }
       structureForBox(intentSection, structure);
@@ -2147,13 +2421,17 @@
       const code = section('Code · source of truth');
       if (node.source === 'runtime') note(code, `Runtime ${node.kind}`);
       if (node.id === outside) note(code, outsideCaption);
+      if (node.sharedBy === 'manifest' && node.declaredBy?.length) {
+        note(code, `Shared because it is declared as a dependency by ${node.declaredBy.map(item => item.title).join(', ')} ` +
+          '(package.json). No calls into it were resolved in this analysis.');
+      }
       const fallback = structure?.readme?.text || structure?.catalog?.responsibility;
       const analysisDescription = node.source === 'runtime' ? node.componentDescription : node.description;
       if (node.source === 'runtime' && node.description) note(code, node.description);
       if (analysisDescription) note(code, analysisDescription);
+      // The Intent section already quotes this text, so Code only points to it.
       if (!analysisDescription && fallback) {
-        note(code, 'From docs: ' + fallback);
-        docLink(code, structure.readme?.text ? structure.readme : structure.catalog);
+        note(code, structure.readme?.text ? 'Described in Intent (README).' : 'Described in Intent (module catalog).');
       } else if (!node.description && !analysisDescription) note(code, 'No description was recorded for this box.');
       counts(code, node);
       if (node.change) {
@@ -2166,6 +2444,15 @@
             `Analysis component ${head} was named ${base} in ${model.comparison.base}`);
         }
       }
+      const folderOf = file => file.split('/').slice(-2, -1)[0] ?? '';
+      for (const moved of node.movedIn ?? []) {
+        note(code, `Moved here: ${moved.file.split('/').at(-1)} (the analysis grouped it with ${moved.fromTitle}; ` +
+          `it sits in ${folderOf(moved.file)}/).`);
+      }
+      for (const moved of node.movedOut ?? []) {
+        note(code, `${moved.file.split('/').at(-1)} is shown in ${moved.toTitle} (it sits outside this folder).`);
+      }
+      if (node.strays?.length) note(code, `Outside this folder: ${node.strays.map(file => file.split('/').at(-1)).join(', ')}.`);
       if (node.split) note(code, 'This component contains files owned by more than one runtime box.');
       if (structure?.undescribedCalls?.length) undescribed(group(code, 'Calls no use case describes'), structure.undescribedCalls);
       // Runtime boxes can flatten an analysis component; collect surviving descendant key entities too.
@@ -2194,6 +2481,11 @@
         for (const file of node.files || []) location(allFiles, '', file, 1, node.revisionSide);
         if (!node.files?.length) note(allFiles, 'No source files are associated with this box.');
       }, { once: true });
+      if (node.unanalysedFiles?.length) {
+        const missing = group(code, `Not analysed · ${countOf(node.unanalysedFiles.length, 'file')}`);
+        note(missing, 'No functions or classes found, so calls to and from these files are not recorded.');
+        capped(missing, node.unanalysedFiles, (file, host) => location(host, '', file, 1, node.revisionSide));
+      }
       if (scoped) note(code, 'Select a box inside to list its arrows with their evidence.');
       else renderRelations(code, node);
 
@@ -2207,7 +2499,8 @@
         capped(list, entries, (test, host) => {
           const item = add(host, 'li', 'unified-proof-file');
           location(item, '', test.file, test.line, 'head');
-          add(item, 'span', 'unified-doc-status', test.method);
+          const chip = add(item, 'span', 'unified-doc-status', testMatchLabels[test.method] ?? test.method);
+          if (testMatchHelp[test.method]) chip.title = testMatchHelp[test.method];
         });
       }
       if (node.supportFiles?.length) {
@@ -2224,14 +2517,16 @@
       const subtree = [...nodes.values()].filter(n => within(n.id, node.id))
         .reduce((sum, n) => sum + (n.testFiles ?? []).filter(test => test.primary).length, 0);
       const parts = subtree - own;
-      const marks = cardMarks({ ...node, documented: Boolean(structure?.catalog || structure?.readme),
+      const marks = cardMarks({ ...node, documented: Boolean(structure?.catalog || structure?.readme || structure?.mentions?.length),
         documentCounts: documentCounts(intent)[node.id], outsideRunning: within(node.id, outside), subtreeTests: subtree }).marks;
       const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
       const documentParts = [structure?.catalog && `module ${structure.catalog.id}`, structure?.readme && 'README',
-        structure?.steps?.length && plural(structure.steps.length, 'use-case step'), claims && plural(claims, 'doc claim')]
+        structure?.steps?.length && plural(structure.steps.length, 'use-case step'),
+        structure?.mentions?.length && plural(structure.mentions.length, 'document mention'), claims && plural(claims, 'doc claim')]
         .filter(Boolean);
       const arrows = scoped ? (graph.edges ?? []).length : touchingEdges(node).length;
       const codeText = [`${plural(node.files?.length || 0, 'file')} · ${plural(node.methods?.length || 0, 'method')}`,
+        node.unanalysedFiles?.length && `${node.unanalysedFiles.length} not analysed`,
         node.children?.length && `${node.children.length} ${node.children.length === 1 ? 'box' : 'boxes'} inside`,
         `${plural(arrows, 'arrow')} at this level`].filter(Boolean).join(' · ');
       const proofText = [own ? plural(own, 'primary test file') + (parts ? ` · ${parts} more in its parts` : '') :
@@ -2297,13 +2592,14 @@
     metric('Analysed', c.analyzed);
     metric('Not analysed', c.not_analyzed);
     for (const [reason, value] of Object.entries(c.not_analyzed_by_reason || {})) metric('Not analysed · ' + reason, value);
+    if (model.coverageNote?.text) note(coverage, model.coverageNote.text);
     if (!Object.keys(c).length) note(coverage, 'Coverage was not reported. Run Analyze with CodeBoarding engine to refresh the analysis.');
   }
 
   if (typeof module === 'object' && module.exports) module.exports = {
-    measureCard, measuredCardSize, cardMarks, edgeLabels, agentFocusTarget, groupDocumentClaims, documentCounts, evidencePayload,
+    measureCard, measuredCardSize, cardMarks, edgeLabels, agentFocusTarget, agentFocusNodes, groupDocumentClaims, documentCounts, evidencePayload,
     renderUnifiedInspector, boxTitles, arrangeGraph, hasIndependentRoots, graphStyle, routeEdges, elkRoutes, routeStyle,
-    mapGraph, canvasLabel, labelFits, edgeKind, edgeWidth
+    mapGraph, canvasLabel, labelFits, edgeKind, edgeWidth, badgePoint, renderedRoute
   };
   else globalThis.createUnifiedView = createUnifiedView;
 })();

@@ -13,7 +13,7 @@ const UnifiedModel = require('../src/unified-model.cjs');
 const { MODEL_PATH } = require('../src/system-model.cjs');
 const { analysis } = require('./fixtures/unified-map.cjs');
 const { measureCard, measuredCardSize, cardMarks, edgeLabels, agentFocusTarget, documentCounts, evidencePayload, boxTitles,
-  mapGraph, canvasLabel, labelFits, elkRoutes, routeEdges, graphStyle } =
+  mapGraph, canvasLabel, labelFits, elkRoutes, routeEdges, graphStyle, badgePoint, renderedRoute } =
   require('../media/unified-view.js');
 
 const measure = (text, part) => text.length * ({ title: 8, kind: 6, counts: 7 }[part]);
@@ -93,7 +93,7 @@ class InspectorElement {
   get text() { return [this.textContent, ...this.children.map(child => child.text ?? child)].join(' '); }
 }
 
-function webview({ t, tourSeen = true, rememberTour, map = false, layoutError, mountError } = {}) {
+function webview({ t, tourSeen = true, rememberTour, map = false, layoutError, mountError, legendOpen, rememberLegend } = {}) {
   const filename = require.resolve('../media/unified-view.js');
   const container = new InspectorElement('main');
   const window = new InspectorElement('window');
@@ -104,6 +104,9 @@ function webview({ t, tourSeen = true, rememberTour, map = false, layoutError, m
   const selections = [];
   const layouts = [];
   const errors = [];
+  // Timers are manual so the 400 ms view-state debounce can be checked without waiting.
+  const timers = new Map();
+  let timerId = 0;
   let cy;
   let layoutRun;
   const palette = { added: '#25754c', modified: '#865b12', deleted: '#a13e47', accent: '#005b9f' };
@@ -111,6 +114,8 @@ function webview({ t, tourSeen = true, rememberTour, map = false, layoutError, m
     document,
     window,
     console: { error: (...args) => errors.push(args) },
+    setTimeout: (callback, delay) => { timers.set(++timerId, { callback, delay }); return timerId; },
+    clearTimeout: id => timers.delete(id),
     Element: InspectorElement,
     MutationObserver: class { observe() {} },
     ResizeObserver: class { observe() {} disconnect() {} },
@@ -149,6 +154,8 @@ function webview({ t, tourSeen = true, rememberTour, map = false, layoutError, m
     }
   };
   vm.createContext(context);
+  const markdown = require.resolve('../media/markdown.js');
+  vm.runInContext(fs.readFileSync(markdown, 'utf8'), context, { filename: markdown });
   vm.runInContext(fs.readFileSync(filename, 'utf8'), context, { filename });
   let view;
   if (map) {
@@ -161,7 +168,7 @@ function webview({ t, tourSeen = true, rememberTour, map = false, layoutError, m
     vm.runInContext(fs.readFileSync(filename, 'utf8'), context, { filename });
   } else {
     view = context.createUnifiedView({ send: (type, data) => { messages.push(type); sent.push({ type, data }); }, redraw: () => view.render(container),
-      tourSeen, rememberTour, onSelection: ids => selections.push(Array.from(ids)) });
+      tourSeen, rememberTour, legendOpen, rememberLegend, onSelection: ids => selections.push(Array.from(ids)) });
   }
   async function settled(error) {
     await Promise.resolve();
@@ -175,7 +182,9 @@ function webview({ t, tourSeen = true, rememberTour, map = false, layoutError, m
     assert.equal(state.hidden, !error, state.textContent);
     if (error) assert.match(state.textContent, error);
   }
-  return { view, container, window, document, messages, sent, selections, layouts, errors, settled, get cy() { return cy; } };
+  const flushTimers = () => { for (const [id, { callback }] of [...timers]) { timers.delete(id); callback(); } };
+  return { view, container, window, document, messages, sent, selections, layouts, errors, settled, timers, flushTimers,
+    get cy() { return cy; } };
 }
 
 test('the local map offers a runtime build in the overview and canvas legend', () => {
@@ -335,22 +344,24 @@ test('renders module evidence with source links, head provenance and split claim
   const catalog = { id: 'MOD-API', name: 'API', responsibility: 'Handles requests', doc: 'docs/map.md', line: 9 };
   const readme = { text: 'Package overview.', doc: 'api/README.md', line: 3 };
   const step = { title: 'Look up data', titleLine: 2, label: 'read()', from: 'MOD-API', to: 'MOD-DB',
-    status: 'call recorded', doc: 'docs/uc.puml', line: 8, site: { file: 'src/api.js', line: 27 } };
-  const httpStep = { ...step, from: 'MOD-UI', to: 'MOD-API', status: 'HTTP', line: 9,
+    status: 'module call recorded', doc: 'docs/uc.puml', line: 8, site: { file: 'src/api.js', line: 27 } };
+  const httpStep = { ...step, from: 'MOD-UI', to: 'MOD-API', status: 'module HTTP recorded', line: 9,
     site: { file: 'frontend/app.ts', line: 4, handler: { file: 'backend/routes.py', line: 10, handlerLine: 14 } },
     helperCall: { file: 'backend/routes.py', line: 16 }, moduleCall: { file: 'backend/routes.py', line: 24 } };
   const call = { from: 'MOD-API', to: 'MOD-OTHER', site: { file: 'src/api.js', line: 30 } };
   const docStructure = { byBox: { 'cb:api': { catalog, readme, steps: [step, httpStep], undescribedCalls: [call] } },
     matchedCount: 1, withoutCode: [{ id: 'MOD-ABSENT', name: 'Planned', reference: 'planned', doc: 'docs/map.md', line: 10 }],
-    stepCounts: { 'call recorded': 1 }, undescribedCalls: [call] };
+    stepCounts: { 'module call recorded': 1 }, undescribedCalls: [call] };
   const opened = [];
   const doc = (...args) => opened.push(args);
   const model = { nodes: [], comparison: { base: 'Before', head: 'After' } };
   const intent = { totals: { holds: 1, 'Path exists': 1 }, unlinkedCount: 0,
     byBox: { 'cb:api': [{ status: 'holds', reason: 'location only; behaviour unchecked' }] } };
   const panel = inspector({ model, selected: 'cb:api', docStructure, intent, openDocStructure: doc, openCode: doc });
-  for (const text of ['From docs: Package overview.', 'Documented as', 'Head documentation · After', 'MOD-API · API · Handles requests',
-    'Look up data', 'call recorded', 'Calls no use case describes', 'Path exists', 'location only; behaviour unchecked']) {
+  assert.doesNotMatch(panel.text, /From docs: Package overview/);
+  assert.match(panel.text, /Described in Intent \(README\)\./);
+  for (const text of ['Package overview.', 'Documented as', 'Head documentation · After', 'MOD-API · API · Handles requests',
+    'Look up data', 'module call recorded', 'Calls no use case describes', 'Path exists', 'location only; behaviour unchecked']) {
     assert.ok(panel.text.includes(text), text);
   }
   for (const text of ['api/README.md:3', 'docs/map.md:9', 'docs/uc.puml:2', 'docs/uc.puml:8', 'Call site · src/api.js:27',
@@ -363,7 +374,7 @@ test('renders module evidence with source links, head provenance and split claim
     ['backend/routes.py', 16, 'head'], ['backend/routes.py', 24, 'head']]);
   const overview = inspector({ model, docStructure, intent, openDocStructure: doc, openCode: doc });
   for (const text of ['1 matched to boxes', 'Modules without analysed code · 1', 'documented, no matching folder',
-    'call recorded · 1', 'holds 1', 'Path exists 1']) assert.ok(overview.text.includes(text), text);
+    'module call recorded · 1', 'holds 1', 'Path exists 1']) assert.ok(overview.text.includes(text), text);
   assert.ok(measureCard(card({ moduleId: 'MOD-API' }), measure).badges.some(([id]) => id === 'MOD-API'));
 });
 
@@ -562,7 +573,7 @@ test('adds scope and expanded-frame captions, mutes outside code, and draws the 
   const appCard = () => currentCard(container, app.id);
   const outsideCard = currentCard(container, outside.id);
   assert.ok(outsideCard.classList.contains('unified-outside'));
-  assert.match(outsideCard.querySelector('.unified-frame-caption').textContent, /Outside the running system · tools and scripts/);
+  assert.match(outsideCard.querySelector('.unified-frame-caption').textContent, /Outside the running system · no recorded calls/);
   assert.equal(appCard().querySelector('.unified-module-id').textContent, 'MOD-APP');
   const marks = card => card.querySelector('.unified-marks');
   assert.equal(marks(appCard()).title, 'Intent: documented · Code: no analysed files · Proof: 1 test file');
@@ -621,7 +632,9 @@ test('merges every kind and direction, reverses a route when the visible directi
   assert.equal(edge().style('source-arrow-shape'), 'triangle');
   assert.equal(edge().style('target-arrow-shape'), 'triangle');
   assert.equal(web.container.querySelector('.unified-edge-number').textContent, 1);
-  const text = '→ references 1 · ← calls 1, renders 1, DB 1';
+  // The stronger direction (three incoming flows against one reference) is listed first.
+  const text = '← calls 1, renders 1, DB 1 · → references 1';
+  assert.match(web.container.find('aside')[0].text, /Both directions/);
   // The canvas carries the number; the wording is in the numbered inspector list.
   assert.equal(web.container.querySelector('.unified-edge-label'), undefined);
   const item = web.container.querySelector('.unified-panel-relation-summary');
@@ -936,10 +949,8 @@ test('the edge mode select supports hold H and Escape and the tour handles a lea
   byText(container, 'Take a tour').dispatch('click');
   const tour = container.querySelector('.unified-tour');
   byText(tour, 'Next').dispatch('click');
-  assert.match(tour.text, /no visible relations/);
   byText(tour, 'Next').dispatch('click');
-  assert.match(tour.text, /Select a box to see its description/);
-  byText(tour, 'Next').dispatch('click');
+  assert.match(tour.text, /no visible arrows/);
   byText(tour, 'Next').dispatch('click');
   assert.match(tour.text, /no expandable boxes/);
   press('Escape');
@@ -1167,13 +1178,13 @@ test('the tour updates its current expansion step without replacing its controls
   await web.settled();
   const tour = container.querySelector('.unified-tour');
   assert.equal(tour.hidden, false);
-  for (let i = 0; i < 4; i++) byText(tour, 'Next').dispatch('click');
-  const done = byText(tour, 'Done');
-  assert.match(tour.text, /click \+/);
+  for (let i = 0; i < 3; i++) byText(tour, 'Next').dispatch('click');
+  const next = byText(tour, 'Next');
+  assert.match(tour.text, /Drill down.*Click \+/);
   currentCard(container, 'Frame').querySelector('.unified-expand').dispatch('click');
   await web.settled();
   assert.match(tour.text, /Use the frame controls to collapse/);
-  assert.equal(byText(tour, 'Done'), done);
+  assert.equal(byText(tour, 'Next'), next);
   assert.equal(container.querySelector('.unified-view').classList.contains('unified-tour-expand'), false);
 });
 
@@ -1511,7 +1522,7 @@ test('the inspector opens every box with one Intent, Code and Proof line each th
     supportFiles: ['test/setup.js', 'test/helpers.js'] };
   const documented = boxPanel(tested, { options: {
     docStructure: { byBox: { 'cb:t': { catalog: { id: 'MOD-T', name: 'T', doc: 'd.md', line: 1 }, readme: { text: 'r', doc: 'r.md', line: 1 },
-      steps: [{ doc: 'd.md', title: 'Flow', titleLine: 1, line: 2, from: 'A', to: 'B', label: 'x', status: 'call recorded' }] } } },
+      steps: [{ doc: 'd.md', title: 'Flow', titleLine: 1, line: 2, from: 'A', to: 'B', label: 'x', status: 'module call recorded' }] } } },
     intent: { byBox: { 'cb:t': [{ status: 'verified', doc: 'd.md', lines: [1], claimId: 1 }, { status: 'verified', doc: 'd.md', lines: [2], claimId: 2 }] },
       totals: {} } } });
   assert.deepEqual(rows(documented), ['Intent module MOD-T · README · 1 use-case step · 2 doc claims',
@@ -1591,4 +1602,374 @@ test('opening a box as root places the whole map at readable zoom from the top-l
   const { x1, w } = bounds();
   if (w > 780) assert.ok(Math.abs(x1 - 38) < 0.5, JSON.stringify(bounds()));
   else assert.ok(Math.abs(x1 - (780 - w) / 2) < 0.5, JSON.stringify(bounds()));
+});
+
+
+test('relations are filed by their real direction, with a Both directions group that leads with the stronger way', () => {
+  const x = { id: 'cb:x', title: 'X', files: ['x.js'] };
+  const others = ['out', 'inc', 'both'].map(name => ({ id: 'cb:' + name, title: name, files: [] }));
+  const sites = (kind, count) => Array.from({ length: count }, (_, i) => ({ kind, file: 'src/a.js', line: i + 1 }));
+  const rel = (id, from, to, kind, count) => ({ id, kind: 'calls', from, to, sites: sites(kind, count), siteCount: count });
+  const pair = (id, number, other, ways) => ({ id, kind: 'calls', number, from: ways[0].from, to: ways[0].to,
+    sites: ways.flatMap(way => way.sites), siteCount: ways.reduce((sum, way) => sum + way.siteCount, 0),
+    directions: ways.map(way => ({ from: way.from, to: way.to, counts: { [way.sites[0].kind === 'reference' ? 'references' : 'calls']: way.siteCount },
+      relations: [way] })) });
+  const edges = [
+    pair('p-out', 1, 'out', [rel('o', 'cb:x', 'cb:out', 'call', 2)]),
+    pair('p-inc', 2, 'inc', [rel('i', 'cb:inc', 'cb:x', 'call', 3)]),
+    pair('p-both', 3, 'both', [rel('b1', 'cb:x', 'cb:both', 'reference', 2), rel('b2', 'cb:both', 'cb:x', 'call', 6)])
+  ];
+  const nodes = new Map([x, ...others].map(item => [item.id, item]));
+  const panel = inspector({ model: { nodes: [...nodes.values()], flows: [] }, nodes, selected: x.id,
+    graph: { nodes: [...nodes.values()], edges } });
+  const headings = panel.querySelectorAll('.unified-panel-direction').map(item => item.textContent);
+  assert.deepEqual(headings, ['Outgoing', 'Incoming', 'Both directions']);
+  const summaries = panel.querySelectorAll('.unified-panel-relation-summary').map(item => item.textContent);
+  assert.deepEqual(summaries, ['1. out · calls · 2 sites', '2. inc · calls · 3 sites', '3. both · ← calls 6 · → references 2']);
+  // The mostly-incoming pair is not filed under Outgoing any more.
+  const group = name => panel.querySelectorAll('.unified-panel-direction').find(item => item.textContent === name);
+  const order = panel.find('h5').map(item => item.textContent);
+  assert.equal(order.indexOf('Both directions'), 2);
+  assert.ok(group('Outgoing'));
+  const none = inspector({ selected: 'cb:api' });
+  assert.deepEqual(none.querySelectorAll('.unified-panel-direction').map(item => item.textContent), ['Outgoing', 'Incoming']);
+
+  // Runtime flows get the same three groups and one row per counterpart.
+  const api = { id: 'cb:api', title: 'API', files: [] };
+  const peer = { id: 'cb:peer', title: 'Peer', files: [] };
+  const flows = [{ id: 'f1', kind: 'http', from: 'cb:api', to: 'cb:peer', label: 'GET /x',
+    projections: [{ from: 'cb:api', to: 'cb:peer', rows: [{ file: 'a.js', line: 1 }] }] },
+  { id: 'f2', kind: 'http', from: 'cb:peer', to: 'cb:api', label: 'POST /y', projections: [{ from: 'cb:peer', to: 'cb:api',
+    rows: [{ file: 'p.js', line: 1 }, { file: 'p.js', line: 2 }, { file: 'p.js', line: 3 }] }] }];
+  const runtime = inspector({ model: { nodes: [api, peer], flows }, nodes: new Map([api, peer].map(item => [item.id, item])),
+    selected: api.id, graph: { nodes: [api, peer], edges: [] } });
+  const flowHeadings = runtime.find('h5').map(item => item.textContent).slice(-1);
+  assert.deepEqual(flowHeadings, ['Both directions']);
+  assert.deepEqual(runtime.querySelectorAll('.unified-panel-relation-summary').map(item => item.textContent),
+    ['Peer · ← HTTP 3 · → HTTP 1']);
+});
+
+test('edge badges keep off frame headers and tool rows by sliding along the route', async t => {
+  const points = [{ x: 100, y: 0 }, { x: 100, y: 200 }];
+  const half = { x: 14, y: 11 };
+  const header = { x1: 0, x2: 300, y1: 60, y2: 140 };
+  const point = badgePoint(points, [header], half);
+  assert.equal(point.x, 100);
+  assert.ok(point.y + half.y <= header.y1 || point.y - half.y >= header.y2, JSON.stringify(point));
+  assert.deepEqual(badgePoint(points, [], half), { x: 100, y: 100 });
+  // With nowhere clear the middle is kept, and an empty route yields nothing.
+  assert.deepEqual(badgePoint(points, [{ x1: 0, x2: 300, y1: -50, y2: 300 }], half), { x: 100, y: 100 });
+  assert.equal(badgePoint([], [header], half), undefined);
+
+  // The route is converted with the live zoom and pan, and reversed to follow the edge's direction.
+  const cy = cytoscape({ headless: true, styleEnabled: true, elements: [{ data: { id: 'A' } }, { data: { id: 'B' } },
+    { data: { id: 'e', source: 'B', target: 'A' } }] });
+  t.after(() => cy.destroy());
+  cy.viewport({ zoom: 2, pan: { x: 10, y: 20 } });
+  const route = { from: 'A', points: [{ x: 0, y: 0 }, { x: 0, y: 50 }, { x: 30, y: 50 }] };
+  assert.deepEqual(renderedRoute(cy, cy.getElementById('e'), new Map([['e', route]])),
+    [{ x: 70, y: 120 }, { x: 10, y: 120 }, { x: 10, y: 20 }]);
+  assert.equal(renderedRoute(cy, cy.getElementById('e'), new Map()), undefined);
+
+  // End to end: a numbered arrow that leaves an expanded frame never puts its number on the frame's header.
+  const web = webview({ t });
+  const children = ['First', 'Second'];
+  receiveModel(web.view, modelFor([box('Frame', children), box('Other'), ...children.map(id => box(id, [], 'Frame'))],
+    [relation('First', 'Other', 'call'), relation('Second', 'Other', 'call'), relation('First', 'Second', 'call')]));
+  await web.settled();
+  currentCard(web.container, 'Frame').querySelector('.unified-expand').dispatch('click');
+  await web.settled();
+  currentCard(web.container, 'Other').querySelector('.unified-box-title').dispatch('click');
+  await web.settled();
+  const scale = web.cy.zoom();
+  const frame = web.cy.getElementById('Frame').renderedBoundingBox({ includeLabels: false, includeOverlays: false });
+  const headerHeight = parseFloat(currentCard(web.container, 'Frame').style.height) * scale;
+  const badges = web.container.querySelectorAll('.unified-edge-badge').filter(item => !item.hidden);
+  assert.ok(badges.length >= 2);
+  for (const badge of badges) {
+    const x = parseFloat(badge.style.left), y = parseFloat(badge.style.top);
+    const onHeader = x > frame.x1 && x < frame.x2 && y > frame.y1 - 11 && y < frame.y1 + headerHeight + 11;
+    assert.equal(onHeader, false, `badge at ${x},${y} sits on the header ${JSON.stringify(frame)} / ${headerHeight}`);
+  }
+});
+
+test('the tour covers levels, boxes as code, arrows, drill down, the inspector, explain and compare in two sentences or fewer', async t => {
+  const web = webview({ t, tourSeen: false });
+  receiveModel(web.view, modelFor([box('Frame', ['Child']), box('Child', [], 'Frame')]));
+  await web.settled();
+  const tour = web.container.querySelector('.unified-tour');
+  const workspace = web.container.querySelector('.unified-workspace');
+  assert.equal(tour.parentElement, workspace, 'the card is placed over the inspector, not inside the map board');
+  const titles = [];
+  for (let step = 0; step < 7; step++) {
+    titles.push(tour.find('h3')[0].textContent);
+    const copy = tour.find('p').filter(item => item.className !== 'unified-tour-progress').map(item => item.textContent).join(' ');
+    assert.ok((copy.match(/[.!?](?:\s|$)/g) ?? []).length <= 2, copy);
+    assert.equal(tour.classList.contains('unified-tour-corner'), titles.at(-1) === 'Inspector');
+    if (step < 6) byText(tour, 'Next').dispatch('click');
+  }
+  assert.deepEqual(titles, ['Levels', 'Boxes are code', 'Arrows', 'Drill down', 'Inspector', 'Explain this level', 'Compare with a branch']);
+  byText(tour, 'Done').dispatch('click');
+  assert.equal(tour.hidden, true);
+  const copyOf = index => {
+    byText(web.container, 'Take a tour').dispatch('click');
+    for (let i = 0; i < index; i++) byText(tour, 'Next').dispatch('click');
+    return tour.text;
+  };
+  assert.match(copyOf(0), /Level 0 is the running system/);
+  assert.match(copyOf(1), /circle Intent \(documents\), square Code, diamond Proof \(tests\)/);
+  assert.match(copyOf(2), /Arrows.*number its arrows.*References/);
+  assert.match(copyOf(5), /Nothing is sent until you confirm/);
+  assert.match(copyOf(6), /Compare with…/);
+  const css = fs.readFileSync(path.join(__dirname, '..', 'media', 'unified.css'), 'utf8');
+  assert.match(css, /\.unified-tour \{[^}]*position: absolute[^}]*inset-inline: auto 12px/);
+});
+
+test('the view state is published after 400 ms and restored once with only the ids that still exist', async t => {
+  const model = modelFor([box('Frame', ['Child']), box('Child', [], 'Frame'), box('Other')], [relation('Child', 'Other', 'call')]);
+  const web = webview({ t });
+  receiveModel(web.view, model);
+  await web.settled();
+  web.flushTimers();
+  assert.deepEqual(web.sent.filter(item => item.type === 'unified-view-state'), [], 'loading alone sends nothing');
+  currentCard(web.container, 'Frame').querySelector('.unified-expand').dispatch('click');
+  await web.settled();
+  currentCard(web.container, 'Child').querySelector('.unified-box-title').dispatch('click');
+  await web.settled();
+  const menu = web.container.find('select')[0];
+  menu.value = 'all';
+  menu.dispatch('change');
+  byText(web.container, 'References').dispatch('click');
+  await web.settled();
+  assert.equal(web.timers.size, 1, 'rapid changes collapse into one pending message');
+  assert.equal([...web.timers.values()][0].delay, 400);
+  assert.deepEqual(web.sent.filter(item => item.type === 'unified-view-state'), []);
+  web.flushTimers();
+  const states = web.sent.filter(item => item.type === 'unified-view-state');
+  assert.equal(states.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(states[0].data.state)), { expanded: ['Frame'], scope: null,
+    selected: ['Child'], edgeMode: 'all', showReferences: true });
+
+  const restored = webview({ t });
+  restored.view.receive({ type: 'unified', model, viewState: { expanded: ['Frame', 'Ghost', 'Other'], scope: 'Missing',
+    selected: ['Child', 'Nope'], edgeMode: 'all', showReferences: true } });
+  await restored.settled();
+  assert.ok(currentCard(restored.container, 'Child'), 'the expanded frame is open again');
+  assert.deepEqual(restored.selections.at(-1), ['Child']);
+  assert.equal(restored.container.find('select')[0].value, 'all');
+  assert.equal(restored.timers.size, 0, 'restoring does not echo the state back');
+  restored.view.receive({ type: 'unified', model, viewState: { expanded: [], selected: [], edgeMode: 'focused', showReferences: false } });
+  await restored.settled();
+  assert.ok(currentCard(restored.container, 'Child'), 'only the first message restores');
+  assert.equal(restored.container.find('select')[0].value, 'all');
+
+  const scoped = webview({ t });
+  scoped.view.receive({ type: 'unified', model, viewState: { expanded: [], scope: 'Frame', selected: ['Other'], edgeMode: 'same-level' } });
+  await scoped.settled();
+  assert.match(scoped.container.querySelector('.unified-caption').textContent, /Inside Frame/);
+  assert.deepEqual(scoped.selections.at(-1) ?? [], [], 'a selection outside the scope is dropped');
+});
+
+test('narrow webviews use a viewport-height grid with an inspector that scrolls on its own', () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', 'media', 'unified.css'), 'utf8');
+  const narrow = css.match(/@media \(max-width: 760px\) \{([\s\S]*?)\n\}/)?.[1] ?? '';
+  assert.match(narrow, /grid-template-columns: minmax\(0, 1fr\)/);
+  assert.match(narrow, /grid-template-rows: minmax\(0, 55fr\) minmax\(0, 45fr\)/);
+  assert.doesNotMatch(narrow, /height: auto/);
+  assert.match(css, /\.unified-panel \{[^}]*overflow: auto/);
+  assert.match(css, /#app:has\(> \.unified-view\) \{[^}]*height: 100dvh/);
+});
+
+test('the legend is a toggle that starts collapsed once the tour was seen and remembers its state', async t => {
+  const remembered = [];
+  const seen = webview({ t, tourSeen: true, rememberLegend: open => remembered.push(open) });
+  receiveModel(seen.view, modelFor([box('Leaf')]));
+  await seen.settled();
+  const body = seen.container.querySelector('.unified-legend-body');
+  assert.equal(body.hidden, true);
+  assert.ok(seen.container.querySelector('.unified-caption'), 'the level caption stays outside the legend');
+  assert.equal(seen.container.querySelector('.unified-caption').parentElement, seen.container.querySelector('.unified-context'));
+  assert.ok(body.querySelector('.unified-edge-key') && body.querySelector('.unified-mark-key'));
+  // The comparison line (sides, safe mode) is not folded away with the colour keys.
+  assert.ok(!body.querySelector('.unified-compare-legend'));
+  byText(seen.container, 'Legend').dispatch('click');
+  assert.equal(body.hidden, false);
+  byText(seen.container, 'Legend').dispatch('click');
+  assert.equal(body.hidden, true);
+  assert.deepEqual(remembered, [true, false]);
+  const fresh = webview({ t, tourSeen: false });
+  receiveModel(fresh.view, modelFor([box('Leaf')]));
+  await fresh.settled();
+  assert.equal(fresh.container.querySelector('.unified-legend-body').hidden, false);
+  const stored = webview({ t, tourSeen: true, legendOpen: true });
+  receiveModel(stored.view, modelFor([box('Leaf')]));
+  await stored.settled();
+  assert.equal(stored.container.querySelector('.unified-legend-body').hidden, false, 'a remembered choice wins over the default');
+});
+
+test('a fitted map less than 15% taller than the canvas is zoomed out to fit instead of clipping its bottom box', async t => {
+  const readable = 11 / 14;
+  const zoomFor = async (count, wrapped) => {
+    const web = webview({ t });
+    const nodes = Array.from({ length: count }, (_, i) => ({ ...box('Box ' + i),
+      title: i < wrapped ? `Box ${i} with a very long descriptive title that certainly wraps onto two lines here` : 'Box ' + i }));
+    receiveModel(web.view, modelFor(nodes, [], nodes.slice(0, -1).map((node, i) => flow(node.id, nodes[i + 1].id))));
+    await web.settled();
+    return web.cy.zoom();
+  };
+  // Five boxes with three two-line titles are a little taller than the canvas at readable zoom.
+  const slightly = await zoomFor(5, 3);
+  assert.ok(slightly < readable - 0.01 && slightly > readable / 1.15, `zoom ${slightly}`);
+  // Six plain boxes are much taller, so they keep the readable zoom and start at the top.
+  assert.equal(await zoomFor(6, 0), readable);
+});
+
+test('explain citations show three buttons per sentence and fold the rest behind +N', async t => {
+  const web = webview({ t });
+  const app = { ...box('App'), source: 'runtime', kind: 'app' };
+  web.view.receive({ type: 'unified', model: modelFor([app]), analysisFingerprint: 'a', modelFingerprint: 'm' });
+  await web.settled();
+  const facts = Array.from({ length: 6 }, (_, i) => ({ id: 'f' + (i + 1), kind: 'box', text: 'Fact text ' + (i + 1), refs: ['App'] }));
+  web.view.receive(explainResult(JSON.stringify([null, null, []]), { facts, sentences: [
+    { text: 'A long sentence.', refs: facts.map(fact => fact.id), ai: true }, { text: 'A short one.', refs: ['f1', 'f2'], ai: true }], gaps: [] }));
+  const block = web.container.querySelector('.unified-explain');
+  const [long, short] = block.querySelectorAll('.unified-explain-sentence');
+  assert.deepEqual(long.querySelectorAll('.unified-explain-ref').map(ref => ref.textContent), ['1', '2', '3']);
+  const more = long.querySelector('.unified-explain-more');
+  assert.equal(more.textContent, '+3');
+  assert.deepEqual(short.querySelectorAll('.unified-explain-ref').map(ref => ref.textContent), ['1', '2']);
+  assert.equal(short.querySelector('.unified-explain-more'), undefined);
+  more.dispatch('click');
+  assert.deepEqual(long.querySelectorAll('.unified-explain-ref').map(ref => ref.textContent), ['1', '2', '3', '4', '5', '6']);
+  assert.equal(long.querySelector('.unified-explain-more'), undefined);
+});
+
+test('the Code section points to Intent instead of repeating the README', () => {
+  const node = { id: 'cb:x', title: 'X', files: ['x.js'] };
+  const readme = { text: 'This package does things.', doc: 'README.md', line: 4 };
+  const panel = boxPanel(node, { options: { docStructure: { byBox: { 'cb:x': { readme } } } } });
+  const sections = panel.find('section');
+  const intent = sections.find(item => item.children[0].textContent.startsWith('Intent'));
+  const code = sections.find(item => item.children[0].textContent.startsWith('Code'));
+  assert.match(intent.text, /This package does things\./);
+  assert.match(code.text, /Described in Intent \(README\)\./);
+  assert.doesNotMatch(code.text, /This package does things\.|From docs/);
+  const described = boxPanel({ ...node, description: 'Analysis text.' }, { options: { docStructure: { byBox: { 'cb:x': { readme } } } } });
+  assert.match(described.find('section').find(item => item.children[0].textContent.startsWith('Code')).text, /Analysis text\./);
+  assert.doesNotMatch(described.text, /Described in Intent/);
+});
+
+test('test attribution and use-case chips use plain words with a tooltip that explains the rule', () => {
+  const tests = ['import', 'name', 'colocated', 'mirrored'].map((method, index) => ({ primary: index < 2, file: `t${index}.test.js`, line: 1, method }));
+  const step = { title: 'Flow', titleLine: 1, line: 2, from: 'A', to: 'B', label: 'x', status: 'module has no analysed code', doc: 'd.md' };
+  const panel = boxPanel({ id: 'cb:x', title: 'X', files: ['x.js'], testFiles: tests }, { options: {
+    docStructure: { byBox: { 'cb:x': { steps: [step] } }, matchedCount: 1, stepCounts: {} } } });
+  const chips = panel.querySelectorAll('.unified-proof-file').map(item => item.querySelector('.unified-doc-status'));
+  assert.deepEqual(chips.map(chip => chip.textContent), ['matched by import', 'matched by file name', 'matched by folder', 'matched by mirrored path']);
+  assert.ok(chips.every(chip => chip.title.length > 20));
+  assert.match(chips[0].title, /imports/);
+  assert.match(chips[1].title, /name matches/);
+  const stepChip = panel.querySelectorAll('.unified-doc-status').find(chip => chip.textContent === 'module not in analysed code');
+  assert.ok(stepChip, 'the chip is renamed');
+  assert.match(stepChip.title, /no analysed code/);
+  const overview = inspector({ model: { nodes: [] }, docStructure: { byBox: {}, matchedCount: 0, withoutCode: [],
+    stepCounts: { 'module call recorded': 2, 'no call recorded': 1, 'no HTTP call recorded': 1, 'module has no analysed code': 3, 'module HTTP recorded': 1 } } });
+  const totals = overview.querySelector('.unified-doc-totals').find('span').filter(item => item.className === 'unified-doc-status');
+  assert.equal(totals.length, 5);
+  assert.ok(totals.every(chip => chip.title && chip.title.length > 20), totals.map(chip => chip.textContent).join());
+  assert.ok(totals.some(chip => chip.textContent === 'module not in analysed code · 3'));
+});
+
+test('unanalysed files, the coverage note, document mentions and alternative call targets are rendered when present', () => {
+  const node = { id: 'cb:x', title: 'X', files: ['x.js'], unanalysedFiles: Array.from({ length: 7 }, (_, i) => `docs/f${i}.md`) };
+  const mentions = [{ doc: 'docs/guide.md', line: 12, text: 'X handles the intake.' }];
+  const opened = [];
+  const panel = boxPanel(node, { options: { docStructure: { byBox: { 'cb:x': { mentions } } },
+    openDocStructure: (...args) => opened.push(args), openCode: (...args) => opened.push(args) } });
+  const code = panel.find('section').find(item => item.children[0].textContent.startsWith('Code'));
+  assert.match(code.text, /Not analysed · 7 files/);
+  assert.match(code.text, /No functions or classes found, so calls to and from these files are not recorded\./);
+  assert.match(code.text, /Show 2 more/, 'the list is capped');
+  byText(panel, 'docs/f0.md:1').dispatch('click');
+  assert.match(panel.text, /Mentioned in documents/);
+  assert.match(panel.text, /X handles the intake\./);
+  assert.doesNotMatch(panel.text, /No document describes this box\./);
+  byText(panel, 'docs/guide.md:12').dispatch('click');
+  assert.deepEqual(opened, [['docs/f0.md', 1, undefined], ['docs/guide.md', 12]]);
+  assert.match(rows(panel)[0], /^Intent 1 document mention/);
+  assert.match(rows(panel)[1], /7 not analysed/);
+  assert.equal(cardMarks({ ...node, documented: true }).marks[0][1], 'documented');
+  assert.equal(cardMarks({ ...node, documented: true, documentCounts: { total: 0, contradicted: 0 } }).marks[0][1], 'documented');
+
+  assert.doesNotMatch(inspector({ model: { nodes: [], coverage: { total_files: 3 } } }).text, /ignored/);
+  const overview = inspector({ model: { nodes: [], coverage: { total_files: 3 }, coverageNote: { text: '2 files are docs and were ignored.', counts: { docs: 2 } } } });
+  assert.match(overview.find('section').find(item => item.children[0].textContent === 'File coverage').text, /2 files are docs and were ignored\./);
+
+  const other = { id: 'cb:y', title: 'Y', files: [] };
+  const edge = { id: 'e', kind: 'calls', from: 'cb:x', to: 'cb:y', number: 1, siteCount: 2, sites: [
+    { file: 'src/a.js', line: 3, kind: 'call', to: { qualifiedName: 'Y.run', file: 'y.js', line: 1 },
+      targets: [{ id: 'a', qualifiedName: 'Y.run', file: 'y.js', line: 1 }, { id: 'b', qualifiedName: 'Z.run', file: 'z.js', line: 8 }] },
+    { file: 'src/a.js', line: 9, kind: 'call', to: { qualifiedName: 'Y.go', file: 'y.js', line: 5 },
+      targets: [{ id: 'c', qualifiedName: 'Y.go', file: 'y.js', line: 5 }] }] };
+  const linked = boxPanel({ id: 'cb:x', title: 'X', files: ['x.js'] }, { others: [other], options: { graph: { edges: [edge] } } });
+  linked.querySelector('.unified-panel-relation').dispatch('toggle');
+  const alternatives = linked.querySelectorAll('.unified-panel-note').filter(item => /also resolves to/.test(item.textContent));
+  assert.deepEqual(alternatives.map(item => item.textContent), ['also resolves to: Z.run (z.js:8)']);
+});
+
+test('the inspector says where a re-homed file went, where it came from, and which files lie outside', () => {
+  const kernel = { id: 'cb:k', title: 'Res · top-level files', files: ['res/ports.py'],
+    movedIn: [{ file: 'res/ports.py', from: 'cb:o', fromTitle: 'Orders' }] };
+  const orders = { id: 'cb:o', title: 'Orders', files: ['res/order/o1.py'],
+    movedOut: [{ file: 'res/ports.py', to: 'cb:k', toTitle: 'Res · top-level files' }], strays: ['res/other/z.py'] };
+  const text = node => inspector({ selected: node.id, nodes: new Map([[node.id, node]]), model: { nodes: [node] } }).text;
+  assert.match(text(kernel), /Moved here: ports\.py \(the analysis grouped it with Orders; it sits in res\/\)\./);
+  assert.match(text(orders), /ports\.py is shown in Res · top-level files \(it sits outside this folder\)\./);
+  assert.match(text(orders), /Outside this folder: z\.py\./);
+});
+
+test('an Ask answer focuses the unified map on its boxes and shows a dismissible, marked-up answer above the inspector', async t => {
+  const web = webview({ t, map: false });
+  const { view, container } = web;
+  const model = modelFor([box('Staff', ['Lib']), box('Lib', [], 'Staff'), box('Backend'), box('Other')], [],
+    [flow('Staff', 'Backend')]);
+  const binding = { analysisFingerprint: 'analysis-1', modelFingerprint: 'model-1' };
+  view.receive({ type: 'unified', model, ...binding });
+  await web.settled();
+  const focus = { version: 1, title: 'Staff to backend', engine: 'Claude', nodes: ['Backend', 'Lib', 'Missing'], ...binding,
+    summary: '**Staff app** calls the *Backend* over `HTTP`.\n\n- first\n- second' };
+  assert.equal(view.receive({ type: 'agent-focus', focus }), true);
+  await web.settled();
+  const panel = container.find('aside')[0];
+  const answer = panel.querySelector('.unified-answer');
+  assert.ok(answer, 'the answer section exists');
+  assert.equal(panel.children[0], answer, 'the answer is the first section');
+  assert.match(answer.text, /AI answer · Claude/);
+  assert.match(answer.text, /Grounded in the facts of this map/);
+  assert.deepEqual(answer.find('strong').map(node => node.text.trim()), ['Staff app']);
+  assert.deepEqual(answer.find('code').map(node => node.text.trim()), ['HTTP']);
+  assert.equal(answer.find('li').length, 2);
+  assert.doesNotMatch(answer.text, /\*\*/);
+  // Selected: the first named box is primary, the others join it; the unknown id is ignored.
+  assert.equal(view.selection().at(-1), 'Backend');
+  assert.ok(view.selection().includes('Lib'));
+  byText(answer, 'Dismiss').dispatch('click');
+  assert.equal(container.find('aside')[0].querySelector('.unified-answer'), undefined);
+});
+
+test('an Ask answer bound to another map is not shown, and a new map drops a stale answer', async t => {
+  const web = webview({ t });
+  const { view, container } = web;
+  const model = modelFor([box('Staff'), box('Backend')], [], [flow('Staff', 'Backend')]);
+  view.receive({ type: 'unified', model, analysisFingerprint: 'a1', modelFingerprint: 'm1' });
+  await web.settled();
+  const focus = { version: 1, title: 'T', summary: 'Answer text', nodes: ['Staff'], analysisFingerprint: 'a1', modelFingerprint: 'm1' };
+  assert.equal(view.receive({ type: 'agent-focus', focus: { ...focus, analysisFingerprint: 'old' } }), false);
+  assert.equal(container.find('aside')[0].querySelector('.unified-answer'), undefined);
+  assert.equal(view.receive({ type: 'agent-focus', focus }), true);
+  assert.ok(container.find('aside')[0].querySelector('.unified-answer'));
+  assert.doesNotMatch(container.find('aside')[0].querySelector('.unified-answer').text, /AI answer ·/);
+  view.receive({ type: 'unified', model, analysisFingerprint: 'a2', modelFingerprint: 'm1' });
+  await web.settled();
+  assert.equal(container.find('aside')[0].querySelector('.unified-answer'), undefined);
 });

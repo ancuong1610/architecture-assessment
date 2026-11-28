@@ -275,7 +275,11 @@ function createGitView({ send, redraw }) {
           mark.setAttribute('aria-hidden', 'true')
           control.append(mark)
         }
-        if (label === 'Overlap') control.title = 'Heuristic based on shared Level 1 boxes'
+        const mapView = overview?.boxView === 'map'
+        if (label === 'Overlap') control.title = mapView ? 'Heuristic based on shared boxes of the Architecture map' : 'Heuristic based on shared Level 1 boxes (package view)'
+        if (label === 'Boxes touched') control.title = mapView
+          ? 'Boxes of the Architecture map. Tests and documents are counted in the Files tooltip, not drawn as boxes.'
+          : 'Boxes of the package model (package view): no Architecture map was available.'
         cell.append(control)
         header.append(cell)
       }
@@ -318,7 +322,8 @@ function createGitView({ send, redraw }) {
         cell(branch.authors.join(', ') || '—')
         cell(relativeDate(branch.lastCommit), branch.lastCommit)
         cell(`+${branch.aheadBehind.ahead} / −${branch.aheadBehind.behind}`)
-        cell(branch.files.length)
+        const evidence = branch.evidenceFiles
+        cell(branch.files.length, evidence ? `${plural(evidence.tests, 'test file')}, ${plural(evidence.docs, 'document')} (not boxes)` : undefined)
         const boxes = cell()
         for (const id of branch.boxes) {
           const chip = element('span', 'git-chip', titleOf(id))
@@ -328,11 +333,12 @@ function createGitView({ send, redraw }) {
         if (branch.outsideMap) {
           const chip = element('span', 'git-chip git-outside-map-chip', `outside map (${branch.outsideMap})`)
           chip.title = `${plural(branch.outsideMap, 'changed file')} outside the map`
+          if (overview?.boxView === 'map') chip.textContent = `Not on the map (${branch.outsideMap})`
           boxes.append(chip)
         }
         if (!branch.boxes.length && !branch.outsideMap) boxes.textContent = '—'
         const overlap = branch.overlaps.map(({ branch, boxes }) => `${refLabel(branch)} · ${boxes.map(titleOf).join(', ')}`)
-        cell(branch.overlaps.length || '—', ['Heuristic based on shared Level 1 boxes', ...overlap].join('\n'))
+        cell(branch.overlaps.length || '—', [overview?.boxView === 'map' ? 'Heuristic based on shared boxes of the Architecture map' : 'Heuristic based on shared Level 1 boxes (package view)', ...overlap].join('\n'))
         cell(conflictText(branch.conflict), branch.conflict.files?.join('\n'))
         if (/^https?:\/\//i.test(branch.pr?.url || '')) {
           const link = element('a', '', '#' + branch.pr.number)

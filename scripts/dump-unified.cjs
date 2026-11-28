@@ -9,7 +9,7 @@ const { readJson } = require('../src/snapshot.cjs');
 const { composeComparison } = require('../src/unified-compare.cjs');
 const { loadUnifiedIntent } = require('../src/unified-intent.cjs');
 const { composeUnified } = require('../src/unified-model.cjs');
-const { prepareUnifiedSide, attachTestFiles, unifiedOverview } = require('../src/unified-evidence.cjs');
+const { prepareUnifiedSide, attachTestFiles, attachUnanalysedFiles, unifiedOverview } = require('../src/unified-evidence.cjs');
 const { createDocStructureLoader, attachDocStructure } = require('../src/doc-structure.cjs');
 const { verifiesWorkspaceImport } = require('../src/unified-tab.cjs');
 
@@ -46,6 +46,7 @@ async function main() {
     result = composeUnified({ ...head, model: head.runtimeModel ?? model });
   }
   await attachTestFiles(result, head.proof);
+  await attachUnanalysedFiles(result, head);
   const intent = await loadUnifiedIntent(repo, result);
   let docs;
   if (verified) {

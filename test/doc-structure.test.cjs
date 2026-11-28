@@ -134,10 +134,10 @@ test('attaches catalogs and READMEs by coverage, purity, and then the higher box
   assert.equal(result.byBox.ghost, undefined);
   assert.deepEqual(result.withoutCode.map(x => x.id), ['MOD-EMPTY', 'MOD-ABSENT']);
   assert.deepEqual(result.stepCounts, {
-    'call recorded': 1, HTTP: 0, 'module has no analysed code': 1, 'no call recorded': 2, 'no HTTP call recorded': 1
+    'module call recorded': 1, 'module HTTP recorded': 0, 'module has no analysed code': 1, 'no call recorded': 2, 'no HTTP call recorded': 1
   });
   assert.deepEqual(result.byBox.api.steps.map(s => [s.status, s.site?.line]), [
-    ['no HTTP call recorded', undefined], ['call recorded', 20], ['module has no analysed code', undefined],
+    ['no HTTP call recorded', undefined], ['module call recorded', 20], ['module has no analysed code', undefined],
     ['no call recorded', undefined], ['no call recorded', undefined]
   ]);
   assert.deepEqual(result.undescribedCalls.map(({ from, to, site }) => [from, to, site.line]), [['MOD-LOGIC', 'MOD-DATA', 5]]);
@@ -195,9 +195,9 @@ test('HTTP use-case steps require a cited path from the recorded handler into th
 
   await t.test('cites the client and the call from a handler in a separate adapter', () => {
     const step = attach([[handler, target, moduleSite]]);
-    assert.deepEqual(step, { ...structure.steps[0], status: 'HTTP', site: route, moduleCall: moduleSite });
+    assert.deepEqual(step, { ...structure.steps[0], status: 'module HTTP recorded', site: route, moduleCall: moduleSite });
     for (const line of [9, 11]) {
-      assert.equal(attach([[handler, target, moduleSite]], { ...route, handler: { file: adapter, line } }).status, 'HTTP');
+      assert.equal(attach([[handler, target, moduleSite]], { ...route, handler: { file: adapter, line } }).status, 'module HTTP recorded');
     }
   });
   await t.test('requires a call by the handler itself', () => {
@@ -215,7 +215,7 @@ test('HTTP use-case steps require a cited path from the recorded handler into th
   });
   await t.test('cites one private same-file helper hop', () => {
     const step = attach([[handler, helper, helperSite], [helper, target, helperModuleSite]]);
-    assert.deepEqual(step, { ...structure.steps[0], status: 'HTTP', site: route,
+    assert.deepEqual(step, { ...structure.steps[0], status: 'module HTTP recorded', site: route,
       helperCall: helperSite, moduleCall: helperModuleSite });
     assert.equal(attach([[handler, other, helperSite], [other, target, { file: adapter, line: 21 }]]).status,
       'no HTTP call recorded');
@@ -265,4 +265,28 @@ test('a documented test folder without analysed code is not a module without cod
   const result = attachDocStructure({ nodes }, { catalog, readmes: [], steps: [] },
     { files: new Map([['web/app.js', {}]]), edges: [] });
   assert.deepEqual(result.withoutCode.map(entry => entry.directory), ['svc/x']);
+});
+
+test('a README that names a file describes the one box below it that holds the file', async t => {
+  const { write, root, load } = await fixture(t);
+  await write('app/README.md', ['# App', '', 'A shell.', '', '`root.tsx` owns the application shell and the theme provider.',
+    'It is not `index.ts`. See `api.ts` and `util.ts` too, plus `missing.ts`.', '', '- twin.ts: appears in two folders.'].join('\n'));
+  const structure = await load(root);
+  const files = ['app/root.tsx', 'app/lib/api.ts', 'app/lib/util.ts', 'app/a/twin.ts', 'app/b/twin.ts', 'other/util.ts'];
+  const node = (id, list, extra) => ({ id, files: list, ...extra });
+  const nodes = [
+    node('app', files.slice(0, 5), { source: 'runtime', kind: 'app' }),
+    node('shell', [files[0]], { parent: 'app' }), node('lib', files.slice(1, 3), { parent: 'app' }),
+    node('lib-api', [files[1]], { parent: 'lib' }), node('a', [files[3]], { parent: 'app' }), node('b', [files[4]], { parent: 'app' }),
+    node('other', ['other/util.ts'])
+  ];
+  const analysis = { files: new Map(files.map(file => [file, {}])), edges: [] };
+  const result = attachDocStructure({ nodes, flows: [] }, structure, analysis, new WeakMap());
+  assert.deepEqual(result.byBox.shell.mentions.map(({ doc, line, text }) => [doc, line, text]),
+    [['app/README.md', 5, 'root.tsx owns the application shell and the theme provider.']]);
+  assert.match(result.byBox['lib-api'].mentions[0].text, /^See api\.ts and util\.ts too/);
+  assert.match(result.byBox.lib.mentions[0].text, /^See api\.ts and util\.ts too/);
+  assert.equal(result.byBox.a, undefined);
+  assert.equal(result.byBox.b, undefined);
+  assert.equal(result.byBox.other, undefined);
 });

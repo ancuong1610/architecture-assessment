@@ -384,7 +384,7 @@ test('file comparison, Swap, and Stop keep evidence with the correct analysis', 
 
   const { model: compared, comparisonId } = messages.findLast(message => message.type === 'unified');
   const open = (side, id) => tab.receive({ type: 'unified-open-code', file, line: 1, side, comparisonId: id });
-  assert.deepEqual(compared.comparison, { base: analysisPath, head: exported });
+  assert.deepEqual(compared.comparison, { base: analysisPath, head: exported, safeModeLoss: null });
   assert.ok(compared.nodes.some(node => node.change.reasons.some(reason => reason.file === file && reason.side === 'head')));
   await open('head', comparisonId);
   assert.equal(shown.length, 0);
@@ -396,7 +396,7 @@ test('file comparison, Swap, and Stop keep evidence with the correct analysis', 
   await open('head', comparisonId);
   await swapping;
   assert.equal(shown.length, 1);
-  assert.deepEqual(messages.at(-1).model.comparison, { base: exported, head: analysisPath });
+  assert.deepEqual(messages.at(-1).model.comparison, { base: exported, head: analysisPath, safeModeLoss: null });
   await open('head', comparisonId);
   assert.equal(shown.length, 1);
   await open('head', messages.at(-1).comparisonId);
@@ -760,4 +760,57 @@ test('explain reports a missing engine CLI and can be cancelled while running', 
   await tab.receive(request);
   assert.match(messages.at(-1).message, /The claude CLI was not found/);
   vscode.workspace.getConfiguration = original;
+});
+
+test('remembers the map view per workspace and restores it on the first local publish only', async t => {
+  const stored = new Map();
+  const workspaceState = { get: key => stored.get(key), async update(key, value) { stored.set(key, value); } };
+  const first = await fixture(t, undefined, undefined, undefined, { workspaceState });
+  await first.write(analysisPath, analysis);
+  const state = { expanded: ['box:@runtime/web', 'cb:2.1'], scope: 'cb:2.1', selected: ['cb:2.1.10'], edgeMode: 'focused', showReferences: true };
+  await first.tab.receive({ type: 'unified-view-state', state });
+  const keys = [...stored.keys()];
+  assert.equal(keys.length, 1);
+  assert.ok(keys[0].includes(first.root));
+  assert.deepEqual(stored.get(keys[0]), state);
+  for (const bad of [null, [], { ...state, expanded: 'x' }, { ...state, selected: Array(501).fill('a') }, { ...state, expanded: [1] },
+    { ...state, scope: 4 }, { ...state, edgeMode: undefined }, { ...state, showReferences: 'yes' }]) {
+    await first.tab.receive({ type: 'unified-view-state', state: bad });
+  }
+  assert.deepEqual(stored.get(keys[0]), state);
+  first.tab.dispose();
+
+  const later = await fixture(t, undefined, first.root, undefined, { workspaceState });
+  await later.ready();
+  assert.deepEqual(later.messages[0].viewState, state);
+  await later.tab.receive({ type: 'unified-ready' });
+  assert.equal(later.messages.at(-1).viewState, undefined);
+
+  const other = await fixture(t, undefined, undefined, undefined, { workspaceState });
+  await other.write(analysisPath, analysis);
+  await other.ready();
+  assert.equal(other.messages[0].viewState, undefined);
+});
+
+test('askContext hands Ask the map on screen with its fingerprints, and nothing while a comparison is shown', async t => {
+  const { tab, ready, write, messages } = await fixture(t);
+  assert.equal(tab.askContext(), undefined);
+  await write(analysisPath, analysis);
+  await write('web/handlers.js', '\n'.repeat(6) + ' route();');
+  await ready();
+  const shown = messages.at(-1);
+  const context = tab.askContext();
+  assert.equal(context.model, shown.model);
+  assert.equal(context.analysisFingerprint, shown.analysisFingerprint);
+  assert.equal(context.modelFingerprint, shown.modelFingerprint ?? null);
+  const { askCodexFocus } = require('../src/codex-focus.cjs');
+  const known = context.model.nodes[0].id;
+  let prompt;
+  const focus = await askCodexFocus(undefined, 'What does the API do?', { engine: 'claude', unified: context,
+    run: async (engine, text) => { prompt = text; return { nodes: [known], version: 1, title: 'API', summary: 'It routes requests.' }; } });
+  assert.deepEqual(focus.nodes, [known]);
+  assert.equal(focus.analysisFingerprint, shown.analysisFingerprint);
+  assert.ok(JSON.parse(prompt.split('\n').at(-1)).map.boxes.some(item => item.id === known));
+  tab.dispose();
+  assert.equal(tab.askContext(), undefined);
 });

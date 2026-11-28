@@ -56,8 +56,9 @@ test('site-less relations do not put outside components under Shared code', () =
   data.edges.find(row => row[1] === 'run')[2] = [];
   const unified = composeUnified(options({ analysis: parseAnalysis(data) }));
   const node = unified.nodes.find(node => node.id === outside);
-  assert.equal(node.title, 'No recorded calls from the running system');
-  assert.equal(node.description, 'Static analysis coverage is partial (7 analyzed of 8 files, 1 not analyzed).');
+  assert.equal(node.title, 'Tools and scripts');
+  assert.equal(node.description, 'Static analysis recorded no calls between these and the running system. ' +
+    'Coverage is partial (7 analyzed of 8 files, 1 not analyzed).');
   assert.deepEqual(node.children, ['cb:11']);
   assert.equal(unified.nodes.some(node => node.id === shared), false);
   const inferred = edge(visibleGraph(unified), web, outside, 'inferred');
@@ -416,4 +417,152 @@ test('names a multi-file loose bucket after its folder and keeps product helpers
   assert.equal(node.title, 'Resource Management \u00b7 top-level files');
   assert.equal(node.files.length, 3);
   assert.equal(node.supportFiles, undefined);
+});
+
+test('counts one location once when a class edge and a constructor edge share it', () => {
+  const data = structuredClone(fixture.analysis);
+  data.files['tools/run.js'].methods.Run = [10, 20, 'CLASS', 'method-hash', 'runClass'];
+  data.components.find(component => component.component_id === '11').file_methods.push('runClass');
+  data.edges.push(['inner', 'runClass', [[9, 6]]]);
+  const analysis = parseAnalysis(data);
+  const siteKinds = new WeakMap();
+  for (const row of analysis.edges) for (const found of row.sites) {
+    siteKinds.set(found, row.to.id === 'runClass' ? 'reference' : 'call');
+  }
+  const unified = composeUnified(options({ analysis, siteKinds }));
+  const relation = unified.relations.find(row => row.analysisLabel === 'runs tool');
+  assert.deepEqual(relation.kindCounts, { call: 1, render: 0, reference: 0, unknown: 0 });
+  const runs = edge(visibleGraph(unified), web, shared, 'calls');
+  assert.equal(runs.siteCount, 1);
+  assert.equal(runs.sites.length, 1);
+  assert.equal(runs.sites[0].kind, 'call');
+  assert.deepEqual(runs.sites[0].targets.map(target => target.id).sort(), ['run', 'runClass']);
+});
+
+test('lists a relation the engine declares at two scopes once', () => {
+  const data = structuredClone(fixture.analysis);
+  const feeds = { src_id: '2.1.2', dst_id: '2.1.10', relation: 'feeds', is_static: true, key_edges: [] };
+  data.components_relations.push(feeds);
+  data.components[data.components.length - 1].components.find(component => component.component_id === '2.1')
+    .components_relations.push({ ...feeds });
+  const analysis = parseAnalysis(data);
+  assert.equal(analysis.relations.filter(row => row.label === 'feeds').length, 2);
+  const labelled = composeUnified(options({ analysis })).relations.filter(row => row.label === 'feeds');
+  assert.equal(labelled.length, 1);
+});
+
+test('a group with one wrapper component shows the wrapper parts directly', () => {
+  const data = structuredClone(fixture.analysis);
+  data.files['libs/a.js'] = { content_hash: 'h', module_hash: 'm', methods: { la: [1, 5, 'FUNCTION', 'h', 'la'] } };
+  data.files['libs/b.js'] = { content_hash: 'h', module_hash: 'm', methods: { lb: [1, 5, 'FUNCTION', 'h', 'lb'] } };
+  data.components = data.components.filter(component => component.component_id !== '11');
+  data.components_relations = data.components_relations.filter(row => row.dst_id !== '11');
+  data.edges = data.edges.filter(row => row[1] !== 'run');
+  delete data.files['tools/run.js'];
+  delete data.files['web-other/uncovered.js'];
+  const part = (id, name, member) => ({ component_id: id, name, description: name, can_expand: false,
+    file_methods: [member], key_entities: [], components: [], components_relations: [] });
+  data.components.push({ component_id: '12', name: 'Packages', description: 'Wrapper', can_expand: true, file_methods: [],
+    key_entities: [], components: [part('12.1', 'Alpha', 'la'), part('12.2', 'Beta', 'lb')], components_relations: [] });
+  data.edges.push(['inner', 'la', [[10, 1]]]);
+  data.components_relations.push({ src_id: '2.1.10', dst_id: '12.1', relation: 'uses lib', is_static: true, key_edges: [] });
+  const unified = composeUnified(options({ analysis: parseAnalysis(data) }));
+  const group = unified.nodes.find(node => node.id === shared);
+  assert.deepEqual(group.children, ['cb:12.1', 'cb:12.2']);
+  assert.equal(unified.nodes.some(node => node.id === 'cb:12'), false);
+  assert.equal(unified.nodes.find(node => node.id === 'cb:12.1').parent, shared);
+  assert.ok(edge(visibleGraph(unified, { expanded: [shared], mode: 'all' }), web, 'cb:12.1', 'calls'));
+});
+
+function withoutCalls() {
+  const data = structuredClone(fixture.analysis);
+  data.components_relations.find(row => row.relation === 'runs tool').is_static = false;
+  data.edges.find(row => row[1] === 'run')[2] = [];
+  return parseAnalysis(data);
+}
+const manifest = (file, name, dependencies = []) => ({ file, name, dependencies });
+
+test('a workspace package declared by a runtime app is Shared code even with no recorded calls', () => {
+  const unified = composeUnified(options({ analysis: withoutCalls(), manifests: [
+    manifest('web/package.json', '@x/web', ['@x/tools', '@x/other', 'react']),
+    manifest('tools/package.json', '@x/tools'), manifest('web-other/package.json', '@x/other')
+  ] }));
+  const node = unified.nodes.find(node => node.id === 'cb:11');
+  assert.equal(node.parent, shared);
+  assert.equal(node.sharedBy, 'manifest');
+  assert.deepEqual(node.declaredBy, [{ title: 'Web app', file: 'web/package.json' }]);
+  assert.equal(unified.nodes.some(node => node.id === outside), false);
+});
+
+test('an undeclared package, or one declared by only part of a component, stays outside', () => {
+  const none = composeUnified(options({ analysis: withoutCalls(), manifests: [
+    manifest('web/package.json', '@x/web', ['react']), manifest('tools/package.json', '@x/tools')] }));
+  assert.equal(none.nodes.find(node => node.id === 'cb:11').parent, outside);
+  const partial = composeUnified(options({ analysis: withoutCalls(), manifests: [
+    manifest('web/package.json', '@x/web', ['@x/tools']), manifest('tools/package.json', '@x/tools')] }));
+  assert.equal(partial.nodes.find(node => node.id === 'cb:11').parent, outside);
+});
+
+test('a package declared through another declared package is shared; recorded calls are labelled calls', () => {
+  const nested = composeUnified(options({ analysis: withoutCalls(), manifests: [
+    manifest('web/package.json', '@x/web', ['@x/tools']), manifest('tools/package.json', '@x/tools', ['@x/other']),
+    manifest('web-other/package.json', '@x/other')] }));
+  assert.equal(nested.nodes.find(node => node.id === 'cb:11').sharedBy, 'manifest');
+  assert.equal(composeUnified(options()).nodes.find(node => node.id === 'cb:11').sharedBy, 'calls');
+});
+
+test('parseManifest keeps the name and every dependency field and rejects bad JSON', () => {
+  const { parseManifest } = require('../src/unified-model.cjs');
+  assert.deepEqual(parseManifest('a/package.json', JSON.stringify({ name: 'a', dependencies: { b: 'workspace:*' },
+    devDependencies: { c: '1' }, peerDependencies: { d: '1' } })), { file: 'a/package.json', name: 'a', dependencies: ['b', 'c', 'd'] });
+  assert.equal(parseManifest('a/package.json', '{'), null);
+});
+
+// A component whose files straddle two folders: ports.py sits beside the kernel files, not with its cluster.
+const strayAnalysis = ({ kernel = true } = {}) => {
+  const file = id => ({ content_hash: 'h', module_hash: 'm', methods: { [id]: [1, 9, 'FUNCTION', 'mh', id] } });
+  const tree = (id, name, members, children = [], relations = []) => ({
+    component_id: id, name, description: name + ' description', can_expand: children.length > 0,
+    file_methods: members, key_entities: [], components: children, components_relations: relations
+  });
+  return {
+    metadata: { format_version: 'v1', generated_at: '2026-01-01', repo_name: 'example', depth_level: 3,
+      file_coverage_summary: { total_files: 6, analyzed: 6, not_analyzed: 0, not_analyzed_by_reason: {} } },
+    description: 'Strays',
+    files: { 'res/order/o1.py': file('o1'), 'res/order/o2.py': file('o2'), 'res/ports.py': file('ports'),
+      'res/k1.py': file('k1'), 'res/k2.py': file('k2'), 'res/inv/i1.py': file('i1'), 'res/inv/i2.py': file('i2') },
+    components: [tree('1', 'Res', null, [
+      tree('1.1', 'Orders', ['o1', 'o2', 'ports']),
+      ...(kernel ? [tree('1.2', 'Loose Files in res', ['k1', 'k2'])] : []),
+      tree('1.3', 'Inventory', ['i1', 'i2'])
+    ])],
+    components_relations: [
+      { src_id: '1.3', dst_id: '1.1', relation: 'uses', is_static: true, key_edges: [] },
+      ...(kernel ? [{ src_id: '1.3', dst_id: '1.2', relation: 'uses', is_static: true, key_edges: [] }] : [])
+    ],
+    edges: [['i1', 'ports', [[3, 1]]], ['i2', 'o1', [[4, 1]]]]
+  };
+};
+const strayOptions = overrides => ({ model: undefined, analysis: parseAnalysis(strayAnalysis(overrides)) });
+
+test('a file clustered away from its folder moves to the sibling box that holds that folder', () => {
+  const unified = composeUnified(strayOptions());
+  const nodes = new Map(unified.nodes.map(node => [node.id, node]));
+  assert.deepEqual(nodes.get('cb:1.1').files, ['res/order/o1.py', 'res/order/o2.py']);
+  assert.deepEqual(nodes.get('cb:1.1').methods, ['o1', 'o2']);
+  assert.deepEqual(nodes.get('cb:1.1').movedOut, [{ file: 'res/ports.py', to: 'cb:1.2', toTitle: 'Res · top-level files' }]);
+  assert.deepEqual(nodes.get('cb:1.2').files, ['res/k1.py', 'res/k2.py', 'res/ports.py']);
+  assert.deepEqual(nodes.get('cb:1.2').movedIn, [{ file: 'res/ports.py', from: 'cb:1.1', fromTitle: 'Orders' }]);
+  assert.equal(nodes.get('cb:1.1').strays, undefined);
+  const edges = projectGraph(unified, { expanded: ['cb:1'], mode: 'all', siteLimit: Infinity, separateInferred: true }).edges;
+  assert.equal(edges.find(edge => edge.from === 'cb:1.3' && edge.to === 'cb:1.2').siteCount, 1);
+  assert.equal(edges.find(edge => edge.from === 'cb:1.3' && edge.to === 'cb:1.1').siteCount, 1);
+});
+
+test('a stray with no sibling for its folder stays in its component and is flagged', () => {
+  const unified = composeUnified(strayOptions({ kernel: false }));
+  const orders = unified.nodes.find(node => node.id === 'cb:1.1');
+  assert.deepEqual(orders.files, ['res/order/o1.py', 'res/order/o2.py', 'res/ports.py']);
+  assert.deepEqual(orders.strays, ['res/ports.py']);
+  assert.equal(orders.movedOut, undefined);
 });

@@ -90,9 +90,29 @@ const byLocation = (a, b) => byId(a.file ?? '', b.file ?? '') || (a.line ?? 0) -
   byId(a.revisionSide ?? '', b.revisionSide ?? '');
 const hasLine = site => site.file && Number.isSafeInteger(site.line) && site.line > 0;
 
+// One analysis location can carry several edges (a class and its constructor). It is one site.
+const kindRank = { call: 4, render: 3, reference: 2, unknown: 1 };
+const rankOf = site => kindRank[site.kind] ?? 0;
+const siteLocationKey = row => JSON.stringify([row.file, row.line, row.column, row.side, row.revisionSide, row.handler]);
+const targetOf = ({ id, qualifiedName, file, line } = {}) => id === undefined ? undefined : { id, qualifiedName, file, line };
+function mergeSite(prior, row) {
+  const winner = rankOf(row) > rankOf(prior) ? row : prior;
+  const targets = [...(prior.targets ?? []), ...(row.targets ?? [])];
+  const seen = new Set();
+  return { ...winner, ...(targets.length && { targets: targets.filter(target => !seen.has(target.id) && seen.add(target.id)) }) };
+}
+function distinctSites(rows) {
+  const found = new Map();
+  for (const row of rows) {
+    const key = siteLocationKey(row);
+    found.set(key, found.has(key) ? mergeSite(found.get(key), row) : row);
+  }
+  return [...found.values()];
+}
+
 const callKindCounts = sites => {
   const counts = { call: 0, render: 0, reference: 0, unknown: 0 };
-  for (const site of sites) counts[site.kind]++;
+  for (const site of distinctSites(sites)) counts[site.kind]++;
   return counts;
 };
 
@@ -122,7 +142,42 @@ function rankComponentFiles(analysis, siteKinds) {
   };
 }
 
-function composeUnified({ model, analysis, componentBoxes, siteKinds, readmeDescription }) {
+const manifestDependencyFields = ['dependencies', 'devDependencies', 'peerDependencies'];
+// A package.json reduced to what the Shared code rule needs: its name and the packages it declares.
+function parseManifest(file, text) {
+  let data;
+  try { data = JSON.parse(text); } catch { return null; }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const dependencies = unique(manifestDependencyFields.flatMap(field =>
+    data[field] && typeof data[field] === 'object' ? Object.keys(data[field]) : []));
+  return { file, ...(typeof data.name === 'string' && data.name && { name: data.name }), dependencies };
+}
+
+// Workspace packages that the manifest of a runtime app (or of a package it declares) depends on.
+function declaredPackages(manifests, apps) {
+  const byName = new Map(manifests.filter(manifest => manifest.name).map(manifest => [manifest.name, manifest]));
+  const byFile = new Map(manifests.map(manifest => [manifest.file, manifest]));
+  const declared = new Map();
+  for (const app of apps) {
+    const manifest = byFile.get(app.folder === '.' ? 'package.json' : app.folder + '/package.json');
+    if (!manifest) continue;
+    const pending = [...manifest.dependencies];
+    const seen = new Set();
+    while (pending.length) {
+      const name = pending.pop();
+      const target = byName.get(name);
+      if (!target || seen.has(name)) continue;
+      seen.add(name);
+      if (!declared.has(name)) declared.set(name, { dir: target.file.replace(/\/?[^/]*$/, ''), by: [] });
+      const by = declared.get(name).by;
+      if (!by.some(entry => entry.file === manifest.file)) by.push({ title: app.title, file: manifest.file });
+      pending.push(...target.dependencies);
+    }
+  }
+  return [...declared.values()].filter(({ dir }) => dir && dir !== '.');
+}
+
+function composeUnified({ model, analysis, componentBoxes, siteKinds, readmeDescription, manifests = [] }) {
   const nodes = new Map();
   const hasRuntime = model?.meta?.runtimeDetected === true;
   const sharedId = runtimePrefix + '@shared';
@@ -142,7 +197,7 @@ function composeUnified({ model, analysis, componentBoxes, siteKinds, readmeDesc
     });
     const folder = node.id.slice(runtimePrefix.length);
     if (['app', 'service', 'folder', 'package'].includes(node.kind) && folder && !folder.startsWith('@')) {
-      scopes.push({ id: node.id, folder });
+      scopes.push({ id: node.id, folder, kind: node.kind });
     }
   }
   scopes.sort((a, b) => (b.folder === '.' ? 0 : b.folder.length) - (a.folder === '.' ? 0 : a.folder.length) ||
@@ -239,6 +294,56 @@ function composeUnified({ model, analysis, componentBoxes, siteKinds, readmeDesc
   }
   const resolved = id => { while (replaced.has(id)) id = replaced.get(id); return id; };
 
+  // The analysis can cluster a file into a component whose other files live in another folder. Re-home such a
+  // stray into the sibling box that holds that folder, and say so on both boxes.
+  const methodOwner = new Map();
+  const fileOwner = new Map();
+  const dirOf = file => file.split('/').slice(0, -1).join('/');
+  const homeOf = files => {
+    const counts = new Map();
+    for (const file of files) counts.set(dirOf(file), (counts.get(dirOf(file)) ?? 0) + 1);
+    const [best] = [...counts].sort(([a, x], [b, y]) => y - x || byId(a, b));
+    return best && best[1] * 2 > files.length ? best[0] : undefined;
+  };
+  const underDir = (file, dir) => dir === '' || file.startsWith(dir + '/');
+  const hasChildren = id => [...nodes.values()].some(node => node.parent === id);
+  const codeLeaves = [...nodes.values()].filter(node => node.source === 'codeboarding' && !hasChildren(node.id))
+    .sort((a, b) => byId(a.id, b.id));
+  for (const leaf of codeLeaves) {
+    if (leaf.files.length < 2) continue;
+    const home = homeOf(leaf.files);
+    if (home === undefined) continue;
+    const strays = leaf.files.filter(file => !underDir(file, home));
+    if (!strays.length) continue;
+    const siblings = codeLeaves.filter(node => node !== leaf && node.parent === leaf.parent && node.files.length)
+      .map(node => ({ node, home: homeOf(node.files) }));
+    const unplaced = [];
+    for (const file of strays) {
+      const targets = siblings.filter(({ home: other }) => other === dirOf(file));
+      if (targets.length !== 1) { unplaced.push(file); continue; }
+      const { node: dest } = targets[0];
+      const moving = new Set(analysis.files.get(file)?.methods ?? []);
+      leaf.files = leaf.files.filter(item => item !== file);
+      leaf.methods = leaf.methods.filter(method => !moving.has(method));
+      dest.files = unique([...dest.files, file]);
+      dest.methods = unique([...dest.methods, ...moving]);
+      for (const method of moving) methodOwner.set(method, dest.id);
+      fileOwner.set(file, dest.id);
+      (leaf.movedOut ??= []).push({ file, to: dest.id, toTitle: dest.title });
+      (dest.movedIn ??= []).push({ file, from: leaf.id, fromTitle: leaf.title });
+      // A generated loose-bucket description lists its files; rebuild it so the count stays true.
+      if (dest.analysisTitle) {
+        const rebuilt = looseBucket({ title: dest.analysisTitle, description: '' }, dest.files);
+        if (rebuilt.description && /^Files directly in /.test(dest.description ?? '')) dest.description = rebuilt.description;
+      }
+    }
+    if (unplaced.length) leaf.strays = unplaced;
+    if (leaf.movedOut) {
+      const gone = new Set(leaf.movedOut.map(item => item.file));
+      leaf.keyEntities = leaf.keyEntities?.filter(entity => !gone.has(entity.file));
+    }
+  }
+
   // Provisional group so common ancestors behave as before; members are reclassified below.
   const outsideMembers = [...nodes.values()].filter(node => node.parent === outside);
   if (outsideMembers.length) {
@@ -250,12 +355,19 @@ function composeUnified({ model, analysis, componentBoxes, siteKinds, readmeDesc
   function callEndpoint(component, ref) {
     const leaf = analysis.ownerOfMethod(ref?.id);
     if (leaf) {
-      const id = resolved(componentId(leaf));
+      const id = methodOwner.get(ref.id) ?? resolved(componentId(leaf));
       return nodes.has(id) ? id : undefined;
     }
     return commonAncestor(nodes, covers.get(component) ?? []);
   }
-  const relations = analysis.relations.map(relation => {
+  // The engine declares one leaf relation at the root and again at the parent scope, with the same edges.
+  const declared = new Set();
+  const distinctRelations = analysis.relations.filter(relation => {
+    const key = JSON.stringify([relation.from, relation.to, relation.label, relation.isStatic,
+      relation.edges.map(edge => edge.id).sort(), (relation.keyEdges ?? []).map(edge => [edge.id, edge.label]).sort()]);
+    return !declared.has(key) && declared.add(key);
+  });
+  const relations = distinctRelations.map(relation => {
     const projections = new Map();
     const classifyEdges = edges => !siteKinds ? edges : edges.map(edge => ({ ...edge,
       sites: edge.sites.map(site => ({ ...site, kind: siteKinds.get(site) ?? 'unknown' }))
@@ -286,14 +398,34 @@ function composeUnified({ model, analysis, componentBoxes, siteKinds, readmeDesc
       if (member) called.add(member);
     }
   }
+  // Safe-static analysis resolves no calls across workspace packages. A package declared as a dependency
+  // of a runtime app by its manifest is shared code even when no call was recorded.
+  const manifestPackages = declaredPackages(manifests, scopes.filter(scope => ['app', 'service'].includes(scope.kind))
+    .map(scope => ({ folder: scope.folder, title: nodes.get(scope.id).title })));
+  for (const member of outsideMembers) {
+    if (called.has(member.id)) {
+      member.sharedBy = 'calls';
+      continue;
+    }
+    // A component may keep its files in its parts, so read the whole subtree.
+    const files = unique([...nodes.values()].filter(node => ancestors(nodes, node.id).includes(member.id))
+      .flatMap(node => node.files));
+    const owners = files.map(file => manifestPackages.find(({ dir }) => file.startsWith(dir + '/')));
+    if (!files.length || owners.some(owner => !owner)) continue;
+    called.add(member.id);
+    member.sharedBy = 'manifest';
+    member.declaredBy = [...new Set(owners)].flatMap(owner => owner.by).filter((entry, index, all) =>
+      all.findIndex(other => other.file === entry.file) === index);
+  }
   nodes.delete(outside);
   const { analyzed, total_files: total, not_analyzed: skipped } = analysis.coverage;
   const metric = value => Number.isFinite(value) ? value : 'not reported';
   const groups = [
     [explicitShared ? sharedId : shared, 'Shared code', 'Called from the running system',
       outsideMembers.filter(node => called.has(node.id))],
-    [outside, 'No recorded calls from the running system',
-      `Static analysis coverage is partial (${metric(analyzed)} analyzed of ${metric(total)} files, ${metric(skipped)} not analyzed).`,
+    [outside, 'Tools and scripts',
+      'Static analysis recorded no calls between these and the running system. ' +
+      `Coverage is partial (${metric(analyzed)} analyzed of ${metric(total)} files, ${metric(skipped)} not analyzed).`,
       outsideMembers.filter(node => !called.has(node.id))]
   ];
   for (const [id, title, description, members] of groups) {
@@ -304,6 +436,27 @@ function composeUnified({ model, analysis, componentBoxes, siteKinds, readmeDesc
       files: unique(members.flatMap(node => node.files)), methods: unique(members.flatMap(node => node.methods)),
       canExpand: true, source: 'codeboarding', split: false
     });
+    // A group whose only member is a component with parts adds no level: its parts become the group's.
+    const group = nodes.get(id);
+    for (;;) {
+      const kids = [...nodes.values()].filter(node => node.parent === group.id);
+      const [only] = kids;
+      if (kids.length !== 1 || only.source !== 'codeboarding' ||
+        ![...nodes.values()].some(node => node.parent === only.id)) break;
+      for (const node of nodes.values()) if (node.parent === only.id) {
+        node.parent = group.id;
+        if (only.sharedBy) Object.assign(node, { sharedBy: only.sharedBy, ...(only.declaredBy && { declaredBy: only.declaredBy }) });
+      }
+      if (group.componentDescription === undefined) group.componentDescription = only.description;
+      if (only.keyEntities?.length) group.keyEntities = (group.keyEntities ?? []).concat(only.keyEntities);
+      nodes.delete(only.id);
+      replaced.set(only.id, group.id);
+      for (const [component, boxes] of covers) covers.set(component, unique(boxes.map(box => box === only.id ? group.id : box)));
+      for (const relation of relations) for (const projection of relation.projections) {
+        if (projection.from === only.id) projection.from = group.id;
+        if (projection.to === only.id) projection.to = group.id;
+      }
+    }
   }
   const children = new Map();
   for (const node of nodes.values()) {
@@ -345,7 +498,8 @@ function composeUnified({ model, analysis, componentBoxes, siteKinds, readmeDesc
       const projections = new Map();
       function attributed(site, endpoint) {
         if (!hasLine(site)) return;
-        const candidates = analysis.ownerOfLine(site.file, site.line).map(id => resolved(componentId(id)))
+        const candidates = (fileOwner.has(site.file) ? [fileOwner.get(site.file)] :
+          analysis.ownerOfLine(site.file, site.line).map(id => resolved(componentId(id))))
           .filter(id => ancestors(nodes, id).includes(endpoint));
         return commonAncestor(nodes, candidates);
       }
@@ -357,7 +511,7 @@ function composeUnified({ model, analysis, componentBoxes, siteKinds, readmeDesc
           .filter(({ start, end }) => start <= site.line && site.line <= end)
           .sort((a, b) => (a.end - a.start) - (b.end - b.start) || b.start - a.start || byId(a.id, b.id));
         const component = method && analysis.ownerOfMethod(method.id);
-        const owner = component && resolved(componentId(component));
+        const owner = component && (methodOwner.get(method.id) ?? resolved(componentId(component)));
         return owner && ancestors(nodes, owner).includes(flow.to) ? [{ site, owner, method: method.id }] : [];
       });
       const paired = new Set();
@@ -506,10 +660,14 @@ function visibleGraph(unified, { expanded = [], selected, selectedIds = selected
       const label = calls ? member.label : member.detail || member.label;
       if (label) edge.labels.add(label);
       edge.members.add(member.id);
-      const locations = calls ? edge.sites : edge.evidence;
       for (const row of rows) {
-        const key = JSON.stringify([row.file, row.line, row.column, row.from?.id, row.to?.id, row.side, row.revisionSide, row.handler]);
-        locations.set(key, row);
+        if (calls) {
+          const key = siteLocationKey(row);
+          const next = targetOf(row.to) ? { ...row, targets: [targetOf(row.to)] } : row;
+          edge.sites.set(key, edge.sites.has(key) ? mergeSite(edge.sites.get(key), next) : next);
+        } else {
+          edge.evidence.set(JSON.stringify([row.file, row.line, row.column, row.from?.id, row.to?.id, row.side, row.revisionSide, row.handler]), row);
+        }
       }
     }
   }
@@ -537,6 +695,6 @@ function visibleGraph(unified, { expanded = [], selected, selectedIds = selected
   return { nodes: displayed, edges };
 }
 
-const api = { composeUnified, visibleGraph, rankComponentFiles, isNamedTest, testDirectory, testSupportFile, evidenceOnlyFile };
+const api = { composeUnified, parseManifest, visibleGraph, rankComponentFiles, isNamedTest, testDirectory, testSupportFile, evidenceOnlyFile };
 if (typeof module === 'object' && module.exports) module.exports = api;
 else globalThis.UnifiedModel = api;

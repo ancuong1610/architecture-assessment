@@ -9,7 +9,7 @@ const { git } = require('../src/snapshot.cjs');
 const { parseAnalysis } = require('../src/cb-analysis.cjs');
 const { composeUnified } = require('../src/unified-model.cjs');
 const { composeComparison } = require('../src/unified-compare.cjs');
-const { prepareUnifiedSide, attachTestFiles, unifiedOverview, callSiteClassifier } = require('../src/unified-evidence.cjs');
+const { prepareUnifiedSide, attachTestFiles, attachUnanalysedFiles, ignoreMatcher, unifiedOverview, callSiteClassifier } = require('../src/unified-evidence.cjs');
 const { analysis: fixture } = require('./fixtures/unified-map.cjs');
 
 async function repository(t) {
@@ -280,4 +280,38 @@ test('uses a direct analysed call as test evidence and leaves oversized source l
   await write(root, file, line + ' '.repeat(2 * 1024 * 1024));
   const bounded = composeUnified(await prepareUnifiedSide({ root, analysis }));
   assert.equal(bounded.relations.find(relation => relation.analysisLabel === 'dispatches').kindCounts.unknown, 1);
+});
+
+test('names tracked source files the engine did not analyse on the box that holds their folder', async t => {
+  const root = await repository(t);
+  await git(root, ['init', '-q']);
+  const tracked = ['app/root.tsx', 'app/api.ts', 'app/routes.ts', 'app/old/legacy.ts', 'app/__init__.py',
+    'app/root.test.ts', 'app/notes.md', 'app/sub/vite.config.ts', 'lib/util.js'];
+  for (const file of tracked) await write(root, file, '// source\n');
+  await write(root, 'untracked.ts', '// not tracked\n');
+  await write(root, '.codeboardingignore', 'app/old/\n');
+  await git(root, ['add', ...tracked]);
+  const node = (id, files, extra) => ({ id, files, parent: null, source: 'codeboarding', ...extra });
+  const unified = { nodes: [
+    node('box:@runtime/app', ['app/root.tsx', 'lib/util.js'], { source: 'runtime' }),
+    node('cb:shell', ['app/root.tsx'], { parent: 'box:@runtime/app' }),
+    node('cb:ghost', ['app/root.tsx'], { parent: 'box:@runtime/app', revisionSide: 'base' })
+  ] };
+  const analysis = { files: new Map([['app/root.tsx', {}], ['lib/util.js', {}]]),
+    coverage: { not_analyzed_by_reason: { other: 3, codeboardingignore: 1 } } };
+  await attachUnanalysedFiles(unified, { root, analysis });
+  const found = new Map(unified.nodes.map(item => [item.id, item.unanalysedFiles]));
+  assert.deepEqual(found.get('cb:shell'), ['app/api.ts', 'app/routes.ts']);
+  assert.deepEqual(found.get('box:@runtime/app'), ['app/sub/vite.config.ts']);
+  assert.equal(found.get('cb:ghost'), undefined);
+  const counts = Object.fromEntries(unified.coverageNote.reasons.map(({ id, count }) => [id, count]));
+  assert.deepEqual(counts, { 'no-functions': 3, ignored: 1, 'engine-other': 3, 'engine-codeboardingignore': 1 });
+  assert.match(unified.coverageNote.text, /^3 tracked source files without functions or classes/);
+  assert.match(unified.coverageNote.explanation, /route tables, shared client objects/);
+});
+
+test('the ignore matcher follows the common gitignore forms', () => {
+  const ignored = ignoreMatcher('# comment\nbuild/\n*.gen.ts\n/root-only.js\ndocs/**/draft.ts\n!keep.gen.ts\n');
+  assert.deepEqual(['build/a.ts', 'x/build/b.ts', 'a.gen.ts', 'root-only.js', 'sub/root-only.js', 'docs/a/b/draft.ts',
+    'keep.gen.ts', 'src/app.ts'].map(ignored), [true, true, true, true, false, true, false, false]);
 });

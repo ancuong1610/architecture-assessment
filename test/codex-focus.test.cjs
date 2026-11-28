@@ -212,3 +212,107 @@ test('stops at the time limit or when the caller cancels', async t => {
   t.after(() => clearTimeout(timer));
   await assert.rejects(promise, /cancelled/);
 });
+
+test('the claude engine goes through the injected runner with the same grounded prompt and returns the same reply shape', async () => {
+  const calls = [];
+  const run = async (engine, prompt, options) => {
+    calls.push({ engine, prompt, options });
+    return { nodes: ['file:webhook', 'file:store'], version: 1, title: 'Webhook persistence', summary: 'Calls Store.' };
+  };
+  const focus = await askCodexFocus(graph, 'How does the webhook work?', { engine: 'claude', executable: 'claude-cli', run });
+  assert.deepEqual(focus, { title: 'Webhook persistence', summary: 'Calls Store.', nodes: ['file:webhook', 'file:store'] });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].engine, 'claude');
+  assert.equal(calls[0].options.executable, 'claude-cli');
+  assert.equal(Object.keys(calls[0].options.schema.properties)[0], 'nodes');
+  const data = JSON.parse(calls[0].prompt.split('\n').at(-1));
+  assert.equal(data.question, 'How does the webhook work?');
+  assert.equal(data.map.nodes.length, 180);
+  assert.ok(!calls[0].prompt.includes('PRIVATE_'));
+});
+
+test('the claude engine rejects ungrounded replies, saved chats and cancelled runs', async () => {
+  const run = async () => ({ nodes: ['invented'], version: 1, title: 'bad', summary: '' });
+  await assert.rejects(askCodexFocus(graph, 'Explain webhook', { engine: 'claude', run }),
+    { message: 'Claude returned an invalid focus for this map. Try rephrasing your question.' });
+  await assert.rejects(askCodexFocus(graph, 'Explain webhook', { engine: 'claude', run, sessionId: '01ab0000-0000-7000-8000-0123456789ab', workspaceRoot: '/tmp' }),
+    /only available with the Codex engine/);
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(askCodexFocus(graph, 'Explain webhook', { engine: 'claude', run, signal: controller.signal }), { message: 'Ask Claude was cancelled.' });
+  await assert.rejects(askCodexFocus(graph, 'x', { engine: 'gemini', run }), /codex or claude/);
+});
+
+const { unifiedAskContext } = require('../src/codex-focus.cjs');
+const staff = 'box:@runtime/frontend/apps/staff';
+const backend = 'box:@runtime/backend';
+const unifiedMap = {
+  nodes: [
+    { id: staff, parent: null, kind: 'app', source: 'runtime', title: 'Staff app', files: ['frontend/apps/staff/app/root.tsx'],
+      children: ['cb:1.1'], testFiles: [] },
+    { id: backend, parent: null, kind: 'service', source: 'runtime', title: 'Backend service', files: ['backend/src/api/orders.py'],
+      children: ['cb:2.1'], testFiles: [{ file: 'backend/tests/test_orders.py', primary: true }] },
+    { id: 'box:@runtime/user', parent: null, kind: 'actor', source: 'runtime', title: 'User', files: [], children: [] },
+    { id: 'cb:1.1', parent: staff, kind: 'component', source: 'codeboarding', title: 'Lib', files: ['frontend/apps/staff/app/lib/orders.tsx'], children: [] },
+    { id: 'cb:2.1', parent: backend, kind: 'component', source: 'codeboarding', title: 'Api', files: ['backend/src/api/orders.py'], children: [] }
+  ],
+  flows: [{
+    from: staff, to: backend, kind: 'http', label: 'HTTP',
+    evidence: [{ file: 'frontend/apps/staff/app/lib/orders.tsx', line: 78, handler: { file: 'backend/src/api/orders.py', line: 303, handlerLine: 309 } }],
+    projections: [{ from: 'cb:1.1', to: 'cb:2.1', rows: [] }]
+  }],
+  relations: [{ projections: [{ from: 'cb:1.1', to: 'cb:2.1', rows: [{ file: 'frontend/apps/staff/app/lib/orders.tsx', line: 12, kind: 'call' }] }] }],
+  coverage: { total_files: 10, analyzed: 4, not_analyzed: 6 },
+  coverageNote: { text: 'Files without functions or classes are not analysed.' }
+};
+const unifiedInput = { model: unifiedMap, analysisFingerprint: 'analysis-1', modelFingerprint: 'model-1',
+  docStructure: { byBox: { [staff]: { catalog: { id: 'MOD-SI', name: 'Staff Interaction', responsibility: 'Staff-facing routes' } } } } };
+const question = 'Which parts of the backend does the Staff app depend on?';
+
+test('the unified Ask context carries the Staff app to Backend service HTTP flow with its evidence and unified ids', () => {
+  const { ids, data } = unifiedAskContext(unifiedMap, question, { docStructure: unifiedInput.docStructure });
+  assert.ok(ids.has(staff) && ids.has(backend) && ids.has('cb:2.1'));
+  const flow = data.flows.find(item => item.from === staff && item.to === backend);
+  assert.equal(flow.kind, 'HTTP');
+  assert.deepEqual([flow.fromTitle, flow.toTitle], ['Staff app', 'Backend service']);
+  assert.deepEqual(flow.evidence[0].handler, { file: 'backend/src/api/orders.py', line: 309 });
+  const box = data.boxes.find(item => item.id === backend);
+  assert.equal(box.title, 'Backend service');
+  assert.equal(box.primaryTests, 1);
+  assert.match(data.boxes.find(item => item.id === staff).intent, /MOD-SI · Staff Interaction/);
+  assert.deepEqual(data.relations[0], { from: 'cb:1.1', to: 'cb:2.1', kinds: { call: 1 },
+    sites: [{ file: 'frontend/apps/staff/app/lib/orders.tsx', line: 12 }] });
+  assert.equal(data.coverage.analyzed, 4);
+  assert.match(data.coverage.note, /not analysed/);
+});
+
+test('with a unified map Ask is grounded in it, states that flows are dependencies, and binds the focus to its fingerprints', async () => {
+  const calls = [];
+  const run = async (engine, prompt) => {
+    calls.push(prompt);
+    return { nodes: [staff, backend, 'cb:2.1'], version: 1, title: 'Staff app to backend', summary: '**Staff app** calls the Backend service over HTTP.' };
+  };
+  const focus = await askCodexFocus(undefined, question, { engine: 'claude', run, unified: unifiedInput });
+  assert.deepEqual(focus, { title: 'Staff app to backend', summary: '**Staff app** calls the Backend service over HTTP.',
+    nodes: [staff, backend, 'cb:2.1'], engine: 'Claude', analysisFingerprint: 'analysis-1', modelFingerprint: 'model-1' });
+  const data = JSON.parse(calls[0].split('\n').at(-1));
+  assert.ok(data.map.flows.some(flow => flow.from === staff && flow.to === backend && flow.kind === 'HTTP'));
+  assert.match(calls[0], /count as dependencies/);
+  assert.match(calls[0], /Never claim there is no edge/);
+  assert.ok(!calls[0].includes('"nodes":[{"id":"file:'));
+});
+
+test('a unified focus naming unknown ids, or ids absent from the prompt, is rejected', async () => {
+  const run = async () => ({ nodes: [staff, 'box:@invented'], version: 1, title: 'Bad', summary: 'x' });
+  await assert.rejects(askCodexFocus(undefined, question, { engine: 'claude', run, unified: unifiedInput }),
+    { message: 'Claude returned an invalid focus for this map. Try rephrasing your question.' });
+  // An id of the snapshot graph is not a unified box either.
+  const legacy = async () => ({ nodes: ['file:webhook'], version: 1, title: 'Bad', summary: 'x' });
+  await assert.rejects(askCodexFocus(graph, question, { engine: 'claude', run: legacy, unified: unifiedInput }), /invalid focus/);
+});
+
+test('without a unified map Ask keeps the snapshot graph path', async () => {
+  const run = async () => ({ nodes: ['file:webhook'], version: 1, title: 'Webhook', summary: 'x' });
+  const focus = await askCodexFocus(graph, 'How does the webhook work?', { engine: 'claude', run });
+  assert.deepEqual(focus, { title: 'Webhook', summary: 'x', nodes: ['file:webhook'] });
+});

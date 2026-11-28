@@ -21,7 +21,7 @@ const unified = {
 const docStructure = {
   byBox: { api: { catalog: { id: 'MOD-API', name: 'API', responsibility: 'Serves requests. Second sentence.', doc: 'docs/a.md', line: 4 },
     readme: { doc: 'src/README.md', line: 1, text: 'Entry point. More text.' },
-    steps: [{ status: 'HTTP', label: 'getThing()', doc: 'docs/uc.puml', line: 3 }] } },
+    steps: [{ status: 'module HTTP recorded', label: 'getThing()', doc: 'docs/uc.puml', line: 3 }] } },
   withoutCode: [{ id: 'MOD-X', name: 'X', doc: 'docs/a.md', line: 9 }], undescribedCalls: []
 };
 const intent = { byBox: { api: [{ status: 'contradicted' }, { status: 'holds' }] } };
@@ -39,6 +39,7 @@ test('level facts describe the root with stable IDs, refs, cites and no source t
   assert.match(text, /Runtime flow DB from API to DB with 1 evidence location/);
   assert.match(text, /1 module documented without analysed code: MOD-X/);
   assert.match(text, /1 test file could not be attached/);
+  assert.match(text, /1 use-case step names API: 1 module HTTP recorded\./);
   assert.doesNotMatch(text, /secret/);
   const flow = facts.find(fact => fact.kind === 'flow');
   assert.deepEqual(flow.cite, { file: 'src/api.py', line: 3 });
@@ -135,4 +136,41 @@ test('a collapsed box reports the primary tests of its parts as proof', () => {
   ] };
   const texts = levelFacts(unified, {}).facts.filter(fact => fact.kind === 'proof').map(fact => fact.text);
   assert.ok(texts.includes('2 primary test files target the parts of Service.'), texts.join(' | '));
+});
+
+test('an over-long sentence is cut at a sentence end, else at a word, and never mid-word', () => {
+  const facts = [{ id: 'f1' }];
+  const run = text => validateExplanation({ sentences: [{ text, refs: ['f1'] }], gaps: [] }, facts).sentences[0].text;
+  const first = 'The API serves requests for the booking flow.';
+  assert.equal(run(first + ' ' + 'tail '.repeat(80)), first);
+  const words = 'supercalifragilistic '.repeat(30).trim();
+  const cut = run(words);
+  assert.ok(cut.length <= 300 && cut.endsWith('supercalifragilistic…'), cut.slice(-40));
+  assert.match(explainPrompt({ level: { title: 't', caption: 'c' }, facts: [] }), /at most 260 characters per sentence/);
+});
+
+test('a README mention counts as intent, so the box is not reported as undocumented', () => {
+  const { levelFacts } = require('../src/level-explain.cjs');
+  const unified = { nodes: [{ id: 'a', title: 'Kernel', parent: null, files: ['k/errors.py'], source: 'codeboarding', kind: 'component' }],
+    relations: [], flows: [] };
+  const docStructure = { byBox: { a: { mentions: [{ doc: 'k/README.md', line: 7, text: 'errors.py maps domain errors to HTTP.' }] } } };
+  const { facts } = levelFacts(unified, { docStructure });
+  const texts = facts.map(fact => fact.text);
+  assert.ok(texts.some(text => text.startsWith('A document mentions a file of Kernel')), texts.join('\n'));
+  assert.ok(!texts.some(text => text.startsWith('No catalog entry')), texts.join('\n'));
+});
+
+test('facts say that a file was re-homed or lies outside its folder', () => {
+  const homed = { nodes: [
+    node('ker', { files: ['res/k1.py', 'res/ports.py'], movedIn: [{ file: 'res/ports.py', from: 'ord', fromTitle: 'Orders' }] }),
+    node('ord', { strays: ['res/x.py'] })
+  ], relations: [], flows: [] };
+  const { facts } = levelFacts(homed, {});
+  const moved = facts.find(fact => /sits directly in/.test(fact.text));
+  assert.equal(moved.text, 'ports.py sits directly in res/; the analysis grouped it with Orders, and the map shows it here.');
+  assert.deepEqual(moved.cite, { file: 'res/ports.py', line: 1 });
+  assert.deepEqual(moved.refs, ['ker']);
+  const stray = facts.find(fact => /outside its folder/.test(fact.text));
+  assert.equal(stray.text, 'ORD includes res/x.py, which lies outside its folder.');
+  assert.deepEqual(stray.cite, { file: 'res/x.py', line: 1 });
 });
