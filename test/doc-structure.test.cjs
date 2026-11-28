@@ -77,7 +77,7 @@ test('reads at most 400 documents, including package READMEs', async t => {
   assert.match(value.note, /partial/);
 });
 
-test('attaches the largest pure box, picks a higher box on equal coverage and a deeper README box', () => {
+test('attaches catalogs and READMEs by coverage, purity, and then the higher box on a tie', () => {
   const files = ['apps/client/index.js', 'apps/client/ui.js', 'backend/src/api/route.py',
     'backend/src/logic/main.py', 'backend/src/data/store.py', 'outside.js'];
   const [appIndex, appUi, api, logic, data, outside] = files;
@@ -109,7 +109,8 @@ test('attaches the largest pure box, picks a higher box on equal coverage and a 
   assert.equal(result.matchedCount, 4);
   assert.equal(result.byBox.app.catalog.id, 'MOD-APP');
   assert.equal(result.byBox.api.catalog.id, 'MOD-API');
-  assert.deepEqual(result.byBox['app-code'], { readme });
+  assert.deepEqual(result.byBox.app.readme, readme);
+  assert.equal(result.byBox['app-code'], undefined);
   assert.equal(result.byBox.mixed, undefined);
   assert.equal(result.byBox.ghost, undefined);
   assert.deepEqual(result.withoutCode.map(x => x.id), ['MOD-EMPTY', 'MOD-ABSENT']);
@@ -137,10 +138,12 @@ test('a runtime box with root config still represents its folder, and a mostly-p
   const catalog = [['', 'backend'], ['MOD-OM', 'backend/src/kernel/orders'], ['MOD-INV', 'backend/src/kernel/stock']]
     .map(([id, directory], index) => ({ id: id || undefined, name: directory, directory, doc: 'docs/map.md', line: index + 1 }));
   const analysis = { files: new Map(files.map(file => [file, {}])), edges: [] };
-  const result = attachDocStructure({ nodes }, { catalog, readmes: [], steps: [] }, analysis);
+  const readme = { doc: 'backend/src/kernel/orders/README.md', directory: 'backend/src/kernel/orders', line: 3, text: 'Orders.' };
+  const result = attachDocStructure({ nodes }, { catalog, readmes: [readme], steps: [] }, analysis);
   assert.equal(result.byBox['box:@runtime/backend'].catalog.directory, 'backend');
   assert.equal(result.byBox.kernel, undefined);
   assert.equal(result.byBox.orders.catalog.id, 'MOD-OM');
+  assert.deepEqual(result.byBox.orders.readme, readme);
   assert.deepEqual(result.byBox.orders.catalog.outside, [ports]);
   assert.equal(result.byBox.orders.catalog.outsideCount, 1);
   assert.equal(result.byBox.stock.catalog.id, 'MOD-INV');

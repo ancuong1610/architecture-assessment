@@ -36,13 +36,49 @@ const byLocation = (a, b) => byId(a.file ?? '', b.file ?? '') || (a.line ?? 0) -
   byId(a.revisionSide ?? '', b.revisionSide ?? '');
 const hasLine = site => site.file && Number.isSafeInteger(site.line) && site.line > 0;
 
-function rankComponentFiles(analysis) {
+function classifyCallSite(line, qualifiedName, file = '') {
+  if (typeof line !== 'string') return 'unknown';
+  const name = qualifiedName?.split('.').at(-1);
+  if (!name || !/^[\p{ID_Start}_$][\p{ID_Continue}$]*$/u.test(name)) return 'reference';
+  const python = /\.pyi?$/i.test(file);
+  const tokens = line.replace(python ? /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#.*/g :
+    /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/\*.*?\*\/|\/\/.*$/g, ' ');
+  const escaped = name.replace(/\$/g, '\\$');
+  const jsx = !file || /\.(?:[cm]?js|[jt]sx)$/i.test(file);
+  if (jsx && new RegExp(`(?<![\\p{ID_Continue}$])<(?:[\\w$]+\\.)*${escaped}(?=[.\\s/>]|$)`, 'u').test(tokens)) {
+    return 'render';
+  }
+  const candidate = new RegExp(`(?<![\\p{ID_Continue}$])${escaped}(?![\\p{ID_Continue}$])\\s*(?=[(<])`, 'gu');
+  for (const match of tokens.matchAll(candidate)) {
+    const tail = tokens.slice(match.index + match[0].length);
+    if (tail.startsWith('(')) return 'call';
+    if (python) continue;
+    let nesting = 0;
+    for (let i = 0; i < tail.length; i++) {
+      if (tail[i] === '<') nesting++;
+      if (tail[i] === '>' && tail[i - 1] !== '=' && --nesting === 0) {
+        if (tail.slice(i + 1).trimStart().startsWith('(')) return 'call';
+        break;
+      }
+    }
+  }
+  return 'reference';
+}
+
+const callKindCounts = sites => {
+  const counts = { call: 0, render: 0, reference: 0, unknown: 0 };
+  for (const site of sites) counts[site.kind]++;
+  return counts;
+};
+
+function rankComponentFiles(analysis, siteKinds) {
   const incoming = new Map();
   for (const { from, to, sites } of analysis.edges) {
-    if (!from.file || !to.file || !sites.length) continue;
+    const count = siteKinds ? sites.filter(site => siteKinds.get(site) === 'call').length : sites.length;
+    if (!from.file || !to.file || !count) continue;
     if (!incoming.has(to.id)) incoming.set(to.id, new Map());
     const callers = incoming.get(to.id);
-    callers.set(from.id, (callers.get(from.id) ?? 0) + sites.length);
+    callers.set(from.id, (callers.get(from.id) ?? 0) + count);
   }
   return (files, methods) => {
     const indexed = [...new Set(files)].filter(file => analysis.files.has(file));
@@ -61,7 +97,7 @@ function rankComponentFiles(analysis) {
   };
 }
 
-function composeUnified({ model, analysis, componentBoxes }) {
+function composeUnified({ model, analysis, componentBoxes, siteKinds, readmeDescription }) {
   const nodes = new Map();
   const hasRuntime = model?.meta?.runtimeDetected === true;
   const sharedId = runtimePrefix + '@shared';
@@ -173,14 +209,22 @@ function composeUnified({ model, analysis, componentBoxes }) {
   }
   const relations = analysis.relations.map(relation => {
     const projections = new Map();
-    for (const edge of relation.edges) {
+    const classifyEdges = edges => !siteKinds ? edges : edges.map(edge => ({ ...edge,
+      sites: edge.sites.map(site => ({ ...site, kind: siteKinds.get(site) ?? 'unknown' }))
+    }));
+    const edges = classifyEdges(relation.edges);
+    for (const edge of edges) {
       addProjection(projections, callEndpoint(relation.from, edge.from), callEndpoint(relation.to, edge.to),
         edge.sites.map(site => ({ ...site, from: edge.from, to: edge.to })));
     }
     if (!relation.edges.length) {
       addProjection(projections, callEndpoint(relation.from), callEndpoint(relation.to), []);
     }
-    return { ...relation, kind: 'calls', hasCallSites: relation.edges.some(edge => edge.sites.some(hasLine)),
+    const counts = siteKinds && callKindCounts(edges.flatMap(edge => edge.sites));
+    const label = counts?.call ? 'calls' : counts?.render ? 'renders' : 'references';
+    return { ...relation, edges, ...(counts && { label, analysisLabel: relation.label,
+      kindCounts: counts, keyEdges: classifyEdges(relation.keyEdges ?? []) }),
+      kind: 'calls', hasCallSites: edges.some(edge => edge.sites.some(hasLine)),
       projections: sortProjections(projections) };
   });
 
@@ -234,7 +278,9 @@ function composeUnified({ model, analysis, componentBoxes }) {
       for (const edge of analysis.edges) for (const call of edge.sites) {
         const key = location(call);
         if (!staticTargets.has(key)) staticTargets.set(key, []);
-        staticTargets.get(key).push({ method: edge.to.id, column: call.column });
+        if (!siteKinds || siteKinds.get(call) === 'call') {
+          staticTargets.get(key).push({ method: edge.to.id, column: call.column });
+        }
       }
     }
     return (staticTargets.get(location(site)) ?? [])
@@ -247,6 +293,7 @@ function composeUnified({ model, analysis, componentBoxes }) {
         return flow.kind === 'http' && !site.side && hasLine(site) && ownerByFile.get(site.file) === flow.to ?
           { ...site, side: 'to' } : site;
       }).sort(byLocation);
+      const handlerSite = handler => ({ file: handler.file, line: handler.line, side: 'to', handlerLine: handler.handlerLine });
       const projections = new Map();
       function attributed(site, endpoint) {
         if (!hasLine(site)) return;
@@ -269,6 +316,12 @@ function composeUnified({ model, analysis, componentBoxes }) {
       const solePair = callers.length === 1 && targets.length === 1 && targetSites.filter(hasLine).length === 1;
       for (const site of callers) {
         const source = attributed(site, flow.from) ?? flow.from;
+        if (flow.kind === 'http' && site.handler) {
+          const target = handlerSite(site.handler);
+          const owner = attributed({ ...target, line: target.handlerLine ?? target.line }, flow.to) ?? flow.to;
+          addProjection(projections, source, owner, [site, target]);
+          continue;
+        }
         const legacyTarget = !site.side && flow.kind !== 'http' ? attributed(site, flow.to) : undefined;
         // A single caller and resolved destination in one flow form an unambiguous pair.
         // With multiple candidates, require a matching static call at this caller's location.
@@ -292,7 +345,7 @@ function composeUnified({ model, analysis, componentBoxes }) {
       return { ...flow, id, evidence, projections: sortProjections(projections) };
     }).sort((a, b) => byId(a.from, b.from) || byId(a.to, b.to) || byId(a.id, b.id)) : [];
 
-  const rankFiles = rankComponentFiles(analysis);
+  const rankFiles = rankComponentFiles(analysis, siteKinds);
   for (const node of nodes.values()) if (!node.keyEntities?.length && node.files.length) {
     node.mostCalledFiles = rankFiles(node.files, node.methods);
   }
@@ -301,6 +354,11 @@ function composeUnified({ model, analysis, componentBoxes }) {
     nodes: [...nodes.values()].sort((a, b) => byId(a.id, b.id)), relations, flows,
     description: analysis.description, metadata: analysis.metadata, coverage: analysis.coverage, undeclared: analysis.undeclared
   };
+  if (readmeDescription && !unified.description?.trim()) {
+    unified.description = readmeDescription.text;
+    unified.fromDocs = true;
+    unified.descriptionSource = { file: readmeDescription.doc, line: readmeDescription.line };
+  }
   Object.defineProperty(unified, 'intentAnalysis', { value: analysis });
   return unified;
 }
@@ -384,7 +442,7 @@ function visibleGraph(unified, { expanded = [], selected, selectedIds = selected
       edge.members.add(member.id);
       const locations = calls ? edge.sites : edge.evidence;
       for (const row of projection.rows) {
-        const key = JSON.stringify([row.file, row.line, row.column, row.from?.id, row.to?.id, row.side, row.revisionSide]);
+        const key = JSON.stringify([row.file, row.line, row.column, row.from?.id, row.to?.id, row.side, row.revisionSide, row.handler]);
         locations.set(key, row);
       }
     }
@@ -412,6 +470,6 @@ function visibleGraph(unified, { expanded = [], selected, selectedIds = selected
   return { nodes: displayed, edges };
 }
 
-const api = { composeUnified, visibleGraph, rankComponentFiles };
+const api = { composeUnified, visibleGraph, rankComponentFiles, classifyCallSite };
 if (typeof module === 'object' && module.exports) module.exports = api;
 else globalThis.UnifiedModel = api;

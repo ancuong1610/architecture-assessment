@@ -55,7 +55,7 @@ function parseAnalysis(json) {
   const metadata = field(data.metadata, 'metadata', record, 'an object');
   field(metadata.format_version, 'metadata.format_version', value => value === 'v1', '"v1"');
   const coverage = field(metadata.file_coverage_summary, 'metadata.file_coverage_summary', record, 'an object');
-  const description = field(data.description, 'description', string, 'a string');
+  const description = data.description === undefined ? '' : field(data.description, 'description', string, 'a string');
   const files = new Map();
   const methods = new Map();
   for (const [file, entry] of Object.entries(field(data.files, 'files', record, 'an object'))

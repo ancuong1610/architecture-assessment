@@ -45,7 +45,7 @@ function scanned(file) {
   return localPath(file) && !file.split('/').some(part => SKIP.has(part));
 }
 
-async function localInventory(root) {
+async function localInventory(root, select = docKind) {
   const directories = new Set(['.']);
   const files = new Map();
   let partial = false;
@@ -69,7 +69,7 @@ async function localInventory(root) {
       const file = folder === '.' ? entry.name : folder + '/' + entry.name;
       if (!localPath(file)) continue;
       if (entry.isDirectory()) children.push(file);
-      if (!entry.isFile() || !docKind(file)) continue;
+      if (!entry.isFile() || !select(file)) continue;
       try {
         const stat = await fs.lstat(path.join(root, file));
         if (stat.isFile()) files.set(file, {
@@ -97,10 +97,10 @@ async function localInventory(root) {
   return { directories, files, partial };
 }
 
-async function gitInventory(root, commit) {
+async function gitInventory(root, commit, select = docKind) {
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(commit)) throw new Error('Expected a commit ID.');
   // Paths are relative to the workspace, including when it is a Git subdirectory.
-  const tree = await localGit(root, ['ls-tree', '-rtzl', '--full-name', commit, '--', '.']);
+  const tree = await localGit(root, ['ls-tree', '-rtzl', '--full-name', commit, '--', '.'], { maxBuffer: 16 * 1024 * 1024 });
   const prefix = (await localGit(root, ['rev-parse', '--show-prefix'])).replace(/\r?\n$/, '');
   const directories = new Set(['.']);
   const files = new Map();
@@ -113,7 +113,7 @@ async function gitInventory(root, commit) {
     const file = match[4].slice(prefix.length);
     if (!scanned(file)) continue;
     if (match[1] === '040000 tree') directories.add(file);
-    else if (docKind(file)) files.set(file, { size: Number(match[3]), version: match[2] });
+    else if (select(file)) files.set(file, { size: Number(match[3]), version: match[2] });
   }
   return { directories, files, partial: false };
 }
@@ -238,12 +238,14 @@ function catalogRows(doc, lines, resolve) {
 }
 
 function readmeParagraph(doc, lines) {
-  const title = lines.findIndex((line, index) => /^\s{0,3}#\s+\S/.test(line) ||
-    (/^\s{0,3}=+\s*$/.test(line) && !!lines[index - 1]?.trim()));
-  if (title < 0) return;
-  const block = /^(?:\s{4}|\s*(?:#|>|\[?!\[|<|[-*+]\s|\d+\.\s|\||[-*_]{3,}\s*$))/;
-  let start = title + 1;
-  while (start < lines.length && (!lines[start].trim() || block.test(lines[start]))) start++;
+  const block = /^(?:\s{4}|\s*(?:#|>|\[?!\[|<|[-*+]\s|\d+\.\s|\||[-*_=]{3,}\s*$))/;
+  const frontMatterEnd = lines[0]?.trim() === '---' ? lines.findIndex((line, index) => index > 0 && /^---\s*$/.test(line)) : -1;
+  let start = frontMatterEnd + 1;
+  while (start < lines.length) {
+    if (!lines[start].trim() || block.test(lines[start])) start++;
+    else if (/^\s{0,3}(?:=+|-+)\s*$/.test(lines[start + 1] ?? '')) start += 2;
+    else break;
+  }
   let end = start;
   while (end < lines.length && lines[end].trim() && !block.test(lines[end])) end++;
   const paragraph = plainMarkdownLines(lines.slice(start, end).join('\n')).filter(Boolean).join(' ');
@@ -379,19 +381,13 @@ function attachDocStructure(unified, structure, analysis) {
     for (const folder of folders) analysedCounts.set(folder, (analysedCounts.get(folder) ?? 0) + 1);
   }
 
-  const directories = new Set(structure.catalog.map(entry => entry.directory).filter(Boolean));
+  const directories = new Set([...structure.catalog, ...structure.readmes].map(entry => entry.directory).filter(Boolean));
   const bestBox = new Map();
-  const deepestReadmeBox = new Map();
   for (const node of nodes.values()) {
     if (!node.files?.length) continue;
     const level = depth(node);
     // Only analysed files decide where a documented folder belongs: runtime boxes also list config and docs.
     const analysed = [...new Set(node.files.filter(file => foldersByFile.has(file)))];
-    if (node.files.every(localPath)) {
-      const folder = commonFolder(node.files);
-      const readmeBox = deepestReadmeBox.get(folder);
-      if (!readmeBox || level > readmeBox.level) deepestReadmeBox.set(folder, { node, level });
-    }
     if (!analysed.length) continue;
     const inside = new Map();
     for (const file of analysed) {
@@ -436,8 +432,10 @@ function attachDocStructure(unified, structure, analysis) {
     box(id).catalog = outside.length ? { ...entry, outside: outside.slice(0, 20), outsideCount: outside.length } : entry;
   }
   for (const readme of structure.readmes) {
-    const match = deepestReadmeBox.get(readme.directory);
-    if (match) box(match.node.id).readme = readme;
+    const match = bestBox.get(readme.directory);
+    if (!match) continue;
+    const docs = box(match.node.id);
+    if (!docs.readme || readme.directory.length > docs.readme.directory.length) docs.readme = readme;
   }
 
   const modules = new Map();
@@ -518,4 +516,5 @@ function attachDocStructure(unified, structure, analysis) {
   return { byBox: Object.fromEntries(byBox), matchedCount: bestEntry.size, withoutCode, stepCounts, undescribedCalls };
 }
 
-module.exports = { createDocStructureLoader, attachDocStructure };
+module.exports = { createDocStructureLoader, attachDocStructure, commonFolder, localInventory, gitInventory,
+  readmeParagraph, markdownLines };

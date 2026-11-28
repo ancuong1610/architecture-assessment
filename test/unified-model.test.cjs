@@ -191,6 +191,18 @@ test('attributes flow evidence within the evidenced runtime endpoint', () => {
   assert.equal(edge(visibleGraph(unified), web, api, 'http').evidenceCount, 2);
 });
 
+test('projects each HTTP handler from its own paired client site and cites the decorator', () => {
+  const handler = { file: 'api/routes.js', line: 7, handlerLine: 8 };
+  const callers = [{ ...site('web/handlers.js', 5), handler }, site('web/handlers.js', 35)];
+  const model = { ...fixture.model, edges: [flow('web', 'api', 'http', 'Request', callers)] };
+  const unified = composeUnified(options({ model }));
+  const http = unified.flows[0];
+  const matched = http.projections.find(projection => projection.to === route);
+  assert.equal(matched.from, inner);
+  assert.deepEqual(matched.rows, [callers[0], { ...handler, side: 'to' }]);
+  assert.deepEqual(http.projections.find(projection => projection.to === api).rows, [callers[1]]);
+});
+
 test('projects a two-sided HTTP flow to the caller and route components when both are visible', () => {
   const caller = { ...site('web/handlers.js', 5), side: 'from' };
   const handler = { ...site('api/routes.js', 8), side: 'to' };

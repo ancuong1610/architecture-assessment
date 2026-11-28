@@ -209,7 +209,7 @@ test('branch comparison keeps no-runtime and failed commit builds independent of
   await fs.mkdir(cache, { recursive: true });
   await fs.writeFile(path.join(state, 'model.json'), JSON.stringify(model));
   await fs.writeFile(path.join(cache, commits.main + '.json'),
-    JSON.stringify({ version: 2, model: undetected, facts: { runtime: [], tests: [] } }));
+    JSON.stringify({ version: 3, model: undetected, facts: { runtime: [], tests: [] } }));
   const messages = [];
   const compare = () => branchComparison(root, { base: commits.main, head: commits.main }, {
     onProgress: message => messages.push(message),

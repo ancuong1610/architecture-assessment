@@ -86,9 +86,14 @@ test('ready includes the saved tour flag in the first model for a fresh panel', 
   };
   const first = await fixture(t, undefined, undefined, globalState);
   await first.write(analysisPath, analysis);
+  await first.write('web/handlers.js', '\n'.repeat(6) + 'route();');
+  await first.write('web/handlers.test.js', 'import "./handlers";');
   await first.ready();
   assert.equal(first.messages[0].type, 'unified');
   assert.equal(first.messages[0].tourSeen, false);
+  assert.equal(first.messages[0].model.relations.find(row => row.analysisLabel === 'dispatches').kindCounts.call, 1);
+  assert.equal(first.messages[0].model.testFiles.attachedCount, 1);
+  assert.equal(first.messages[0].overview.unattachedTestFiles.count, 0);
   await first.tab.receive({ type: 'unified-tour-seen' });
   assert.equal(stored.get(key), true);
   first.tab.dispose();
