@@ -729,24 +729,74 @@ function scriptFacts(file, text, nodeLines) {
   const assignments = new Map();
   const requests = [];
   const bindings = new Map();
+  const scopeBindings = new Map();
+  const clientTypes = new Map();
+  const reexports = new Map();
   const line = node => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
   const literal = node => node && ts.isStringLiteralLike(node) ? node.text : undefined;
+
+  function recordBinding(node) {
+    if (!node.name || !ts.isIdentifier(node.name)) return;
+    const name = node.name.text;
+    bindings.set(name, (bindings.get(name) || 0) + 1);
+    let declaration = node;
+    while (ts.isBindingElement(declaration) || ts.isBindingPattern(declaration)) declaration = declaration.parent;
+    const functionScope = ts.isParameter(declaration) || ts.isVariableDeclaration(declaration) &&
+      ts.isVariableDeclarationList(declaration.parent) && !(declaration.parent.flags & ts.NodeFlags.BlockScoped);
+    let scope = declaration.parent;
+    while (scope && !(ts.isSourceFile(scope) || ts.isFunctionLike(scope) || !functionScope &&
+      (ts.isBlock(scope) || ts.isForStatement(scope) || ts.isForInStatement(scope) || ts.isForOfStatement(scope) ||
+        ts.isCatchClause(scope) || ts.isCaseBlock(scope)))) scope = scope.parent;
+    if (!scopeBindings.has(scope)) scopeBindings.set(scope, new Map());
+    const names = scopeBindings.get(scope);
+    names.set(name, names.has(name) ? null : node);
+  }
+
+  function clientParameterType(node, name) {
+    for (let scope = node.parent; scope; scope = scope.parent) {
+      const names = scopeBindings.get(scope);
+      if (!names?.has(name)) continue;
+      const binding = names.get(name);
+      const type = binding && ts.isParameter(binding) && binding.type;
+      return type && ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) ? type.typeName.text : undefined;
+    }
+  }
 
   for (const node of source.statements) {
     if (ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier)) {
       const module = node.moduleSpecifier.text;
       const position = line(node.moduleSpecifier);
       const names = new Map();
+      const types = new Map();
       const clause = node.importClause;
       if (!clause?.isTypeOnly && clause?.name) names.set(clause.name.text, "default");
-      if (!clause?.isTypeOnly && clause?.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+      if (clause?.namedBindings && ts.isNamedImports(clause.namedBindings)) {
         for (const item of clause.namedBindings.elements) {
-          if (!item.isTypeOnly) names.set(item.name.text, item.propertyName?.text ?? item.name.text);
+          const original = item.propertyName?.text ?? item.name.text;
+          types.set(item.name.text, original);
+          if (!clause.isTypeOnly && !item.isTypeOnly) names.set(item.name.text, original);
         }
       }
-      imports.push({ module, line: position, names });
+      imports.push({ module, line: position, names, types });
     } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
       imports.push({ module: node.moduleSpecifier.text, line: line(node.moduleSpecifier), names: new Map() });
+      if (node.exportClause && ts.isNamedExports(node.exportClause)) {
+        for (const item of node.exportClause.elements) {
+          reexports.set(item.name.text, { module: node.moduleSpecifier.text, name: item.propertyName?.text ?? item.name.text });
+        }
+      }
+    } else if (ts.isTypeAliasDeclaration(node) && ts.isTypeReferenceNode(node.type) &&
+        node.type.typeName.getText(source) === "ReturnType" && ts.getModifiers(node)?.some(mod => mod.kind === ts.SyntaxKind.ExportKeyword)) {
+      const [argument] = node.type.typeArguments ?? [];
+      if (argument && ts.isTypeQueryNode(argument) && ts.isIdentifier(argument.exprName)) {
+        clientTypes.set(node.name.text, argument.exprName.text);
+      }
+    } else if (ts.isFunctionDeclaration(node) && node.name && node.body) {
+      const returns = node.body.statements.filter(ts.isReturnStatement);
+      const value = returns.length === 1 && returns[0].expression;
+      if (value && ts.isCallExpression(value) && ts.isIdentifier(value.expression)) {
+        assignments.set(node.name.text, { factory: value.expression.text, wrapper: true });
+      }
     } else if (ts.isVariableStatement(node)) {
       const isConst = (node.declarationList.flags & ts.NodeFlags.Const) !== 0;
       const exported = ts.getModifiers(node)?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword);
@@ -768,15 +818,17 @@ function scriptFacts(file, text, nodeLines) {
         (name ? undefined : candidates.find(candidate => candidate.label === "default export")))?.id ?? owner;
     }
     if (ts.isBindingElement(node) || ts.isParameter(node) || ts.isVariableDeclaration(node) ||
-        ts.isFunctionDeclaration(node) || ts.isImportClause(node) || ts.isImportSpecifier(node)) {
-      if (node.name && ts.isIdentifier(node.name)) bindings.set(node.name.text, (bindings.get(node.name.text) || 0) + 1);
+        ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node) || ts.isImportClause(node) ||
+        ts.isImportSpecifier(node) || ts.isNamespaceImport(node)) {
+      recordBinding(node);
     }
     if (ts.isCallExpression(node)) {
       const target = node.expression;
       const requestPath = literal(node.arguments[0]);
       if (requestPath?.startsWith("/") && !requestPath.startsWith("//")) {
         if (ts.isPropertyAccessExpression(target) && ts.isIdentifier(target.expression) && HTTP_METHOD.test(target.name.text)) {
-          requests.push({ owner, line: line(node), method: target.name.text, route: requestPath, client: target.expression.text });
+          const client = target.expression.text;
+          requests.push({ owner, line: line(node), method: target.name.text, route: requestPath, client, node });
         } else if (ts.isIdentifier(target) && target.text === "fetch") {
           const config = node.arguments[1];
           let method = !config ? "GET" : undefined;
@@ -792,8 +844,11 @@ function scriptFacts(file, text, nodeLines) {
     ts.forEachChild(node, child => visit(child, owner));
   };
   visit(source, fileId(file));
-  return { imports, assignments, requests: requests.filter(request =>
-    request.client ? bindings.get(request.client) === 1 : !bindings.has("fetch")) };
+  return { imports, assignments, clientTypes, reexports, requests: requests.flatMap(({ node, ...request }) => {
+    const clientType = request.client && clientParameterType(node, request.client);
+    const unshadowed = request.client ? bindings.get(request.client) === 1 : !bindings.has("fetch");
+    return clientType || unshadowed ? [{ ...request, clientType }] : [];
+  }) };
 }
 
 function normalizeRoute(route) {
@@ -847,12 +902,16 @@ async function connectClients(root, graph, workspace, endpoints, add) {
   }
 
   function resolveLocal(file, specifier) {
-    if (!specifier.startsWith(".")) return undefined;
-    const absolute = path.posix.normalize(path.posix.join(path.posix.dirname(file), specifier));
+    const pkg = workspace.get(specifier);
+    const exports = pkg?.json.exports;
+    const entry = typeof exports === "string" ? exports : exports?.["."] ?? pkg?.json.types ?? pkg?.json.main ?? "./index";
+    const absolute = specifier.startsWith(".") ? path.posix.join(path.posix.dirname(file), specifier) :
+      pkg && typeof entry === "string" && entry.startsWith("./") ? path.posix.join(pkg.directory, entry) : undefined;
+    if (!absolute || (pkg && !absolute.startsWith(pkg.directory + "/"))) return undefined;
     const stem = absolute.replace(/\.(?:[cm]?js|jsx)$/i, "");
     for (const option of [absolute, stem + ".ts", stem + ".tsx", stem + ".js", stem + ".jsx",
       stem + ".mts", stem + ".cts", stem + "/index.ts", stem + "/index.tsx", stem + "/index.js"]) {
-      if (facts.has(option)) return facts.get(option);
+      if (facts.has(option)) return option;
     }
     return undefined;
   }
@@ -862,12 +921,25 @@ async function connectClients(root, graph, workspace, endpoints, add) {
     return (item.module === "openapi-fetch" && ["default", "createClient"].includes(original)) ||
       (/(?:^|\/)api-client$/.test(item.module) && ["createApiClient", "createClient"].includes(original));
   });
-  const isClient = (file, record, name) => {
+  function isClientType(file, name, depth = 0) {
+    if (!file || depth >= 8) return false;
+    const record = facts.get(file);
+    const factory = record.clientTypes.get(name);
+    const innerFactory = record.assignments.get(factory)?.factory;
+    if (factory) return recognizedFactory(record, factory) || Boolean(innerFactory && recognizedFactory(record, innerFactory));
+    const exported = record.reexports.get(name);
+    return Boolean(exported && isClientType(resolveLocal(file, exported.module), exported.name, depth + 1));
+  }
+  const isClient = (file, record, { client: name, clientType }) => {
+    if (clientType) return record.imports.some(item => {
+      const original = item.types?.get(clientType);
+      return original && isClientType(resolveLocal(file, item.module), original);
+    });
     const assignment = record.assignments.get(name);
-    if (assignment && recognizedFactory(record, assignment.factory)) return true;
+    if (assignment && !assignment.wrapper && recognizedFactory(record, assignment.factory)) return true;
     return record.imports.some(item => {
       const original = item.names.get(name);
-      const target = original && resolveLocal(file, item.module);
+      const target = original && facts.get(resolveLocal(file, item.module));
       const declared = target && target.assignments.get(original);
       return declared?.exported && recognizedFactory(target, declared.factory);
     });
@@ -883,7 +955,7 @@ async function connectClients(root, graph, workspace, endpoints, add) {
         description: "Import refers to this npm workspace package." });
     }
     for (const request of record.requests) {
-      if (request.client && !isClient(file, record, request.client)) continue;
+      if (request.client && !isClient(file, record, request)) continue;
       const candidates = endpointCandidates(request);
       if (candidates.length !== 1) continue;
       const endpoint = candidates[0];

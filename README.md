@@ -180,6 +180,21 @@ Then set `architectureAssessment.codeboardingEngine` to that folder. For unified
 The viewer is our own implementation; it uses
 [elkjs](https://github.com/kieler/elkjs) (EPL-2.0) for layout. See `THIRD_PARTY_NOTICES.md`.
 
+### Documents at depth
+
+The map reads Markdown directory mappings under `docs/` and at the repository root, package README summaries,
+and module-to-module arrows in PlantUML under `docs/`. It works without `claims.json` or an LLM. The scan skips
+symlinks and local dependency trees and reads at most 400 documents, up to 2 MiB each and 32 MiB total.
+Verified imports can use workspace docs. Comparisons label the head documentation, using the selected commit for a Git head.
+
+Catalog rows attach to boxes wholly inside the documented folder, using analysed file coverage and preferring the
+higher box on a tie. README summaries attach to the deepest box with the same common folder. The inspector links
+back to each source line and uses doc text when the analysis has no description. The overview lists modules without
+analysed code and counts use-case steps by evidence. A recorded call means the graph contains a call edge between the
+module folders, with a source link when the analysis supplies a location. HTTP marks an app-to-backend boundary,
+and static analysis can miss calls. A location-only claim
+displays **Path exists** and retains its original checker verdict.
+
 ## Git tab: compare branches
 
 Open the **Git** tab to see every local and fetched branch against `origin/HEAD` (or `main`): ahead/behind, authors,

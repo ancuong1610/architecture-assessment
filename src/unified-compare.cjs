@@ -67,9 +67,9 @@ function composeComparison(base, head, lines) {
   const diff = diffAnalyses(base.analysis, head.analysis, { changedLines: lines, fileComparison: lines === undefined });
   const beforeBoxes = new Map();
   const afterBoxes = new Map();
-  const before = composeUnified({ model: base.model, analysis: base.analysis, componentBoxes: beforeBoxes });
+  const before = composeUnified({ ...base, model: base.runtimeModel ?? base.model, componentBoxes: beforeBoxes });
   const beforeNodes = new Map(before.nodes.map(node => [node.id, node]));
-  const result = composeUnified({ model: head.model, analysis: head.analysis, componentBoxes: afterBoxes });
+  const result = composeUnified({ ...head, model: head.runtimeModel ?? head.model, componentBoxes: afterBoxes });
   const nodes = new Map(result.nodes.map(node => [node.id, node]));
   const remap = new Map(before.nodes.filter(node => nodes.has(node.id)).map(node => [node.id, node.id]));
   const runtime = { base: runtimeState(base.model), head: runtimeState(head.model) };
@@ -133,7 +133,7 @@ function composeComparison(base, head, lines) {
     const change = { status, reasons, membership, source, formation,
       ...(renamedFrom !== undefined && { renames: [{ base: renamedFrom, head: component.title }] }) };
     const boxId = headId === undefined ? 'cb:' + component.id : commonBox(afterBoxes.get(headId) ?? []);
-    if (!boxId) continue;
+    if (!boxId || headId === undefined && !beforeBoxes.get(baseId)?.length) continue;
     if (headId === undefined) {
       const parent = component.parent === null ? null : diff.components.get(component.parent)?.headId === undefined
         ? 'cb:' + component.parent : commonBox(afterBoxes.get(component.parent) ?? []) ?? null;
@@ -141,7 +141,7 @@ function composeComparison(base, head, lines) {
         source: 'codeboarding', kind: 'component', files: component.files, methods: component.methods,
         keyEntities: component.keyEntities, children: [], canExpand: false, revisionSide: 'base', change };
       if (!ghost.keyEntities?.length && ghost.files.length) {
-        rankBaseFiles ??= rankComponentFiles(base.analysis);
+        rankBaseFiles ??= rankComponentFiles(base.analysis, base.siteKinds);
         ghost.mostCalledFiles = rankBaseFiles(ghost.files, ghost.methods);
       }
       nodes.set(boxId, ghost);
@@ -271,11 +271,17 @@ function compareMembers(before, after, mapBase, groupKey, evidence, changeForGro
         const memberId = side === 'head' ? member.id : 'deleted:' + member.id;
         if (!projections.has(memberId)) projections.set(memberId, []);
         const rows = side === 'head' ? projection.rows : projection.rows.map(row => ({ ...row, revisionSide: 'base' }));
-        projections.get(memberId).push({ ...projection, from, to, rows, presence, change: projectionChange });
+        const previousRows = member.kindCounts && presence.base && presence.head ?
+          oldProjection.items.find(item => item.member.id === member.id)?.projection.rows ?? oldProjection.rows : undefined;
+        projections.get(memberId).push({ ...projection, from, to, rows, presence, change: projectionChange,
+          ...(previousRows && { baseRows: previousRows.map(row => ({ ...row, revisionSide: 'base' })) }) });
       }
     }
+    const oldMembers = new Map(previous?.members.map(member => [member.id, member]));
     for (const member of next?.members ?? []) {
-      result.push({ ...member, change, projections: projections.get(member.id) ?? [] });
+      const old = oldMembers.get(member.id) ?? (previous?.members.length === 1 ? previous.members[0] : undefined);
+      result.push({ ...member, change, projections: projections.get(member.id) ?? [],
+        ...(old?.kindCounts && { baseLabel: old.label, baseKindCounts: old.kindCounts }) });
     }
     for (const member of previous?.members ?? []) {
       const memberId = 'deleted:' + member.id;

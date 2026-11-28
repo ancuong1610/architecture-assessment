@@ -337,15 +337,18 @@ function runtimeTopology(facts, structural, partition) {
       }
     }
     if (targets.size !== 1 && (!address || loopback(address.host))) {
-      const matched = matchingRoutes(client, routes).map(unit => services.get(unit)).filter(Boolean);
+      const handlerOwners = client.handler && [...services.values()].filter(service => service.files.includes(client.handler.file));
+      const matched = handlerOwners?.length === 1 ? handlerOwners : matchingRoutes(client, routes).map(unit => services.get(unit)).filter(Boolean);
       const candidates = targets.size ? matched.filter(service => targets.has(service)) : matched;
       targets.clear();
       for (const service of candidates) targets.add(service);
     }
     if (targets.size === 1) {
       const [service] = targets;
+      const handler = client.handler;
       links.push({ from: app.id, to: service.id, kind: 'http', label: 'HTTP ' + (address?.path ?? client.target),
-        evidence: [{ file: client.file, line: client.line }] });
+        evidence: [{ file: client.file, line: client.line,
+          ...(handler && service.files.includes(handler.file) && { handler }) }] });
     }
   }
 
@@ -358,7 +361,7 @@ function runtimeTopology(facts, structural, partition) {
     const kind = ['queue', 'storage'].includes(fact.kind) ? fact.kind : provider.kind === 'store' ? 'db' : 'llm';
     const label = { db: 'database', llm: 'LLM', queue: 'queue', storage: 'object storage' }[kind];
     links.push({ from: owner.id, to: provider.id, kind, label,
-      evidence: [{ file: fact.file, line: fact.line }] });
+      evidence: [{ file: fact.file, line: fact.line, ...(fact.detail?.type === 'operation' && { kind: 'operation' }) }] });
   }
   const connected = new Set(links.map(link => link.to));
   return { records: records.filter(record => !['store', 'external'].includes(record.kind) || connected.has(record.id)), links };
@@ -419,6 +422,26 @@ function structuralEdges(facts, graph, cohorts) {
   return result;
 }
 
+function boundedFlowEvidence(sites) {
+  const priority = site => site.kind === 'operation' || site.handler ? 2 : testFile.test(site.file) ? 0 : 1;
+  const evidence = [];
+  for (const site of sites) {
+    const index = evidence.findIndex(other => other.file === site.file && other.line === site.line &&
+      (!other.handler || !site.handler || other.handler.file === site.handler.file && other.handler.line === site.handler.line));
+    if (index >= 0) {
+      if (priority(site) > priority(evidence[index])) evidence[index] = site;
+      continue;
+    }
+    if (evidence.length === 3) {
+      const lowest = Math.min(...evidence.map(priority));
+      if (priority(site) <= lowest) continue;
+      evidence.splice(evidence.findLastIndex(other => priority(other) === lowest), 1);
+    }
+    evidence.push(site);
+  }
+  return evidence;
+}
+
 function normalizeEdges(edges) {
   const merged = new Map();
   for (const edge of edges) {
@@ -426,16 +449,7 @@ function normalizeEdges(edges) {
     if (!merged.has(key)) merged.set(key, { ...edge, evidence: [] });
     const target = merged.get(key);
     if (edge.kind === 'http' && edge.label !== target.label) target.label = 'HTTP';
-    for (const site of edge.evidence) {
-      if (target.evidence.some(other => other.file === site.file && other.line === site.line)) continue;
-      if (target.evidence.length === 3) {
-        if (testFile.test(site.file)) continue;
-        const testIndex = target.evidence.findLastIndex(other => testFile.test(other.file));
-        if (testIndex < 0) continue;
-        target.evidence.splice(testIndex, 1);
-      }
-      target.evidence.push(site);
-    }
+    target.evidence = boundedFlowEvidence([...target.evidence, ...edge.evidence]);
   }
   return [...merged.values()];
 }
@@ -484,7 +498,7 @@ function buildSkeleton(facts, graph) {
       ...(item.merged ? { merged: item.merged } : {}) }));
   }
   return { nodes: [...nodes.values()], edges: normalizeEdges([...runtimeEdges, ...structuralEdges(facts, graph, cohorts)]),
-    meta: { runtimeDetected, builtAt: new Date().toISOString(),
+    meta: { runtimeDetected, flowEvidenceVersion: 1, builtAt: new Date().toISOString(),
       ...(runtimeDetected ? {} : { note: 'runtime flows not detected; showing structure' }) } };
 }
 
@@ -564,4 +578,4 @@ function changedNodes(oldModel, newModel) {
   return newModel.nodes.filter(node => changed.has(node.id)).map(node => node.id);
 }
 
-module.exports = { buildSkeleton, loadModel, saveModel, changedNodes, MODEL_PATH };
+module.exports = { buildSkeleton, loadModel, saveModel, changedNodes, boundedFlowEvidence, MODEL_PATH };

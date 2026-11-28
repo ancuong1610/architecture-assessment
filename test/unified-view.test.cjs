@@ -12,7 +12,8 @@ const ELK = require('elkjs');
 const UnifiedModel = require('../src/unified-model.cjs');
 const { MODEL_PATH } = require('../src/system-model.cjs');
 const { analysis } = require('./fixtures/unified-map.cjs');
-const { measureCard, measuredCardSize, edgeLabels, agentFocusTarget, documentCounts, evidencePayload, boxTitles } =
+const { measureCard, measuredCardSize, edgeLabels, agentFocusTarget, documentCounts, evidencePayload, boxTitles,
+  mapGraph, canvasLabel, labelFits, elkRoutes, routeEdges, graphStyle } =
   require('../media/unified-view.js');
 
 const measure = (text, part) => text.length * ({ title: 8, kind: 6, counts: 7 }[part]);
@@ -268,13 +269,16 @@ test('wraps a long title into two complete lines and grows boxes and headers by 
 test('chooses short labels from runtime kinds and shows full labels on hover', () => {
   const cases = { http: 'HTTP', db: 'DB', llm: 'LLM', runs: 'uses', queue: 'queue', storage: 'storage', custom: 'custom' };
   for (const [kind, short] of Object.entries(cases)) {
-    const edge = { kind, label: 'First label / Second label' };
+    const edge = { kind, label: 'First label / Second label', evidenceCount: 3 };
     assert.deepEqual(edgeLabels(edge, false), { short, full: '' });
-    assert.deepEqual(edgeLabels(edge, true), { short, full: edge.label });
+    assert.deepEqual(edgeLabels(edge, true), { short, full: `${short} · 3 sites · ${edge.label}` });
   }
-  const calls = { kind: 'calls', label: 'calls REST endpoint' };
+  const calls = { kind: 'calls', label: 'calls REST endpoint', siteCount: 1 };
   assert.deepEqual(edgeLabels(calls, false), { short: '', full: '' });
-  assert.deepEqual(edgeLabels(calls, true), { short: '', full: calls.label });
+  assert.deepEqual(edgeLabels(calls, true), { short: '', full: 'calls · 1 site · calls REST endpoint' });
+  assert.equal(edgeLabels({ kind: 'calls', label: 'calls / renders', siteCount: 3,
+    sites: [{ kind: 'call' }, { kind: 'render' }, { kind: 'render' }] }, true).full,
+  'calls · 3 sites · 1 call site, 2 renders');
   assert.deepEqual(edgeLabels({ kind: 'inferred' }, true),
     { short: 'Inferred', full: 'Inferred relation (no call sites recorded)' });
   assert.deepEqual(edgeLabels({ kind: 'inferred', label: 'Depends on domain' }, true),
@@ -294,7 +298,7 @@ test('labels an inferred relation and opens its recorded call sites from the ins
   assert.match(panel.text, /Callee · domain\.read/);
   panel.find('button').find(button => button.textContent === 'Call site · src/api.js:12').callbacks.get('click')();
   assert.deepEqual(opened, [['src/api.js', 12, undefined]]);
-  assert.equal(edgeLabels(edge, true).full, 'Inferred relation · Depends on domain');
+  assert.equal(edgeLabels(edge, true).full, 'Inferred relation · 1 site · Depends on domain');
 });
 
 test('shows only a provenance note when document claims are withheld', () => {
@@ -324,6 +328,42 @@ test('renders one quote and location with separate predicate verdicts in the doc
   assert.equal(locations.length, 1);
   locations[0].callbacks.get('click')();
   assert.deepEqual(opened, ['folder']);
+});
+
+test('renders module evidence with source links, head provenance and split claim counts', () => {
+  const catalog = { id: 'MOD-API', name: 'API', responsibility: 'Handles requests', doc: 'docs/map.md', line: 9 };
+  const readme = { text: 'Package overview.', doc: 'api/README.md', line: 3 };
+  const step = { title: 'Look up data', titleLine: 2, label: 'read()', from: 'MOD-API', to: 'MOD-DB',
+    status: 'call recorded', doc: 'docs/uc.puml', line: 8, site: { file: 'src/api.js', line: 27 } };
+  const httpStep = { ...step, from: 'MOD-UI', to: 'MOD-API', status: 'HTTP', line: 9,
+    site: { file: 'frontend/app.ts', line: 4, handler: { file: 'backend/routes.py', line: 10, handlerLine: 14 } },
+    helperCall: { file: 'backend/routes.py', line: 16 }, moduleCall: { file: 'backend/routes.py', line: 24 } };
+  const call = { from: 'MOD-API', to: 'MOD-OTHER', site: { file: 'src/api.js', line: 30 } };
+  const docStructure = { byBox: { 'cb:api': { catalog, readme, steps: [step, httpStep], undescribedCalls: [call] } },
+    matchedCount: 1, withoutCode: [{ id: 'MOD-ABSENT', name: 'Planned', reference: 'planned', doc: 'docs/map.md', line: 10 }],
+    stepCounts: { 'call recorded': 1 }, undescribedCalls: [call] };
+  const opened = [];
+  const doc = (...args) => opened.push(args);
+  const model = { nodes: [], comparison: { base: 'Before', head: 'After' } };
+  const intent = { totals: { holds: 1, 'Path exists': 1 }, unlinkedCount: 0,
+    byBox: { 'cb:api': [{ status: 'holds', reason: 'location only; behaviour unchecked' }] } };
+  const panel = inspector({ model, selected: 'cb:api', docStructure, intent, openDocStructure: doc, openCode: doc });
+  for (const text of ['From docs: Package overview.', 'Documented as', 'Head documentation · After', 'MOD-API · API · Handles requests',
+    'Look up data', 'call recorded', 'Calls no use case describes', 'Path exists', 'location only; behaviour unchecked']) {
+    assert.ok(panel.text.includes(text), text);
+  }
+  for (const text of ['api/README.md:3', 'docs/map.md:9', 'docs/uc.puml:2', 'docs/uc.puml:8', 'Call site · src/api.js:27',
+    'HTTP client · frontend/app.ts:4', 'Handler · backend/routes.py:14',
+    'Helper call · backend/routes.py:16', 'Module call · backend/routes.py:24']) {
+    panel.find('button').find(button => button.textContent === text).callbacks.get('click')();
+  }
+  assert.deepEqual(opened, [['api/README.md', 3], ['docs/map.md', 9], ['docs/uc.puml', 2], ['docs/uc.puml', 8],
+    ['src/api.js', 27, 'head'], ['frontend/app.ts', 4, 'head'], ['backend/routes.py', 14, 'head'],
+    ['backend/routes.py', 16, 'head'], ['backend/routes.py', 24, 'head']]);
+  const overview = inspector({ model, docStructure, intent, openDocStructure: doc, openCode: doc });
+  for (const text of ['1 matched to boxes', 'Modules without analysed code · 1', 'documented, no matching folder',
+    'call recorded · 1', 'holds 1', 'Path exists 1']) assert.ok(overview.text.includes(text), text);
+  assert.ok(measureCard(card({ moduleId: 'MOD-API' }), measure).badges.some(([id]) => id === 'MOD-API'));
 });
 
 test('bound focus requires both current ordinary-map fingerprints and accepts a null runtime fingerprint', () => {
@@ -397,11 +437,303 @@ const flow = (from, to, status, kind = 'http') => ({
   projections: [{ from, to, rows: [{ file: 'src/api.js', line: 1 }],
     ...(status && { change: { status, reasons: [] } }) }]
 });
+const relation = (from, to, ...kinds) => ({
+  id: 'static-' + from + '-' + to, kind: 'calls', isStatic: true,
+  projections: [{ from, to, rows: kinds.map((kind, index) => ({ file: 'src/' + from + '.js', line: index + 1, kind })) }]
+});
 const modelFor = (nodes, relations = [], flows = []) => ({ nodes, relations, flows, comparison: undefined });
 const receiveModel = (view, model) => view.receive({ type: 'unified', model, comparisonId: model.comparison && 1 });
 const byText = (container, text) => container.find('button').find(button => button.textContent === text);
 const currentCard = (container, id) => container.querySelector('.unified-overlay')
   .querySelectorAll('.unified-card').find(card => card.dataset.node === id);
+
+test('merged comparison arrows show mixed with each relation status in the inspector', () => {
+  const nodes = [box('A'), box('B')];
+  const call = relation('A', 'B', 'call');
+  call.projections[0].change = { status: 'added', reasons: [] };
+  const http = flow('A', 'B', 'runtime-unavailable');
+  const same = { ...relation('A', 'B', 'call'), id: 'same' };
+  same.projections[0].change = { status: 'unchanged', reasons: [] };
+  const model = { ...modelFor(nodes, [call, same], [http]), comparison: { base: 'old', head: 'new' } };
+  const graph = mapGraph(model, {}, UnifiedModel.visibleGraph);
+  const [edge] = graph.edges;
+  assert.equal(edge.change.status, 'mixed');
+  const panel = inspector({ model, nodes: new Map(nodes.map(node => [node.id, node])), graph, edgeSelection: edge.id });
+  assert.match(panel.text, /Mixed/);
+  assert.match(panel.text, /calls.*Added/);
+  assert.match(panel.text, /HTTP.*Runtime unavailable/);
+  assert.match(panel.text, /calls.*Unchanged/);
+  assert.ok(graphStyle().every(entry => entry.selector !== 'edge.change-mixed' ||
+    !Object.hasOwn(entry.style, 'line-color')));
+});
+
+test('layout projects stable pairs with no source-site processing', () => {
+  const nodes = [box('A'), box('B'), box('C')];
+  const members = [relation('C', 'A'), relation('A', 'C'), relation('B', 'A')];
+  for (const member of members) Object.defineProperty(member.projections[0], 'rows', {
+    get() { assert.fail('Layout read source sites'); }
+  });
+  const project = (model, options) => {
+    assert.equal(options.siteLimit, 0);
+    return UnifiedModel.visibleGraph(model, options);
+  };
+  const layout = relations => mapGraph(modelFor(nodes, relations), { mode: 'all', layout: true }, project).edges;
+  const expected = [['B', 'A'], ['A', 'C']].map(([from, to]) =>
+    ({ id: JSON.stringify(['pair', ...[from, to].sort()]), from, to }));
+  assert.deepEqual(layout(members), expected);
+  assert.deepEqual(layout([...members].reverse()), expected);
+});
+
+test('inspects Intent, Code and Proof in order and opens HTTP and primary and secondary test evidence', () => {
+  const node = { ...box('API'), testFiles: [
+    { file: 'tests/smoke.test.ts', line: 3, method: 'import' },
+    { file: 'tests/test_api.py', line: 9, method: 'name', primary: true }
+  ] };
+  const client = box('Client');
+  const linked = box('View');
+  const nodes = new Map([node, client, linked].map(item => [item.id, item]));
+  const http = { id: 'http', kind: 'http', from: client.id, to: node.id, label: 'GET /orders', projections: [
+    { from: client.id, to: node.id, rows: [{ file: 'src/client.ts', line: 18, side: 'from',
+      handler: { file: 'src/routes.py', line: 25, handlerLine: 26 } },
+    { file: 'src/routes.py', line: 25, handlerLine: 26, side: 'to' }, { file: 'src/legacy.py', line: 41, side: 'to' }] }
+  ] };
+  const edges = [{ id: 'renders', kind: 'calls', number: 1, from: node.id, to: linked.id,
+    sites: [{ file: 'src/api.tsx', line: 4, kind: 'render' }], siteCount: 1 }];
+  const opened = [];
+  const panel = inspector({ model: { ...modelFor([node, client, linked], [], [http]),
+    testFiles: { reportCount: 1, reports: [{ file: 'coverage.xml' }] } }, nodes, selected: node.id,
+  graph: { edges }, openCode: (...args) => opened.push(args) });
+  assert.deepEqual(panel.find('section').map(section => section.children[0].textContent),
+    ['Intent · documents', 'Code · source of truth', 'Proof · tests']);
+  assert.match(panel.text, /No document describes this box\./);
+  assert.ok(byText(panel, 'Extract Intent Claims from Docs'));
+  assert.match(panel.text, /Outgoing.*View · renders · 1 site.*Incoming.*Runtime flows.*Incoming.*Client · HTTP · 3 sites · GET \/orders/);
+  const details = panel.querySelectorAll('.unified-panel-relation');
+  details.forEach(item => item.dispatch('toggle'));
+  const proof = panel.find('section').at(-1);
+  assert.match(proof.text, /Primary tests.*test_api\.py:9.*name.*Additional tests.*smoke\.test\.ts:3.*import/);
+  assert.match(proof.text, /Test files show what is exercised, not that it passes\./);
+  assert.match(proof.text, /A test report exists at coverage\.xml; results are not read yet\./);
+  for (const label of ['Render site · src/api.tsx:4', 'Call site · src/client.ts:18', 'Handler · src/routes.py:26',
+    'Route declaration · src/routes.py:25', 'tests/test_api.py:9', 'tests/smoke.test.ts:3']) byText(panel, label).dispatch('click');
+  assert.deepEqual(opened, [['src/api.tsx', 4, undefined], ['src/client.ts', 18, undefined], ['src/routes.py', 26, undefined],
+    ['src/routes.py', 25, undefined], ['tests/test_api.py', 9, 'head'], ['tests/smoke.test.ts', 3, 'head']]);
+  assert.equal(panel.find('button').filter(button => button.textContent === 'Handler · src/routes.py:26').length, 1);
+  assert.ok(byText(panel, 'Evidence · src/legacy.py:41'));
+  assert.match(inspector({ selected: 'cb:api' }).text, /No test file targets this box\./);
+});
+
+test('overview cites its README and previews the first 20 entries in each unattached group', () => {
+  const entries = (prefix, extra) => Array.from({ length: 24 }, (_, i) => ({ ...extra, id: `${prefix}${i}`, line: i + 1 }));
+  const unattached = entries('test_', { file: 'tests/unowned.test.ts', reason: 'No owner' });
+  const modules = entries('MOD-', { doc: 'docs/modules.md', directory: 'src/missing' });
+  const claims = entries('claim-', { status: 'holds', quote: 'Unlinked example' });
+  const opened = [];
+  const panel = inspector({ model: { nodes: [], fromDocs: true, description: 'An example repository.',
+    descriptionSource: { file: 'README.md', line: 3 }, testFiles: { attachedCount: 8, unattachedCount: 24, unattached,
+      reportCount: 0, unattachedReasons: { 'No owner': 24 } } },
+  intent: { totals: { holds: 24 }, unlinkedCount: 24, unlinked: claims, byBox: {} },
+  docStructure: { byBox: {}, withoutCode: modules, matchedCount: 0, stepCounts: {} },
+  openDocStructure: (...args) => opened.push(args), openCode: (...args) => opened.push(args) });
+  assert.deepEqual(panel.find('section').slice(0, 4).map(section => section.children[0].textContent),
+    ['Running system summary', 'Documented modules', 'Proof summary', 'Not attached']);
+  assert.match(panel.text, /8 attached · 24 unattached.*24 · No owner.*No test reports were found/);
+  const groups = panel.find('section')[3].find('details');
+  assert.deepEqual(groups.map(details => details.children[0].textContent),
+    ['Unlinked claims · 24', 'Unattached test files · 24', 'Modules without analysed code · 24']);
+  for (const group of groups) assert.equal(group.find('li').length, 20);
+  byText(panel, 'From docs: README.md:3').dispatch('click');
+  byText(panel, 'tests/unowned.test.ts:20').dispatch('click');
+  assert.deepEqual(opened, [['README.md', 3], ['tests/unowned.test.ts', 20, 'head']]);
+});
+
+test('adds scope and expanded-frame captions, mutes outside code, and chips only primary test counts', async t => {
+  const { view, container, settled } = webview({ t });
+  const outside = { ...box('box:@cb-outside', ['Tool']), title: 'No recorded calls from the running system' };
+  const app = { ...box('App', ['Route']), source: 'runtime', kind: 'app', testFiles: [{ primary: true }, {}] };
+  const route = { ...box('Route', [], 'App'), testFiles: [{}] };
+  view.receive({ type: 'unified', model: modelFor([app, route, outside, box('Tool', [], outside.id)]),
+    docStructure: { byBox: { App: { catalog: { id: 'MOD-APP', doc: 'docs.md', line: 2 } } }, stepCounts: {} } });
+  await settled();
+  const caption = container.querySelector('.unified-caption');
+  assert.match(caption.textContent, /^Level 0 · Running system.*HTTP, database and LLM flows with code evidence\.$/);
+  assert.match(container.querySelector('.unified-edge-key').text, /Calls.*Renders.*References.*Inferred/);
+  const appCard = () => currentCard(container, app.id);
+  const outsideCard = currentCard(container, outside.id);
+  assert.ok(outsideCard.classList.contains('unified-outside'));
+  assert.match(outsideCard.querySelector('.unified-frame-caption').textContent, /Outside the running system · tools and scripts/);
+  assert.equal(appCard().querySelector('.unified-module-id').textContent, 'MOD-APP');
+  assert.equal(appCard().querySelector('.unified-test-count').textContent, 'tests 1');
+  appCard().querySelector('.unified-expand').dispatch('click');
+  await settled();
+  assert.match(appCard().querySelector('.unified-frame-caption').textContent,
+    /1 code area from static analysis · calls, renders or references/);
+  // The caption names what is open in place, so it never describes only level 0 while a frame shows level 1.
+  assert.match(container.querySelector('.unified-caption').textContent, /Open in place: App \(level 1 inside\)\./);
+  assert.equal(currentCard(container, route.id).querySelector('.unified-test-count'), undefined);
+  byText(appCard(), '↗').dispatch('click');
+  await settled();
+  assert.match(caption.textContent, /Inside App · 1 code area from static analysis; arrows are calls, renders or references between them\./);
+});
+
+test('draws calls solid, renders dotted, references thin dashed, and inferred with its own pattern', async t => {
+  const web = webview({ t });
+  const nodes = ['A', 'B', 'C', 'D', 'E'].map(id => box(id));
+  const relations = [['B', 'call'], ['C', 'render'], ['D', 'reference'], ['E', 'inferred']].map(([to, kind]) => ({
+    id: to, kind: 'calls', isStatic: kind !== 'inferred', label: kind === 'inferred' ? 'Depends on' : kind + 's',
+    projections: [{ from: 'A', to, rows: [{ file: 'src/a.tsx', line: 2, kind }] }]
+  }));
+  receiveModel(web.view, modelFor(nodes, relations));
+  await web.settled();
+  const edge = id => web.cy.edges().find(edge => edge.target().id() === id);
+  assert.equal(edge('D'), undefined);
+  byText(web.container, 'References').dispatch('click');
+  assert.deepEqual(['B', 'C', 'D', 'E'].map(id => edge(id).style('line-style')), ['solid', 'dotted', 'dashed', 'dashed']);
+  assert.ok(edge('D').numericStyle('width') < edge('B').numericStyle('width'));
+  assert.notEqual(edge('D').style('line-dash-pattern'), edge('E').style('line-dash-pattern'));
+  edge('D').emit('mousemove');
+  assert.equal(web.container.querySelector('.unified-edge-label').textContent, 'references · 1 site');
+});
+
+test('merges every kind and direction, reverses a route when the visible direction changes, and shares its number', async t => {
+  const web = webview({ t });
+  const model = modelFor([box('A'), box('B')], [relation('A', 'B', 'reference'), relation('B', 'A', 'call', 'render')],
+    [flow('B', 'A', undefined, 'db')]);
+  receiveModel(web.view, model);
+  await web.settled();
+  const edge = () => web.cy.edges().first();
+  assert.equal(web.cy.edges().length, 1);
+  const id = edge().id();
+  assert.equal(edge().source().id(), 'B');
+  assert.equal(edge().style('source-arrow-shape'), 'none');
+  currentCard(web.container, 'A').querySelector('.unified-box-title').dispatch('click');
+  assert.equal(web.cy.edges().length, 1);
+  assert.equal(edge().id(), id);
+  assert.equal(edge().source().id(), 'A');
+  assert.equal(edge().style('source-arrow-shape'), 'triangle');
+  assert.equal(edge().style('target-arrow-shape'), 'triangle');
+  assert.equal(web.container.querySelector('.unified-edge-number').textContent, 1);
+  const text = '→ references 1 · ← calls 1, renders 1, DB 1';
+  // The canvas carries the number; the wording is in the numbered inspector list.
+  assert.equal(web.container.querySelector('.unified-edge-label'), undefined);
+  const item = web.container.querySelector('.unified-panel-relation-summary');
+  assert.equal(item.textContent, '1. B · ' + text);
+  item.parentElement.dispatch('toggle');
+  for (const snippet of ['Reference · src/A.js:1', 'Call site · src/B.js:1', 'Render site · src/B.js:2', 'Evidence · src/api.js:1']) {
+    assert.ok(byText(item.parentElement, snippet), snippet);
+  }
+  edge().emit('tap');
+  const inspector = web.container.find('aside')[0];
+  assert.match(inspector.text, /Relation evidence.*From.*A.*To.*B.*Reference.*From.*B.*To.*A/);
+});
+
+test('references are local to selected boxes unless enabled, including across levels in Same level', () => {
+  const nodes = [box('Parent', ['Child']), box('Child', [], 'Parent'), box('A'), box('B')];
+  const model = modelFor(nodes, [relation('Child', 'A', 'reference', 'call'), relation('A', 'B', 'reference'),
+    relation('A', 'Parent', 'call', 'reference'), { ...relation('B', 'Parent', 'reference'), isStatic: false }],
+  [flow('Parent', 'B')]);
+  const graph = options => mapGraph(model, { expanded: ['Parent'], ...options }, UnifiedModel.visibleGraph).edges;
+  assert.deepEqual(graph({}).map(edge => edge.directions.map(dir => dir.counts)),
+    [[{ calls: 1 }], [{ inferred: 1 }, { http: 1 }]]);
+  const selected = graph({ mode: 'same-level', selected: 'Child' });
+  const crossing = selected.find(edge => edge.from === 'Child');
+  assert.deepEqual(crossing.directions[0].counts, { references: 1 });
+  assert.equal(crossing.number, 1);
+  assert.ok(!selected.some(edge => edge.from === 'A' && edge.to === 'B'));
+  assert.ok(graph({ references: true }).some(edge => edge.from === 'A' && edge.to === 'B'));
+  assert.ok(graph({ mode: 'all' }).some(edge => edge.from === 'A' && edge.to === 'B'));
+  assert.ok(graph({ mode: 'changes' }).some(edge => edge.runtime));
+});
+
+test('budgets each depth by call count, lists weaker neighbours, and keeps every runtime flow', async t => {
+  const web = webview({ t });
+  const targets = Array.from({ length: 15 }, (_, i) => 'Peer' + String(i).padStart(2, '0'));
+  const nodes = [box('Center'), ...targets.map(id => box(id))];
+  const relations = targets.map((id, index) => relation('Center', id, ...Array(index + 1).fill('call')));
+  const model = modelFor(nodes, relations, [flow('Center', targets[0])]);
+  receiveModel(web.view, model);
+  await web.settled();
+  const { cy, container } = web;
+  assert.equal(cy.edges().length, 12);
+  const lineTo = target => cy.edges().find(line => line.target().id() === target);
+  assert.ok(lineTo(targets[0]));
+  assert.equal(lineTo(targets[1]), undefined);
+  assert.ok(lineTo(targets[14]).numericStyle('width') > lineTo(targets[4]).numericStyle('width'));
+  assert.ok(cy.edges().every(line => line.hasClass('unified-hub')));
+  lineTo(targets[14]).emit('mousemove');
+  assert.ok(!lineTo(targets[14]).hasClass('unified-hub'));
+  assert.match(container.querySelector('.unified-caption').textContent, /\+3 weaker relations hidden/);
+  currentCard(container, 'Center').querySelector('.unified-box-title').dispatch('click');
+  assert.ok(cy.edges().every(line => !line.hasClass('unified-hub')));
+  assert.match(container.find('aside')[0].text, /Weaker relations hidden from the map.*Peer03.*Peer02.*Peer01/);
+  const deepNodes = [...nodes, box('Frame', ['X', 'Y']), box('X', [], 'Frame'), box('Y', [], 'Frame')];
+  const expanded = mapGraph(modelFor(deepNodes, [...relations, relation('X', 'Y', 'call')],
+    targets.map(id => flow('Center', id))), { expanded: ['Frame'] }, UnifiedModel.visibleGraph);
+  assert.equal(expanded.edges.filter(edge => edge.level === 0).length, 15);
+  assert.equal(expanded.edges.filter(edge => edge.level === 1).length, 1);
+});
+
+test('canvas labels are contextual, with collision-checked HTTP, DB and LLM markers at level zero', () => {
+  const calls = { kind: 'calls', label: 'calls', siteCount: 3 };
+  const http = { kind: 'http', evidenceCount: 2 };
+  assert.deepEqual(canvasLabel(calls, { levelZero: true }), {});
+  assert.deepEqual(canvasLabel({ kind: 'runs' }, { levelZero: true }), {});
+  assert.deepEqual(canvasLabel(http), {});
+  assert.deepEqual(canvasLabel(http, { levelZero: true }), { text: 'HTTP', avoidBoxes: true });
+  assert.deepEqual(canvasLabel(http, { emphasized: true }), { number: undefined, text: 'HTTP · 2 sites' });
+  // Selection shows numbers only; the hovered edge shows its wording.
+  assert.deepEqual(canvasLabel({ ...calls, number: 2 }), { number: 2 });
+  assert.deepEqual(canvasLabel({ ...calls, number: 2 }, { emphasized: true }), { number: 2, text: 'calls · 3 sites' });
+  const label = { x1: 20, x2: 45, y1: 40, y2: 54 };
+  assert.ok(labelFits(label, [{ x1: 3, x2: 19, y1: 12, y2: 56 }]));
+  assert.ok(!labelFits(label, [{ x1: 24, x2: 90, y1: 12, y2: 56 }]));
+});
+
+test('translates ELK sections from compound coordinates and draws their exact bends in either direction', () => {
+  const source = { x: 110, y: 105 };
+  const target = { x: 140, y: 155 };
+  const frame = { x: 150, y: 150, width: 100, height: 100 };
+  const positions = new Map([['frame', frame]]);
+  const sections = [
+    { id: 's1', incomingShape: 'a', outgoingSections: ['s2'], startPoint: { x: 10, y: 10 },
+      endPoint: { x: 10, y: 30 } },
+    { id: 's2', incomingSections: ['s1'], startPoint: { x: 10, y: 30 },
+      bendPoints: [{ x: 40, y: 30 }], endPoint: { x: 40, y: 50 } }
+  ];
+  const route = { from: 'a', points: [{ x: 110, y: 110 }, { x: 110, y: 130 }, { x: 140, y: 130 }, { x: 140, y: 150 }] };
+  const routes = elkRoutes({ id: 'root', edges: [
+    { id: 'route', sources: ['a'], targets: ['b'], sections, container: 'frame' },
+    { id: 'missing', sources: ['a'], targets: ['b'] }
+  ] }, positions);
+  assert.deepEqual([...routes], [['route', route]]);
+
+  for (const [from, to] of [['a', 'b'], ['b', 'a']]) {
+    const cy = cytoscape({ headless: true, styleEnabled: true, style: graphStyle(), layout: { name: 'preset' },
+      elements: [
+        { data: { id: 'a', width: 10, height: 10, depth: 0 }, position: source },
+        { data: { id: 'b', width: 10, height: 10, depth: 0 }, position: target },
+        { data: { id: 'route', source: from, target: to, width: 1.25 } }
+      ] });
+    try {
+      routeEdges(cy, routes);
+      const edge = cy.edges().first();
+      assert.equal(edge.style('curve-style'), 'segments');
+      const renderer = Object.create(cytoscape('renderer', 'base').prototype);
+      Object.assign(renderer, { cy, recalculateEdgeLabelProjections() {}, calculateLabelAngles() {} });
+      renderer.registerNodeShapes();
+      renderer.registerArrowShapes();
+      renderer.findEdgeControlPoints(cy.edges());
+      const { segpts, arrowStartX, arrowStartY, arrowEndX, arrowEndY } = edge[0]._private.rscratch;
+      const coordinates = [arrowStartX, arrowStartY, ...segpts, arrowEndX, arrowEndY];
+      const expected = (from === 'a' ? route.points : route.points.slice().reverse()).flatMap(({ x, y }) => [x, y]);
+      coordinates.forEach((value, index) => assert.ok(Math.abs(value - expected[index]) < 1e-6));
+      routeEdges(cy, new Map());
+      assert.equal(edge.style('curve-style'), 'taxi');
+    } finally {
+      cy.destroy();
+    }
+  }
+});
 
 test('duplicate titles use the original parent only when distinct listed boxes share a title', () => {
   const customer = box('Customer app');

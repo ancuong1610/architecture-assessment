@@ -55,8 +55,30 @@ function classify(module) {
   }
 }
 
-function pythonFacts(text, record, names) {
-  const code = text.replace(/("""|''')[\s\S]*?\1/g, literal => literal.replace(/[^\n]/g, ' '));
+const withoutPythonBlocks = text => text.replace(/("""|''')[\s\S]*?\1/g, literal => literal.replace(/[^\n]/g, ' '));
+
+function neo4jOperations(text) {
+  const code = withoutPythonBlocks(text).replace(/"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|#[^\n]*/g,
+    literal => literal.replace(/[^\n]/g, ' '));
+  const bindings = new Map();
+  const classes = /^(?:GraphDatabase|AsyncGraphDatabase)$/;
+  for (const match of code.matchAll(/^[ \t]*(?:from[ \t]+neo4j[ \t]+import[ \t]*(\([^)]*\)|[^\n]+)|import[ \t]+([^\n]+))/gm)) {
+    for (const item of (match[1] ?? match[2]).replace(/[()]/g, '').split(',')) {
+      const declaration = /^(\w+)(?:\s+as\s+(\w+))?$/.exec(item.trim());
+      if (!declaration) continue;
+      const [, name, alias = name] = declaration;
+      const names = match[1] ? (classes.test(name) ? [alias] : []) :
+        name === 'neo4j' ? [alias + '.GraphDatabase', alias + '.AsyncGraphDatabase'] : [];
+      for (const binding of names) if (!bindings.has(binding)) bindings.set(binding, match.index);
+    }
+  }
+  return [...code.matchAll(/(?<![\w.])([A-Za-z_]\w*(?:[ \t]*\.[ \t]*[A-Za-z_]\w*)?)[ \t]*\.[ \t]*driver[ \t]*\(/g)]
+    .filter(match => bindings.has(match[1].replace(/\s/g, '')) && bindings.get(match[1].replace(/\s/g, '')) < match.index)
+    .map(match => text.slice(0, match.index).split('\n').length);
+}
+
+function pythonFacts(text, record, names, operation) {
+  const code = withoutPythonBlocks(text);
   const prefixes = new Map();
   for (const match of code.matchAll(/^[ \t]*(\w+)\s*=\s*(?:\w+\.)?(APIRouter|Blueprint)\s*\(([^)]*)\)/gm)) {
     const prefix = match[3].match(/\b(?:url_)?prefix\s*=\s*["']([^"']*)["']/)?.[1];
@@ -76,7 +98,15 @@ function pythonFacts(text, record, names) {
       if (fact) record(match, fact);
     }
   }
+  for (const line of neo4jOperations(text)) operation(line, { kind: 'driver', target: 'neo4j', detail: { type: 'operation' } });
   for (const match of code.matchAll(/^[ \t]*(?:async\s+)?def\s+(test_\w+)\s*\(/gm)) names.add(match[1]);
+}
+
+function httpHandler(edge) {
+  if (edge.kind === 'http' && localPath(edge.targetFile) && Number.isSafeInteger(edge.decoratorLine) && edge.decoratorLine > 0 &&
+      Number.isSafeInteger(edge.targetLine) && edge.targetLine >= edge.decoratorLine) {
+    return { file: edge.targetFile, line: edge.decoratorLine, handlerLine: edge.targetLine };
+  }
 }
 
 function scriptFacts(file, text, add, names) {
@@ -414,17 +444,23 @@ async function collectSystemFacts(root, graph, { repositoryFiles = listRepositor
 
   const testNames = new Map();
   const serverFiles = new Set();
-  const runtimeKeys = new Set();
+  const runtimeKeys = new Map();
   function addRuntime(unit, file, line, fact) {
     if (fact.kind === 'framework') {
       serverFiles.add(file);
       return;
     }
-    const key = JSON.stringify([unit, file, line, fact.kind, fact.target]);
-    if (runtimeKeys.has(key)) return;
-    runtimeKeys.add(key);
-    runtime.push({ kind: fact.kind, unit, target: fact.target,
-      ...(fact.detail === undefined ? {} : { detail: fact.detail }), file, line });
+    const key = JSON.stringify([unit, file, line, fact.kind, fact.target,
+      fact.kind === 'client' && typeof fact.detail === 'string' ? fact.detail : null]);
+    const prior = runtimeKeys.get(key);
+    if (prior) {
+      if (fact.handler) prior.handler = fact.handler;
+      return;
+    }
+    const site = { kind: fact.kind, unit, target: fact.target,
+      ...(fact.detail === undefined ? {} : { detail: fact.detail }), ...(fact.handler && { handler: fact.handler }), file, line };
+    runtimeKeys.set(key, site);
+    runtime.push(site);
   }
 
   for (const [file, text] of texts) {
@@ -448,7 +484,7 @@ async function collectSystemFacts(root, graph, { repositoryFiles = listRepositor
       };
       if (python.test(file)) {
         excerpts.set(file, text.slice(0, 1200));
-        pythonFacts(text, ({ index }, fact) => record(text.slice(0, index).split('\n').length, fact), names);
+        pythonFacts(text, ({ index }, fact) => record(text.slice(0, index).split('\n').length, fact), names, record);
       } else if (script.test(file)) {
         excerpts.set(file, text.slice(0, 1200));
         scriptFacts(file, text, record, names);
@@ -471,7 +507,8 @@ async function collectSystemFacts(root, graph, { repositoryFiles = listRepositor
     if (inConfigDirectory(edge.file)) continue;
     if (edge.kind === 'http' && edge.route && !testFile.test(edge.file)) {
       const unit = unitOf(edge.file);
-      if (unit) addRuntime(unit, edge.file, edge.line, { kind: 'client', target: edge.route, detail: edge.method });
+      if (unit) addRuntime(unit, edge.file, edge.line, { kind: 'client', target: edge.route, detail: edge.method,
+        handler: httpHandler(edge) });
     }
     if (edge.kind !== 'import') continue;
     const target = nodeFiles.get(edge.target);
@@ -537,4 +574,5 @@ async function collectSystemFacts(root, graph, { repositoryFiles = listRepositor
   return facts;
 }
 
-module.exports = { collectSystemFacts, urlTarget, configDirectory, inConfigDirectory, testFile, analysesSource };
+module.exports = { collectSystemFacts, urlTarget, configDirectory, inConfigDirectory, testFile, analysesSource,
+  neo4jOperations, httpHandler };

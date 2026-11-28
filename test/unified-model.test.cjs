@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { parseAnalysis } = require('../src/cb-analysis.cjs');
 const { composeUnified, visibleGraph: projectGraph, rankComponentFiles } = require('../src/unified-model.cjs');
+const { composeComparison } = require('../src/unified-compare.cjs');
 const fixture = require('./fixtures/unified-map.cjs');
 const { box, runtimeId, site, flow } = fixture;
 const web = runtimeId('web');
@@ -127,6 +128,28 @@ test('uses CodeBoarding roots directly when runtime detection is false', () => {
   assert.equal(edge(visibleGraph(unified), 'cb:2', 'cb:11', 'inferred').count, 1);
 });
 
+test('projections omit evidence-only components while the full analysis keeps their methods and edges', () => {
+  const data = structuredClone(fixture.analysis);
+  const tests = 'tests/checkout.test.ts', docs = 'docs/setup.md';
+  data.files[tests] = { methods: { checkoutTest: [1, 2, 'FUNCTION', '', 'checkoutTest'] } };
+  data.files[docs] = { methods: { guide: [1, 2, 'FUNCTION', '', 'guide'] } };
+  const owner = data.components.find(component => component.component_id === '11');
+  data.components.push({ ...owner, component_id: '12', file_methods: ['checkoutTest'] },
+    { ...owner, component_id: '13', file_methods: ['guide'] });
+  data.edges.push(['checkoutTest', 'route', [[2, 1]]]);
+  data.components_relations.push({ src_id: '12', dst_id: '2.2', relation: 'tests route', is_static: true,
+    key_edges: [['checkoutTest', 'route']] });
+  const analysis = parseAnalysis(data);
+  const unified = composeUnified({ analysis });
+  assert.equal(unified.intentAnalysis, analysis);
+  assert.equal(analysis.ownerOfMethod('checkoutTest'), '12');
+  assert.ok(analysis.edges.some(edge => edge.from.id === 'checkoutTest'));
+  for (const model of [unified, composeComparison({ analysis }, { analysis: parseAnalysis(fixture.analysis) })]) {
+    assert.equal(model.nodes.some(node => /^cb:1[23]$/.test(node.id)), false);
+    assert.equal(model.relations.some(relation => relation.projections.some(projection => projection.from === 'cb:12')), false);
+  }
+});
+
 test('lifts to the deepest displayed endpoints and applies all three modes', () => {
   const unified = composeUnified(options());
   const collapsed = visibleGraph(unified);
@@ -189,6 +212,18 @@ test('attributes flow evidence within the evidenced runtime endpoint', () => {
   assert.deepEqual(edge(graph, route, store, 'db').evidence, [site('api/routes.js', 9)]);
   assert.deepEqual(edge(graph, user, outer, 'runs').evidence, [site('web/handlers.js', 2)]);
   assert.equal(edge(visibleGraph(unified), web, api, 'http').evidenceCount, 2);
+});
+
+test('projects each HTTP handler from its own paired client site and cites the decorator', () => {
+  const handler = { file: 'api/routes.js', line: 7, handlerLine: 8 };
+  const callers = [{ ...site('web/handlers.js', 5), handler }, site('web/handlers.js', 35)];
+  const model = { ...fixture.model, edges: [flow('web', 'api', 'http', 'Request', callers)] };
+  const unified = composeUnified(options({ model }));
+  const http = unified.flows[0];
+  const matched = http.projections.find(projection => projection.to === route);
+  assert.equal(matched.from, inner);
+  assert.deepEqual(matched.rows, [callers[0], { ...handler, side: 'to' }]);
+  assert.deepEqual(http.projections.find(projection => projection.to === api).rows, [callers[1]]);
 });
 
 test('projects a two-sided HTTP flow to the caller and route components when both are visible', () => {

@@ -14,6 +14,10 @@ function documentKind(doc) {
   return 'other';
 }
 
+function isLocationOnly(status) {
+  return status.value === 'holds' && (status.locationOnly === true || /\blocation[- ]only\b/i.test(status.reason ?? ''));
+}
+
 function claimEntry(claim, status) {
   const quote = String(claim.quote ?? claim.text ?? '').replace(/\s+/gu, ' ').trim();
   const lines = status.lines ?? (status.anchor?.line ? [status.anchor.line] : claim.lines);
@@ -25,6 +29,7 @@ function claimEntry(claim, status) {
   if (status.unanchored || status.anchor === null || !localPath(entry.doc) ||
       !Number.isSafeInteger(lines?.[0]) || lines[0] < 1) entry.unanchored = true;
   if (typeof status.stale === 'boolean') entry.stale = status.stale;
+  if (isLocationOnly(status)) entry.locationOnly = true;
   return entry;
 }
 
@@ -190,15 +195,15 @@ function groupQuoteEntries(entries, claims, statuses) {
     }
     if (entries.some(entry => entry.time === 'forward')) grouped.time = 'forward';
     if (entries.some(entry => entry.stale)) grouped.stale = true;
-    const outcomes = new Set(entries.map(({ status, reason }) => JSON.stringify([status, reason])));
+    const outcomes = new Set(entries.map(({ status, reason, locationOnly }) => JSON.stringify([status, reason, locationOnly])));
     if (outcomes.size > 1) {
       const verdicts = new Map();
-      for (const { claimId, status, reason } of entries) {
+      for (const { claimId, status, reason, locationOnly } of entries) {
         const declared = claims.get(claimId).predicate;
         const args = statuses.get(claimId).resolvedArgs ?? declared?.args;
         const predicate = typeof declared?.op === 'string' && Array.isArray(args) &&
           args.every(arg => typeof arg === 'string') ? { op: declared.op, args } : undefined;
-        const verdict = { predicate, status, reason };
+        const verdict = { predicate, status, reason, ...(locationOnly && { locationOnly }) };
         verdicts.set(JSON.stringify(verdict), verdict);
       }
       grouped.verdicts = [...verdicts.values()];
@@ -213,12 +218,12 @@ function projectIntent(unified, intent, analysis) {
   const linked = new Set([...byBox.values()].flatMap(entries => entries.map(entry => entry.claimId)));
   const claims = new Map(intent.claims.map(claim => [claim.id, claim]));
   const statuses = new Map(intent.statuses.map(status => [status.claimId, status]));
-  const totals = { holds: 0, contradicted: 0, 'not built': 0, unchecked: 0, pending: 0 };
+  const totals = { holds: 0, 'Path exists': 0, contradicted: 0, 'not built': 0, unchecked: 0, pending: 0 };
   const unlinked = [];
   for (const status of intent.statuses) {
     const claim = claims.get(status.claimId);
     if (!claim) continue;
-    totals[status.value]++;
+    totals[isLocationOnly(status) ? 'Path exists' : status.value]++;
     if (!linked.has(claim.id)) unlinked.push(claimEntry(claim, status));
   }
   const unlinkedQuotes = groupQuoteEntries(unlinked, claims, statuses);

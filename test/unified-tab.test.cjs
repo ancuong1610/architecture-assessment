@@ -86,9 +86,14 @@ test('ready includes the saved tour flag in the first model for a fresh panel', 
   };
   const first = await fixture(t, undefined, undefined, globalState);
   await first.write(analysisPath, analysis);
+  await first.write('web/handlers.js', '\n'.repeat(6) + ' route();');
+  await first.write('web/handlers.test.js', 'import "./handlers";');
   await first.ready();
   assert.equal(first.messages[0].type, 'unified');
   assert.equal(first.messages[0].tourSeen, false);
+  assert.equal(first.messages[0].model.relations.find(row => row.analysisLabel === 'dispatches').kindCounts.call, 1);
+  assert.equal(first.messages[0].model.testFiles.attachedCount, 1);
+  assert.equal(first.messages[0].overview.unattachedTestFiles.count, 0);
   await first.tab.receive({ type: 'unified-tour-seen' });
   assert.equal(stored.get(key), true);
   first.tab.dispose();
@@ -109,6 +114,31 @@ test('ready migrates an older WebView tour flag before posting its model', async
   await tab.receive({ type: 'unified-ready', tourSeen: true });
   assert.equal(stored.get('architectureAssessment.unifiedTourSeen'), true);
   assert.equal(messages[0].tourSeen, true);
+});
+
+test('opens published unanalysed test files on their cited lines and guards against changes and support links', async t => {
+  const { write, ready, open, shown, warnings, messages } = await fixture(t);
+  const proof = 'web/tests/test_handlers.spec.ts';
+  const loose = 'web/tests/loose.test.ts';
+  const support = 'web/tests/test-utils.ts';
+  await write(analysisPath, analysis);
+  await write(proof, '\nimport "../handlers.js";');
+  await write(loose, 'test("external", () => {});');
+  await write(support, 'export const utils = {};');
+  await ready();
+  assert.equal(messages.at(-1).model.testFiles.attachedCount, 1);
+  assert.equal(messages.at(-1).model.testFiles.unattachedCount, 1);
+  await open(proof, 2);
+  await open(loose, 1);
+  assert.deepEqual(shown.map(item => item.options.selection.start.line), [1, 0]);
+  assert.deepEqual(warnings, []);
+  await open(support, 1);
+  assert.equal(shown.length, 2);
+  assert.match(warnings.at(-1), /not indexed/);
+  await write(proof, '\n\nimport "../handlers.js";');
+  await open(proof, 2);
+  assert.equal(shown.at(-1).options.selection, undefined);
+  assert.match(warnings.at(-1), /changed since the analysis/);
 });
 
 test('unified tab explains missing analysis, invalid fields and renders v1 without a runtime model', async t => {
@@ -250,6 +280,7 @@ test('unverified imports omit document checks and links in the map and both comp
   const imported = 'export.json';
   await write(doc, quote + '\n');
   await write(file, 'export const route = "local";\n');
+  await write('api/README.md', '# API\n\nLocal API documentation.');
   await write(CLAIMS, { claims: [{ id: 'routes', doc, quote, kind: 'structural', lines: [1, 1],
     predicate: { op: 'exists', args: [file] } }] });
   await write(analysisPath, analysis);
@@ -257,12 +288,14 @@ test('unverified imports omit document checks and links in the map and both comp
     [file]: { ...analysis.files[file], content_hash: '0123456789abcdef' } } });
   await ready();
   assert.equal(messages.at(-1).intent.linkedCount, 1);
+  assert.ok(messages.at(-1).docStructure);
   const openDoc = () => tab.receive({ type: 'unified-open-doc', claimId: 'routes' });
   await openDoc();
   assert.equal(shown.length, 1);
   const assertOmitted = () => {
     const update = messages.findLast(message => message.type === 'unified');
     assert.equal(update.intent, undefined);
+    assert.equal(update.docStructure, undefined);
     assert.match(update.intentNote, /could not verify.*workspace/i);
   };
   await tab.importAnalysis(path.join(root, imported));
@@ -290,6 +323,7 @@ test('imports attach documents after twenty sampled hashes match or every hash i
   await write(CLAIMS, { claims: [{ id: 'routes', doc, quote, kind: 'structural', lines: [1, 1],
     predicate: { op: 'exists', args: [file] } }] });
   const files = {};
+  await write('api/README.md', '# API\n\nLocal API documentation.');
   for (const [name, entry] of Object.entries(analysis.files)) {
     const text = '// source for ' + name;
     files[name] = { ...entry, content_hash: createHash('sha256').update(text).digest('hex').slice(0, 16) };
@@ -301,11 +335,15 @@ test('imports attach documents after twenty sampled hashes match or every hash i
     return messages.at(-1);
   };
   await ready();
-  assert.equal((await importFiles()).intent.linkedCount, 1);
+  const verified = await importFiles();
+  assert.equal(verified.intent.linkedCount, 1);
+  assert.ok(verified.docStructure);
   await tab.receive({ type: 'unified-open-doc', claimId: 'routes' });
   assert.equal(shown[0].document.uri.fsPath, path.join(root, doc));
   files[file].content_hash = '0123456789abcdef';
-  assert.equal((await importFiles()).intent, undefined);
+  const unverified = await importFiles();
+  assert.equal(unverified.intent, undefined);
+  assert.equal(unverified.docStructure, undefined);
   files[file].content_hash = createHash('sha256').update('// source for ' + file).digest('hex').slice(0, 16);
 
   // A larger export with only nineteen provable files must fail. The twentieth match is sufficient.
@@ -366,6 +404,63 @@ test('file comparison, Swap, and Stop keep evidence with the correct analysis', 
   assert.equal(shown.length, 2);
 });
 
+test('a verified external export reads and opens supplemental evidence in the verified workspace', async t => {
+  const workspace = await fixture(t);
+  const external = await fixture(t);
+  const exported = path.join(external.root, analysisPath);
+  const data = { ...analysis, files: {} };
+  delete data.description;
+  for (const [file, entry] of Object.entries(analysis.files)) {
+    const text = '// source for ' + file;
+    data.files[file] = { ...entry, content_hash: createHash('sha256').update(text).digest('hex').slice(0, 16) };
+    await workspace.write(file, text + '\n');
+  }
+  await external.write(analysisPath, data);
+  await external.write('README.md', 'External README.');
+  await external.write('outside.test.js', 'test("external", () => {});');
+  await workspace.write('README.md', 'Workspace README.');
+  await workspace.write('web/handlers.test.js', 'import "./handlers";');
+  await workspace.ready();
+  await workspace.tab.importAnalysis(exported);
+  const message = workspace.messages.at(-1);
+  assert.equal(message.model.description, 'Workspace README.');
+  assert.equal(message.model.testFiles.attachedCount, 1);
+  assert.equal(message.model.testFiles.unattachedCount, 0);
+  await workspace.tab.receive({ type: 'unified-open-doc-structure', file: 'README.md', line: 1,
+    docStructureRevision: message.docStructureRevision });
+  await workspace.open('web/handlers.test.js', 1);
+  assert.deepEqual(workspace.opened, ['README.md', 'web/handlers.test.js'].map(file => path.join(workspace.root, file)));
+});
+
+test('debounces test evidence refresh after saves in a working tree without claims', async t => {
+  const { tab, ready, write, messages } = await fixture(t);
+  const file = 'case.test.js';
+  const owners = () => messages.at(-1).model.nodes.flatMap(node => node.testFiles ?? [])
+    .map(test => test.targetFile);
+  await write(analysisPath, analysis);
+  await write(file, 'import { outer } from "./web/handlers";');
+  await ready();
+  assert.equal(messages[0].intent, undefined);
+  assert.deepEqual(owners(), ['web/handlers.js', 'web/handlers.js']);
+  await write(file, 'import { route } from "./api/routes";');
+  tab.sourceChanged(file);
+  tab.sourceChanged(file);
+  await waitForMessages(messages, 2);
+  assert.deepEqual(owners(), ['api/routes.js']);
+  await delay(150);
+  assert.equal(messages.length, 2);
+
+  const parsed = parseAnalysis(analysis);
+  await tab.showComparison({ base: { analysis: parsed, label: 'Base' }, head: { analysis: parsed, label: 'Head' } });
+  const { comparisonId } = messages.at(-1);
+  assert.ok(comparisonId);
+  await write(file, 'import "./tools/run";');
+  tab.sourceChanged(file);
+  await waitForMessages(messages, 4);
+  assert.equal(messages.at(-1).comparisonId, comparisonId);
+  assert.deepEqual(owners(), ['tools/run.js']);
+});
+
 test('branch comparison opens commit-local evidence for each side even on a different checked-out revision', async t => {
   const { root, commits } = await createCompareRepo(t);
   const { tab, messages, ready, shown, opened } = await fixture(t, undefined, root);
@@ -390,6 +485,68 @@ test('branch comparison opens commit-local evidence for each side even on a diff
   assert.equal(shown.length, 2);
   await open('head', messages.at(-1).comparisonId);
   assert.equal(shown[2].document.content, shown[0].document.content);
+});
+
+test('links only current published doc structure locations and refreshes without claims.json', async t => {
+  const { tab, write, ready, messages, watchers, warnings, shown } = await fixture(t);
+  const doc = 'docs/map.md';
+  const table = '| Module | Path | Responsibility |\n| --- | --- | --- |\n| MOD-API | `api` | ';
+  await write(doc, table + 'Original API |');
+  await write('api/routes.js', 'source');
+  await write(analysisPath, analysis);
+  await ready();
+  const before = messages.at(-1);
+  assert.equal(before.intent, undefined);
+  assert.equal(before.docStructure.matchedCount, 1);
+  const open = (line, { docStructureRevision } = before) =>
+    tab.receive({ type: 'unified-open-doc-structure', file: doc, line, docStructureRevision });
+  await open(1);
+  assert.match(warnings.at(-1), /unavailable on the current map/);
+  await open(3);
+  assert.equal(shown.at(-1).options.selection.start.line, 2);
+
+  await write(doc, '# Current map\n\n' + table + 'Updated API |');
+  watchers.get('docs/**/*.{md,puml}').change();
+  await open(3);
+  assert.equal(shown.length, 1);
+  await waitForMessages(messages, 2);
+  const after = messages.at(-1);
+  assert.notEqual(after.docStructureRevision, before.docStructureRevision);
+  assert.equal(Object.values(after.docStructure.byBox)[0].catalog.responsibility, 'Updated API');
+  await open(5, after);
+  assert.equal(shown.at(-1).options.selection.start.line, 4);
+});
+
+test('Git comparison loads and opens documentation from the selected head commit after Swap', async t => {
+  const { root } = await createCompareRepo(t);
+  const { tab, write, ready, messages, shown } = await fixture(t, undefined, root);
+  const file = 'frontend/apps/customer/app/client.ts';
+  const doc = 'docs/modules.md';
+  await write(doc, '| Module | Path |\n| --- | --- |\n| MOD-APP · Original | `frontend/apps/customer` |');
+  await localGit(root, ['add', '--', doc]);
+  await localGit(root, ['-c', 'commit.gpgsign=false', 'commit', '-m', 'Document the customer app']);
+  const first = (await localGit(root, ['rev-parse', 'HEAD'])).trim();
+  await write(doc, '| Module | Path |\n| --- | --- |\n| MOD-APP · Revised | `frontend/apps/customer` |');
+  await localGit(root, ['add', '--', doc]);
+  await localGit(root, ['-c', 'commit.gpgsign=false', 'commit', '-m', 'Revise the customer app docs']);
+  const second = (await localGit(root, ['rev-parse', 'HEAD'])).trim();
+  await write(doc, 'Uncommitted text');
+  const parsed = parseAnalysis({ ...analysis, files: { ...analysis.files, [file]: { methods: {} } } });
+  const runtime = { nodes: [{ id: 'box:@runtime/frontend/apps/customer', title: 'Customer app', kind: 'app', code: [file] }],
+    edges: [], meta: { runtimeDetected: true } };
+  const side = (label, commit) => ({ label, commit, analysis: parsed, model: runtime });
+  await ready();
+  await tab.showComparison({ base: side('Original', first), head: side('Revised', second) }, true);
+  const openHeadDoc = async name => {
+    const { docStructure, docStructureRevision } = messages.at(-1);
+    assert.equal(docStructure.byBox['box:@runtime/frontend/apps/customer'].catalog.name, name);
+    await tab.receive({ type: 'unified-open-doc-structure', file: doc, line: 3, docStructureRevision });
+    assert.match(shown.at(-1).document.content, new RegExp('MOD-APP · ' + name));
+    assert.equal(shown.at(-1).options.selection.start.line, 2);
+  };
+  await openHeadDoc('Revised');
+  await tab.receive({ type: 'unified-swap' });
+  await openHeadDoc('Original');
 });
 
 test('Swap reverses whole-file changes and preserves component identity and hunk anchors across a rename', async t => {

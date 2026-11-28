@@ -82,8 +82,13 @@ test("maps npm workspace packages and links a typed HTTP request to its FastAPI 
   const root = await fixture(t, {
     "package.json": '{"workspaces":["frontend/*"]}',
     "frontend/customer/package.json": '{\n  "name":"@demo/customer",\n  "dependencies":{"@demo/api-client":"*"}\n}',
-    "frontend/client/package.json": '{\n  "name":"@demo/api-client"\n}',
-    "frontend/client/index.ts": "export function createApiClient() { return {}; }",
+    "frontend/client/package.json": '{\n  "name":"@demo/api-client", "exports":"./src/index.ts"\n}',
+    "frontend/client/src/index.ts": 'export type { ApiClient } from "./client.js";',
+    "frontend/client/src/client.ts": [
+      'import createClient from "openapi-fetch";',
+      'export function createApiClient() { return createClient(); }',
+      'export type ApiClient = ReturnType<typeof createApiClient>;'
+    ].join("\n"),
     "frontend/customer/api.ts": [
       'import { createApiClient as make } from "@demo/api-client";',
       "export const api = make();",
@@ -93,6 +98,16 @@ test("maps npm workspace packages and links a typed HTTP request to its FastAPI 
       "export function Search() {",
       '  return service.GET("/catalogue-search");',
       "}",
+    ].join("\n"),
+    "frontend/customer/helper.ts": [
+      'import type { ApiClient as Client } from "@demo/api-client";',
+      'export function helper(service: Client) {',
+      '  { const service = { GET() {} }; service.GET("/catalogue-search"); }',
+      '  return service.GET("/catalogue-search");',
+      '}',
+      'export function unrelated() {',
+      '  const { service } = {}; return service.GET("/catalogue-search");',
+      '}'
     ].join("\n"),
     "backend/api/__init__.py": "",
     "backend/api/app.py": [
@@ -125,7 +140,7 @@ test("maps npm workspace packages and links a typed HTTP request to its FastAPI 
   const graph = await augment(root, input);
   assert.deepEqual(graph.coverage.languages, ["TypeScript", "Python"]);
   assert.equal(graph.coverage.fastApiRoutes, 1);
-  assert.equal(graph.coverage.httpMatches, 1);
+  assert.equal(graph.coverage.httpMatches, 2);
   assert.equal(graph.coverage.workspacePackages, 2);
   assert.ok(input.nodes.every(node => node.label !== "FastAPI backend"));
   const byId = new Map(graph.nodes.map(node => [node.id, node]));
@@ -137,7 +152,7 @@ test("maps npm workspace packages and links a typed HTTP request to its FastAPI 
   assert.ok(graph.edges.some(edge => edge.kind === "dependency" && edge.source === client.id &&
     byId.get(edge.target).label === "@demo/api-client" && edge.line === 3));
 
-  const http = graph.edges.find(edge => edge.kind === "http");
+  const http = graph.edges.find(edge => edge.kind === "http" && edge.file === 'frontend/customer/index.tsx');
   assert.equal(byId.get(http.source).label, "Search");
   assert.equal(byId.get(http.target).label, "find");
   assert.equal(http.file, "frontend/customer/index.tsx");
@@ -146,6 +161,8 @@ test("maps npm workspace packages and links a typed HTTP request to its FastAPI 
   assert.deepEqual([http.registrationFile, http.registrationLine, http.confidence],
     ["backend/api/app.py", 5, "inferred"]);
   assert.equal(byId.get(http.target).signature, "(query) -> str");
+  assert.deepEqual(graph.edges.filter(edge => edge.kind === "http" && edge.file === "frontend/customer/helper.ts")
+    .map(({ line, targetFile, decoratorLine }) => [line, targetFile, decoratorLine]), [[4, 'backend/api/catalogue.py', 4]]);
 
   const mount = graph.edges.find(edge => edge.kind === "route");
   assert.equal(mount.target, http.target);

@@ -586,7 +586,7 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
     const relative = path.relative(root, document.uri.fsPath);
     if (relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)) {
       changed();
-      unifiedTab?.sourceChanged();
+      unifiedTab?.sourceChanged(relative.split(path.sep).join('/'));
     }
   });
 
@@ -687,6 +687,7 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
         case 'unified-tour-seen':
         case 'unified-open-code':
         case 'unified-open-doc':
+        case 'unified-open-doc-structure':
         case 'unified-analyze':
         case 'unified-compare':
         case 'unified-swap':

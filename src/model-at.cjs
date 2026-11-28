@@ -11,7 +11,7 @@ const { assessmentTemporary, ensureAssessmentIgnored } = require('./repository-h
 
 const OBJECT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
 const CACHE_LIMIT = 50;
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 
 async function validateCommit(root, commit, options) {
   if (typeof commit !== 'string' || !OBJECT_ID.test(commit)) throw new Error('Use a full Git commit ID.');

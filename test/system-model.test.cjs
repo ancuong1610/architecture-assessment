@@ -96,6 +96,20 @@ test('links import evidence from an unsplit monolith and excludes unused Compose
   ]);
 });
 
+test('prefers scoped Neo4j driver calls over imports when runtime evidence is capped', async t => {
+  const model = await modelFixture(t, {
+    'backend/pyproject.toml': '[project]\nname = "backend"',
+    'backend/api.py': 'from fastapi import FastAPI\napp = FastAPI()\n@app.get("/items")\ndef items(): pass',
+    'backend/a.py': 'from neo4j import GraphDatabase',
+    'backend/b.py': 'from neo4j import Driver\nvalue = "GraphDatabase.driver()"',
+    'backend/c.py': 'from neo4j import GraphDatabase\nfrom others import Fake\nFake.driver()\n# GraphDatabase.driver()',
+    'backend/serve.py': 'from neo4j import (\n  GraphDatabase as DB,\n  AsyncGraphDatabase,\n)\n' +
+      'import neo4j as graph\nDB.driver()\nAsyncGraphDatabase.driver()\ngraph.GraphDatabase.driver()',
+  });
+  const flow = model.edges.find(edge => edge.kind === 'db' && edge.to === 'box:@runtime/neo4j');
+  assert.deepEqual(flow.evidence, [6, 7, 8].map(line => ({ file: 'backend/serve.py', line, kind: 'operation' })));
+});
+
 test('matches routes in distinct folders across supported server and UI source formats', async t => {
   for (const [name, files, directory, clientSite] of [
     ['Express mount', {
@@ -280,6 +294,11 @@ test('HTTP evidence selects the most specific service and leaves ambiguous flows
   assert.deepEqual(flows().map(edge => edge.to), ['box:@runtime/backend']);
   other.target = '/api/advisor';
   assert.deepEqual(flows(), []);
+  request.handler = { file: route, line: 3, handlerLine: 4 };
+  assert.deepEqual(flows().map(edge => [edge.to, edge.evidence]), [
+    ['box:@runtime/backend', [{ file: client, line: 8, handler: request.handler }]]
+  ]);
+  delete request.handler;
   other.target = '/*';
   request.target = '/api/health';
   assert.deepEqual(flows().map(edge => edge.to), ['box:@runtime/proxy']);
