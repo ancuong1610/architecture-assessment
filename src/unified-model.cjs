@@ -11,8 +11,57 @@ const edgeKey = (from, to, kind) => JSON.stringify([from, to, kind]);
 const testDirectory = /(?:^|\/)(?:tests|__tests__)\//i;
 const namedTestPath = /(?:^|\/)test_[^/]+\.py$|_test\.(?:py|go)$|\.(?:test|spec)\.(?:jsx?|tsx?|mjs|cjs|py|go|java|kt|rb|cs)$|(?:^|\/)src\/test\/.*\.(?:java|kt)$/i;
 const isNamedTest = file => namedTestPath.test(file) || /(?:Tests?\.java|Test\.kt)$/.test(file);
-const evidenceOnlyFile = file => isNamedTest(file) || testDirectory.test(file) ||
+// Test support (setup, helpers, mocks, runner config) is proof, never a box.
+const supportName = /^(?:conftest\.py|test[-_.]?(?:utils?|helpers?|fixtures?|support|setup)[-_.].*|setup[-_.]?tests?\..*|(?:vitest|jest|playwright|cypress|karma|mocha|wdio)\.(?:setup|config)\..*|.*(?:vitest|jest|matchers).*\.d\.ts)$/i;
+const supportDirectory = /(?:^|\/)(?:__mocks__|__fixtures__|__helpers__|test-utils|testutils)\//i;
+const testSupportFile = file => supportName.test(file.split('/').at(-1)) || supportDirectory.test(file);
+const evidenceOnlyFile = file => isNamedTest(file) || testDirectory.test(file) || testSupportFile(file) ||
   /(?:^|\/)test\//i.test(file) || /\.(?:md|mdx|rst|adoc|puml)$/i.test(file);
+
+// Role of a file that sits directly in a folder, by basename without extension.
+const fileRoles = [
+  ['App shell', ['root', '_app', 'layout']],
+  ['Entry point', ['server', 'serve', 'wsgi', 'asgi']],
+  ['Route table', ['routes']],
+  ['Translations', ['i18n']],
+  ['Configuration', ['settings', 'config']],
+  ['Errors', ['errors', 'exceptions']],
+  ['Schemas', ['schemas', 'schema']]
+];
+function fileRole(file) {
+  const base = file.split('/').at(-1);
+  const dot = base.lastIndexOf('.');
+  const name = (dot > 0 ? base.slice(0, dot) : base).toLowerCase();
+  const ext = dot > 0 ? base.slice(dot + 1).toLowerCase() : '';
+  const frontend = ['ts', 'tsx', 'js', 'jsx'].includes(ext);
+  if (name === 'app') return ext === 'tsx' || ext === 'jsx' ? 'App shell' : ext === 'py' ? 'Entry point' : undefined;
+  if (name === 'main') return frontend || ['mjs', 'py'].includes(ext) ? 'Entry point' : undefined;
+  if (name === 'index') return frontend ? 'Entry point' : undefined;
+  return fileRoles.find(([, names]) => names.includes(name))?.[0];
+}
+const looseTitle = /^Loose Files(?: in (.+))?$/;
+function commonFolder(files) {
+  const dirs = files.map(file => file.split('/').slice(0, -1));
+  const [first = []] = dirs;
+  let length = 0;
+  while (length < first.length && dirs.every(dir => dir[length] === first[length])) length++;
+  return first.slice(0, length).join('/');
+}
+const folderLabel = folder => (folder.split('/').at(-1) || 'Root').replace(/[_-]+/g, ' ')
+  .replace(/\b\w/g, letter => letter.toUpperCase());
+function looseBucket(component, files) {
+  if (!looseTitle.test(component.title) || !files.length) return {};
+  const folder = commonFolder(files);
+  const names = files.map(file => file.split('/').at(-1));
+  const title = files.length === 1 ? (fileRole(files[0]) ? fileRole(files[0]) + ' \u00b7 ' + names[0] : names[0]) :
+    folderLabel(folder) + ' \u00b7 top-level files';
+  const listed = names.slice(0, 6).map((name, index) => fileRole(files[index]) ?
+    `${name} (${fileRole(files[index]).toLowerCase()})` : name).join(', ') +
+    (names.length > 6 ? `, and ${names.length - 6} more` : '');
+  const description = component.description?.trim() ? component.description :
+    `Files directly in ${folder || '.'}/, not in a subfolder: ${listed}.`;
+  return { title, description, analysisTitle: component.title };
+}
 
 function ancestors(nodes, id) {
   const path = [];
@@ -119,13 +168,25 @@ function composeUnified({ model, analysis, componentBoxes, siteKinds, readmeDesc
   const covers = new Map();
   const hidden = new Set([...analysis.components.values()].filter(component =>
     component.files.length && component.files.every(evidenceOnlyFile)).map(component => component.id));
+  const hiddenSupport = new Set();
+  for (const component of analysis.components.values()) if (hidden.has(component.id)) {
+    for (const file of component.files) if (testSupportFile(file) && !isNamedTest(file)) hiddenSupport.add(file);
+  }
   function keep(component, parent, split) {
-    const { id, title, description, files, methods, keyEntities } = component;
+    const { id, keyEntities } = component;
     if (hidden.has(id)) return [];
     const key = componentId(id);
+    const files = component.files.filter(file => !evidenceOnlyFile(file));
+    const supportFiles = unique(component.files.filter(file => testSupportFile(file) && !isNamedTest(file)));
+    const dropped = new Set(component.files.filter(file => evidenceOnlyFile(file))
+      .flatMap(file => analysis.files.get(file)?.methods ?? []));
+    const kept = new Set(files.flatMap(file => analysis.files.get(file)?.methods ?? []));
+    const methods = component.methods.filter(method => !dropped.has(method) || kept.has(method));
     covers.set(id, [key]);
     nodes.set(key, {
-      id: key, parent, kind: 'component', title, description, files, methods, keyEntities,
+      id: key, parent, kind: 'component', title: component.title, description: component.description,
+      files, methods, keyEntities, ...looseBucket(component, files),
+      ...(supportFiles.length && { supportFiles }),
       canExpand: component.children.length > 0, source: 'codeboarding', split
     });
     for (const child of component.children) keep(analysis.components.get(child), key, false);
@@ -154,6 +215,10 @@ function composeUnified({ model, analysis, componentBoxes, siteKinds, readmeDesc
   for (const id of analysis.roots) {
     if (hasRuntime) cover(id);
     else keep(analysis.components.get(id), null, false);
+  }
+  for (const file of hiddenSupport) {
+    const owner = nodes.get(ownerByFile.get(file));
+    if (owner) owner.supportFiles = unique([...(owner.supportFiles ?? []), file]);
   }
   // Flatten a runtime box whose only child is a component with children, repeatedly.
   const replaced = new Map();
@@ -472,6 +537,6 @@ function visibleGraph(unified, { expanded = [], selected, selectedIds = selected
   return { nodes: displayed, edges };
 }
 
-const api = { composeUnified, visibleGraph, rankComponentFiles, isNamedTest, testDirectory, evidenceOnlyFile };
+const api = { composeUnified, visibleGraph, rankComponentFiles, isNamedTest, testDirectory, testSupportFile, evidenceOnlyFile };
 if (typeof module === 'object' && module.exports) module.exports = api;
 else globalThis.UnifiedModel = api;

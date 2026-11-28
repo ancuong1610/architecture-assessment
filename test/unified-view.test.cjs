@@ -1277,7 +1277,8 @@ test('implicit scope exits fit the repository map again', async t => {
   await t.test('selecting a component in the overview', async () => {
     await enterScope();
     web.cy.viewport({ zoom: 3, pan: { x: 1100, y: 200 } });
-    byText(container.querySelector('.unified-panel'), 'Other').dispatch('click');
+    // The scope overview no longer lists the repository's components, so an agent focus is the outside selection.
+    view.receive({ type: 'agent-focus', focus: { action: 'focus', nodes: ['Other'] } });
     await web.settled();
     inView('Other');
   });
@@ -1486,4 +1487,108 @@ test('comparisons disable the explain button and hide stored summaries', async t
   assert.ok(run.disabled);
   assert.match(run.title, /current local map only/);
   assert.doesNotMatch(container.find('aside')[0].text, /AI summary/);
+});
+
+function boxPanel(node, extra = {}) {
+  const nodes = new Map([[node.id, node], ...(extra.others ?? []).map(other => [other.id, other])]);
+  return inspector({ model: { nodes: [...nodes.values()], flows: [] }, nodes, selected: node.id,
+    graph: { nodes: [...nodes.values()], edges: [] }, ...extra.options });
+}
+const rows = panel => panel.querySelectorAll('.unified-summary-row').map(row => row.text.replace(/\s+/g, ' ').trim());
+
+test('the inspector opens every box with one Intent, Code and Proof line each that jump to their sections', () => {
+  const plain = { id: 'cb:plain', title: 'Plain', files: ['a.js', 'b.js'], methods: ['m'], children: ['cb:kid'] };
+  const kid = { id: 'cb:kid', parent: 'cb:plain', title: 'Kid', files: ['k.js'],
+    testFiles: [{ primary: true, file: 'test/k.test.js', line: 3, method: 'k' }] };
+  const bare = boxPanel(plain, { others: [kid] });
+  assert.deepEqual(rows(bare), ['Intent No document describes this box.',
+    'Code 2 files · 1 method · 1 box inside · 0 arrows at this level',
+    'Proof 1 primary test file in its parts']);
+  const glyphs = bare.querySelectorAll('.unified-summary-row').map(row => row.querySelector('.unified-mark').className);
+  assert.deepEqual(glyphs, ['unified-mark unified-mark-intent is-none', 'unified-mark unified-mark-code is-analysed',
+    'unified-mark unified-mark-proof is-tested']);
+  const tested = { id: 'cb:t', title: 'T', files: ['t.js'], methods: [], testFiles: [{ primary: true, file: 't.test.js', line: 1, method: 'x' }],
+    supportFiles: ['test/setup.js', 'test/helpers.js'] };
+  const documented = boxPanel(tested, { options: {
+    docStructure: { byBox: { 'cb:t': { catalog: { id: 'MOD-T', name: 'T', doc: 'd.md', line: 1 }, readme: { text: 'r', doc: 'r.md', line: 1 },
+      steps: [{ doc: 'd.md', title: 'Flow', titleLine: 1, line: 2, from: 'A', to: 'B', label: 'x', status: 'call recorded' }] } } },
+    intent: { byBox: { 'cb:t': [{ status: 'verified', doc: 'd.md', lines: [1], claimId: 1 }, { status: 'verified', doc: 'd.md', lines: [2], claimId: 2 }] },
+      totals: {} } } });
+  assert.deepEqual(rows(documented), ['Intent module MOD-T · README · 1 use-case step · 2 doc claims',
+    'Code 1 file · 0 methods · 0 arrows at this level', 'Proof 1 primary test file · 2 test support files']);
+  let scrolled = 0;
+  for (const section of documented.querySelectorAll('.unified-panel-section')) section.scrollIntoView = () => scrolled++;
+  documented.querySelectorAll('.unified-summary-row')[2].dispatch('click');
+  assert.equal(scrolled, 1);
+});
+
+test('long lists show five items and fold the rest behind Show N more', () => {
+  const tests = Array.from({ length: 7 }, (_, index) => ({ primary: true, file: `t${index}.test.js`, line: index + 1, method: 'm' + index }));
+  const panel = boxPanel({ id: 'cb:x', title: 'X', files: ['x.js'], methods: [], testFiles: tests });
+  const list = panel.querySelectorAll('.unified-doc-list')[0];
+  assert.equal(list.children.filter(item => item.tag === 'li' && item.className === 'unified-proof-file').length, 5);
+  const folded = panel.querySelectorAll('.unified-panel-details').find(details => /Show 2 more/.test(details.text));
+  assert.ok(folded);
+  assert.equal(folded.matches(item => item.className === 'unified-proof-file').length, 2);
+  assert.doesNotMatch(boxPanel({ id: 'cb:y', title: 'Y', files: [], testFiles: tests.slice(0, 5) }).text, /Show \d+ more/);
+});
+
+test('a box without any recorded arrow says what static analysis cannot see', () => {
+  const panel = boxPanel({ id: 'cb:x', title: 'X', files: ['x.js'] });
+  assert.match(panel.text, /No calls, renders or references to other boxes were recorded\. Code can also be connected through configuration \(for example a router file\), dependency injection, events or framework conventions, which static analysis does not record\./);
+  const edge = { id: 'e', kind: 'calls', from: 'cb:x', to: 'cb:z', number: 1, label: 'calls', siteCount: 1, sites: [] };
+  const other = { id: 'cb:z', title: 'Z', files: [] };
+  const linked = boxPanel({ id: 'cb:x', title: 'X', files: ['x.js'] }, { others: [other], options: { graph: { edges: [edge] } } });
+  assert.doesNotMatch(linked.text, /No calls, renders or references to other boxes/);
+  assert.deepEqual(rows(linked)[1], 'Code 1 file · 0 methods · 1 arrow at this level');
+});
+
+test('Proof lists test support files apart from tests and opens them at line 1', () => {
+  const opened = [];
+  const panel = boxPanel({ id: 'cb:x', title: 'X', files: ['x.js'], supportFiles: ['test/setup.ts'] },
+    { options: { openCode: (...args) => opened.push(args) } });
+  assert.match(panel.text, /Test support · setup and helpers, not tests/);
+  panel.find('button').find(button => button.textContent === 'test/setup.ts:1').dispatch('click');
+  assert.deepEqual(opened, [['test/setup.ts', 1, 'head']]);
+  assert.doesNotMatch(boxPanel({ id: 'cb:x', title: 'X', files: [] }).text, /Test support/);
+});
+
+test('an opened scope with nothing selected shows its level, counts and a breadcrumb that opens scopes', () => {
+  const app = { id: 'App', title: 'App', parent: null, children: ['Api'], files: [], methods: [] };
+  const api = { id: 'Api', title: 'Api', parent: 'App', children: ['Route', 'Db'], files: ['api.js'], methods: [] };
+  const route = { id: 'Route', title: 'Route', parent: 'Api', files: ['r.js'] };
+  const db = { id: 'Db', title: 'Db', parent: 'Api', files: ['d.js'] };
+  const nodes = new Map([app, api, route, db].map(item => [item.id, item]));
+  const opened = [], selected = [];
+  const render = options => inspector({ model: { nodes: [...nodes.values()], description: 'Repo text' }, nodes, scope: 'Api',
+    graph: { nodes: [route, db], edges: [{ id: 'e1', kind: 'calls', from: 'Route', to: 'Db' }] },
+    openScope: id => opened.push(id), select: id => selected.push(id),
+    explain: { state: 'idle', run() {} }, ...options });
+  const panel = render();
+  assert.equal(panel.querySelector('.unified-panel-heading').textContent, 'Inside Api');
+  assert.match(panel.text, /Level 2 inside App › Api: 2 boxes and 1 arrow shown\./);
+  assert.doesNotMatch(panel.text, /Repository overview|Largest components/);
+  assert.ok(panel.find('button').some(button => button.textContent === 'Explain this level'));
+  assert.deepEqual(rows(panel)[1], 'Code 1 file · 0 methods · 2 boxes inside · 1 arrow at this level');
+  const crumbs = panel.querySelector('.unified-panel-breadcrumb').find('button');
+  crumbs[0].dispatch('click');
+  crumbs[1].dispatch('click');
+  assert.deepEqual(opened, [undefined, 'App']);
+  assert.deepEqual(selected, []);
+  // Level 0 keeps the repository overview.
+  assert.match(render({ scope: undefined }).text, /Repository overview/);
+});
+
+test('opening a box as root places the whole map at readable zoom from the top-left margin, not on an arbitrary box', async t => {
+  const web = webview({ t });
+  const nodes = Array.from({ length: 12 }, (_, i) => box('Box ' + i));
+  nodes.push(box('Scope', ['Child']), box('Child', [], 'Scope'));
+  receiveModel(web.view, modelFor(nodes, [], nodes.slice(0, 12).map((node, i) => flow(node.id, nodes[i + 1].id))));
+  await web.settled();
+  const bounds = () => web.cy.elements().renderedBoundingBox({ includeLabels: false, includeOverlays: false });
+  assert.equal(web.cy.zoom(), 11 / 14);
+  assert.ok(Math.abs(bounds().y1 - 38) < 0.5, JSON.stringify(bounds()));
+  const { x1, w } = bounds();
+  if (w > 780) assert.ok(Math.abs(x1 - 38) < 0.5, JSON.stringify(bounds()));
+  else assert.ok(Math.abs(x1 - (780 - w) / 2) < 0.5, JSON.stringify(bounds()));
 });

@@ -114,6 +114,34 @@
     return control;
   }
 
+  // Show the first few items and fold the rest into a details element so long lists do not bury the sections below.
+  // renderItem(item, host) always gets a valid host: the parent itself, or a list or details inside the fold.
+  function capped(parent, items, renderItem, limit = 5) {
+    items.slice(0, limit).forEach(item => renderItem(item, parent));
+    if (items.length <= limit) return;
+    const inList = parent.tag === 'ul';
+    const details = element('details', 'unified-panel-details');
+    details.append(element('summary', '', `Show ${items.length - limit} more`));
+    let host = details;
+    if (inList) {
+      host = element('ul', 'unified-doc-list');
+      details.append(host);
+      const item = element('li');
+      item.append(details);
+      parent.append(item);
+    } else parent.append(details);
+    items.slice(limit).forEach(item => renderItem(item, host));
+  }
+
+  // Depth of a box in the hierarchy; a top-level box is level 1, and the boxes inside it are shown at that level.
+  const countOf = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+
+  function boxLevel(nodes, id) {
+    let depth = 0;
+    for (let item = nodes.get(id); item; item = nodes.get(item.parent)) depth++;
+    return depth;
+  }
+
   function icon(text, label, action, className = 'unified-icon') {
     const control = button(text, action, className);
     control.setAttribute('aria-label', label);
@@ -874,11 +902,7 @@
           }
           return names.join(' › ');
         };
-        const level = id => {
-          let depth = 0;
-          for (let item = nodes.get(id); item; item = nodes.get(item.parent)) depth++;
-          return depth;
-        };
+        const level = id => boxLevel(nodes, id);
         caption.textContent += ' Open in place: ' +
           open.map(node => `${trail(node.id)} (level ${level(node.id)} inside)`).join(', ') + '.';
       }
@@ -997,9 +1021,15 @@
         cy.viewport(viewport);
         return;
       }
-      const target = frame ?? visibleBox([...picked].at(-1)) ?? visibleBox(lastToggled) ?? cy.nodes().first();
+      const target = frame ?? visibleBox([...picked].at(-1)) ?? visibleBox(lastToggled);
       cy.zoom(readableZoom);
-      if (target.hasClass('unified-frame')) {
+      if (!target) {
+        // Nothing to centre on (for example after opening a box as root): place the whole map, not an arbitrary box.
+        const bounds = cy.elements().renderedBoundingBox({ includeLabels: false, includeOverlays: false });
+        const margin = 38;
+        cy.panBy({ x: (bounds.w <= canvas.clientWidth ? (canvas.clientWidth - bounds.w) / 2 : margin) - bounds.x1,
+          y: margin - bounds.y1 });
+      } else if (target.hasClass('unified-frame')) {
         const bounds = cardBounds(target.id());
         const header = cardSizes.get(target.id());
         const width = bounds.w <= canvas.clientWidth ? bounds.w : header.width * readableZoom;
@@ -1289,6 +1319,7 @@
         const currentDocStructureRevision = docStructureRevision;
         for (const el of cards.values()) el.classList.remove('unified-explain-hit');
         renderUnifiedInspector(panel, { model, intent, explain: explainView(), intentError, intentNote, nodes, graph, selected: primary,
+          scope, openScope,
           edgeSelection: activeEdge, select, selectEdge, docStructure, docStructureNote,
           runtimeBuild, overview,
           openCode: (file, line, side) => send('unified-open-code', evidencePayload(file, line, side, currentComparisonId)),
@@ -1621,7 +1652,7 @@
 
   function renderUnifiedInspector(panel, { model, intent, intentError, intentNote, nodes, graph, selected, edgeSelection, select,
     selectEdge, openCode, openDocument, extractClaims, runtimeBuild, docStructure, docStructureNote, openDocStructure,
-    overview = model.overview, explain }) {
+    overview = model.overview, explain, scope, openScope }) {
     panel.replaceChildren();
     const add = (parent, tag, cls, text) => { const el = element(tag, cls, text); parent.append(el); return el; };
     const heading = (parent, title) => add(parent, 'h3', 'unified-panel-heading', title);
@@ -1643,7 +1674,7 @@
         parent.append(button(`${label}${file}:${line}`, () => openCode(file, line, side), 'unified-panel-location'));
       } else note(parent, `${label}${file || 'Location unavailable'}${line ? ':' + line : ''}`);
     };
-    const counts = (parent, node) => note(parent, `${node.files?.length || 0} files · ${node.methods?.length || 0} methods`);
+    const counts = (parent, node) => note(parent, `${countOf(node.files?.length || 0, 'file')} · ${countOf(node.methods?.length || 0, 'method')}`);
     const endpoint = (parent, id, label, titles) => {
       const row = add(parent, 'div', 'unified-panel-endpoint');
       add(row, 'span', 'unified-panel-label', label + ' ');
@@ -1709,8 +1740,8 @@
     };
     function undescribed(parent, calls) {
       const list = add(parent, 'ul', 'unified-doc-list');
-      for (const { from, to, site, fromDoc, toDoc } of calls) {
-        const item = add(list, 'li', 'unified-doc-claim');
+      capped(list, calls, ({ from, to, site, fromDoc, toDoc }, host) => {
+        const item = add(host, 'li', 'unified-doc-claim');
         const direction = add(item, 'div', 'unified-call-modules');
         if (fromDoc) docLink(direction, fromDoc, fromDoc.line, from);
         else direction.append(from);
@@ -1718,7 +1749,7 @@
         if (toDoc) docLink(direction, toDoc, toDoc.line, to);
         else direction.append(to);
         callSite(item, site);
-      }
+      });
     }
     function structureForBox(parent, details) {
       if (!details) return;
@@ -1744,14 +1775,14 @@
         if (!catalog && !readme) headNote(cases);
         // Evidence links module pairs, not the named operation, so say so before any status chip.
         note(cases, 'Status checks the module pair in code, not the named operation.');
-        let previousDoc;
-        let list;
-        for (const step of steps) {
-          if (previousDoc !== step.doc) {
-            add(cases, 'h4', 'unified-doc-heading', step.title);
-            docLink(cases, step, step.titleLine);
-            list = add(cases, 'ul', 'unified-doc-list');
+        let previousDoc, list, listHost;
+        capped(cases, steps, (step, host) => {
+          if (previousDoc !== step.doc || listHost !== host) {
+            add(host, 'h4', 'unified-doc-heading', step.title);
+            docLink(host, step, step.titleLine);
+            list = add(host, 'ul', 'unified-doc-list');
             previousDoc = step.doc;
+            listHost = host;
           }
           const item = add(list, 'li', 'unified-doc-claim');
           note(item, `${step.from} → ${step.to} · ${step.label}`);
@@ -1765,7 +1796,7 @@
             if (step.helperCall) location(item, 'Helper call · ', step.helperCall.file, step.helperCall.line, 'head');
             if (step.moduleCall) location(item, 'Module call · ', step.moduleCall.file, step.moduleCall.line, 'head');
           }
-        }
+        });
       }
     }
     function structureOverview() {
@@ -1813,7 +1844,7 @@
       for (const { label, entries } of groups) {
         add(parent, 'h4', 'unified-doc-heading', label);
         const list = add(parent, 'ul', 'unified-doc-list');
-        for (const entry of entries) claimRow(list, entry);
+        capped(list, entries, (entry, host) => claimRow(host, entry));
       }
     }
 
@@ -1965,12 +1996,20 @@
       }
       showPage(0);
     }
-    function renderRelations(parent, node) {
+    function relationFilters(node) {
       const direction = edge => edge.from === node.id || (edge.to !== node.id && within(edge.from, node.id));
       const crossesBox = edge => edge.from === node.id || edge.to === node.id || within(edge.from, node.id) !== within(edge.to, node.id);
       const belongs = edge => (edge.directions ?? [edge]).some(crossesBox);
-      const visible = (graph.edges || []).filter(edge => edge.number !== undefined && belongs(edge))
-        .sort((a, b) => a.number - b.number);
+      return { direction, crossesBox, belongs };
+    }
+    // The numbered arrows on the map that touch this box.
+    const touchingEdges = node => {
+      const { belongs } = relationFilters(node);
+      return (graph.edges || []).filter(edge => edge.number !== undefined && belongs(edge)).sort((a, b) => a.number - b.number);
+    };
+    function renderRelations(parent, node) {
+      const { direction, crossesBox, belongs } = relationFilters(node);
+      const visible = touchingEdges(node);
       const hidden = (graph.hiddenEdges ?? []).filter(belongs);
       const staticEdges = visible.filter(edge => !isRuntimeEdge(edge));
       const runtimeEdges = visible.filter(isRuntimeEdge);
@@ -2011,11 +2050,16 @@
         add(relations, 'h5', 'unified-panel-direction', label);
         const items = staticEdges.filter(edge => outgoingFor(edge) === outgoing);
         if (!items.length) note(relations, 'No visible static relations in this direction.');
-        for (const edge of items) render(relations, edge, outgoing);
+        capped(relations, items, (edge, host) => render(host, edge, outgoing));
+      }
+      if (!visible.length && !hidden.length && !runtimeEdges.length) {
+        note(relations, 'No calls, renders or references to other boxes were recorded. Code can also be connected through ' +
+          'configuration (for example a router file), dependency injection, events or framework conventions, which static ' +
+          'analysis does not record.');
       }
       if (hidden.length) {
         const weaker = group(parent, 'Weaker relations hidden from the map');
-        for (const edge of hidden) render(weaker, edge, outgoingFor(edge));
+        capped(weaker, hidden, (edge, host) => render(host, edge, outgoingFor(edge)));
       }
       if (runtimeEdges.length) {
         const flows = group(parent, 'Runtime flows');
@@ -2023,7 +2067,7 @@
           const items = runtimeEdges.filter(edge => outgoingFor(edge) === outgoing);
           if (!items.length) continue;
           add(flows, 'h5', 'unified-panel-direction', label);
-          for (const edge of items) render(flows, edge, outgoing);
+          capped(flows, items, (edge, host) => render(host, edge, outgoing));
         }
       }
     }
@@ -2062,27 +2106,36 @@
       }
       return;
     }
-    const node = nodes.get(selected);
-    if (node) {
+    // The body of a box: heading, explain bar, the Intent / Code / Proof summary and the three sections.
+    // `scoped` is true for the overview of a box the user opened as root (nothing selected inside it).
+    function boxBody(node, scoped) {
       const crumb = add(panel, 'nav', 'unified-panel-breadcrumb');
       crumb.setAttribute('aria-label', 'Component breadcrumb');
-      crumb.append(button('Repository', () => select(undefined), 'unified-panel-link'));
+      const go = scoped ? id => (openScope ?? select)(id) : id => select(id);
+      crumb.append(button('Repository', () => go(undefined), 'unified-panel-link'));
       const ancestors = path(node.id);
       const breadcrumbTitles = boxTitles([...visible, ...ancestors], nodes);
       for (const ancestor of ancestors) {
         add(crumb, 'span', '', ' / ');
-        crumb.append(button(breadcrumbTitles.get(ancestor.id), () => select(ancestor.id), 'unified-panel-link'));
+        crumb.append(button(breadcrumbTitles.get(ancestor.id), () => go(ancestor.id), 'unified-panel-link'));
       }
-      heading(panel, breadcrumbTitles.get(node.id));
+      heading(panel, scoped ? `Inside ${breadcrumbTitles.get(node.id)}` : breadcrumbTitles.get(node.id));
+      if (scoped) {
+        const shown = visible.filter(item => item.id !== node.id).length;
+        const arrows = (graph.edges ?? []).length;
+        note(panel, `Level ${boxLevel(nodes, node.id)} inside ${ancestors.map(item => breadcrumbTitles.get(item.id)).join(' › ')}: ` +
+          `${shown} ${shown === 1 ? 'box' : 'boxes'} and ${arrows} ${arrows === 1 ? 'arrow' : 'arrows'} shown.`);
+      }
       if (explain) {
         const actions = add(panel, 'div', 'unified-explain-bar');
         const busy = explain.state === 'requested' || explain.state === 'running';
-        const run = button('Explain this box', explain.run, 'button unified-explain-run');
+        const run = button(scoped ? 'Explain this level' : 'Explain this box', explain.run, 'button unified-explain-run');
         run.disabled = busy || !!explain.disabled;
         if (explain.disabled) run.title = explain.disabled;
         actions.append(run);
         appendExplainStatus(actions, explain);
       }
+      const summary = add(panel, 'div', 'unified-panel-summary');
       const intentSection = section('Intent · documents');
       const structure = docStructure?.byBox[node.id];
       if (!(structure?.catalog || structure?.readme || structure?.steps?.length || intent?.byBox[node.id]?.length)) {
@@ -2116,32 +2169,33 @@
       if (node.split) note(code, 'This component contains files owned by more than one runtime box.');
       if (structure?.undescribedCalls?.length) undescribed(group(code, 'Calls no use case describes'), structure.undescribedCalls);
       // Runtime boxes can flatten an analysis component; collect surviving descendant key entities too.
+      const seenEntities = new Set();
       const entities = [...nodes.values()].filter(n => within(n.id, node.id))
-        .flatMap(n => (n.keyEntities ?? []).map(entity => ({ ...entity, revisionSide: n.revisionSide })));
+        .flatMap(n => (n.keyEntities ?? []).map(entity => ({ ...entity, revisionSide: n.revisionSide })))
+        .filter(entity => {
+          const key = JSON.stringify([entity.qualifiedName, entity.file, entity.line, entity.revisionSide]);
+          return !seenEntities.has(key) && seenEntities.add(key);
+        });
       const ranked = !entities.length && node.mostCalledFiles?.length;
       const files = group(code, ranked ? 'Most-called files' : 'Key files');
-      const seenEntities = new Set();
-      for (const entity of entities) {
-        const key = JSON.stringify([entity.qualifiedName, entity.file, entity.line, entity.revisionSide]);
-        if (seenEntities.has(key)) continue;
-        seenEntities.add(key);
-        const item = add(files, 'div', 'unified-panel-key-file');
+      capped(files, entities, (entity, host) => {
+        const item = add(host, 'div', 'unified-panel-key-file');
         note(item, entity.qualifiedName);
         location(item, '', entity.file, entity.line, entity.revisionSide);
-      }
+      });
       if (ranked) {
         note(files, 'Derived from the call graph. Ranked by incoming calls from outside this box, then by method count.');
-        for (const file of node.mostCalledFiles) {
-          files.append(button(file, () => openCode(file, 1, node.revisionSide), 'unified-panel-location'));
-        }
+        capped(files, node.mostCalledFiles, (file, host) =>
+          host.append(button(file, () => openCode(file, 1, node.revisionSide), 'unified-panel-location')));
       } else if (!seenEntities.size) note(files, 'The analysis recorded no key entities for this box.');
       const allFiles = add(files, 'details', 'unified-panel-details');
-      add(allFiles, 'summary', '', `All ${node.files?.length || 0} files`);
+      add(allFiles, 'summary', '', node.files?.length === 1 ? 'The 1 file' : `All ${node.files?.length || 0} files`);
       allFiles.addEventListener('toggle', () => {
         for (const file of node.files || []) location(allFiles, '', file, 1, node.revisionSide);
         if (!node.files?.length) note(allFiles, 'No source files are associated with this box.');
       }, { once: true });
-      renderRelations(code, node);
+      if (scoped) note(code, 'Select a box inside to list its arrows with their evidence.');
+      else renderRelations(code, node);
 
       const proof = section('Proof · tests');
       const tests = node.testFiles ?? [];
@@ -2150,15 +2204,58 @@
         const entries = tests.filter(test => Boolean(test.primary) === primary);
         if (!entries.length) continue;
         const list = add(group(proof, title), 'ul', 'unified-doc-list');
-        for (const test of entries) {
-          const item = add(list, 'li', 'unified-proof-file');
+        capped(list, entries, (test, host) => {
+          const item = add(host, 'li', 'unified-proof-file');
           location(item, '', test.file, test.line, 'head');
           add(item, 'span', 'unified-doc-status', test.method);
-        }
+        });
+      }
+      if (node.supportFiles?.length) {
+        const support = group(proof, 'Test support · setup and helpers, not tests');
+        capped(support, node.supportFiles, (file, host) => location(host, '', file, 1, 'head'));
       }
       note(proof, 'Test files show what is exercised, not that it passes.');
       testReports(proof);
       if (explain) renderExplanation(panel, explain, { openCode, openDocStructure });
+
+      // Intent / Code / Proof in one line each, with the same glyphs and counts as the card marks.
+      const claims = intent?.byBox[node.id]?.length ?? 0;
+      const own = (node.testFiles ?? []).filter(test => test.primary).length;
+      const subtree = [...nodes.values()].filter(n => within(n.id, node.id))
+        .reduce((sum, n) => sum + (n.testFiles ?? []).filter(test => test.primary).length, 0);
+      const parts = subtree - own;
+      const marks = cardMarks({ ...node, documented: Boolean(structure?.catalog || structure?.readme),
+        documentCounts: documentCounts(intent)[node.id], outsideRunning: within(node.id, outside), subtreeTests: subtree }).marks;
+      const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+      const documentParts = [structure?.catalog && `module ${structure.catalog.id}`, structure?.readme && 'README',
+        structure?.steps?.length && plural(structure.steps.length, 'use-case step'), claims && plural(claims, 'doc claim')]
+        .filter(Boolean);
+      const arrows = scoped ? (graph.edges ?? []).length : touchingEdges(node).length;
+      const codeText = [`${plural(node.files?.length || 0, 'file')} · ${plural(node.methods?.length || 0, 'method')}`,
+        node.children?.length && `${node.children.length} ${node.children.length === 1 ? 'box' : 'boxes'} inside`,
+        `${plural(arrows, 'arrow')} at this level`].filter(Boolean).join(' · ');
+      const proofText = [own ? plural(own, 'primary test file') + (parts ? ` · ${parts} more in its parts` : '') :
+        parts ? plural(parts, 'primary test file') + ' in its parts' : 'No test file targets this box.', node.supportFiles?.length && plural(node.supportFiles.length, 'test support file')]
+        .filter(Boolean).join(' · ');
+      const rows = [['Intent', documentParts.length ? documentParts.join(' · ') : 'No document describes this box.', intentSection],
+        ['Code', codeText, code], ['Proof', proofText, proof]];
+      rows.forEach(([label, text, target], index) => {
+        const row = button('', () => target.scrollIntoView?.({ block: 'start' }), 'unified-summary-row');
+        const glyph = element('span', `unified-mark unified-mark-${label.toLowerCase()} is-${marks[index][1]}`);
+        glyph.setAttribute('aria-hidden', 'true');
+        row.append(glyph, element('strong', '', label), element('span', '', ' ' + text));
+        summary.append(row);
+      });
+    }
+
+    const node = nodes.get(selected);
+    if (node) {
+      boxBody(node, false);
+      return;
+    }
+    const scopeNode = scope && nodes.get(scope);
+    if (scopeNode) {
+      boxBody(scopeNode, true);
       return;
     }
     heading(panel, 'Repository overview');

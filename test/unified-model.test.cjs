@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { parseAnalysis } = require('../src/cb-analysis.cjs');
-const { composeUnified, visibleGraph: projectGraph, rankComponentFiles } = require('../src/unified-model.cjs');
+const { composeUnified, visibleGraph: projectGraph, rankComponentFiles, testSupportFile } = require('../src/unified-model.cjs');
 const { composeComparison } = require('../src/unified-compare.cjs');
 const fixture = require('./fixtures/unified-map.cjs');
 const { box, runtimeId, site, flow } = fixture;
@@ -370,4 +370,50 @@ test('runtime flows stay visible across levels in every edge mode', () => {
     assert.equal(edges.length, 1, mode);
     assert.equal(edges[0].from, 'cb:1.1', mode);
   }
+});
+
+const loose = (components, files) => {
+  const data = structuredClone(fixture.analysis);
+  data.files = Object.fromEntries(Object.entries(files).map(([name, id]) =>
+    [name, { content_hash: 'h', module_hash: 'm', methods: { [id]: [1, 2, 'FUNCTION', 'mh', id] } }]));
+  data.components = components.map(([id, name, members]) => ({ component_id: id, name, description: '',
+    can_expand: false, file_methods: members, key_entities: [], components: [], components_relations: [] }));
+  data.components_relations = [];
+  data.edges = [];
+  return composeUnified({ model: { meta: { runtimeDetected: true }, nodes: [
+    { id: 'box:@runtime/app', kind: 'app', title: 'App', code: [], children: [] }] }, analysis: parseAnalysis(data) });
+};
+
+test('recognises test support files and keeps product helpers', () => {
+  for (const file of ['a/conftest.py', 'a/test-utils.tsx', 'a/test_helpers.py', 'a/test-setup.ts', 'a/setupTests.ts',
+    'a/vitest.setup.local.ts', 'a/jest.config.js', 'a/vitest-matchers.d.ts', 'a/__mocks__/x.ts', 'a/test-utils/x.ts',
+    'a/testutils/x.py', 'a/__fixtures__/x.json', 'a/__helpers__/x.ts']) assert.equal(testSupportFile(file), true, file);
+  for (const file of ['a/helpers.ts', 'a/fixtures.py', 'a/utils.ts', 'a/setup.py', 'a/config.ts', 'a/root.tsx'])
+    assert.equal(testSupportFile(file), false, file);
+});
+
+test('moves test support out of a box and names a single loose file by role', () => {
+  const unified = loose([['1', 'Loose Files in App', ['r', 't']]], { 'app/root.tsx': 'r', 'app/test-utils.tsx': 't' });
+  const node = unified.nodes.find(node => node.id === 'cb:1');
+  assert.equal(node.title, 'App shell \u00b7 root.tsx');
+  assert.equal(node.analysisTitle, 'Loose Files in App');
+  assert.deepEqual(node.files, ['app/root.tsx']);
+  assert.deepEqual(node.methods, ['r']);
+  assert.deepEqual(node.supportFiles, ['app/test-utils.tsx']);
+  assert.equal(node.description, 'Files directly in app/, not in a subfolder: root.tsx (app shell).');
+});
+
+test('hides a support-only component and hands its file to the runtime owner', () => {
+  const unified = loose([['1', 'Loose Files in Staff', ['v']]], { 'app/vitest.setup.local.ts': 'v' });
+  assert.equal(unified.nodes.some(node => node.id === 'cb:1'), false);
+  assert.deepEqual(unified.nodes.find(node => node.id === 'box:@runtime/app').supportFiles, ['app/vitest.setup.local.ts']);
+});
+
+test('names a multi-file loose bucket after its folder and keeps product helpers and config', () => {
+  const unified = loose([['1', 'Loose Files in Resource Management', ['a', 'b', 'c']]],
+    { 'src/resource_management/helpers.ts': 'a', 'src/resource_management/config.ts': 'b', 'src/resource_management/x.ts': 'c' });
+  const node = unified.nodes.find(node => node.id === 'cb:1');
+  assert.equal(node.title, 'Resource Management \u00b7 top-level files');
+  assert.equal(node.files.length, 3);
+  assert.equal(node.supportFiles, undefined);
 });
