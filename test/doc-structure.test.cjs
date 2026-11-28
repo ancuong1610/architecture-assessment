@@ -257,3 +257,12 @@ test('a runtime box with root config still represents its folder, and a mostly-p
   assert.equal(result.byBox.orders.catalog.outsideCount, 1);
   assert.equal(result.byBox.stock.catalog.id, 'MOD-INV');
 });
+
+test('a documented test folder without analysed code is not a module without code', () => {
+  const nodes = [{ id: 'app', files: ['web/app.js'], source: 'runtime', kind: 'app' }];
+  const catalog = [{ name: 'Web', directory: 'web', doc: 'd.md', line: 1 }, { name: 'E2E', directory: 'web/tests', doc: 'd.md', line: 2 },
+    { id: 'MOD-X', directory: 'svc/x', doc: 'd.md', line: 3 }];
+  const result = attachDocStructure({ nodes }, { catalog, readmes: [], steps: [] },
+    { files: new Map([['web/app.js', {}]]), edges: [] });
+  assert.deepEqual(result.withoutCode.map(entry => entry.directory), ['svc/x']);
+});

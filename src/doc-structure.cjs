@@ -360,6 +360,8 @@ function createDocStructureLoader() {
   };
 }
 
+const TEST_FOLDER = /^(?:tests?|__tests__|e2e|specs?)$/i;
+
 function commonFolder(files) {
   let folder = parent(files[0]);
   while (!files.every(file => inFolder(file, folder))) folder = parent(folder);
@@ -448,7 +450,8 @@ function attachDocStructure(unified, structure, analysis, siteKinds) {
   const withoutCode = [];
   for (const entry of structure.catalog) {
     if (!analysedCounts.has(entry.directory)) {
-      withoutCode.push(entry);
+      // A documented test folder is proof, not a module that is missing its code.
+      if (!entry.directory?.split('/').some(part => TEST_FOLDER.test(part))) withoutCode.push(entry);
       continue;
     }
     const match = bestBox.get(entry.directory);

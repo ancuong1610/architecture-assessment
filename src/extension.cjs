@@ -692,6 +692,8 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
         case 'unified-compare':
         case 'unified-swap':
         case 'unified-stop':
+        case 'unified-explain':
+        case 'unified-explain-cancel':
           await unifiedTab?.receive(message);
           break;
         case 'refresh':

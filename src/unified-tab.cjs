@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 const { realpath } = require('node:fs/promises');
 const { parseAnalysis, readAnalysis, readAnalysisText, unifiedFingerprints } = require('./cb-analysis.cjs');
 const { localFile, localStat } = require('./snapshot.cjs');
@@ -14,6 +15,8 @@ const { composeComparison, branchComparison, reverseComparisonLines } = require(
 const { comparisonCommits, listBranches } = require('./branch-overview.cjs');
 const { readBaselineText } = require('./git-evidence.cjs');
 const { historyDocument, historyDocuments } = require('./history-view.cjs');
+const { selectEngine } = require('./engine-select.cjs');
+const { explainLevel } = require('./level-explain.cjs');
 
 const ANALYSIS_PATH = '.codeboarding/analysis.json';
 const MAX_MODEL_BYTES = 8 * 1024 * 1024;
@@ -88,8 +91,11 @@ function indexedFiles(analysis, model, unified) {
 }
 
 const tourSeenKey = 'architectureAssessment.unifiedTourSeen';
+const EXPLAIN_IDS = 500;
+const engineNames = { claude: 'Claude', codex: 'Codex' };
+const digest = value => createHash('sha256').update(JSON.stringify(value) ?? '').digest('hex').slice(0, 16);
 
-function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOptions, initialComparison, globalState }) {
+function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOptions, initialComparison, globalState, runEngine }) {
   let ready = false;
   let disposed = false;
   let revision = 0;
@@ -107,6 +113,9 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
   let imported;
   let revealMap = false;
   let selectionRun;
+  let latest;
+  let explainRun;
+  const explainCache = new Map();
 
   async function publish(message, current, nextFiles = new Set(), nextSource) {
     if (disposed || current !== revision) return;
@@ -145,6 +154,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
       revealMap = false;
     }
     if (message.type === 'unified') message.tourSeen = globalState?.get(tourSeenKey) === true;
+    latest = message.type === 'unified' ? { message, source: nextSource, comparison: !!message.model?.comparison } : undefined;
     await post(message);
   }
 
@@ -294,6 +304,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
       root: path.basename(folder) === '.codeboarding' ? path.dirname(folder) : root };
     comparison = undefined;
     selectionRun?.abort();
+    explainRun?.abort();
     await reload(true);
     return true;
   }
@@ -303,6 +314,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     imported = undefined;
     comparison = undefined;
     selectionRun?.abort();
+    explainRun?.abort();
     await reload(true);
   }
 
@@ -344,6 +356,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
   async function showComparison(sides, reveal = false) {
     if (disposed) return;
     if (reveal) selectionRun?.abort();
+    explainRun?.abort();
     const build = ++comparisonBuild;
     const data = await buildComparison(sides, reveal ? undefined : selectionRun?.signal);
     if (disposed || build !== comparisonBuild) return;
@@ -431,8 +444,80 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     if (ready && !disposed) return post({ type: 'unified-tour-seen' });
   }
 
+  function explainFailure(reason) {
+    return post({ type: 'unified-explain-status', state: 'error', message: reason });
+  }
+
+  async function explain(message) {
+    if (explainRun) return;
+    const view = latest;
+    const unified = view?.message;
+    if (!unified || view.comparison || comparison) {
+      return explainFailure('AI summaries are available for the current local map only, not for comparisons.');
+    }
+    if (imported && !view.source?.workspaceVerified) {
+      return explainFailure('AI summaries are unavailable for an imported analysis that could not be verified against this workspace.');
+    }
+    const fingerprint = { analysisFingerprint: unified.analysisFingerprint, modelFingerprint: unified.modelFingerprint };
+    if (message.fingerprint?.analysisFingerprint !== fingerprint.analysisFingerprint ||
+        message.fingerprint?.modelFingerprint !== fingerprint.modelFingerprint) {
+      return explainFailure('The map changed. Select the level again and retry.');
+    }
+    const id = value => typeof value === 'string' && value ? value : undefined;
+    const selected = id(message.selected);
+    const scope = selected ? undefined : id(message.scope);
+    const open = Array.isArray(message.expanded) && message.expanded.length <= EXPLAIN_IDS ?
+      message.expanded.filter(item => typeof item === 'string').sort() : [];
+    const known = new Set(unified.model.nodes.map(node => node.id));
+    if ((selected && !known.has(selected)) || (scope && !known.has(scope))) {
+      return explainFailure('The selected box is unavailable on the current map.');
+    }
+    const key = JSON.stringify([selected ?? null, scope ?? null, selected ? [] : open]);
+    const cacheKey = JSON.stringify([fingerprint.analysisFingerprint, fingerprint.modelFingerprint,
+      digest([unified.docStructure, unified.intent]), key]);
+    const cached = explainCache.get(cacheKey);
+    if (cached) return post({ ...cached, cached: true });
+    if (vscode.workspace.isTrusted === false) return explainFailure('Trust this workspace before explaining a level.');
+    const controller = new AbortController();
+    const { signal } = controller;
+    explainRun = controller;
+    const status = (state, extra = {}) => { if (!disposed) return post({ type: 'unified-explain-status', state, key, ...extra }); };
+    try {
+      const { engine, executable } = await selectEngine(vscode, vscode.Uri.file(root));
+      if (!executable) {
+        throw new Error(`The ${engine} CLI was not found. Install it or set architectureAssessment.${engine}Executable.`);
+      }
+      const result = await explainLevel(unified.model, { scope, selected, expanded: open,
+        docStructure: unified.docStructure, intent: unified.intent }, {
+        engine, executable, signal, run: runEngine,
+        onConsent: async ({ engine: name, facts }) => {
+          const answer = await vscode.window.showWarningMessage(`Explain this level with ${engineNames[name] ?? name}? ` +
+            `Sends ${facts} facts (names, counts, file paths, one-line document summaries). No source code.`,
+          { modal: true }, 'Explain');
+          if (answer !== 'Explain' || disposed || signal.aborted) return false;
+          await status('running');
+          return true;
+        }
+      });
+      if (!result || signal.aborted) return void await status('idle');
+      const reply = { type: 'unified-explain', key, level: result.level, engine: result.engine, sentences: result.sentences,
+        gaps: result.gaps, dropped: result.dropped, fingerprint,
+        facts: result.facts.map(({ id: factId, kind, text, refs, cite }) => ({ id: factId, kind, text, refs, ...(cite && { cite }) })) };
+      explainCache.set(cacheKey, reply);
+      if (explainCache.size > 20) explainCache.delete(explainCache.keys().next().value);
+      if (!disposed) await post(reply);
+      await status('idle');
+    } catch (error) {
+      await status(signal.aborted ? 'idle' : 'error', signal.aborted ? {} : { message: error.message });
+    } finally {
+      if (explainRun === controller) explainRun = undefined;
+    }
+  }
+
   async function receive(message) {
     if (disposed) return;
+    if (message?.type === 'unified-explain') return explain(message);
+    if (message?.type === 'unified-explain-cancel') return void explainRun?.abort();
     if (message?.type === 'unified-tour-seen') return rememberTour();
     if (message?.type === 'unified-ready') {
       if (message.tourSeen === true) await rememberTour();
@@ -549,6 +634,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
   function dispose() {
     disposed = true;
     selectionRun?.abort();
+    explainRun?.abort();
     clearTimeout(scheduled);
     for (const watcher of watchers) watcher.dispose();
   }

@@ -1,8 +1,6 @@
 'use strict';
 
 const path = require('node:path');
-const fs = require('node:fs/promises');
-const { constants: { X_OK } } = require('node:fs');
 const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
 const { GIT_OPTIONS, localGit } = require('./architecture-history.cjs');
 const { resolveTarget, assertKnownRef, branchOverview, compareRefs, mergeBase } = require('./branch-overview.cjs');
@@ -11,6 +9,7 @@ const { FILE_LIMIT, changedFilesFromNameStatus, claimStrength, testOnlyEdge } = 
 const { loadModel } = require('./system-model.cjs');
 const { readBaselineText } = require('./git-evidence.cjs');
 const { historyDocument, historyDocuments } = require('./history-view.cjs');
+const { selectEngine } = require('./engine-select.cjs');
 const { summariseWithEngine, requestAgentSummary, waitForAgentSummary, GIT_FOCUS_FILE, readBranchArtifact, SHA } = require('./branch-summary.cjs');
 
 async function overview(root, signal) {
@@ -76,19 +75,6 @@ async function compare(root, message, signal) {
   }));
   const productionMap = { ...model, edges: model.edges.filter(edge => !testOnlyEdge(edge)) };
   return { ...result, target, branch, other, model: productionMap, files, ghostNodes, overlay: { boxes, flows: result.diff.flows } };
-}
-
-async function findExecutable(executable) {
-  if (typeof executable !== 'string' || !executable.trim() || executable.includes('\0')) return undefined;
-  const names = /[/\\]/.test(executable) ? [path.resolve(executable)] : (process.env.PATH ?? '').split(path.delimiter)
-    .filter(Boolean).map(directory => path.resolve(directory, executable));
-  const suffixes = process.platform === 'win32' && !path.extname(executable) ? (process.env.PATHEXT ?? '.EXE').split(';') : [''];
-  for (const name of names) {
-    for (const suffix of suffixes) {
-      const file = name + suffix;
-      if (await fs.access(file, X_OK).then(async () => (await fs.stat(file)).isFile()).catch(() => false)) return file;
-    }
-  }
 }
 
 async function runRead(root, message, signal) {
@@ -158,16 +144,7 @@ function createGitTab({ root, panel, vscode, folderUri, storageDirectory, onShow
   const error = (operation, failure) => post('git-error', { operation, message: failure.message });
 
   async function summaryOptions() {
-    const config = vscode.workspace.getConfiguration?.('architectureAssessment', folderUri);
-    const lookup = engine => findExecutable(config?.get(`${engine}Executable`, engine) ?? engine);
-    let engine = config?.get('claimsEngine', 'codex') ?? 'codex';
-    let executable = await lookup(engine);
-    const setting = config?.inspect?.('claimsEngine');
-    if (!executable && engine === 'codex' && ![setting?.globalValue, setting?.workspaceValue, setting?.workspaceFolderValue]
-      .some(value => value !== undefined)) {
-      executable = await lookup('claude');
-      if (executable) engine = 'claude';
-    }
+    const { engine, executable } = await selectEngine(vscode, folderUri);
     return { engine, executable, codex: !!vscode.extensions?.getExtension('openai.chatgpt') };
   }
 

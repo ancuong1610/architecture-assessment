@@ -87,6 +87,7 @@ VS Code follows the agent's focus. When you select a box, the agent sees that se
 | **Build without AI**, browsing, CLI `model --no-llm` | Nothing. |
 | **Build** / **Update** with AI | Code excerpts and document text for each box, sent to the CLI you chose (`codex` or `claude`), with your own account. A consent dialog lists the engine, the number of requests (at most 40 per full build) and the units before anything is sent. |
 | **Explain** on a box | The box summary and your question, sent to the Codex CLI. |
+| **Explain this level / box** on the unified map | Only after you confirm: numbered facts (names, counts, file paths, one-line document summaries) sent to the `claimsEngine` CLI. No source code. |
 
 The extension stores no API key and no model. It writes only to `.architecture-assessment/` in the opened repository.
 Delete that folder to reset.
@@ -194,6 +195,38 @@ analysed code and counts use-case steps by evidence. A recorded call means the g
 module folders, with a source link when the analysis supplies a location. HTTP marks an app-to-backend boundary,
 and static analysis can miss calls. A location-only claim
 displays **Path exists** and retains its original checker verdict.
+
+### Intent, Code and Proof marks
+
+Code is the source of truth and the only thing drawn. Documents are intent, tests are proof. Every card ends with a
+three-mark strip that reads without text; hovering it spells it out (for example "Intent: documented · Code: 3 files ·
+Proof: 1 test file"), and a legend sits next to the edge key.
+
+| Mark | Shape | Filled | Hollow | Other |
+|---|---|---|---|---|
+| **I** intent | circle | a catalog entry, README or linked claim exists | none | red thick ring: a linked claim is contradicted |
+| **C** code | square | analysed files | no analysed files | dimmed: outside the running system |
+| **P** proof | diamond | at least one primary test file | none | |
+
+Proof means a test file targets the box. It never means the tests pass.
+
+### Explain this level (optional AI summary)
+
+**Explain this level** (beside the caption) and **Explain this box** (inspector header) ask the CLI chosen by
+`architectureAssessment.claimsEngine` (Claude or Codex, with your own account) for a short summary. Nothing runs on its
+own, and a consent dialog appears first: "Explain this level with Claude? Sends 39 facts (names, counts, file paths,
+one-line document summaries). No source code."
+
+- **Grounded:** the model receives only numbered facts built deterministically from the map: box names, kinds, file
+  counts, catalog responsibility and the first README sentence, primary test counts, contradicted-claim counts, relation
+  and runtime-flow counts, use-case step statuses, modules documented without code. No source code and no document body.
+- **Cited:** every sentence cites fact IDs. Sentences without valid citations are dropped and counted ("n unsupported
+  statements were removed"). Each citation is a small superscript link that shows the fact, its source line, and
+  highlights the box on the canvas.
+- **Secondary:** the block is titled "AI summary · engine · from n facts" and sits after the evidence (after Proof for a
+  box). It also lists "Not established by the evidence" so a faster read does not replace checking.
+- **Scope:** local current map only, not comparisons or unverified imports. Results are cached per panel for the same
+  analysis, model and documents, and are marked stale when the map changes. **Cancel** stops a running request.
 
 ## Git tab: compare branches
 

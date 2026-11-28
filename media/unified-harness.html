@@ -29,6 +29,25 @@
       tourSeen: vscode.getState().unifiedTourSeen,
       rememberTour: () => vscode.setState({ unifiedTourSeen: true })
     });
+    // Stub for the host: answers Explain with canned, grounded text. No engine or network is involved.
+    window.addEventListener('harness-message', ({ detail }) => {
+      if (detail.type === 'unified-explain-cancel') return;
+      if (detail.type !== 'unified-explain') return;
+      const key = JSON.stringify([detail.selected ?? null, detail.selected ? null : detail.scope ?? null,
+        detail.selected ? [] : [...(detail.expanded ?? [])].sort()]);
+      view.receive({ type: 'unified-explain-status', state: 'running', key });
+      setTimeout(() => {
+        const ref = detail.selected ?? detail.scope ?? loaded?.nodes[0]?.id;
+        view.receive({ type: 'unified-explain', key, engine: 'harness stub', dropped: 0, fingerprint: detail.fingerprint,
+          level: { id: ref ?? 'root', title: 'Harness level', depth: 0, caption: '' },
+          facts: [{ id: 'f1', kind: 'box', text: 'Harness fact: the first box of the loaded model.', refs: ref ? [ref] : [] },
+            { id: 'f2', kind: 'proof', text: 'Harness fact: no test results are read.', refs: [] }],
+          sentences: [{ text: 'This is canned text from the harness; no AI engine was called.', refs: ['f1'] }],
+          gaps: [{ text: 'Whether anything here is correct.', refs: ['f2'] }] });
+        view.receive({ type: 'unified-explain-status', state: 'idle', key });
+      }, 200);
+    });
+    let loaded;
     async function load() {
       try {
         const data = params.get('data');
@@ -47,7 +66,9 @@
           throw new Error('Comparison requires base and head labels. Re-run scripts/dump-unified.cjs.');
         }
         const { intent, docStructure, docStructureNote, ...graph } = model;
-        view.receive({ type: 'unified', model: graph, intent, docStructure, docStructureNote });
+        loaded = graph;
+        view.receive({ type: 'unified', model: graph, intent, docStructure, docStructureNote,
+          analysisFingerprint: 'harness', modelFingerprint: 'harness' });
       } catch (error) {
         view.receive({ type: 'unified-error', reason: error.message + ' Serve this directory over HTTP.' });
       }
