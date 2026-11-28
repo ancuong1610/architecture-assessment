@@ -12,7 +12,8 @@ const ELK = require('elkjs');
 const UnifiedModel = require('../src/unified-model.cjs');
 const { MODEL_PATH } = require('../src/system-model.cjs');
 const { analysis } = require('./fixtures/unified-map.cjs');
-const { measureCard, measuredCardSize, edgeLabels, agentFocusTarget, documentCounts, evidencePayload, boxTitles } =
+const { measureCard, measuredCardSize, edgeLabels, agentFocusTarget, documentCounts, evidencePayload, boxTitles,
+  mapGraph, canvasLabel, labelFits, elkRoutes, routeEdges, graphStyle } =
   require('../media/unified-view.js');
 
 const measure = (text, part) => text.length * ({ title: 8, kind: 6, counts: 7 }[part]);
@@ -430,6 +431,10 @@ const flow = (from, to, status, kind = 'http') => ({
   projections: [{ from, to, rows: [{ file: 'src/api.js', line: 1 }],
     ...(status && { change: { status, reasons: [] } }) }]
 });
+const relation = (from, to, ...kinds) => ({
+  id: 'static-' + from + '-' + to, kind: 'calls', isStatic: true,
+  projections: [{ from, to, rows: kinds.map((kind, index) => ({ file: 'src/' + from + '.js', line: index + 1, kind })) }]
+});
 const modelFor = (nodes, relations = [], flows = []) => ({ nodes, relations, flows, comparison: undefined });
 const receiveModel = (view, model) => view.receive({ type: 'unified', model, comparisonId: model.comparison && 1 });
 const byText = (container, text) => container.find('button').find(button => button.textContent === text);
@@ -520,6 +525,8 @@ test('adds scope and expanded-frame captions, mutes outside code, and chips only
   await settled();
   assert.match(appCard().querySelector('.unified-frame-caption').textContent,
     /1 code area from static analysis · calls, renders or references/);
+  // The caption names what is open in place, so it never describes only level 0 while a frame shows level 1.
+  assert.match(container.querySelector('.unified-caption').textContent, /Open in place: App \(level 1 inside\)\./);
   assert.equal(currentCard(container, route.id).querySelector('.unified-test-count'), undefined);
   byText(appCard(), '↗').dispatch('click');
   await settled();
@@ -536,11 +543,153 @@ test('draws calls solid, renders dotted, references thin dashed, and inferred wi
   receiveModel(web.view, modelFor(nodes, relations));
   await web.settled();
   const edge = id => web.cy.edges().find(edge => edge.target().id() === id);
+  assert.equal(edge('D'), undefined);
+  byText(web.container, 'References').dispatch('click');
   assert.deepEqual(['B', 'C', 'D', 'E'].map(id => edge(id).style('line-style')), ['solid', 'dotted', 'dashed', 'dashed']);
   assert.ok(edge('D').numericStyle('width') < edge('B').numericStyle('width'));
   assert.notEqual(edge('D').style('line-dash-pattern'), edge('E').style('line-dash-pattern'));
   edge('D').emit('mousemove');
   assert.equal(web.container.querySelector('.unified-edge-label').textContent, 'references · 1 site');
+});
+
+test('merges every kind and direction, reverses a route when the visible direction changes, and shares its number', async t => {
+  const web = webview({ t });
+  const model = modelFor([box('A'), box('B')], [relation('A', 'B', 'reference'), relation('B', 'A', 'call', 'render')],
+    [flow('B', 'A', undefined, 'db')]);
+  receiveModel(web.view, model);
+  await web.settled();
+  const edge = () => web.cy.edges().first();
+  assert.equal(web.cy.edges().length, 1);
+  const id = edge().id();
+  assert.equal(edge().source().id(), 'B');
+  assert.equal(edge().style('source-arrow-shape'), 'none');
+  currentCard(web.container, 'A').querySelector('.unified-box-title').dispatch('click');
+  assert.equal(web.cy.edges().length, 1);
+  assert.equal(edge().id(), id);
+  assert.equal(edge().source().id(), 'A');
+  assert.equal(edge().style('source-arrow-shape'), 'triangle');
+  assert.equal(edge().style('target-arrow-shape'), 'triangle');
+  assert.equal(web.container.querySelector('.unified-edge-number').textContent, 1);
+  const text = '→ references 1 · ← calls 1, renders 1, DB 1';
+  // The canvas carries the number; the wording is in the numbered inspector list.
+  assert.equal(web.container.querySelector('.unified-edge-label'), undefined);
+  const item = web.container.querySelector('.unified-panel-relation-summary');
+  assert.equal(item.textContent, '1. B · ' + text);
+  item.parentElement.dispatch('toggle');
+  for (const snippet of ['Reference · src/A.js:1', 'Call site · src/B.js:1', 'Render site · src/B.js:2', 'Evidence · src/api.js:1']) {
+    assert.ok(byText(item.parentElement, snippet), snippet);
+  }
+  edge().emit('tap');
+  const inspector = web.container.find('aside')[0];
+  assert.match(inspector.text, /Relation evidence.*From.*A.*To.*B.*Reference.*From.*B.*To.*A/);
+});
+
+test('references are local to selected boxes unless enabled, including across levels in Same level', () => {
+  const nodes = [box('Parent', ['Child']), box('Child', [], 'Parent'), box('A'), box('B')];
+  const model = modelFor(nodes, [relation('Child', 'A', 'reference', 'call'), relation('A', 'B', 'reference'),
+    relation('A', 'Parent', 'call', 'reference'), { ...relation('B', 'Parent', 'reference'), isStatic: false }],
+  [flow('Parent', 'B')]);
+  const graph = options => mapGraph(model, { expanded: ['Parent'], ...options }, UnifiedModel.visibleGraph).edges;
+  assert.deepEqual(graph({}).map(edge => edge.directions.map(dir => dir.counts)),
+    [[{ calls: 1 }], [{ inferred: 1 }, { http: 1 }]]);
+  const selected = graph({ mode: 'same-level', selected: 'Child' });
+  const crossing = selected.find(edge => edge.from === 'Child');
+  assert.deepEqual(crossing.directions[0].counts, { references: 1 });
+  assert.equal(crossing.number, 1);
+  assert.ok(!selected.some(edge => edge.from === 'A' && edge.to === 'B'));
+  assert.ok(graph({ references: true }).some(edge => edge.from === 'A' && edge.to === 'B'));
+  assert.ok(graph({ mode: 'all' }).some(edge => edge.from === 'A' && edge.to === 'B'));
+  assert.ok(graph({ mode: 'changes' }).some(edge => edge.runtime));
+});
+
+test('budgets each depth by call count, lists weaker neighbours, and keeps every runtime flow', async t => {
+  const web = webview({ t });
+  const targets = Array.from({ length: 15 }, (_, i) => 'Peer' + String(i).padStart(2, '0'));
+  const nodes = [box('Center'), ...targets.map(id => box(id))];
+  const relations = targets.map((id, index) => relation('Center', id, ...Array(index + 1).fill('call')));
+  const model = modelFor(nodes, relations, [flow('Center', targets[0])]);
+  receiveModel(web.view, model);
+  await web.settled();
+  const { cy, container } = web;
+  assert.equal(cy.edges().length, 12);
+  const lineTo = target => cy.edges().find(line => line.target().id() === target);
+  assert.ok(lineTo(targets[0]));
+  assert.equal(lineTo(targets[1]), undefined);
+  assert.ok(lineTo(targets[14]).numericStyle('width') > lineTo(targets[4]).numericStyle('width'));
+  assert.ok(cy.edges().every(line => line.hasClass('unified-hub')));
+  lineTo(targets[14]).emit('mousemove');
+  assert.ok(!lineTo(targets[14]).hasClass('unified-hub'));
+  assert.match(container.querySelector('.unified-caption').textContent, /\+3 weaker relations hidden/);
+  currentCard(container, 'Center').querySelector('.unified-box-title').dispatch('click');
+  assert.ok(cy.edges().every(line => !line.hasClass('unified-hub')));
+  assert.match(container.find('aside')[0].text, /Weaker relations hidden from the map.*Peer03.*Peer02.*Peer01/);
+  const deepNodes = [...nodes, box('Frame', ['X', 'Y']), box('X', [], 'Frame'), box('Y', [], 'Frame')];
+  const expanded = mapGraph(modelFor(deepNodes, [...relations, relation('X', 'Y', 'call')],
+    targets.map(id => flow('Center', id))), { expanded: ['Frame'] }, UnifiedModel.visibleGraph);
+  assert.equal(expanded.edges.filter(edge => edge.level === 0).length, 15);
+  assert.equal(expanded.edges.filter(edge => edge.level === 1).length, 1);
+});
+
+test('canvas labels are contextual, with collision-checked HTTP, DB and LLM markers at level zero', () => {
+  const calls = { kind: 'calls', label: 'calls', siteCount: 3 };
+  const http = { kind: 'http', evidenceCount: 2 };
+  assert.deepEqual(canvasLabel(calls, { levelZero: true }), {});
+  assert.deepEqual(canvasLabel({ kind: 'runs' }, { levelZero: true }), {});
+  assert.deepEqual(canvasLabel(http), {});
+  assert.deepEqual(canvasLabel(http, { levelZero: true }), { text: 'HTTP', avoidBoxes: true });
+  assert.deepEqual(canvasLabel(http, { emphasized: true }), { number: undefined, text: 'HTTP · 2 sites' });
+  // Selection shows numbers only; the hovered edge shows its wording.
+  assert.deepEqual(canvasLabel({ ...calls, number: 2 }), { number: 2 });
+  assert.deepEqual(canvasLabel({ ...calls, number: 2 }, { emphasized: true }), { number: 2, text: 'calls · 3 sites' });
+  const label = { x1: 20, x2: 45, y1: 40, y2: 54 };
+  assert.ok(labelFits(label, [{ x1: 3, x2: 19, y1: 12, y2: 56 }]));
+  assert.ok(!labelFits(label, [{ x1: 24, x2: 90, y1: 12, y2: 56 }]));
+});
+
+test('translates ELK sections from compound coordinates and draws their exact bends in either direction', () => {
+  const source = { x: 110, y: 105 };
+  const target = { x: 140, y: 155 };
+  const frame = { x: 150, y: 150, width: 100, height: 100 };
+  const positions = new Map([['frame', frame]]);
+  const sections = [
+    { id: 's1', incomingShape: 'a', outgoingSections: ['s2'], startPoint: { x: 10, y: 10 },
+      endPoint: { x: 10, y: 30 } },
+    { id: 's2', incomingSections: ['s1'], startPoint: { x: 10, y: 30 },
+      bendPoints: [{ x: 40, y: 30 }], endPoint: { x: 40, y: 50 } }
+  ];
+  const route = { from: 'a', points: [{ x: 110, y: 110 }, { x: 110, y: 130 }, { x: 140, y: 130 }, { x: 140, y: 150 }] };
+  const routes = elkRoutes({ id: 'root', edges: [
+    { id: 'route', sources: ['a'], targets: ['b'], sections, container: 'frame' },
+    { id: 'missing', sources: ['a'], targets: ['b'] }
+  ] }, positions);
+  assert.deepEqual([...routes], [['route', route]]);
+
+  for (const [from, to] of [['a', 'b'], ['b', 'a']]) {
+    const cy = cytoscape({ headless: true, styleEnabled: true, style: graphStyle(), layout: { name: 'preset' },
+      elements: [
+        { data: { id: 'a', width: 10, height: 10, depth: 0 }, position: source },
+        { data: { id: 'b', width: 10, height: 10, depth: 0 }, position: target },
+        { data: { id: 'route', source: from, target: to, width: 1.25 } }
+      ] });
+    try {
+      routeEdges(cy, routes);
+      const edge = cy.edges().first();
+      assert.equal(edge.style('curve-style'), 'segments');
+      const renderer = Object.create(cytoscape('renderer', 'base').prototype);
+      Object.assign(renderer, { cy, recalculateEdgeLabelProjections() {}, calculateLabelAngles() {} });
+      renderer.registerNodeShapes();
+      renderer.registerArrowShapes();
+      renderer.findEdgeControlPoints(cy.edges());
+      const { segpts, arrowStartX, arrowStartY, arrowEndX, arrowEndY } = edge[0]._private.rscratch;
+      const coordinates = [arrowStartX, arrowStartY, ...segpts, arrowEndX, arrowEndY];
+      const expected = (from === 'a' ? route.points : route.points.slice().reverse()).flatMap(({ x, y }) => [x, y]);
+      coordinates.forEach((value, index) => assert.ok(Math.abs(value - expected[index]) < 1e-6));
+      routeEdges(cy, new Map());
+      assert.equal(edge.style('curve-style'), 'taxi');
+    } finally {
+      cy.destroy();
+    }
+  }
 });
 
 test('duplicate titles use the original parent only when distinct listed boxes share a title', () => {

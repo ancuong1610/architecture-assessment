@@ -35,6 +35,7 @@
 }
 
 .unified-toolbar { justify-content: space-between; }
+.unified-references[aria-pressed="true"]:not(:disabled) { border-color: var(--unified-accent); }
 .unified-compare-legend {
   display: flex;
   justify-content: space-between;

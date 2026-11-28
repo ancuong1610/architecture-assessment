@@ -382,7 +382,8 @@ function edgeChange(statuses, reasons, presence) {
 }
 
 function visibleGraph(unified, { expanded = [], selected, selectedIds = selected ? [selected] : [],
-  mode = 'focused', separateInferred = false, preserveRelationProvenance = false, siteLimit = 50 } = {}) {
+  mode = 'focused', separateInferred = false, preserveRelationProvenance = false,
+  includeSelectedReferences = false, keepRuntime = false, siteLimit = 50 } = {}) {
   const open = new Set(expanded);
   const nodes = new Map(unified.nodes.map(node => [node.id, node]));
   const visible = new Map();
@@ -414,8 +415,12 @@ function visibleGraph(unified, { expanded = [], selected, selectedIds = selected
       const siblings = nodes.get(from).parent === nodes.get(to).parent;
       const calls = member.kind === 'calls';
       if (mode !== 'changes' && calls && !siblings && mode !== 'all' &&
-          !(mode === 'focused' && direction(from, to))) continue;
-      const hasCallSites = calls && projection.rows.some(hasLine);
+          !(mode === 'focused' && direction(from, to)) &&
+          !(mode === 'same-level' && includeSelectedReferences && (touchesSelection(from) || touchesSelection(to)) &&
+            projection.rows.some(row => row.kind === 'reference'))) continue;
+      const rows = mode === 'same-level' && calls && !siblings ?
+        projection.rows.filter(row => row.kind === 'reference') : projection.rows;
+      const hasCallSites = calls && rows.some(hasLine);
       const kind = separateInferred && calls && (!member.isStatic || !hasCallSites) ? 'inferred' : member.kind;
       const id = edgeKey(from, to, preserveRelationProvenance && calls ? [kind, member.isStatic, hasCallSites] : kind);
       if (!merged.has(id)) merged.set(id, { id, from, to, kind, labels: new Set(), members: new Set(),
@@ -441,7 +446,7 @@ function visibleGraph(unified, { expanded = [], selected, selectedIds = selected
       if (label) edge.labels.add(label);
       edge.members.add(member.id);
       const locations = calls ? edge.sites : edge.evidence;
-      for (const row of projection.rows) {
+      for (const row of rows) {
         const key = JSON.stringify([row.file, row.line, row.column, row.from?.id, row.to?.id, row.side, row.revisionSide, row.handler]);
         locations.set(key, row);
       }
@@ -449,7 +454,8 @@ function visibleGraph(unified, { expanded = [], selected, selectedIds = selected
   }
   const edges = [...merged.values()].flatMap(({ labels, members, sites, evidence, statuses, reasons, ...edge }) => {
     const change = unified.comparison && edgeChange(statuses, reasons, edge.presence);
-    if (mode === 'changes' && (!change || change.status === 'unchanged') &&
+    if (mode === 'changes' && !(keepRuntime && edge.kind !== 'calls' && edge.kind !== 'inferred') &&
+        (!change || change.status === 'unchanged') &&
         !touchesSelection(edge.from) && !touchesSelection(edge.to)) return [];
     const ordered = unique(labels);
     return [{
