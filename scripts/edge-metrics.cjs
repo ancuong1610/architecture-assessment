@@ -23,7 +23,7 @@ async function loadUnified(repo) {
   await attachTestFiles(unified, side.proof);
   const intent = await loadUnifiedIntent(root, unified);
   const structure = await createDocStructureLoader()(root);
-  return { unified, docs: attachDocStructure(unified, structure, analysis), counts: documentCounts(intent) };
+  return { unified, docs: attachDocStructure(unified, structure, analysis, side.siteKinds), counts: documentCounts(intent) };
 }
 
 function pointsAlongEdges(graph, { positions, routes }) {

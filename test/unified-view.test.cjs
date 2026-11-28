@@ -441,6 +441,43 @@ const byText = (container, text) => container.find('button').find(button => butt
 const currentCard = (container, id) => container.querySelector('.unified-overlay')
   .querySelectorAll('.unified-card').find(card => card.dataset.node === id);
 
+test('merged comparison arrows show mixed with each relation status in the inspector', () => {
+  const nodes = [box('A'), box('B')];
+  const call = relation('A', 'B', 'call');
+  call.projections[0].change = { status: 'added', reasons: [] };
+  const http = flow('A', 'B', 'runtime-unavailable');
+  const same = { ...relation('A', 'B', 'call'), id: 'same' };
+  same.projections[0].change = { status: 'unchanged', reasons: [] };
+  const model = { ...modelFor(nodes, [call, same], [http]), comparison: { base: 'old', head: 'new' } };
+  const graph = mapGraph(model, {}, UnifiedModel.visibleGraph);
+  const [edge] = graph.edges;
+  assert.equal(edge.change.status, 'mixed');
+  const panel = inspector({ model, nodes: new Map(nodes.map(node => [node.id, node])), graph, edgeSelection: edge.id });
+  assert.match(panel.text, /Mixed/);
+  assert.match(panel.text, /calls.*Added/);
+  assert.match(panel.text, /HTTP.*Runtime unavailable/);
+  assert.match(panel.text, /calls.*Unchanged/);
+  assert.ok(graphStyle().every(entry => entry.selector !== 'edge.change-mixed' ||
+    !Object.hasOwn(entry.style, 'line-color')));
+});
+
+test('layout projects stable pairs with no source-site processing', () => {
+  const nodes = [box('A'), box('B'), box('C')];
+  const members = [relation('C', 'A'), relation('A', 'C'), relation('B', 'A')];
+  for (const member of members) Object.defineProperty(member.projections[0], 'rows', {
+    get() { assert.fail('Layout read source sites'); }
+  });
+  const project = (model, options) => {
+    assert.equal(options.siteLimit, 0);
+    return UnifiedModel.visibleGraph(model, options);
+  };
+  const layout = relations => mapGraph(modelFor(nodes, relations), { mode: 'all', layout: true }, project).edges;
+  const expected = [['B', 'A'], ['A', 'C']].map(([from, to]) =>
+    ({ id: JSON.stringify(['pair', ...[from, to].sort()]), from, to }));
+  assert.deepEqual(layout(members), expected);
+  assert.deepEqual(layout([...members].reverse()), expected);
+});
+
 test('inspects Intent, Code and Proof in order and opens HTTP and primary and secondary test evidence', () => {
   const node = { ...box('API'), testFiles: [
     { file: 'tests/smoke.test.ts', line: 3, method: 'import' },

@@ -23,7 +23,7 @@
   const callSitePageSize = 50;
   const modes = [['same-level', 'Same level'], ['focused', 'Focused'], ['all', 'All']];
   const changeLabels = { added: 'Added', modified: 'Modified', deleted: 'Deleted', regrouped: 'Regrouped',
-    unchanged: 'Unchanged', 'runtime-unavailable': 'Runtime unavailable', 'content-unknown': 'Content unknown' };
+    unchanged: 'Unchanged', mixed: 'Mixed', 'runtime-unavailable': 'Runtime unavailable', 'content-unknown': 'Content unknown' };
   const runtimeLabels = { available: 'Runtime available', detected: 'Runtime available', unavailable: 'Runtime unavailable',
     'runtime-unavailable': 'Runtime unavailable', 'not-detected': 'Runtime not detected' };
   const rootCaption = 'Level 0 · Running system — boxes are apps, services, stores and external systems found in code and config; ' +
@@ -223,8 +223,20 @@
 
   function mapGraph(unified, { expanded, selected, selectedIds = selected ? [selected] : [],
     mode = 'focused', references = false, layout = false }, project) {
+    const pairId = (from, to) => JSON.stringify(['pair', ...[from, to].sort()]);
+    if (layout) {
+      const { nodes, edges } = project(unified, { expanded, mode: 'all', siteLimit: 0 });
+      const pairs = new Map();
+      for (const { from, to } of edges) {
+        const id = pairId(from, to);
+        if (!pairs.has(id) || from < to) pairs.set(id, { id, from, to });
+      }
+      // Give ELK a consistent sibling order without depending on analysis IDs or site counts.
+      return { nodes: [...nodes].sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id)),
+        edges: [...pairs.values()].sort((a, b) => a.id.localeCompare(b.id)), hiddenEdges: [] };
+    }
     const raw = project(unified, { expanded, selected, selectedIds, mode, separateInferred: true,
-      includeSelectedReferences: selectedIds.length > 0, keepRuntime: true, siteLimit: Infinity });
+      includeSelectedReferences: selectedIds.length > 0, keepRuntime: true, separateChanges: true, siteLimit: Infinity });
     const nodes = new Map(raw.nodes.map(node => [node.id, node]));
     function isWithin(id, ancestor) {
       for (let node = nodes.get(id); node; node = nodes.get(node.parent)) if (node.id === ancestor) return true;
@@ -243,7 +255,7 @@
         }
       }
       const endpoints = [edge.from, edge.to].sort();
-      const id = JSON.stringify(['pair', ...endpoints]);
+      const id = pairId(...endpoints);
       if (!pairs.has(id)) pairs.set(id, { endpoints, relations: [] });
       pairs.get(id).relations.push(edge);
     }
@@ -271,8 +283,8 @@
       const callCount = directions.reduce((sum, direction) => sum + (direction.counts.calls ?? 0), 0);
       const support = directions.reduce((sum, direction) => sum + Object.values(direction.counts)
         .reduce((total, count) => total + count, 0), 0);
-      const statuses = new Set(relations.map(edge => edge.change?.status).filter(status => status && status !== 'unchanged'));
-      const change = statuses.size > 1 ? { status: 'modified' } : statuses.size ? { status: [...statuses][0] } : primary.change;
+      const statuses = new Set(relations.map(edge => edge.change?.status).filter(Boolean));
+      const change = statuses.size > 1 ? { status: 'mixed' } : primary.change;
       return { ...primary, id, from: canonical.from, to: canonical.to, number: undefined, directions,
         bidirectional: directions.length > 1, callCount, support, change,
         level: Math.max(...endpoints.map(depth)), runtime: relations.some(isRuntimeEdge) };
@@ -287,7 +299,7 @@
     for (const edge of edges.sort((a, b) => b.callCount - a.callCount ||
       (kindPriority[edgeKind(a)] ?? 0) - (kindPriority[edgeKind(b)] ?? 0) || b.support - a.support ||
       a.id.localeCompare(b.id))) {
-      if (layout || edge.runtime) visible.push(edge);
+      if (edge.runtime) visible.push(edge);
       else if ((totals.get(edge.level) ?? 0) < edgeLimit) {
         visible.push(edge);
         totals.set(edge.level, (totals.get(edge.level) ?? 0) + 1);
@@ -1230,7 +1242,7 @@
         layoutExpansion = expansion;
       }
       packingRatio = hasIndependentRoots(layoutGraph) ? canvasAspectRatio() : undefined;
-      const topology = layoutGraph.edges.map(edge => JSON.stringify([edge.id, edge.from, edge.to])).sort();
+      const topology = [layoutGraph.nodes.map(node => node.id), layoutGraph.edges.map(edge => [edge.id, edge.from, edge.to])];
       const key = JSON.stringify([formatKey, [...sizes.values()].map(({ width, height }) => [width, height]),
         topology, packingRatio]);
       if (layoutKey === key && layoutPending) return;
@@ -1555,6 +1567,11 @@
           add(item, 'span', 'unified-doc-status', step.status);
           docLink(item, step);
           if (step.status === 'call recorded') callSite(item, step.site);
+          if (step.status === 'HTTP' && step.site?.handler) {
+            location(item, 'HTTP client · ', step.site.file, step.site.line, 'head');
+            const { file, line, handlerLine } = step.site.handler;
+            location(item, 'Handler · ', file, handlerLine ?? line, 'head');
+          }
         }
       }
     }
@@ -1645,8 +1662,8 @@
         }
       }
     }
-    function changes(parent, change, subject) {
-      note(parent, change.status === 'regrouped' ? 'Regrouped: same code, different grouping' : changeLabels[change.status]);
+    function changes(parent, change, subject, showStatus = true) {
+      if (showStatus) note(parent, change.status === 'regrouped' ? 'Regrouped: same code, different grouping' : changeLabels[change.status]);
       if (change.formation || change.membership) {
         const formation = { formed: 'Component formed', dissolved: 'Component dissolved' };
         note(parent, 'Formation · ' + (formation[change.formation] ?? 'Existing component'));
@@ -1823,7 +1840,10 @@
         if (from !== selected) endpoint(parent, from, 'From', titles);
         if (to !== selected) endpoint(parent, to, 'To', titles);
         for (const relation of relations) {
-          if (relation.change) changes(parent, relation.change, 'relation');
+          if (relation.change) {
+            note(parent, kindName(edgeKind(relation)) + ' · ' + changeLabels[relation.change.status]);
+            changes(parent, relation.change, 'relation', false);
+          }
           evidence(parent, relation);
         }
       }
@@ -1833,7 +1853,11 @@
       heading(panel, edgeLabels(activeEdge, true).full);
       const titles = relationTitles([activeEdge]);
       const entries = activeEdge.directions?.flatMap(dir => dir.relations) ?? [activeEdge];
-      if (entries.length > 1) renderEvidence(section('Relation evidence'), activeEdge, titles);
+      if (entries.length > 1) {
+        const detail = section('Relation evidence');
+        if (activeEdge.change?.status === 'mixed') note(detail, changeLabels.mixed);
+        renderEvidence(detail, activeEdge, titles);
+      }
       else {
         const [relation] = entries;
         endpoint(panel, relation.from, 'From', titles);

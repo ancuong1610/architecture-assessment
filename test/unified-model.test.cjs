@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { parseAnalysis } = require('../src/cb-analysis.cjs');
 const { composeUnified, visibleGraph: projectGraph, rankComponentFiles } = require('../src/unified-model.cjs');
+const { composeComparison } = require('../src/unified-compare.cjs');
 const fixture = require('./fixtures/unified-map.cjs');
 const { box, runtimeId, site, flow } = fixture;
 const web = runtimeId('web');
@@ -125,6 +126,28 @@ test('uses CodeBoarding roots directly when runtime detection is false', () => {
   assert.deepEqual(unified.flows, []);
   assert.equal(edge(visibleGraph(unified), 'cb:2', 'cb:11', 'calls').count, 1);
   assert.equal(edge(visibleGraph(unified), 'cb:2', 'cb:11', 'inferred').count, 1);
+});
+
+test('projections omit evidence-only components while the full analysis keeps their methods and edges', () => {
+  const data = structuredClone(fixture.analysis);
+  const tests = 'tests/checkout.test.ts', docs = 'docs/setup.md';
+  data.files[tests] = { methods: { checkoutTest: [1, 2, 'FUNCTION', '', 'checkoutTest'] } };
+  data.files[docs] = { methods: { guide: [1, 2, 'FUNCTION', '', 'guide'] } };
+  const owner = data.components.find(component => component.component_id === '11');
+  data.components.push({ ...owner, component_id: '12', file_methods: ['checkoutTest'] },
+    { ...owner, component_id: '13', file_methods: ['guide'] });
+  data.edges.push(['checkoutTest', 'route', [[2, 1]]]);
+  data.components_relations.push({ src_id: '12', dst_id: '2.2', relation: 'tests route', is_static: true,
+    key_edges: [['checkoutTest', 'route']] });
+  const analysis = parseAnalysis(data);
+  const unified = composeUnified({ analysis });
+  assert.equal(unified.intentAnalysis, analysis);
+  assert.equal(analysis.ownerOfMethod('checkoutTest'), '12');
+  assert.ok(analysis.edges.some(edge => edge.from.id === 'checkoutTest'));
+  for (const model of [unified, composeComparison({ analysis }, { analysis: parseAnalysis(fixture.analysis) })]) {
+    assert.equal(model.nodes.some(node => /^cb:1[23]$/.test(node.id)), false);
+    assert.equal(model.relations.some(relation => relation.projections.some(projection => projection.from === 'cb:12')), false);
+  }
 });
 
 test('lifts to the deepest displayed endpoints and applies all three modes', () => {

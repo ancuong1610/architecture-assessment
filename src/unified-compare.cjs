@@ -133,7 +133,7 @@ function composeComparison(base, head, lines) {
     const change = { status, reasons, membership, source, formation,
       ...(renamedFrom !== undefined && { renames: [{ base: renamedFrom, head: component.title }] }) };
     const boxId = headId === undefined ? 'cb:' + component.id : commonBox(afterBoxes.get(headId) ?? []);
-    if (!boxId) continue;
+    if (!boxId || headId === undefined && !beforeBoxes.get(baseId)?.length) continue;
     if (headId === undefined) {
       const parent = component.parent === null ? null : diff.components.get(component.parent)?.headId === undefined
         ? 'cb:' + component.parent : commonBox(afterBoxes.get(component.parent) ?? []) ?? null;

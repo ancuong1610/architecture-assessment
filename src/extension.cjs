@@ -586,7 +586,7 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
     const relative = path.relative(root, document.uri.fsPath);
     if (relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)) {
       changed();
-      unifiedTab?.sourceChanged();
+      unifiedTab?.sourceChanged(relative.split(path.sep).join('/'));
     }
   });
 

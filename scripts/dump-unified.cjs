@@ -51,7 +51,7 @@ async function main() {
   if (verified) {
     try {
       const structure = await createDocStructureLoader()(repo);
-      docs = { docStructure: attachDocStructure(result, structure, analysis), docStructureNote: structure.note };
+      docs = { docStructure: attachDocStructure(result, structure, analysis, head.siteKinds), docStructureNote: structure.note };
     } catch {
       docs = { docStructureNote: 'Document structure could not be read.' };
     }

@@ -8,6 +8,11 @@ const componentId = id => 'cb:' + id;
 const byId = (a, b) => a.localeCompare(b, 'en', { numeric: true }) || a.localeCompare(b, 'en');
 const unique = values => [...new Set(values)].sort(byId);
 const edgeKey = (from, to, kind) => JSON.stringify([from, to, kind]);
+const testDirectory = /(?:^|\/)(?:tests|__tests__)\//i;
+const namedTestPath = /(?:^|\/)test_[^/]+\.py$|_test\.(?:py|go)$|\.(?:test|spec)\.(?:jsx?|tsx?|mjs|cjs|py|go|java|kt|rb|cs)$|(?:^|\/)src\/test\/.*\.(?:java|kt)$/i;
+const isNamedTest = file => namedTestPath.test(file) || /(?:Tests?\.java|Test\.kt)$/.test(file);
+const evidenceOnlyFile = file => isNamedTest(file) || testDirectory.test(file) ||
+  /(?:^|\/)test\//i.test(file) || /\.(?:md|mdx|rst|adoc|puml)$/i.test(file);
 
 function ancestors(nodes, id) {
   const path = [];
@@ -36,35 +41,6 @@ const byLocation = (a, b) => byId(a.file ?? '', b.file ?? '') || (a.line ?? 0) -
   byId(a.revisionSide ?? '', b.revisionSide ?? '');
 const hasLine = site => site.file && Number.isSafeInteger(site.line) && site.line > 0;
 
-function classifyCallSite(line, qualifiedName, file = '') {
-  if (typeof line !== 'string') return 'unknown';
-  const name = qualifiedName?.split('.').at(-1);
-  if (!name || !/^[\p{ID_Start}_$][\p{ID_Continue}$]*$/u.test(name)) return 'reference';
-  const python = /\.pyi?$/i.test(file);
-  const tokens = line.replace(python ? /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#.*/g :
-    /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/\*.*?\*\/|\/\/.*$/g, ' ');
-  const escaped = name.replace(/\$/g, '\\$');
-  const jsx = !file || /\.(?:[cm]?js|[jt]sx)$/i.test(file);
-  if (jsx && new RegExp(`(?<![\\p{ID_Continue}$])<(?:[\\w$]+\\.)*${escaped}(?=[.\\s/>]|$)`, 'u').test(tokens)) {
-    return 'render';
-  }
-  const candidate = new RegExp(`(?<![\\p{ID_Continue}$])${escaped}(?![\\p{ID_Continue}$])\\s*(?=[(<])`, 'gu');
-  for (const match of tokens.matchAll(candidate)) {
-    const tail = tokens.slice(match.index + match[0].length);
-    if (tail.startsWith('(')) return 'call';
-    if (python) continue;
-    let nesting = 0;
-    for (let i = 0; i < tail.length; i++) {
-      if (tail[i] === '<') nesting++;
-      if (tail[i] === '>' && tail[i - 1] !== '=' && --nesting === 0) {
-        if (tail.slice(i + 1).trimStart().startsWith('(')) return 'call';
-        break;
-      }
-    }
-  }
-  return 'reference';
-}
-
 const callKindCounts = sites => {
   const counts = { call: 0, render: 0, reference: 0, unknown: 0 };
   for (const site of sites) counts[site.kind]++;
@@ -81,7 +57,7 @@ function rankComponentFiles(analysis, siteKinds) {
     callers.set(from.id, (callers.get(from.id) ?? 0) + count);
   }
   return (files, methods) => {
-    const indexed = [...new Set(files)].filter(file => analysis.files.has(file));
+    const indexed = [...new Set(files)].filter(file => analysis.files.has(file) && !evidenceOnlyFile(file));
     // Two components can own different methods in the same file.
     const members = new Set(methods.length ? methods : indexed.flatMap(file => analysis.files.get(file).methods));
     return indexed.map(file => {
@@ -141,8 +117,11 @@ function composeUnified({ model, analysis, componentBoxes, siteKinds, readmeDesc
   }
 
   const covers = new Map();
+  const hidden = new Set([...analysis.components.values()].filter(component =>
+    component.files.length && component.files.every(evidenceOnlyFile)).map(component => component.id));
   function keep(component, parent, split) {
     const { id, title, description, files, methods, keyEntities } = component;
+    if (hidden.has(id)) return [];
     const key = componentId(id);
     covers.set(id, [key]);
     nodes.set(key, {
@@ -154,6 +133,7 @@ function composeUnified({ model, analysis, componentBoxes, siteKinds, readmeDesc
   }
 
   function cover(id) {
+    if (hidden.has(id)) return [];
     const component = analysis.components.get(id);
     const counts = new Map();
     for (const file of component.files) {
@@ -204,7 +184,10 @@ function composeUnified({ model, analysis, componentBoxes, siteKinds, readmeDesc
   }
   function callEndpoint(component, ref) {
     const leaf = analysis.ownerOfMethod(ref?.id);
-    if (leaf) return resolved(componentId(leaf));
+    if (leaf) {
+      const id = resolved(componentId(leaf));
+      return nodes.has(id) ? id : undefined;
+    }
     return commonAncestor(nodes, covers.get(component) ?? []);
   }
   const relations = analysis.relations.map(relation => {
@@ -383,7 +366,7 @@ function edgeChange(statuses, reasons, presence) {
 
 function visibleGraph(unified, { expanded = [], selected, selectedIds = selected ? [selected] : [],
   mode = 'focused', separateInferred = false, preserveRelationProvenance = false,
-  includeSelectedReferences = false, keepRuntime = false, siteLimit = 50 } = {}) {
+  includeSelectedReferences = false, keepRuntime = false, separateChanges = false, siteLimit = 50 } = {}) {
   const open = new Set(expanded);
   const nodes = new Map(unified.nodes.map(node => [node.id, node]));
   const visible = new Map();
@@ -397,6 +380,17 @@ function visibleGraph(unified, { expanded = [], selected, selectedIds = selected
   }
   const displayed = unified.nodes.filter(node => visibleEnd(node.id) === node.id)
     .map(node => ({ ...node, expanded: node.canExpand && open.has(node.id) }));
+  if (siteLimit === 0 && mode === 'all') {
+    const endpoints = new Map();
+    for (const member of [...unified.relations, ...unified.flows]) {
+      for (const projection of member.projections) {
+        const from = visibleEnd(projection.from);
+        const to = visibleEnd(projection.to);
+        if (from && to && from !== to) endpoints.set(edgeKey(from, to), { from, to });
+      }
+    }
+    return { nodes: displayed, edges: [...endpoints.values()] };
+  }
   const selection = new Set(selected ? displayed.filter(node => ancestors(nodes, node.id).includes(selected))
     .map(node => node.id) : []);
   const touchesSelection = id => selectedIds.some(selectedId => ancestors(nodes, id).includes(selectedId));
@@ -422,7 +416,9 @@ function visibleGraph(unified, { expanded = [], selected, selectedIds = selected
         projection.rows.filter(row => row.kind === 'reference') : projection.rows;
       const hasCallSites = calls && rows.some(hasLine);
       const kind = separateInferred && calls && (!member.isStatic || !hasCallSites) ? 'inferred' : member.kind;
-      const id = edgeKey(from, to, preserveRelationProvenance && calls ? [kind, member.isStatic, hasCallSites] : kind);
+      const provenance = preserveRelationProvenance && calls ? [kind, member.isStatic, hasCallSites] : kind;
+      const id = edgeKey(from, to, separateChanges && unified.comparison ?
+        [provenance, projection.change?.status ?? 'unchanged'] : provenance);
       if (!merged.has(id)) merged.set(id, { id, from, to, kind, labels: new Set(), members: new Set(),
         sites: new Map(), evidence: new Map(), statuses: new Set(), reasons: new Map(),
         ...(calls && { isStatic: true, hasCallSites: false }) });
@@ -476,6 +472,6 @@ function visibleGraph(unified, { expanded = [], selected, selectedIds = selected
   return { nodes: displayed, edges };
 }
 
-const api = { composeUnified, visibleGraph, rankComponentFiles, classifyCallSite };
+const api = { composeUnified, visibleGraph, rankComponentFiles, isNamedTest, testDirectory, evidenceOnlyFile };
 if (typeof module === 'object' && module.exports) module.exports = api;
 else globalThis.UnifiedModel = api;

@@ -7,9 +7,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { git } = require('../src/snapshot.cjs');
 const { parseAnalysis } = require('../src/cb-analysis.cjs');
-const { composeUnified, classifyCallSite } = require('../src/unified-model.cjs');
+const { composeUnified } = require('../src/unified-model.cjs');
 const { composeComparison } = require('../src/unified-compare.cjs');
-const { prepareUnifiedSide, attachTestFiles, unifiedOverview } = require('../src/unified-evidence.cjs');
+const { prepareUnifiedSide, attachTestFiles, unifiedOverview, callSiteClassifier } = require('../src/unified-evidence.cjs');
 const { analysis: fixture } = require('./fixtures/unified-map.cjs');
 
 async function repository(t) {
@@ -26,22 +26,41 @@ async function write(root, file, content) {
 
 test('call site kinds distinguish invocations, JSX, references and unavailable lines', () => {
   const rows = [
-    ['repository.get(id)', 'EntityRepositoryPort', 'service.py', 'reference'],
-    ['repository.get(id)', 'EntityRepositoryPort.get', 'service.py', 'call'],
-    ['AdvisorWorkflow(...).route(question)', 'AdvisorWorkflow.route', 'advisor.py', 'call'],
-    ['response = isinstance(item, FlexibleEntity)', 'FlexibleEntity', 'entities.py', 'reference'],
-    ['@router.get("/", responses={404: {"model": ErrorResponse}})', 'ErrorResponse', 'entities.py', 'reference'],
-    ['const row = <StatusBanner', 'StatusBanner', 'view.tsx', 'render'],
-    ['return <StatusBanner.Warning />;', 'StatusBanner', 'view.tsx', 'render'],
-    ['return <Components.StatusBanner />;', 'Components.StatusBanner', 'view.tsx', 'render'],
-    ['new StatusBanner()', 'StatusBanner', 'view.tsx', 'call'],
-    ['useAllPages<Result<Item>>(query)', 'useAllPages', 'route.ts', 'call'],
-    ['useAllPages<Result<Item>>(query)', 'Item', 'route.tsx', 'reference'],
-    ['useState(generateDraftOrderId)', 'generateDraftOrderId', 'order.tsx', 'reference'],
-    ['const text = "StatusBanner()"; // StatusBanner()', 'StatusBanner', 'view.tsx', 'reference'],
-    [undefined, 'StatusBanner', 'view.tsx', 'unknown']
+    ['repository.get(id)', 'get', 'EntityRepositoryPort', 'service.py', 'reference'],
+    ['repository.get(id)', 'get', 'EntityRepositoryPort.get', 'service.py', 'call'],
+    ['AdvisorWorkflow(...).route(question)', 'route', 'AdvisorWorkflow.route', 'advisor.py', 'call'],
+    ['response = isinstance(item, FlexibleEntity)', 'FlexibleEntity', 'FlexibleEntity', 'entities.py', 'reference'],
+    ['@router.get("/", responses={404: {"model": ErrorResponse}})', 'ErrorResponse', 'ErrorResponse', 'entities.py', 'reference'],
+    ['const row = <StatusBanner', 'StatusBanner', 'StatusBanner', 'view.tsx', 'render'],
+    ['return <StatusBanner.Warning />;', 'StatusBanner', 'StatusBanner', 'view.tsx', 'render'],
+    ['return <Components.StatusBanner />;', 'StatusBanner', 'Components.StatusBanner', 'view.tsx', 'render'],
+    ['new StatusBanner()', 'StatusBanner', 'StatusBanner', 'view.tsx', 'call'],
+    ['useAllPages<Result<Item>>(query)', 'useAllPages', 'useAllPages', 'route.ts', 'call'],
+    ['useAllPages<Result<Item>>(query)', 'Item', 'Item', 'route.tsx', 'reference'],
+    ['useState(generateDraftOrderId)', 'generateDraftOrderId', 'generateDraftOrderId', 'order.tsx', 'reference'],
+    ['const text = "StatusBanner()"; // StatusBanner()', 'StatusBanner', 'StatusBanner', 'view.tsx', 'unknown'],
+    ['', 'StatusBanner', 'StatusBanner', 'view.tsx', 'unknown']
   ];
-  for (const [line, name, file, expected] of rows) assert.equal(classifyCallSite(line, name, file), expected, line);
+  for (const [text, token, name, file, expected] of rows) {
+    assert.equal(callSiteClassifier(file, text)({ line: 1, column: text.indexOf(token) + 1 }, name), expected, text);
+  }
+});
+
+test('a cited reference cannot borrow a same-named call from elsewhere on its line', async t => {
+  const root = await repository(t);
+  for (const [file, text] of [
+    ['choices.ts', 'const choices = [Library.parse, unrelated.parse()]'],
+    ['choices.py', 'choices = [Library.parse, unrelated.parse()]']
+  ]) {
+    await write(root, file, text);
+    const sites = [text.indexOf('parse') + 1, text.lastIndexOf('parse') + 1, 900]
+      .map(column => ({ file, line: 1, column }));
+    const analysis = { files: new Map([[file, {}]]), edges: [
+      { from: { file }, to: { qualifiedName: 'Library.parse' }, sites }
+    ] };
+    const { siteKinds } = await prepareUnifiedSide({ root, analysis });
+    assert.deepEqual(sites.map(site => siteKinds.get(site)), ['reference', 'call', 'unknown']);
+  }
 });
 
 test('comparison classifies each cited line from its own revision even while the worktree has changed', async t => {
@@ -55,8 +74,8 @@ test('comparison classifies each cited line from its own revision even while the
       'commit', '-qm', label]);
     return (await git(root, ['rev-parse', 'HEAD'])).trim();
   };
-  const baseCommit = await commit('route()', 'call');
-  const headCommit = await commit('register(route)', 'reference');
+  const baseCommit = await commit(' route()', 'call');
+  const headCommit = await commit('[route]', 'reference');
   await write(root, file, '\n'.repeat(6) + '<route.Component />');
   const analysis = parseAnalysis(fixture);
   const before = await prepareUnifiedSide({ root, commit: baseCommit, label: 'Base', analysis });
@@ -189,6 +208,46 @@ test('uses the most distinct imported symbols after naming and assigns every rem
   assert.equal(unified.testFiles.attachedCount, 1);
 });
 
+test('skips type-only import clauses and bindings and ranks distinct direct calls alongside imports', async t => {
+  const root = await repository(t);
+  const file = 'web/use-case.test.ts';
+  const core = 'web/core.ts', ops = 'web/ops.ts', helper = 'web/utility.ts';
+  await write(root, file, [
+    'import type { PureType } from "./core";',
+    'import { type AnotherType } from "./core";',
+    'import { type ExtraType, check } from "./utility";',
+    'run();', 'finish();', 'check();'
+  ].join('\n'));
+  const data = structuredClone(fixture);
+  data.files[file] = { methods: { exercise: [1, 6, 'FUNCTION', '', 'exercise'] } };
+  data.files[core] = { methods: {} };
+  data.files[ops] = { methods: { run: [1, 1, 'FUNCTION', '', 'runOps'], finish: [2, 2, 'FUNCTION', '', 'finishOps'] } };
+  data.files[helper] = { methods: { check: [1, 1, 'FUNCTION', '', 'check'] } };
+  data.edges.push(['exercise', 'runOps', [[4, 1]]], ['exercise', 'finishOps', [[5, 1]]], ['exercise', 'check', [[6, 1]]]);
+  const analysis = parseAnalysis(data);
+  const side = await prepareUnifiedSide({ root, analysis });
+  const nodes = [{ id: 'a-core', files: [core] }, { id: 'z-ops', files: [ops] }, { id: 'b-helper', files: [helper] }];
+  const unified = { nodes, intentAnalysis: analysis };
+  await attachTestFiles(unified, side.proof);
+  assert.equal(nodes[0].testFiles, undefined);
+  assert.deepEqual(nodes[1].testFiles, [{ file, line: 4, method: 'import', targetFile: ops, primary: true }]);
+  assert.deepEqual(nodes[2].testFiles, [{ file, line: 3, method: 'import', targetFile: helper }]);
+});
+
+test('discovers Go, Java, and Kotlin tests and ignores non-source spec and test names', async t => {
+  const root = await repository(t);
+  const named = ['go/checkout_test.go', 'java/src/test/java/Checkout.java', 'java/CheckoutTest.java',
+    'java/OtherTests.java', 'kotlin/CheckoutTest.kt', 'kotlin/src/test/kotlin/Checks.kt',
+    'ruby/other.spec.rb', 'dotnet/some.test.cs'];
+  for (const file of [...named, 'example.spec.md', 'notes.test.txt', 'java/Latest.java', 'java/src/test/java/README.md']) {
+    await write(root, file, 'Fixture');
+  }
+  const side = await prepareUnifiedSide({ root, analysis: parseAnalysis(fixture) });
+  const unified = { nodes: [] };
+  await attachTestFiles(unified, side.proof);
+  assert.deepEqual(unified.testFiles.unattached.map(test => test.file), named.sort());
+});
+
 test('counts inventoried tests in the runtime denominator and keeps imports at exactly 25 percent', async t => {
   const root = await repository(t);
   const service = 'app/service.py', contract = 'app/contract.py';
@@ -209,7 +268,7 @@ test('uses a direct analysed call as test evidence and leaves oversized source l
   fixtureCopy.files[file] = fixtureCopy.files['web/handlers.js'];
   delete fixtureCopy.files['web/handlers.js'];
   const analysis = parseAnalysis(fixtureCopy);
-  const line = '\n'.repeat(6) + 'route();\n';
+  const line = '\n'.repeat(6) + ' route();\n';
   await write(root, file, line);
   await write(root, 'api/routes.js', 'export function route() {}');
   const side = await prepareUnifiedSide({ root, analysis });

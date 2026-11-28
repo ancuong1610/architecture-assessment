@@ -86,7 +86,7 @@ test('ready includes the saved tour flag in the first model for a fresh panel', 
   };
   const first = await fixture(t, undefined, undefined, globalState);
   await first.write(analysisPath, analysis);
-  await first.write('web/handlers.js', '\n'.repeat(6) + 'route();');
+  await first.write('web/handlers.js', '\n'.repeat(6) + ' route();');
   await first.write('web/handlers.test.js', 'import "./handlers";');
   await first.ready();
   assert.equal(first.messages[0].type, 'unified');
@@ -402,6 +402,63 @@ test('file comparison, Swap, and Stop keep evidence with the correct analysis', 
   assert.equal(messages.at(-1).model.comparison, undefined);
   await open('head', comparisonId);
   assert.equal(shown.length, 2);
+});
+
+test('a verified external export reads and opens supplemental evidence in the verified workspace', async t => {
+  const workspace = await fixture(t);
+  const external = await fixture(t);
+  const exported = path.join(external.root, analysisPath);
+  const data = { ...analysis, files: {} };
+  delete data.description;
+  for (const [file, entry] of Object.entries(analysis.files)) {
+    const text = '// source for ' + file;
+    data.files[file] = { ...entry, content_hash: createHash('sha256').update(text).digest('hex').slice(0, 16) };
+    await workspace.write(file, text + '\n');
+  }
+  await external.write(analysisPath, data);
+  await external.write('README.md', 'External README.');
+  await external.write('outside.test.js', 'test("external", () => {});');
+  await workspace.write('README.md', 'Workspace README.');
+  await workspace.write('web/handlers.test.js', 'import "./handlers";');
+  await workspace.ready();
+  await workspace.tab.importAnalysis(exported);
+  const message = workspace.messages.at(-1);
+  assert.equal(message.model.description, 'Workspace README.');
+  assert.equal(message.model.testFiles.attachedCount, 1);
+  assert.equal(message.model.testFiles.unattachedCount, 0);
+  await workspace.tab.receive({ type: 'unified-open-doc-structure', file: 'README.md', line: 1,
+    docStructureRevision: message.docStructureRevision });
+  await workspace.open('web/handlers.test.js', 1);
+  assert.deepEqual(workspace.opened, ['README.md', 'web/handlers.test.js'].map(file => path.join(workspace.root, file)));
+});
+
+test('debounces test evidence refresh after saves in a working tree without claims', async t => {
+  const { tab, ready, write, messages } = await fixture(t);
+  const file = 'case.test.js';
+  const owners = () => messages.at(-1).model.nodes.flatMap(node => node.testFiles ?? [])
+    .map(test => test.targetFile);
+  await write(analysisPath, analysis);
+  await write(file, 'import { outer } from "./web/handlers";');
+  await ready();
+  assert.equal(messages[0].intent, undefined);
+  assert.deepEqual(owners(), ['web/handlers.js', 'web/handlers.js']);
+  await write(file, 'import { route } from "./api/routes";');
+  tab.sourceChanged(file);
+  tab.sourceChanged(file);
+  await waitForMessages(messages, 2);
+  assert.deepEqual(owners(), ['api/routes.js']);
+  await delay(150);
+  assert.equal(messages.length, 2);
+
+  const parsed = parseAnalysis(analysis);
+  await tab.showComparison({ base: { analysis: parsed, label: 'Base' }, head: { analysis: parsed, label: 'Head' } });
+  const { comparisonId } = messages.at(-1);
+  assert.ok(comparisonId);
+  await write(file, 'import "./tools/run";');
+  tab.sourceChanged(file);
+  await waitForMessages(messages, 4);
+  assert.equal(messages.at(-1).comparisonId, comparisonId);
+  assert.deepEqual(owners(), ['tools/run.js']);
 });
 
 test('branch comparison opens commit-local evidence for each side even on a different checked-out revision', async t => {

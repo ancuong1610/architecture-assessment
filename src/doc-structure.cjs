@@ -7,6 +7,7 @@ const { localFile, localPath } = require('./snapshot.cjs');
 const { localGit } = require('./architecture-history.cjs');
 const { plainMarkdownLines } = require('./intent.cjs');
 const { hasLine } = require('./cb-compare.cjs');
+const { evidenceOnlyFile } = require('./unified-model.cjs');
 
 const MAX_FILES = 400;
 const MAX_BYTES = 2 * 1024 * 1024;
@@ -20,6 +21,8 @@ const ID = /\b[A-Z][A-Z0-9]*-[A-Z0-9]+\b/;
 const PACKAGE = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$/;
 const DIRECTORY_COLUMN = /\b(?:paths?|folders?|director(?:y|ies)|packages?|namespace)\b/i;
 const MODULE_COLUMN = /\b(?:modules?|components?|architecture ownership)\b/i;
+const ARCHITECTURE_COLUMN = /\b(?:modules?|packages?|components?|ownership|responsibilit(?:y|ies)|layers?|services?|paths?)\b/i;
+const OVERVIEW_READMES = ['README.md', 'docs/README.md'];
 const parent = path.posix.dirname;
 const inFolder = (file, folder) => folder === '.' || file.startsWith(folder + '/');
 const plain = text => plainMarkdownLines(text)[0];
@@ -30,7 +33,8 @@ const STEP_STATUS = {
   call: 'call recorded',
   http: 'HTTP',
   missing: 'module has no analysed code',
-  unrecorded: 'no call recorded'
+  unrecorded: 'no call recorded',
+  unmatchedHttp: 'no HTTP call recorded'
 };
 
 function docKind(file) {
@@ -204,7 +208,8 @@ function catalogRows(doc, lines, resolve) {
       continue;
     }
     const nameCell = plain(cells[0]);
-    const id = nameCell.match(ID)?.[0];
+    const id = nameCell.match(ID)?.[0] ?? cells.slice(1).map(plain).join(' ').match(ID)?.[0];
+    if (!id && !header.some(cell => ARCHITECTURE_COLUMN.test(cell))) continue;
     const paths = [];
     for (let column = 0; column < cells.length; column++) {
       const explicit = DIRECTORY_COLUMN.test(header[column]);
@@ -361,7 +366,7 @@ function commonFolder(files) {
   return folder;
 }
 
-function attachDocStructure(unified, structure, analysis) {
+function attachDocStructure(unified, structure, analysis, siteKinds) {
   const nodes = new Map(unified.nodes.filter(node => node.revisionSide !== 'base').map(node => [node.id, node]));
   const depth = node => {
     let count = 0;
@@ -375,13 +380,14 @@ function attachDocStructure(unified, structure, analysis) {
   const analysedCounts = new Map();
   const foldersByFile = new Map();
   for (const file of analysis.files.keys()) {
-    if (!localPath(file)) continue;
+    if (!localPath(file) || evidenceOnlyFile(file)) continue;
     const folders = [...ancestors(parent(file))];
     foldersByFile.set(file, folders);
     for (const folder of folders) analysedCounts.set(folder, (analysedCounts.get(folder) ?? 0) + 1);
   }
 
-  const directories = new Set([...structure.catalog, ...structure.readmes].map(entry => entry.directory).filter(Boolean));
+  const readmes = structure.readmes.filter(readme => !OVERVIEW_READMES.includes(readme.doc));
+  const directories = new Set([...structure.catalog, ...readmes].map(entry => entry.directory).filter(Boolean));
   const bestBox = new Map();
   for (const node of nodes.values()) {
     if (!node.files?.length) continue;
@@ -431,7 +437,7 @@ function attachDocStructure(unified, structure, analysis) {
     const outside = bestBox.get(entry.directory)?.outside ?? [];
     box(id).catalog = outside.length ? { ...entry, outside: outside.slice(0, 20), outsideCount: outside.length } : entry;
   }
-  for (const readme of structure.readmes) {
+  for (const readme of readmes) {
     const match = bestBox.get(readme.directory);
     if (!match) continue;
     const docs = box(match.node.id);
@@ -453,6 +459,7 @@ function attachDocStructure(unified, structure, analysis) {
   const services = [...nodes.values()].filter(node => node.source === 'runtime' && node.kind === 'service')
     .map(node => node.id.replace(/^box:@runtime\//, '')).filter(folder => localPath(folder));
   const isBackend = dir => !!dir && ['backend', ...services].some(folder => dir === folder || inFolder(dir, folder));
+  const isFrontend = (id, dir) => apps.has(id) || dir === 'frontend' || !!dir && inFolder(dir, 'frontend');
   const modulesByDirectory = new Map();
   const moduleDocs = new Map();
   for (const { id, directory, doc, line } of structure.catalog) {
@@ -471,7 +478,8 @@ function attachDocStructure(unified, structure, analysis) {
   const undescribed = new Map();
   let inspectedPairs = 0;
   for (const edge of analysis.edges) {
-    const site = edge.sites.find(hasLine);
+    const site = edge.sites.find(site => hasLine(site) && siteKinds?.get(site) === 'call');
+    if (!site) continue;
     const sources = fileModules.get(edge.from.file) ?? [];
     const targets = fileModules.get(edge.to.file) ?? [];
     for (const [i, source] of sources.entries()) for (const [j, target] of targets.entries()) {
@@ -480,29 +488,44 @@ function attachDocStructure(unified, structure, analysis) {
         if (from === to) continue;
         const key = pair(from, to);
         if (declared.has(key)) {
-          if (!calls.has(key) || site && !calls.get(key).site) calls.set(key, { from, to, site });
-        } else if (!i && !j && (!undescribed.has(key) || site && !undescribed.get(key).site)) {
+          if (!calls.has(key)) calls.set(key, site);
+        } else if (!i && !j && !undescribed.has(key)) {
           undescribed.set(key, { from, to, site });
         }
       }
     }
   }
 
+  const httpSites = (unified.flows ?? []).filter(flow => flow.kind === 'http' && !flow.id?.startsWith('deleted:'))
+    .flatMap(flow => flow.evidence ?? []).filter(site => site.revisionSide !== 'base' && site.side !== 'to' &&
+      hasLine(site) && site.handler && hasLine(site.handler));
+  const matchedHttp = new Map();
   const stepCounts = Object.fromEntries(Object.values(STEP_STATUS).map(status => [status, 0]));
   const attachedModules = new Map([...bestEntry].filter(([, entry]) => entry.id && moduleDirectory(entry.id) === entry.directory)
     .map(([id, entry]) => [entry.id, id]));
   const hasCode = id => [...(modules.get(id) ?? [])].some(dir => analysedCounts.has(dir));
   for (const step of structure.steps) {
     const key = pair(step.from, step.to);
-    const call = calls.get(key);
-    const to = moduleDirectory(step.to);
+    let site;
     let status = STEP_STATUS.unrecorded;
-    if (call) status = STEP_STATUS.call;
-    else if (apps.has(step.from) && !apps.has(step.to) && isBackend(to)) status = STEP_STATUS.http;
-    else if (!hasCode(step.from) || !hasCode(step.to)) status = STEP_STATUS.missing;
+    if (!hasCode(step.from) || !hasCode(step.to)) status = STEP_STATUS.missing;
+    else if (calls.has(key)) {
+      status = STEP_STATUS.call;
+      site = calls.get(key);
+    } else {
+      const from = moduleDirectory(step.from);
+      const to = moduleDirectory(step.to);
+      if (!matchedHttp.has(key)) {
+        matchedHttp.set(key, from && to && httpSites.find(site =>
+          inFolder(site.file, from) && inFolder(site.handler.file, to)));
+      }
+      site = matchedHttp.get(key);
+      if (site) status = STEP_STATUS.http;
+      else if (isFrontend(step.from, from) && !isFrontend(step.to, to) && isBackend(to)) status = STEP_STATUS.unmatchedHttp;
+    }
     stepCounts[status]++;
     for (const id of new Set([attachedModules.get(step.from), attachedModules.get(step.to)])) {
-      if (id) (box(id).steps ??= []).push({ ...step, status, site: call?.site });
+      if (id) (box(id).steps ??= []).push({ ...step, status, site });
     }
   }
   const undescribedCalls = [...undescribed.values()].map(call => ({
@@ -517,4 +540,4 @@ function attachDocStructure(unified, structure, analysis) {
 }
 
 module.exports = { createDocStructureLoader, attachDocStructure, commonFolder, localInventory, gitInventory,
-  readmeParagraph, markdownLines };
+  readmeParagraph, markdownLines, OVERVIEW_READMES };

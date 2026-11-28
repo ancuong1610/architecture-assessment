@@ -77,6 +77,20 @@ test('reads at most 400 documents, including package READMEs', async t => {
   assert.match(value.note, /partial/);
 });
 
+test('ignores workflow tables even when paths resolve and accepts architecture headers or row IDs', async t => {
+  const { root, mkdir, write, load } = await fixture(t);
+  await mkdir('frontend');
+  await mkdir('backend');
+  await write('docs/tables.md', [
+    '| Change | Check |', '| --- | --- |',
+    '| `frontend/` | Run frontend checks |', '| `backend/` | Run backend checks |', '',
+    '| Service | Purpose |', '| --- | --- |', '| `frontend/` | Pages |', '',
+    '| Name | Notes |', '| --- | --- |', '| MOD-API | `backend/` |'
+  ].join('\n'));
+  assert.deepEqual((await load(root)).catalog.map(({ directory, line }) => [directory, line]),
+    [['frontend', 8], ['backend', 12]]);
+});
+
 test('attaches catalogs and READMEs by coverage, purity, and then the higher box on a tie', () => {
   const files = ['apps/client/index.js', 'apps/client/ui.js', 'backend/src/api/route.py',
     'backend/src/logic/main.py', 'backend/src/data/store.py', 'outside.js'];
@@ -103,9 +117,14 @@ test('attaches catalogs and READMEs by coverage, purity, and then the higher box
     step('LOGIC', 'API', 7)];
   const edge = (from, to, line) => ({ from: { file: from }, to: { file: to },
     sites: line ? [{ file: from, line }] : [] });
-  const analysis = { files: new Map(files.map(file => [file, {}])),
-    edges: [edge(api, logic, 20), edge(api, data), edge(logic, data, 5), edge(logic, data, 7)] };
-  const result = attachDocStructure({ nodes }, { catalog, readmes: [readme], steps }, analysis);
+  const edges = [edge(api, logic, 20), edge(api, data), edge(logic, data, 5), edge(logic, data, 7),
+    edge(data, logic, 4), edge(logic, api, 8)];
+  const analysis = { files: new Map(files.map(file => [file, {}])), edges };
+  const siteKinds = new WeakMap(edges.flatMap(e => e.sites).map(site =>
+    [site, [20, 5, 7].includes(site.line) ? 'call' : 'reference']));
+  const flows = [{ kind: 'http', evidence: [{ file: appIndex, line: 3, handler: { file: api, line: 7 } }] }];
+  const structure = { catalog, readmes: [readme], steps };
+  const result = attachDocStructure({ nodes, flows }, structure, analysis, siteKinds);
   assert.equal(result.matchedCount, 4);
   assert.equal(result.byBox.app.catalog.id, 'MOD-APP');
   assert.equal(result.byBox.api.catalog.id, 'MOD-API');
@@ -115,13 +134,39 @@ test('attaches catalogs and READMEs by coverage, purity, and then the higher box
   assert.equal(result.byBox.ghost, undefined);
   assert.deepEqual(result.withoutCode.map(x => x.id), ['MOD-EMPTY', 'MOD-ABSENT']);
   assert.deepEqual(result.stepCounts, {
-    'call recorded': 2, HTTP: 1, 'module has no analysed code': 1, 'no call recorded': 1
+    'call recorded': 1, HTTP: 1, 'module has no analysed code': 1, 'no call recorded': 2, 'no HTTP call recorded': 0
   });
   assert.deepEqual(result.byBox.api.steps.map(s => [s.status, s.site?.line]), [
-    ['HTTP', undefined], ['call recorded', 20], ['module has no analysed code', undefined],
-    ['call recorded', undefined], ['no call recorded', undefined]
+    ['HTTP', 3], ['call recorded', 20], ['module has no analysed code', undefined],
+    ['no call recorded', undefined], ['no call recorded', undefined]
   ]);
   assert.deepEqual(result.undescribedCalls.map(({ from, to, site }) => [from, to, site.line]), [['MOD-LOGIC', 'MOD-DATA', 5]]);
+});
+
+test('requires a client and handler within the documented folders and checks missing code first', () => {
+  const frontend = 'frontend/app.ts', backend = 'backend/api/handler.py';
+  const nodes = [
+    { id: 'box:@runtime/frontend', source: 'runtime', kind: 'app', files: [frontend] },
+    { id: 'box:@runtime/backend', source: 'runtime', kind: 'service', files: [backend] }
+  ];
+  const catalog = [['MOD-UI', 'frontend'], ['MOD-API', 'backend/api'], ['MOD-EMPTY', 'backend/empty']]
+    .map(([id, directory]) => ({ id, directory }));
+  const steps = [{ from: 'MOD-UI', to: 'MOD-API' }, { from: 'MOD-UI', to: 'MOD-EMPTY' }];
+  const flows = [{ kind: 'http', evidence: [{ file: frontend, line: 3 },
+    { file: frontend, line: 4, handler: { file: 'backend/empty/handler.py', line: 1 } }] }];
+  const analysis = { files: new Map([[frontend, {}], [backend, {}]]), edges: [] };
+  const { byBox } = attachDocStructure({ nodes, flows }, { catalog, readmes: [], steps }, analysis);
+  assert.deepEqual(byBox[nodes[0].id].steps.map(step => step.status),
+    ['no HTTP call recorded', 'module has no analysed code']);
+});
+
+test('keeps both repository overview READMEs out of box descriptions', () => {
+  const files = ['app/source.js', 'docs/source.js'];
+  const nodes = [{ id: 'app', files: [files[0]] }, { id: 'docs', files: [files[1]] }];
+  const readmes = [{ doc: 'README.md', directory: '.', text: 'Root overview' },
+    { doc: 'docs/README.md', directory: 'docs', text: 'Docs overview' }];
+  const analysis = { files: new Map(files.map(file => [file, {}])), edges: [] };
+  assert.deepEqual(attachDocStructure({ nodes }, { catalog: [], readmes, steps: [] }, analysis).byBox, {});
 });
 
 test('a runtime box with root config still represents its folder, and a mostly-pure box reports files outside', () => {
