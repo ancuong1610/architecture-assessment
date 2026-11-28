@@ -12,7 +12,7 @@ const ELK = require('elkjs');
 const UnifiedModel = require('../src/unified-model.cjs');
 const { MODEL_PATH } = require('../src/system-model.cjs');
 const { analysis } = require('./fixtures/unified-map.cjs');
-const { measureCard, measuredCardSize, edgeLabels, agentFocusTarget, documentCounts, evidencePayload, boxTitles,
+const { measureCard, measuredCardSize, cardMarks, edgeLabels, agentFocusTarget, documentCounts, evidencePayload, boxTitles,
   mapGraph, canvasLabel, labelFits, elkRoutes, routeEdges, graphStyle } =
   require('../media/unified-view.js');
 
@@ -100,6 +100,7 @@ function webview({ t, tourSeen = true, rememberTour, map = false, layoutError, m
   const document = new InspectorElement('document');
   document.createElement = tag => new InspectorElement(tag);
   const messages = [];
+  const sent = [];
   const selections = [];
   const layouts = [];
   const errors = [];
@@ -159,7 +160,7 @@ function webview({ t, tourSeen = true, rememberTour, map = false, layoutError, m
       createGitView: () => ({}) });
     vm.runInContext(fs.readFileSync(filename, 'utf8'), context, { filename });
   } else {
-    view = context.createUnifiedView({ send: type => messages.push(type), redraw: () => view.render(container),
+    view = context.createUnifiedView({ send: (type, data) => { messages.push(type); sent.push({ type, data }); }, redraw: () => view.render(container),
       tourSeen, rememberTour, onSelection: ids => selections.push(Array.from(ids)) });
   }
   async function settled(error) {
@@ -174,7 +175,7 @@ function webview({ t, tourSeen = true, rememberTour, map = false, layoutError, m
     assert.equal(state.hidden, !error, state.textContent);
     if (error) assert.match(state.textContent, error);
   }
-  return { view, container, window, document, messages, selections, layouts, errors, settled, get cy() { return cy; } };
+  return { view, container, window, document, messages, sent, selections, layouts, errors, settled, get cy() { return cy; } };
 }
 
 test('the local map offers a runtime build in the overview and canvas legend', () => {
@@ -547,7 +548,7 @@ test('overview cites its README and previews the first 20 entries in each unatta
   assert.deepEqual(opened, [['README.md', 3], ['tests/unowned.test.ts', 20, 'head']]);
 });
 
-test('adds scope and expanded-frame captions, mutes outside code, and chips only primary test counts', async t => {
+test('adds scope and expanded-frame captions, mutes outside code, and draws the I/C/P marks from primary tests only', async t => {
   const { view, container, settled } = webview({ t });
   const outside = { ...box('box:@cb-outside', ['Tool']), title: 'No recorded calls from the running system' };
   const app = { ...box('App', ['Route']), source: 'runtime', kind: 'app', testFiles: [{ primary: true }, {}] };
@@ -563,14 +564,21 @@ test('adds scope and expanded-frame captions, mutes outside code, and chips only
   assert.ok(outsideCard.classList.contains('unified-outside'));
   assert.match(outsideCard.querySelector('.unified-frame-caption').textContent, /Outside the running system · tools and scripts/);
   assert.equal(appCard().querySelector('.unified-module-id').textContent, 'MOD-APP');
-  assert.equal(appCard().querySelector('.unified-test-count').textContent, 'tests 1');
+  const marks = card => card.querySelector('.unified-marks');
+  assert.equal(marks(appCard()).title, 'Intent: documented · Code: no analysed files · Proof: 1 test file');
+  assert.deepEqual(marks(appCard()).children.map(mark => mark.className),
+    ['unified-mark unified-mark-intent is-documented', 'unified-mark unified-mark-code is-none',
+      'unified-mark unified-mark-proof is-tested']);
+  assert.equal(marks(outsideCard).title, 'Intent: no document · Code: outside the running system · Proof: no test file');
+  assert.equal(appCard().querySelector('.unified-test-count'), undefined);
+  assert.match(container.querySelector('.unified-mark-key').text, /Intent.*documented.*contradicted.*none.*Code.*analysed.*outside the running system.*Proof.*test file/);
   appCard().querySelector('.unified-expand').dispatch('click');
   await settled();
   assert.match(appCard().querySelector('.unified-frame-caption').textContent,
     /1 code area from static analysis · calls, renders or references/);
   // The caption names what is open in place, so it never describes only level 0 while a frame shows level 1.
   assert.match(container.querySelector('.unified-caption').textContent, /Open in place: App \(level 1 inside\)\./);
-  assert.equal(currentCard(container, route.id).querySelector('.unified-test-count'), undefined);
+  assert.match(marks(currentCard(container, route.id)).title, /Proof: no test file/);
   byText(appCard(), '↗').dispatch('click');
   await settled();
   assert.match(caption.textContent, /Inside App · 1 code area from static analysis; arrows are calls, renders or references between them\./);
@@ -1379,4 +1387,103 @@ test('the inspector links ranked fallback files and shows a base name with the e
   assert.match(panel.text, /Most-called files.*Derived from the call graph/);
   byText(panel, 'src/api.js').dispatch('click');
   assert.deepEqual(opened, [['src/api.js', 1, 'head']]);
+});
+
+test('card marks encode intent, code and proof by shape state and spell them out', () => {
+  assert.deepEqual(cardMarks({ files: ['a.py'], testFiles: [{ primary: true }, { primary: true }, {}],
+    documentCounts: { total: 3, contradicted: 2 } }),
+  { marks: [['intent', 'contradicted'], ['code', 'analysed'], ['proof', 'tested']],
+    label: 'Intent: 2 document claims contradicted · Code: 1 file · Proof: 2 test files' });
+  assert.equal(cardMarks({ files: [], documented: true }).label, 'Intent: documented · Code: no analysed files · Proof: no test file');
+  // A collapsed service whose parts are tested must not look untested.
+  assert.equal(cardMarks({ files: ['a.py'], subtreeTests: 30 }).label,
+    'Intent: no document · Code: 1 file · Proof: 30 test files in its parts');
+  assert.deepEqual(cardMarks({ files: ['a.py'], subtreeTests: 30 }).marks.at(-1), ['proof', 'tested']);
+  assert.deepEqual(cardMarks({ files: ['a'], outsideRunning: true, moduleId: 'MOD-A' }).marks,
+    [['intent', 'documented'], ['code', 'outside'], ['proof', 'none']]);
+  assert.deepEqual(cardMarks({ files: ['a'], testFiles: [{}] }).marks.map(([, state]) => state), ['none', 'analysed', 'none']);
+  const wide = measureCard(card(), measure);
+  assert.ok(wide.width >= 200 && wide.strip.marks.length === 3);
+});
+
+const explainResult = (key, extra = {}) => ({ type: 'unified-explain', key, engine: 'claude', dropped: 0,
+  fingerprint: { analysisFingerprint: 'a', modelFingerprint: 'm' },
+  level: { id: 'root', title: 'Running system', depth: 0, caption: '' },
+  facts: [{ id: 'f1', kind: 'box', text: 'App is a runtime app with 1 file.', refs: ['App'], cite: { file: 'src/app.py', line: 1 } },
+    { id: 'f2', kind: 'intent', text: 'README of App: Entry.', refs: ['App'], cite: { file: 'README.md', line: 3, doc: true } }],
+  sentences: [{ text: 'The app is the entry point.', refs: ['f1', 'f2'], ai: true }],
+  gaps: [{ text: 'Nothing shows it works.', refs: ['f1'], ai: true }], ...extra });
+
+test('explain this level never runs on its own, asks via the caption button and shows a cited, secondary AI summary', async t => {
+  const { view, container, sent, settled } = webview({ t });
+  const app = { ...box('App'), source: 'runtime', kind: 'app' };
+  view.receive({ type: 'unified', model: modelFor([app]), analysisFingerprint: 'a', modelFingerprint: 'm' });
+  await settled();
+  assert.deepEqual(sent, []);
+  const run = () => container.querySelector('.unified-explain-bar').find('button').find(item => item.textContent === 'Explain this level');
+  assert.ok(run());
+  run().dispatch('click');
+  assert.deepEqual(sent.map(item => item.type), ['unified-explain']);
+  assert.equal(JSON.stringify(sent[0].data), JSON.stringify({ expanded: [],
+    fingerprint: { analysisFingerprint: 'a', modelFingerprint: 'm' } }));
+  assert.ok(run().disabled);
+  assert.match(container.querySelector('.unified-explain-bar').text, /Waiting for your confirmation/);
+  view.receive({ type: 'unified-explain-status', state: 'running', key: JSON.stringify([null, null, []]) });
+  assert.match(container.querySelector('.unified-explain-bar').text, /Explaining from the listed facts/);
+  byText(container.querySelector('.unified-explain-bar'), 'Cancel').dispatch('click');
+  assert.equal(sent.at(-1).type, 'unified-explain-cancel');
+  view.receive(explainResult(JSON.stringify([null, null, []]), { dropped: 2 }));
+  const panel = container.find('aside')[0];
+  const titles = panel.find('section').map(section => section.children[0].textContent);
+  assert.equal(titles[0], 'Running system summary');
+  assert.equal(titles[1], 'AI summary · claude · from 2 facts');
+  const summary = panel.find('section')[1];
+  assert.match(summary.text, /The app is the entry point\..*Not established by the evidence:.*Nothing shows it works\./);
+  assert.match(summary.text, /2 unsupported statements were removed\./);
+  assert.match(summary.text, /Generated from the facts above; verify before acting\./);
+  const refs = summary.querySelectorAll('.unified-explain-ref');
+  assert.deepEqual(refs.map(ref => ref.textContent), ['1', '2', '1']);
+  assert.equal(summary.querySelector('.unified-explain-fact').hidden, true);
+  refs[0].dispatch('click');
+  assert.match(summary.querySelector('.unified-explain-fact').text, /Fact 1 · App is a runtime app with 1 file\./);
+  assert.ok(byText(summary, 'src/app.py:1'));
+  assert.ok(currentCard(container, app.id).classList.contains('unified-explain-hit'));
+  view.receive({ type: 'unified', model: modelFor([app]), analysisFingerprint: 'a', modelFingerprint: 'changed' });
+  assert.match(container.find('aside')[0].text, /The map changed after this summary was written/);
+});
+
+test('a box gets its own explain button and its summary follows the Proof section; cited documents open as documents', async t => {
+  const { view, container, sent, settled } = webview({ t });
+  const app = { ...box('App'), source: 'runtime', kind: 'app' };
+  view.receive({ type: 'unified', model: modelFor([app]), analysisFingerprint: 'a', modelFingerprint: 'm' });
+  await settled();
+  currentCard(container, app.id).querySelector('.unified-box-title').dispatch('click');
+  await settled();
+  const key = JSON.stringify(['App', null, []]);
+  view.receive(explainResult(key));
+  const panel = container.find('aside')[0];
+  assert.deepEqual(panel.find('section').map(section => section.children[0].textContent).slice(-2),
+    ['Proof · tests', 'AI summary · claude · from 2 facts']);
+  const header = panel.querySelector('.unified-explain-bar');
+  byText(header, 'Explain this box').dispatch('click');
+  assert.deepEqual(sent.at(-1).data.selected, 'App');
+  assert.equal(sent.at(-1).data.expanded.length, 0);
+  assert.equal(panel.querySelector('.unified-explain-ref').textContent, '1');
+  // The level summary stays under its own key and is not shown for the selected box.
+  assert.equal(container.find('aside')[0].find('section').filter(section => /^AI summary/.test(section.children[0].textContent)).length, 1);
+});
+
+test('comparisons disable the explain button and hide stored summaries', async t => {
+  const { view, container, settled } = webview({ t });
+  const nodes = [box('A'), box('B')];
+  view.receive({ type: 'unified', model: modelFor(nodes), analysisFingerprint: 'a', modelFingerprint: 'm' });
+  await settled();
+  view.receive(explainResult(JSON.stringify([null, null, []])));
+  assert.match(container.find('aside')[0].text, /AI summary/);
+  view.receive({ type: 'unified', model: { ...modelFor(nodes), comparison: { base: 'x', head: 'y' } }, comparisonId: 1 });
+  await settled();
+  const run = container.querySelector('.unified-explain-bar').find('button')[0];
+  assert.ok(run.disabled);
+  assert.match(run.title, /current local map only/);
+  assert.doesNotMatch(container.find('aside')[0].text, /AI summary/);
 });

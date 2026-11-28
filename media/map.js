@@ -1161,8 +1161,9 @@ window.addEventListener('message', ({ data }) => {
     gitView.receive(data)
   } else if (data?.type === 'unified-tour-seen') {
     unifiedView?.receive(data)
-  } else if (['unified', 'unified-missing', 'unified-error', 'unified-compare-status'].includes(data?.type)) {
-    if (data.type !== 'unified-compare-status') unifiedImport = !!data.imported
+  } else if (['unified', 'unified-missing', 'unified-error', 'unified-compare-status', 'unified-explain',
+    'unified-explain-status'].includes(data?.type)) {
+    if (['unified', 'unified-missing', 'unified-error'].includes(data.type)) unifiedImport = !!data.imported
     if (data.reveal && unifiedView) {
       state.tab = 'architecture'
       state.query = ''

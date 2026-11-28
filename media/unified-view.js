@@ -58,6 +58,40 @@
     return badges;
   }
 
+  const markShapes = { intent: 'I', code: 'C', proof: 'P' };
+  const markWidth = 56;
+
+  // Pre-attentive Intent / Code / Proof strip. Shape and fill carry the meaning, the label spells it out.
+  function cardMarks(node) {
+    const counts = node.documentCounts ?? {};
+    const documented = Boolean(node.documented || node.moduleId || counts.total > 0);
+    const intent = counts.contradicted > 0 ? 'contradicted' : documented ? 'documented' : 'none';
+    const files = node.files?.length ?? 0;
+    const code = node.outsideRunning ? 'outside' : files > 0 ? 'analysed' : 'none';
+    const own = node.testFiles?.filter(test => test.primary).length ?? 0;
+    const primary = Math.max(own, node.subtreeTests ?? 0);
+    const proof = primary > 0 ? 'tested' : 'none';
+    const label = [
+      'Intent: ' + (intent === 'contradicted' ? `${counts.contradicted} document ${counts.contradicted === 1 ? 'claim' : 'claims'} contradicted` :
+        intent === 'documented' ? 'documented' : 'no document'),
+      'Code: ' + (code === 'outside' ? 'outside the running system' : code === 'analysed' ? `${files} ${files === 1 ? 'file' : 'files'}` :
+        'no analysed files'),
+      'Proof: ' + (primary ? `${primary} test ${primary === 1 ? 'file' : 'files'}${primary > own ? ' in its parts' : ''}` : 'no test file')
+    ].join(' · ');
+    return { marks: [['intent', intent], ['code', code], ['proof', proof]], label };
+  }
+
+  function markStrip(strip) {
+    const element_ = element('span', 'unified-marks');
+    element_.setAttribute('role', 'img');
+    element_.setAttribute('aria-label', strip.label);
+    element_.title = strip.label;
+    for (const [kind, state] of strip.marks) {
+      element_.append(element('span', `unified-mark unified-mark-${kind} is-${state}`));
+    }
+    return element_;
+  }
+
   const tour = [
     ['Map', 'Read the map from top to bottom. Scroll to zoom and drag the canvas to pan.'],
     ['Relations', 'Hover over a line to see its label and endpoints. Select a box to number its relations.'],
@@ -167,14 +201,13 @@
     const counts = countLabel(node);
     const badges = documentBadges(node.documentCounts);
     if (node.moduleId) badges.unshift([node.moduleId, 'unified-doc-count unified-module-id']);
-    const testCount = node.testFiles?.filter(test => test.primary).length;
-    if (testCount) badges.push([`tests ${testCount}`, 'unified-doc-count unified-test-count']);
+    const strip = cardMarks(node);
     const countText = [counts, ...badges.map(([label]) => label)].filter(Boolean).join(' · ');
-    const countWidth = measure(countText, 'counts') + badges.length * 10;
+    const countWidth = measure(countText, 'counts') + badges.length * 10 + markWidth;
     const contentWidth = Math.max(...lines.map(measureTitle)) + headingSpace;
     const width = Math.max(200, Math.ceil(horizontalSpace + Math.max(contentWidth, countWidth)));
     const height = (node.expanded ? 54 : 64) + (lines.length - 1) * 18;
-    return { kind, counts, badges, lines, width, height };
+    return { kind, counts, badges, strip, lines, width, height };
   }
 
   function measuredCardSize(card, bounds) {
@@ -573,6 +606,8 @@
     let intent, intentError, intentNote, comparisonId, comparisonKind, focusBinding, boxDocumentCounts = {};
     let docStructure, docStructureNote, docStructureRevision, overview;
     let imported, runtimeBuild;
+    let explainState;
+    const explainResults = new Map();
     let graph = { nodes: [], edges: [] };
     let visibleTitles = new Map();
     let layoutGraph, layoutModel, layoutExpansion, packingRatio;
@@ -601,7 +636,19 @@
     for (const [kind, label] of [['call', 'Calls'], ['render', 'Renders'], ['reference', 'References'], ['inferred', 'Inferred']]) {
       edgeKey.append(element('li', `unified-${kind}`, label));
     }
-    context.append(caption, edgeKey);
+    const markKey = element('ul', 'unified-mark-key');
+    markKey.setAttribute('aria-label', 'Intent, code and proof marks');
+    for (const [kind, label, states] of [['intent', 'Intent', [['documented', 'documented'], ['contradicted', 'contradicted'], ['none', 'none']]],
+      ['code', 'Code', [['analysed', 'analysed'], ['outside', 'outside the running system'], ['none', 'none']]],
+      ['proof', 'Proof', [['tested', 'test file'], ['none', 'none']]]]) {
+      const item = element('li', '', label + ' ');
+      for (const [state, text] of states) {
+        item.append(element('span', `unified-mark unified-mark-${kind} is-${state}`), ' ' + text + ' ');
+      }
+      markKey.append(item);
+    }
+    const explainBar = element('div', 'unified-explain-bar');
+    context.append(caption, edgeKey, markKey, explainBar);
     const controls = element('div', 'unified-tools');
     const modeLabel = element('label', 'unified-mode', 'Edge mode');
     const menu = element('select');
@@ -750,7 +797,60 @@
         .map(node => node.parent === scope ? { ...node, parent: null } : node) } : model;
     }
 
-    function renderBreadcrumb() {
+    const explainKey = () => {
+      const primary = [...picked].at(-1);
+      return JSON.stringify([primary ?? null, primary ? null : scope ?? null, primary ? [] : [...expanded].sort()]);
+    };
+
+    function explainView() {
+      const key = explainKey();
+      const result = explainResults.get(key);
+      const comparing = !!model?.comparison;
+      const current = explainState && (explainState.key === undefined || explainState.key === key) ? explainState : undefined;
+      return {
+        state: current?.state ?? 'idle', message: current?.state === 'error' ? current.message : undefined,
+        result: comparing ? undefined : result,
+        stale: !!result && (result.fingerprint?.modelFingerprint !== focusBinding?.modelFingerprint ||
+          result.fingerprint?.analysisFingerprint !== focusBinding?.analysisFingerprint),
+        disabled: comparing ? 'AI summaries are available for the current local map only.' : undefined,
+        run: () => {
+          explainState = { state: 'requested', key };
+          const primary = [...picked].at(-1);
+          send('unified-explain', { scope, selected: primary, expanded: [...expanded], fingerprint: focusBinding });
+          redraw();
+        },
+        cancel: () => { send('unified-explain-cancel'); explainState = undefined; redraw(); },
+        focusFact: highlightFact
+      };
+    }
+
+    function highlightFact(fact) {
+      const shown = new Set(graph.nodes.map(node => node.id));
+      const end = id => {
+        for (let node = nodes.get(id); node; node = nodes.get(node.parent)) if (shown.has(node.id)) return node.id;
+      };
+      const ids = [...new Set((fact.refs ?? []).map(end).filter(Boolean))];
+      for (const [id, el] of cards) el.classList.toggle('unified-explain-hit', ids.includes(id));
+      if (!ids.length || !cy) return;
+      const targets = cy.collection(ids.map(id => cy.getElementById(id)));
+      const viewport = ids.length > 1 && cy.getFitViewport?.(targets, 38);
+      if (viewport && viewport.zoom >= readableZoom && layoutKey === placedKey) cy.viewport(viewport);
+      else fit(ids[0]);
+    }
+
+    function renderExplainBar() {
+      const view = explainView();
+      explainBar.replaceChildren();
+      const busy = view.state === 'requested' || view.state === 'running';
+      const run = button('Explain this level', view.run, 'button unified-explain-run');
+      run.disabled = busy || !!view.disabled;
+      if (view.disabled) run.title = view.disabled;
+      else run.title = 'Ask Claude or Codex for a short summary of the facts at this level. Nothing is sent until you confirm.';
+      explainBar.append(run);
+      appendExplainStatus(explainBar, view);
+    }
+
+        function renderBreadcrumb() {
       crumbs.replaceChildren(button('Repository', () => openScope(), 'unified-crumb'));
       const path = [];
       for (let node = nodes.get(scope); node; node = nodes.get(node.parent)) path.unshift(node);
@@ -918,32 +1018,32 @@
     function card(node, cardSize, measuring = false) {
       const entry = element('div', `unified-card${node.expanded ? ' unified-frame' : ''}${node.id === outside ? ' unified-outside' : ''}`);
       entry.dataset.node = node.id;
-      const { kind, counts, badges, lines, height } = cardSize;
+      const { kind, counts, badges, strip, lines, height } = cardSize;
       if (!measuring) entry.style.height = `${height}px`;
       const text = element('div', 'unified-card-copy');
       const heading = element('div', 'unified-card-heading');
       const label = visibleTitles.get(node.id);
       const title = button(lines.join('\n'), event => select(node.id, event.ctrlKey || event.metaKey), 'unified-box-title');
       title.title = label;
-      if (node.change || badges.length) title.setAttribute('aria-label',
-        [label, changeLabels[node.change?.status], ...badges.map(([badge]) => badge)].filter(Boolean).join(' · '));
+      title.setAttribute('aria-label', [label, changeLabels[node.change?.status], ...badges.map(([badge]) => badge),
+        strip.label].filter(Boolean).join(' · '));
       title.addEventListener('dblclick', () => { if (node.canExpand && !node.expanded) toggle(node.id); });
       heading.append(title);
       if (kind) heading.append(element('span', 'unified-kind', kind));
       text.append(heading);
-      if (counts || badges.length) {
-        const summary = element('span', 'unified-count', counts);
-        for (const [label, className] of badges) {
-          if (summary.childNodes.length) summary.append(' · ');
-          const chip = element('span', className, label);
-          if (className.includes('unified-module-id')) {
-            const { doc, line } = docStructure.byBox[node.id].catalog;
-            chip.title = `${doc}:${line}`;
-          }
-          summary.append(chip);
+      const summary = element('span', 'unified-count', counts);
+      for (const [label, className] of badges) {
+        if (summary.childNodes.length) summary.append(' · ');
+        const chip = element('span', className, label);
+        if (className.includes('unified-module-id')) {
+          const { doc, line } = docStructure.byBox[node.id].catalog;
+          chip.title = `${doc}:${line}`;
         }
-        text.append(summary);
+        summary.append(chip);
       }
+      if (summary.childNodes.length) summary.append(' ');
+      summary.append(markStrip(strip));
+      text.append(summary);
       if (node.expanded || node.id === outside) {
         const areas = node.expanded ? `${areaCount(node.children.length)} from static analysis · calls, renders or references` : '';
         text.append(element('span', 'unified-frame-caption', [node.id === outside ? outsideCaption : '', areas]
@@ -1185,8 +1285,10 @@
       const currentComparisonId = model.comparison ? comparisonId : undefined;
       if (updateInspector) {
         renderBreadcrumb();
+        renderExplainBar();
         const currentDocStructureRevision = docStructureRevision;
-        renderUnifiedInspector(panel, { model, intent, intentError, intentNote, nodes, graph, selected: primary,
+        for (const el of cards.values()) el.classList.remove('unified-explain-hit');
+        renderUnifiedInspector(panel, { model, intent, explain: explainView(), intentError, intentNote, nodes, graph, selected: primary,
           edgeSelection: activeEdge, select, selectEdge, docStructure, docStructureNote,
           runtimeBuild, overview,
           openCode: (file, line, side) => send('unified-open-code', evidencePayload(file, line, side, currentComparisonId)),
@@ -1214,16 +1316,26 @@
       const mono = style.getPropertyValue('--mono').trim();
       const fonts = { title: `600 ${titleFontSize}px ${style.fontFamily}`, kind: `10px ${mono}`, counts: `11px ${mono}` };
       const moduleId = node => docStructure?.byBox[node.id]?.catalog?.id;
+      // Proof on a collapsed box counts its parts too, or a tested service would look untested at level 0.
+      const subtreeTests = new Map();
+      for (const item of model.nodes) {
+        const own = item.testFiles?.filter(test => test.primary).length ?? 0;
+        if (!own) continue;
+        for (let at = item; at; at = nodes.get(at.parent)) subtreeTests.set(at.id, (subtreeTests.get(at.id) ?? 0) + own);
+      }
+      const markInputs = node => ({ documented: Boolean(docStructure?.byBox[node.id]?.catalog || docStructure?.byBox[node.id]?.readme),
+        outsideRunning: isWithin(node.id, outside), subtreeTests: subtreeTests.get(node.id) ?? 0 });
       const formatKey = JSON.stringify([fonts, graph.nodes.map(node =>
         [node.id, node.parent, visibleTitles.get(node.id), node.source, node.kind, node.canExpand, node.expanded,
           node.files.length, node.children.length, node.change?.status, boxDocumentCounts[node.id], moduleId(node),
-          node.testFiles?.filter(test => test.primary).length])]);
+          node.testFiles?.filter(test => test.primary).length, markInputs(node).documented, markInputs(node).outsideRunning,
+          markInputs(node).subtreeTests])]);
       if (measuringKey !== formatKey) {
         measuringKey = formatKey;
         measureResize.disconnect();
         measuringCards = new Map(graph.nodes.map(node => {
           const format = measureCard({ ...node, title: visibleTitles.get(node.id),
-            documentCounts: boxDocumentCounts[node.id], moduleId: moduleId(node) }, (text, part) => {
+            documentCounts: boxDocumentCounts[node.id], moduleId: moduleId(node), ...markInputs(node) }, (text, part) => {
             measure.font = fonts[part];
             return measure.measureText(text).width;
           });
@@ -1366,6 +1478,13 @@
       }
       if (message.type === 'unified-compare-status') {
         compareStatus = message;
+      } else if (message.type === 'unified-explain-status') {
+        explainState = message.state === 'idle' ? undefined : { state: message.state, key: message.key, message: message.message };
+      } else if (message.type === 'unified-explain') {
+        explainState = undefined;
+        explainResults.delete(message.key);
+        explainResults.set(message.key, message);
+        if (explainResults.size > 20) explainResults.delete(explainResults.keys().next().value);
       } else if (message.type === 'unified') {
         if (message.tourSeen === true) tourSeen = true;
         else if (message.tourSeen === false && tourSeen === null) tourSeen = false;
@@ -1402,6 +1521,8 @@
       } else if (message.type === 'unified-missing' || message.type === 'unified-error') {
         model = undefined;
         focusBinding = undefined;
+        explainState = undefined;
+        explainResults.clear();
         mode = 'focused';
         const missing = message.type === 'unified-missing';
         const reason = message.reason || 'CodeBoarding analysis is unavailable.';
@@ -1431,9 +1552,76 @@
     return notice;
   }
 
+  function appendExplainStatus(parent, view) {
+    if (view.state === 'requested') parent.append(element('span', 'unified-explain-status', 'Waiting for your confirmation…'),
+      button('Cancel', view.cancel));
+    else if (view.state === 'running') parent.append(element('span', 'unified-explain-status', 'Explaining from the listed facts…'),
+      button('Cancel', view.cancel));
+    else if (view.message) {
+      const failure = element('span', 'unified-explain-status unified-explain-error', view.message);
+      failure.setAttribute('role', 'alert');
+      parent.append(failure);
+    }
+  }
+
+  function renderExplanation(parent, explain, { openCode, openDocStructure }) {
+    const result = explain.result;
+    if (!result) return;
+    const block = element('section', 'unified-panel-section unified-explain');
+    block.append(element('h3', 'unified-panel-heading', `AI summary · ${result.engine} · from ${result.facts.length} facts`));
+    parent.append(block);
+    const facts = new Map(result.facts.map(fact => [fact.id, fact]));
+    const detail = element('div', 'unified-explain-fact');
+    detail.hidden = true;
+    const showFact = fact => {
+      detail.hidden = false;
+      detail.replaceChildren(element('p', 'unified-panel-note', `Fact ${fact.id.replace(/^f/, '')} · ${fact.text}`));
+      if (fact.cite) {
+        const { file, line } = fact.cite;
+        detail.append(button(`${file}:${line}`, () => fact.cite.doc ? openDocStructure(file, line) : openCode(file, line, 'head'),
+          'unified-panel-location'));
+      }
+      explain.focusFact(fact);
+    };
+    const refs = (parent, ids) => {
+      for (const id of ids) {
+        const fact = facts.get(id);
+        if (!fact) continue;
+        const ref = element('sup', 'unified-explain-sup');
+        const link = button(id.replace(/^f/, ''), () => showFact(fact), 'unified-panel-link unified-explain-ref');
+        link.setAttribute('aria-label', `Evidence ${id.replace(/^f/, '')}: ${fact.text}`);
+        link.title = fact.text;
+        ref.append(link);
+        parent.append(ref);
+      }
+    };
+    if (explain.stale) block.append(element('p', 'unified-panel-note unified-explain-stale',
+      'The map changed after this summary was written. Explain again to refresh it.'));
+    if (!result.sentences.length) block.append(element('p', 'unified-panel-note', 'No supported statements were returned.'));
+    for (const sentence of result.sentences) {
+      const paragraph = element('p', 'unified-explain-sentence', sentence.text);
+      refs(paragraph, sentence.refs);
+      block.append(paragraph);
+    }
+    if (result.gaps.length) {
+      block.append(element('h4', 'unified-doc-heading', 'Not established by the evidence:'));
+      const list = element('ul', 'unified-doc-list');
+      for (const gap of result.gaps) {
+        const item = element('li', 'unified-doc-claim', gap.text);
+        refs(item, gap.refs);
+        list.append(item);
+      }
+      block.append(list);
+    }
+    block.append(detail);
+    if (result.dropped > 0) block.append(element('p', 'unified-panel-note',
+      `${result.dropped} unsupported ${result.dropped === 1 ? 'statement was' : 'statements were'} removed.`));
+    block.append(element('p', 'unified-panel-note', 'Generated from the facts above; verify before acting.'));
+  }
+
   function renderUnifiedInspector(panel, { model, intent, intentError, intentNote, nodes, graph, selected, edgeSelection, select,
     selectEdge, openCode, openDocument, extractClaims, runtimeBuild, docStructure, docStructureNote, openDocStructure,
-    overview = model.overview }) {
+    overview = model.overview, explain }) {
     panel.replaceChildren();
     const add = (parent, tag, cls, text) => { const el = element(tag, cls, text); parent.append(el); return el; };
     const heading = (parent, title) => add(parent, 'h3', 'unified-panel-heading', title);
@@ -1886,6 +2074,15 @@
         crumb.append(button(breadcrumbTitles.get(ancestor.id), () => select(ancestor.id), 'unified-panel-link'));
       }
       heading(panel, breadcrumbTitles.get(node.id));
+      if (explain) {
+        const actions = add(panel, 'div', 'unified-explain-bar');
+        const busy = explain.state === 'requested' || explain.state === 'running';
+        const run = button('Explain this box', explain.run, 'button unified-explain-run');
+        run.disabled = busy || !!explain.disabled;
+        if (explain.disabled) run.title = explain.disabled;
+        actions.append(run);
+        appendExplainStatus(actions, explain);
+      }
       const intentSection = section('Intent · documents');
       const structure = docStructure?.byBox[node.id];
       if (!(structure?.catalog || structure?.readme || structure?.steps?.length || intent?.byBox[node.id]?.length)) {
@@ -1961,6 +2158,7 @@
       }
       note(proof, 'Test files show what is exercised, not that it passes.');
       testReports(proof);
+      if (explain) renderExplanation(panel, explain, { openCode, openDocStructure });
       return;
     }
     heading(panel, 'Repository overview');
@@ -1973,6 +2171,7 @@
     const runtime = (model.nodes || []).filter(n => n.source === 'runtime');
     if (runtimeBuild) running.append(runtimeBuildNotice(runtimeBuild));
     else note(running, `${runtime.length} runtime boxes · ${(model.flows || []).length} runtime flows`);
+    if (explain) renderExplanation(panel, explain, { openCode, openDocStructure });
     documents(structureOverview());
     const proof = section('Proof summary');
     if (!model.testFiles) note(proof, 'Test file inventory unavailable.');
@@ -2005,7 +2204,7 @@
   }
 
   if (typeof module === 'object' && module.exports) module.exports = {
-    measureCard, measuredCardSize, edgeLabels, agentFocusTarget, groupDocumentClaims, documentCounts, evidencePayload,
+    measureCard, measuredCardSize, cardMarks, edgeLabels, agentFocusTarget, groupDocumentClaims, documentCounts, evidencePayload,
     renderUnifiedInspector, boxTitles, arrangeGraph, hasIndependentRoots, graphStyle, routeEdges, elkRoutes, routeStyle,
     mapGraph, canvasLabel, labelFits, edgeKind, edgeWidth
   };

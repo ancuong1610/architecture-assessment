@@ -19,7 +19,7 @@ const { analysis, model } = require('./fixtures/unified-map.cjs');
 
 const analysisPath = '.codeboarding/analysis.json';
 
-async function fixture(t, onAnalyze, repository, globalState) {
+async function fixture(t, onAnalyze, repository, globalState, extra = {}) {
   const root = repository ?? await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'unified-tab-')));
   if (!repository) t.after(() => fs.rm(root, { recursive: true, force: true }));
   const messages = [];
@@ -34,6 +34,10 @@ async function fixture(t, onAnalyze, repository, globalState) {
     Range: class { constructor(start, end) { Object.assign(this, { start, end }); } },
     ViewColumn: { Beside: 2 },
     workspace: {
+      getConfiguration: () => ({
+        get: (name, fallback) => name === 'claimsEngine' ? 'claude' : name === 'claudeExecutable' ? process.execPath : fallback,
+        inspect: () => ({ workspaceValue: 'claude' })
+      }),
       createFileSystemWatcher({ base, pattern }) {
         assert.equal(base.fsPath, root);
         const watcher = {
@@ -67,7 +71,7 @@ async function fixture(t, onAnalyze, repository, globalState) {
     await fs.mkdir(path.dirname(target), { recursive: true });
     await fs.writeFile(target, typeof contents === 'string' ? contents : JSON.stringify(contents));
   }
-  const tab = createUnifiedTab({ vscode, root, post: message => messages.push(message), onAnalyze, globalState });
+  const tab = createUnifiedTab({ vscode, root, post: message => messages.push(message), onAnalyze, globalState, ...extra });
   t.after(() => tab.dispose());
   return {
     root, tab, messages, opened, shown, watchers, warnings, write, vscode,
@@ -662,4 +666,98 @@ test('a document refresh during comparison reveal preserves reveal and the compa
   assert.equal(messages.at(-1).comparisonId, first.comparisonId);
   await tab.receive({ type: 'unified-swap' });
   assert.notEqual(messages.at(-1).comparisonId, first.comparisonId);
+});
+
+test('explain asks for consent with the fact count, runs the engine without source code, filters and caches the answer', async t => {
+  const prompts = [];
+  const consents = [];
+  const run = async (engine, prompt, options) => {
+    prompts.push({ engine, prompt, options });
+    return { sentences: [{ text: 'The API is the entry.', refs: ['f1'] }, { text: 'Made up.', refs: ['f404'] }],
+      gaps: [{ text: 'Nothing shows tests pass.', refs: ['f1'] }] };
+  };
+  const { tab, ready, write, messages, vscode } = await fixture(t, undefined, undefined, undefined, { runEngine: run });
+  vscode.window.showWarningMessage = async (message, options, ...buttons) => {
+    consents.push({ message, options, buttons });
+    return 'Explain';
+  };
+  await write(analysisPath, analysis);
+  await write('web/handlers.js', 'const hiddenSource = "SOURCE-MARKER";');
+  await ready();
+  const { analysisFingerprint, modelFingerprint } = messages.at(-1);
+  const request = { type: 'unified-explain', expanded: [], fingerprint: { analysisFingerprint, modelFingerprint } };
+  await tab.receive(request);
+  assert.equal(consents.length, 1);
+  assert.match(consents[0].message, /^Explain this level with Claude\? Sends \d+ facts \(names, counts, file paths, one-line document summaries\)\. No source code\.$/);
+  assert.deepEqual([consents[0].options, consents[0].buttons], [{ modal: true }, ['Explain']]);
+  assert.equal(prompts[0].engine, 'claude');
+  assert.equal(prompts[0].options.executable, process.execPath);
+  assert.doesNotMatch(prompts[0].prompt, /SOURCE-MARKER/);
+  const explained = messages.filter(message => message.type === 'unified-explain');
+  assert.equal(explained.length, 1);
+  assert.deepEqual(explained[0].sentences.map(sentence => sentence.text), ['The API is the entry.']);
+  assert.equal(explained[0].dropped, 1);
+  assert.equal(explained[0].key, JSON.stringify([null, null, []]));
+  assert.ok(explained[0].facts.length > 0 && explained[0].facts.every(fact => /^f\d+$/.test(fact.id)));
+  assert.deepEqual(messages.filter(message => message.type === 'unified-explain-status').map(message => message.state), ['running', 'idle']);
+  await tab.receive(request);
+  assert.equal(consents.length, 1, 'a cached level is not sent again');
+  assert.equal(prompts.length, 1);
+  assert.equal(messages.at(-1).cached, true);
+  await tab.receive({ ...request, fingerprint: { analysisFingerprint, modelFingerprint: 'changed' } });
+  assert.match(messages.at(-1).message, /map changed/);
+  await tab.receive({ ...request, selected: 'box:unknown' });
+  assert.match(messages.at(-1).message, /unavailable on the current map/);
+});
+
+test('explain does nothing when consent is declined, and refuses comparisons and unverified imports', async t => {
+  const run = () => assert.fail('the engine must not run');
+  const { tab, ready, write, messages, vscode, root } = await fixture(t, undefined, undefined, undefined, { runEngine: run });
+  let answer;
+  vscode.window.showWarningMessage = async () => answer;
+  await write(analysisPath, analysis);
+  await ready();
+  const { analysisFingerprint, modelFingerprint } = messages.at(-1);
+  const request = { type: 'unified-explain', fingerprint: { analysisFingerprint, modelFingerprint } };
+  await tab.receive(request);
+  assert.deepEqual(messages.filter(message => message.type === 'unified-explain-status').map(message => message.state), ['idle']);
+  assert.equal(messages.some(message => message.type === 'unified-explain'), false);
+  const imported = 'other/analysis.json';
+  await write(imported, { ...analysis, files: { ...analysis.files,
+    [Object.keys(analysis.files)[0]]: { ...Object.values(analysis.files)[0], content_hash: '0123456789abcdef' } } });
+  await tab.importAnalysis(path.join(root, imported));
+  await tab.receive(request);
+  assert.match(messages.at(-1).message, /imported analysis that could not be verified/);
+  await tab.useLocal();
+  vscode.window.showOpenDialog = async () => [{ fsPath: path.join(root, imported) }];
+  await tab.receive({ type: 'unified-compare' });
+  await tab.receive(request);
+  assert.match(messages.at(-1).message, /not for comparisons/);
+});
+
+test('explain reports a missing engine CLI and can be cancelled while running', async t => {
+  let release;
+  const run = (engine, prompt, { signal }) => new Promise((resolve, reject) => {
+    release = resolve;
+    signal.addEventListener('abort', () => reject(new Error('Claim extraction was cancelled.')));
+  });
+  const { tab, ready, write, messages, vscode } = await fixture(t, undefined, undefined, undefined, { runEngine: run });
+  vscode.window.showWarningMessage = async () => 'Explain';
+  await write(analysisPath, analysis);
+  await ready();
+  const { analysisFingerprint, modelFingerprint } = messages.at(-1);
+  const request = { type: 'unified-explain', fingerprint: { analysisFingerprint, modelFingerprint } };
+  const pending = tab.receive(request);
+  await delay(50);
+  await tab.receive({ type: 'unified-explain-cancel' });
+  await pending;
+  assert.equal(messages.some(message => message.type === 'unified-explain'), false);
+  assert.equal(messages.filter(message => message.type === 'unified-explain-status').at(-1).state, 'idle');
+  assert.equal(typeof release, 'function');
+  const original = vscode.workspace.getConfiguration;
+  vscode.workspace.getConfiguration = () => ({ get: (name, fallback) => name === 'claudeExecutable' ? '/missing/claude' : name === 'claimsEngine' ? 'claude' : fallback,
+    inspect: () => ({ workspaceValue: 'claude' }) });
+  await tab.receive(request);
+  assert.match(messages.at(-1).message, /The claude CLI was not found/);
+  vscode.workspace.getConfiguration = original;
 });
