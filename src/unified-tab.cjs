@@ -1,7 +1,6 @@
 'use strict';
 
 const path = require('node:path');
-const { createHash } = require('node:crypto');
 const { parseAnalysis, readAnalysis, readAnalysisText, unifiedFingerprints } = require('./cb-analysis.cjs');
 const { localFile, localStat } = require('./snapshot.cjs');
 const { loadModel, MODEL_PATH } = require('./system-model.cjs');
@@ -9,7 +8,7 @@ const { loadUnifiedIntent } = require('./unified-intent.cjs');
 const { createDocStructureLoader, attachDocStructure } = require('./doc-structure.cjs');
 const { CLAIMS, STATE } = require('./turns.cjs');
 const { composeUnified } = require('./unified-model.cjs');
-const { prepareUnifiedSide, attachTestFiles, unifiedOverview } = require('./unified-evidence.cjs');
+const { prepareUnifiedSide, attachTestFiles, unifiedOverview, sourceHash } = require('./unified-evidence.cjs');
 const { composeComparison, branchComparison, reverseComparisonLines } = require('./unified-compare.cjs');
 const { comparisonCommits, listBranches } = require('./branch-overview.cjs');
 const { readBaselineText } = require('./git-evidence.cjs');
@@ -19,11 +18,6 @@ const ANALYSIS_PATH = '.codeboarding/analysis.json';
 const MAX_MODEL_BYTES = 8 * 1024 * 1024;
 const DOCUMENT_SAMPLE_SIZE = 20;
 const SOURCE_HASH = /^[a-f0-9]{16}$/;
-
-function sourceHash(text) {
-  const normalized = text.replace(/\r\n?|[\v\f\x1c-\x1e\x85\u2028\u2029]/g, '\n').replace(/\n$/, '');
-  return createHash('sha256').update(normalized).digest('hex').slice(0, 16);
-}
 
 function sourceLineWarning(document, expected) {
   if (!SOURCE_HASH.test(expected ?? '')) return 'The content hash is unavailable for this file. The source line could not be verified.';
@@ -73,7 +67,7 @@ async function loadAnalysis(root) {
   }
 }
 
-function indexedFiles(analysis, model) {
+function indexedFiles(analysis, model, unified) {
   const files = new Set(analysis.files.keys());
   for (const node of model?.nodes ?? []) {
     for (const file of node.code ?? []) files.add(file);
@@ -86,6 +80,8 @@ function indexedFiles(analysis, model) {
       if (site.handler) files.add(site.handler.file);
     }
   }
+  for (const node of unified?.nodes ?? []) for (const test of node.testFiles ?? []) files.add(test.file);
+  for (const test of unified?.testFiles?.unattached ?? []) files.add(test.file);
   return files;
 }
 
@@ -213,14 +209,15 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
       nextSource = imported ? { ...imported, model: stored } : { root, label: ANALYSIS_PATH, analysis, model: stored };
       const side = await prepareSide(nextSource);
       model = composeUnified({ ...side, model: side.runtimeModel ?? stored });
-      await attachTestFiles(model, side.proof);
+      const testSourceHashes = await attachTestFiles(model, side.proof);
+      nextSource = { ...nextSource, testSourceHashes };
       bytes = Buffer.byteLength(JSON.stringify(model));
       if (bytes > MAX_MODEL_BYTES) {
         return publish({ type: 'unified-error',
           reason: 'The unified map is ' + bytes.toLocaleString('en-US') +
             ' bytes. The limit is 8 MiB. Run analysis on a smaller workspace folder.' }, current);
       }
-      evidence = indexedFiles(analysis, side.runtimeModel ?? stored);
+      evidence = indexedFiles(analysis, side.runtimeModel ?? stored, model);
     } catch {
       return publish({ type: 'unified-error', reason: 'Could not build the unified view. Rebuild the map and run analysis again.' }, current);
     }
@@ -327,7 +324,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     const [base, head] = await Promise.all([prepareSide(sides.base, signal), prepareSide(sides.head, signal)]);
     if (disposed || build !== comparisonBuild) return;
     const model = composeComparison(base, head, sides.lines);
-    await attachTestFiles(model, head.proof);
+    const testSourceHashes = await attachTestFiles(model, head.proof);
     if (disposed || build !== comparisonBuild) return;
     const bytes = Buffer.byteLength(JSON.stringify(model));
     if (bytes > MAX_MODEL_BYTES) {
@@ -335,9 +332,9 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     }
     revealMap = false;
     clearTimeout(scheduled);
-    comparison = { ...sides, id: ++comparisonId, model, bytes, reveal, evidence: {
+    comparison = { ...sides, head: { ...sides.head, testSourceHashes }, id: ++comparisonId, model, bytes, reveal, evidence: {
       base: indexedFiles(base.analysis, base.runtimeModel ?? base.model),
-      head: indexedFiles(head.analysis, head.runtimeModel ?? head.model)
+      head: indexedFiles(head.analysis, head.runtimeModel ?? head.model, model)
     } };
     claimLinks.clear();
     await refreshComparison(++revision);
@@ -515,8 +512,8 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
         if (source?.commit) historyDocuments.delete(uri.query);
         return;
       }
-      const warning = !documentEvidence && source && !source.commit &&
-        sourceLineWarning(document, source.analysis.files.get(file)?.contentHash);
+      const warning = !documentEvidence && source && !source.commit && sourceLineWarning(document,
+        source.analysis.files.get(file)?.contentHash ?? source.testSourceHashes?.get(file));
       if (!warning && line > document.lineCount) {
         if (source?.commit) historyDocuments.delete(uri.query);
         vscode.window.showWarningMessage('The line is unavailable for this map.');

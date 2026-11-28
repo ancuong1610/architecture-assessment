@@ -16,9 +16,30 @@ const FILE_BYTES = 2 * 1024 * 1024;
 const TOTAL_BYTES = 48 * 1024 * 1024;
 const runtimePrefix = 'box:@runtime/';
 const reportPath = /(?:^|\/)(?:junit[^/]*\.xml|coverage\.xml|coverage\/coverage-summary\.json)$/i;
-const proofPath = /(?:^|\/)(?:tests|__tests__)\/|(?:^|\/)test_[^/]+\.py$|_test\.py$|\.(?:test|spec)\.[cm]?[jt]sx?$/i;
+const testDirectory = /(?:^|\/)(?:tests|__tests__)\//i;
+const testName = /(?:^|\/)test_[^/]+\.py$|_test\.py$|\.(?:test|spec)\.[^/]+$/i;
+const supportDirectory = /(?:^|\/)(?:__(?:fixtures|helpers|mocks)__|fixtures?|helpers?|support)\//i;
+const supportName = /^(?:conftest\.py$|test[-_.]?utils|test[-_.]?(?:util|fixtures?|helpers?|support)(?:[-_.]|$)|(?:fixtures?|helpers?)(?:[-_.]|$)|.+[-_.](?:fixtures?|helpers?)\.)/i;
 const sourcePath = /\.(?:py|[cm]?[jt]sx?)$/i;
 const location = ({ file, line }) => JSON.stringify([file, line]);
+const supportFile = file => supportDirectory.test(file) || supportName.test(path.basename(file));
+const normalizedSource = text => text.replace(/\r\n?|[\v\f\x1c-\x1e\x85\u2028\u2029]/g, '\n');
+const sourceHash = text => createHash('sha256').update(normalizedSource(text).replace(/\n$/, '')).digest('hex').slice(0, 16);
+
+function definesTests(file, text) {
+  if (!text) return false;
+  if (/\.py$/i.test(file)) return /^[ \t]*(?:async[ \t]+)?def[ \t]+test_\w+[ \t]*\(/m.test(withoutPythonStrings(text));
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false);
+  function hasTest(node) {
+    return (ts.isCallExpression(node) && ts.isIdentifier(node.expression) &&
+      /^(test|it|describe)$/.test(node.expression.text)) || ts.forEachChild(node, hasTest);
+  }
+  return hasTest(source);
+}
+
+function withoutPythonStrings(text) {
+  return text.replace(/("""|''')[\s\S]*?\1/g, value => value.replace(/[^\n]/g, ' '));
+}
 
 function sourceReader(root, commit) {
   const cache = new Map();
@@ -56,10 +77,8 @@ async function classifySites(analysis, read, verifyHashes) {
   for (const [file, edges] of byFile) {
     const source = await read(file);
     if (source === undefined) continue;
-    const normalized = source.replace(/\r\n?|[\v\f\x1c-\x1e\x85\u2028\u2029]/g, '\n');
-    if (verifyHashes && createHash('sha256').update(normalized.replace(/\n$/, '')).digest('hex').slice(0, 16) !==
-        analysis.files.get(file).contentHash) continue;
-    const lines = normalized.split('\n');
+    if (verifyHashes && sourceHash(source) !== analysis.files.get(file).contentHash) continue;
+    const lines = normalizedSource(source).split('\n');
     if (lines.at(-1) === '') lines.pop();
     for (const edge of edges) for (const site of edge.sites) {
       kinds.set(site, classifyCallSite(lines[site.line - 1], edge.to.qualifiedName, file));
@@ -131,7 +150,7 @@ async function prepareUnifiedSide(side, { pythonOptions, signal, repositoryEvide
   }
   let proof;
   try {
-    const select = file => proofPath.test(file) || reportPath.test(file);
+    const select = file => reportPath.test(file) || testName.test(file) || testDirectory.test(file);
     const inventory = await (commit ? gitInventory(root, commit, select) : localInventory(root, select));
     proof = { ...inventory, read, siteKinds };
   } catch { /* Evidence inventory is optional when the tree is unavailable. */ }
@@ -149,16 +168,24 @@ function testImports(file, text, files, pythonModules) {
       return [stem + '.py', path.join(stem, '__init__.py')].filter(target => files.has(target));
     };
     const results = [];
-    const code = text.replace(/("""|''')[\s\S]*?\1/g, value => value.replace(/[^\n]/g, ' '));
+    const code = withoutPythonStrings(text);
     for (const match of code.matchAll(/^[ \t]*from[ \t]+([.\w]+)[ \t]+import[ \t]*(\([^)]*\)|[^\n#]+)/gm)) {
       const [, name, names] = match;
-      const children = names.replace(/[()]/g, '').split(',').flatMap(binding => {
-        const child = /^\s*(\w+)/.exec(binding)?.[1];
-        return child ? [modules(name + (name.endsWith('.') ? '' : '.') + child)] : [];
-      }).filter(matches => matches.length === 1).flat();
-      const matches = children.length ? children : modules(name);
-      if (children.length || matches.length === 1) for (const target of matches) {
-        results.push({ target, line: text.slice(0, match.index).split('\n').length });
+      const line = text.slice(0, match.index).split('\n').length;
+      for (const binding of names.replace(/#[^\n]*|[()]/g, '').split(',')) {
+        const symbol = /^\s*(\w+|\*)/.exec(binding)?.[1];
+        if (!symbol) continue;
+        const children = modules(name + (name.endsWith('.') ? '' : '.') + symbol);
+        const matches = children.length ? children : modules(name);
+        if (matches.length === 1) results.push({ target: matches[0], line, symbol });
+      }
+    }
+    for (const match of code.matchAll(/^[ \t]*import[ \t]+([^\n#]+)/gm)) {
+      const line = text.slice(0, match.index).split('\n').length;
+      for (const binding of match[1].split(',')) {
+        const symbol = /^\s*([\w.]+)/.exec(binding)?.[1];
+        const matches = symbol && modules(symbol);
+        if (matches?.length === 1) results.push({ target: matches[0], line, symbol });
       }
     }
     return results;
@@ -170,11 +197,42 @@ function testImports(file, text, files, pythonModules) {
     const specifier = node.moduleSpecifier.text;
     if (!specifier.startsWith('./') && !specifier.startsWith('../')) return [];
     const name = path.join(path.dirname(file), specifier);
-    const stem = name.replace(/\.(?:[cm]?js|jsx)$/i, '');
-    const target = [name, ...['.ts', '.tsx', '.js', '.jsx', '.mts', '.cts', '/index.ts', '/index.tsx', '/index.js']
+    const stem = name.replace(/\.(?:[cm]?[jt]s|[jt]sx)$/i, '');
+    const target = [name, ...['.ts', '.tsx', '.js', '.jsx', '.mts', '.cts', '.mjs', '.cjs', '/index.ts', '/index.tsx', '/index.js']
       .map(ext => stem + ext)].find(candidate => files.has(candidate));
-    return target ? [{ target, line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1 }] : [];
+    if (!target) return [];
+    const line = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
+    const { name: defaultName, namedBindings } = node.importClause ?? {};
+    const symbols = defaultName ? ['default'] : [];
+    if (namedBindings && ts.isNamedImports(namedBindings)) {
+      for (const binding of namedBindings.elements) symbols.push((binding.propertyName ?? binding.name).text);
+    }
+    return (symbols.length ? symbols : ['*']).map(symbol => ({ target, line, symbol }));
   });
+}
+
+function colocatedSubject(file) {
+  const name = path.basename(file);
+  const subject = name.replace(/^test_(?=.*\.py$)|_test(?=\.py$)|\.(?:test|spec)(?=\.[^.]+$)/gi, '');
+  return subject !== name ? path.join(path.dirname(file), subject) : undefined;
+}
+
+function nameMatches(file, node, target) {
+  const words = text => text.replace(/([a-z\d])([A-Z])/g, '$1 $2').toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  const names = new Set(words(path.basename(colocatedSubject(file) ?? file, path.extname(file)))
+    .filter(word => !['test', 'tests', 'spec'].includes(word)));
+  const targetName = path.basename(target, path.extname(target));
+  const phrases = [node.title ?? '', path.basename(path.dirname(target)), targetName].map(words);
+  return new Set(phrases.filter(phrase => phrase.every(word => names.has(word))).flat()).size;
+}
+
+function mirroredOwners(file, folders) {
+  const parts = file.split('/');
+  const testFolder = parts.findIndex(part => /^(?:tests|__tests__)$/i.test(part));
+  if (testFolder < 0) return [];
+  let mirror = parts.slice(testFolder + 1, -1);
+  if (/^(?:unit|integration|e2e)$/i.test(mirror[0] ?? '')) mirror = mirror.slice(1);
+  return mirror.length ? folders.get(mirror.join('/'))?.nodes ?? [] : [];
 }
 
 async function attachTestFiles(unified, proof) {
@@ -183,14 +241,28 @@ async function attachTestFiles(unified, proof) {
   const owners = new Map();
   const folders = new Map();
   const pythonModules = new Map();
+  const runtimeInventory = new Map();
   const depth = node => nodes.has(node.parent) ? 1 + depth(nodes.get(node.parent)) : 0;
+  const runtimeByOwner = new Map();
+  function runtimeOwner(node) {
+    if (!node) return;
+    if (!runtimeByOwner.has(node.id)) {
+      runtimeByOwner.set(node.id, node.source === 'runtime' ? node.id : runtimeOwner(nodes.get(node.parent)));
+    }
+    return runtimeByOwner.get(node.id);
+  }
   function deepest(map, key, node, level) {
     const prior = map.get(key);
     if (!prior || level > prior.level) map.set(key, { level, nodes: [node] });
     else if (level === prior.level) prior.nodes.push(node);
   }
   for (const node of nodes.values()) {
-    const code = node.files.filter(file => localPath(file) && !testFile.test(file) &&
+    if (node.source === 'runtime') for (const file of node.files) {
+      if (!proof.files.has(file)) continue;
+      if (!runtimeInventory.has(file)) runtimeInventory.set(file, new Set());
+      runtimeInventory.get(file).add(node.id);
+    }
+    const code = node.files.filter(file => localPath(file) && !testFile.test(file) && !testName.test(file) && !supportFile(file) &&
       /\.(?:[cm]?[jt]sx?|pyi?|vue|svelte|astro|go|rs|java|kt|cs|rb|php|swift|c|cpp|h)$/i.test(file));
     if (!code.length) continue;
     const level = depth(node);
@@ -214,52 +286,94 @@ async function attachTestFiles(unified, proof) {
   const callsByTest = new Map();
   for (const edge of unified.intentAnalysis?.edges ?? []) {
     const { file } = edge.from;
-    if (!proof.files.has(file) || !proofPath.test(file) || !owners.has(edge.to.file)) continue;
+    if (!proof.files.has(file) || !owners.has(edge.to.file)) continue;
     const site = edge.sites.find(site => proof.siteKinds.get(site) === 'call');
     if (!site) continue;
     if (!callsByTest.has(file)) callsByTest.set(file, []);
-    callsByTest.get(file).push({ target: edge.to.file, line: site.line });
+    callsByTest.get(file).push({ target: edge.to.file, line: site.line, symbol: edge.to.qualifiedName });
   }
-  let attachedCount = 0;
-  const files = [...proof.files.keys()].sort();
-  for (const file of files) {
+  const tests = [];
+  const testSourceHashes = new Map();
+  const runtimeTests = new Map();
+  const importedByTests = new Map();
+  for (const file of [...proof.files.keys()].sort()) {
     if (reportPath.test(file)) {
       testReports.push({ file, line: 1 });
       continue;
     }
-    const text = sourcePath.test(file) ? await proof.read(file) : undefined;
+    const named = testName.test(file);
+    if ((!named && !sourcePath.test(file)) || supportFile(file) || /^(?:readme(?:\.|$)|__init__\.py$)/i.test(path.basename(file))) continue;
+    const source = await proof.read(file);
+    const text = source === undefined ? undefined : normalizedSource(source);
+    if (!named && !(testDirectory.test(file) && definesTests(file, text))) continue;
+    if (text !== undefined) testSourceHashes.set(file, sourceHash(text));
+    const imports = text === undefined ? [] : testImports(file, text, owners, pythonModules);
+    const subject = colocatedSubject(file);
+    const targets = new Set(imports.map(({ target }) => target));
+    const directOwners = [...targets, subject, ...(callsByTest.get(file) ?? []).map(call => call.target)]
+      .flatMap(target => owners.get(target)?.nodes ?? []);
+    const mirrors = mirroredOwners(file, folders);
+    const runtimes = new Set([...(runtimeInventory.get(file) ?? []),
+      ...(directOwners.length ? directOwners : mirrors).map(runtimeOwner).filter(Boolean)]);
+    for (const runtime of runtimes) runtimeTests.set(runtime, (runtimeTests.get(runtime) ?? 0) + 1);
+    for (const target of targets) importedByTests.set(target, (importedByTests.get(target) ?? 0) + 1);
+    tests.push({ file, imports, subject, mirrors, unavailable: text === undefined });
+  }
+
+  let attachedCount = 0;
+  const analysedFiles = unified.intentAnalysis?.files;
+  for (const { file, imports, subject, mirrors, unavailable } of tests) {
     const matches = new Map();
-    function add(candidates, method, line, targetFile) {
-      for (const node of candidates ?? []) if (!matches.has(node)) {
-        matches.set(node, { file, line, method, ...(targetFile && { targetFile }) });
+    const subjectOwners = owners.get(subject)?.nodes ?? [];
+    const regular = [], hubs = [];
+    // Count each importing test once and compare within the target's runtime boundary.
+    for (const { target, line, symbol } of imports) {
+      for (const node of owners.get(target).nodes) {
+        const runtime = runtimeOwner(node);
+        const hub = runtime && (!analysedFiles || analysedFiles.has(target)) &&
+          importedByTests.get(target) * 4 > runtimeTests.get(runtime);
+        (hub ? hubs : regular).push({ target, line, symbol, node });
       }
     }
-    if (text !== undefined) for (const { target, line } of testImports(file, text, owners, pythonModules)) {
-      add(owners.get(target)?.nodes, 'import', line, target);
+    const citations = regular.length || subjectOwners.length ? regular : hubs;
+    if (!imports.length && !subjectOwners.length) {
+      for (const call of callsByTest.get(file) ?? []) {
+        for (const node of owners.get(call.target).nodes) citations.push({ ...call, node });
+      }
     }
-    for (const { target, line } of callsByTest.get(file) ?? []) add(owners.get(target)?.nodes, 'call', line, target);
-    if (!matches.size) {
-      const target = file.replace(/\.(?:test|spec)(?=\.[cm]?[jt]sx?$)/i, '');
-      add(owners.get(target)?.nodes, 'colocated', 1, target);
+    for (const { target, line, symbol, node } of citations) {
+      const score = nameMatches(file, node, target);
+      const prior = matches.get(node);
+      const candidate = prior ?? { symbols: new Set(), score: -1 };
+      candidate.symbols.add(JSON.stringify([target, symbol]));
+      if (score > candidate.score || score === candidate.score && line < candidate.line) {
+        Object.assign(candidate, { score, method: score ? 'name' : 'import', line, targetFile: target });
+      }
+      matches.set(node, candidate);
     }
+    for (const node of subjectOwners) matches.set(node, { method: 'colocated', line: 1, targetFile: subject,
+      score: 0, symbols: matches.get(node)?.symbols ?? new Set() });
     if (!matches.size) {
-      const parts = file.split('/');
-      const tests = parts.findIndex(part => /^(?:tests|__tests__)$/i.test(part));
-      let mirror = parts.slice(tests + 1, -1);
-      if (/^(?:unit|integration|e2e)$/i.test(mirror[0] ?? '')) mirror = mirror.slice(1);
-      if (tests >= 0 && mirror.length) add(folders.get(mirror.join('/'))?.nodes, 'mirrored', 1);
+      for (const node of mirrors) {
+        matches.set(node, { method: 'mirrored', line: 1, score: 0, symbols: new Set() });
+      }
     }
     if (matches.size) {
       attachedCount++;
-      for (const [node, record] of matches) (node.testFiles ??= []).push(record);
+      const ranked = [...matches].sort(([a, x], [b, y]) => Number(y.method === 'colocated') - Number(x.method === 'colocated') ||
+        y.score - x.score || y.symbols.size - x.symbols.size || a.id.localeCompare(b.id));
+      for (const [index, [node, { line, method, targetFile }]] of ranked.entries()) {
+        (node.testFiles ??= []).push({ file, line, method, ...(targetFile && { targetFile }), ...(index === 0 && { primary: true }) });
+      }
     } else {
-      const reason = sourcePath.test(file) && text === undefined ? 'Test source unavailable' : 'No imported, colocated, or mirrored code owner';
+      const reason = unavailable ? 'Test source unavailable' : 'No imported, colocated, or mirrored code owner';
       unattached.push({ file, line: 1, reason });
       unattachedReasons[reason] = (unattachedReasons[reason] ?? 0) + 1;
     }
   }
   unified.testFiles = { attachedCount, unattachedCount: unattached.length, unattached: unattached.slice(0, 20), unattachedReasons,
     reportCount: testReports.length, reports: testReports.slice(0, 20), ...(proof.partial && { partial: true }) };
+  return testSourceHashes;
 }
 
 function unifiedOverview(model, intent, docs) {
@@ -271,4 +385,4 @@ function unifiedOverview(model, intent, docs) {
   };
 }
 
-module.exports = { prepareUnifiedSide, attachTestFiles, unifiedOverview };
+module.exports = { prepareUnifiedSide, attachTestFiles, unifiedOverview, sourceHash };

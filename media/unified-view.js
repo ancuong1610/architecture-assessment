@@ -25,6 +25,10 @@
     unchanged: 'Unchanged', 'runtime-unavailable': 'Runtime unavailable', 'content-unknown': 'Content unknown' };
   const runtimeLabels = { available: 'Runtime available', detected: 'Runtime available', unavailable: 'Runtime unavailable',
     'runtime-unavailable': 'Runtime unavailable', 'not-detected': 'Runtime not detected' };
+  const rootCaption = 'Level 0 · Running system — boxes are apps, services, stores and external systems found in code and config; ' +
+    'arrows are HTTP, database and LLM flows with code evidence.';
+  const outsideCaption = 'Outside the running system · tools and scripts';
+  const relationKinds = { call: 'calls', render: 'renders', reference: 'references' };
   const inferredRelation = edge => edge.siteCount || edge.sites?.length ?
     'Inferred relation' : 'Inferred relation (no call sites recorded)';
   const intentGroups = [['decision', 'Why'], ['requirement', 'Requires'], ['agent-rules', 'Rules'],
@@ -161,6 +165,8 @@
     const counts = countLabel(node);
     const badges = documentBadges(node.documentCounts);
     if (node.moduleId) badges.unshift([node.moduleId, 'unified-doc-count unified-module-id']);
+    const testCount = node.testFiles?.filter(test => test.primary).length;
+    if (testCount) badges.push([`tests ${testCount}`, 'unified-doc-count unified-test-count']);
     const countText = [counts, ...badges.map(([label]) => label)].filter(Boolean).join(' · ');
     const countWidth = measure(countText, 'counts') + badges.length * 10;
     const contentWidth = Math.max(...lines.map(measureTitle)) + headingSpace;
@@ -174,12 +180,44 @@
       height: Math.max(card.height, Math.ceil(bounds.height)) };
   }
 
+  function areaCount(count) {
+    return `${count} code ${count === 1 ? 'area' : 'areas'}`;
+  }
+
+  function edgeKind(edge) {
+    if (edge.kind !== 'calls') return edge.kind;
+    const sites = edge.sites ?? [];
+    for (const [kind, label] of Object.entries(relationKinds)) {
+      if (sites.some(site => site.kind === kind && site.revisionSide !== 'base')) return label;
+    }
+    for (const [kind, label] of Object.entries(relationKinds)) {
+      if (sites.some(site => site.kind === kind)) return label;
+    }
+    if (Object.values(relationKinds).includes(edge.label)) return edge.label;
+    return 'calls';
+  }
+
   function edgeLabels(edge, hovered) {
-    if (edge.kind === 'inferred') return { short: 'Inferred',
-      full: hovered ? [inferredRelation(edge), edge.label].filter(Boolean).join(' · ') : '' };
+    const kind = edgeKind(edge);
+    const displayKind = Object.hasOwn(flowKinds, kind) ? flowKinds[kind] : kind;
+    const short = kind === 'inferred' ? 'Inferred' : kind === 'calls' ? '' : displayKind;
+    if (!hovered) return { short, full: '' };
+    const relation = edge.kind === 'calls' || kind === 'inferred';
+    const count = relation ? edge.siteCount ?? edge.sites?.length : edge.evidenceCount ?? edge.evidence?.length;
+    const label = kind === 'inferred' ? inferredRelation(edge) : displayKind;
+    const quantity = count === undefined ? undefined : `${count} ${count === 1 ? 'site' : 'sites'}`;
+    const byKind = {};
+    if (edge.kind === 'calls') for (const site of edge.sites ?? []) {
+      if (relationKinds[site.kind]) byKind[site.kind] = (byKind[site.kind] ?? 0) + 1;
+    }
+    const breakdown = Object.entries(relationKinds).filter(([kind]) => byKind[kind])
+      .map(([kind, label]) => `${byKind[kind]} ${byKind[kind] === 1 && kind !== 'reference' ? `${kind} site` :
+        byKind[kind] === 1 ? kind : label}`);
+    const detail = edge.label && edge.label.toLowerCase() !== label.toLowerCase() &&
+      !edge.label.split(' / ').every(part => Object.values(relationKinds).includes(part)) ? edge.label : undefined;
     return {
-      short: edge.kind === 'calls' ? '' : (Object.hasOwn(flowKinds, edge.kind) ? flowKinds[edge.kind] : edge.kind),
-      full: hovered ? edge.label || edge.kind : ''
+      short,
+      full: [label, quantity, breakdown.length > 1 ? breakdown.join(', ') : undefined, detail].filter(Boolean).join(' · ')
     };
   }
 
@@ -288,7 +326,7 @@
       { selector: 'edge', style: { width: 1.5, 'curve-style': 'taxi', 'taxi-direction': 'vertical',
         'line-color': color('edge'), 'target-arrow-color': color('edge'), 'target-arrow-shape': 'triangle',
         'arrow-scale': 0.9 } },
-      { selector: 'edge.unified-call', style: { 'line-style': 'dashed' } },
+      { selector: 'edge.unified-reference', style: { width: 0.9 } },
       { selector: 'edge.unified-active', style: { width: 2.6, 'z-index': 1 } },
       { selector: 'edge.unified-accent-edge', style: { 'line-color': color('accent'), 'target-arrow-color': color('accent') } },
       { selector: 'node.unified-active', style: { 'border-color': color('accent'), 'border-width': 3 } },
@@ -307,7 +345,10 @@
         'line-style': { added: 'solid', modified: 'dashed', deleted: 'dotted' }[status],
         'line-color': color(status), 'target-arrow-color': color(status), width: 2
       } })),
-      { selector: 'edge.unified-inferred', style: { 'line-style': 'dotted' } },
+      { selector: 'edge.unified-call', style: { 'line-style': 'solid' } },
+      { selector: 'edge.unified-render', style: { 'line-style': 'dotted' } },
+      { selector: 'edge.unified-reference', style: { 'line-style': 'dashed', 'line-dash-pattern': [5, 3] } },
+      { selector: 'edge.unified-inferred', style: { 'line-style': 'dashed', 'line-dash-pattern': [1, 4, 7, 4] } },
       { selector: 'edge.unified-faint', style: { opacity: 0.27 } },
       { selector: 'edge.unified-hovered', style: { width: 3.2, 'z-index': 2 } }
     ];
@@ -317,7 +358,7 @@
     let model, scoped, status, compareStatus, activeEdge, hoveredEdge, scope, elk, cy;
     let nodes = new Map();
     let intent, intentError, intentNote, comparisonId, comparisonKind, focusBinding, boxDocumentCounts = {};
-    let docStructure, docStructureNote, docStructureRevision;
+    let docStructure, docStructureNote, docStructureRevision, overview;
     let imported, runtimeBuild;
     let graph = { nodes: [], edges: [] };
     let visibleTitles = new Map();
@@ -339,6 +380,14 @@
     const toolbar = element('div', 'unified-toolbar');
     const crumbs = element('nav', 'unified-breadcrumb');
     crumbs.setAttribute('aria-label', 'Map scope');
+    const context = element('div', 'unified-context');
+    const caption = element('p', 'unified-caption');
+    const edgeKey = element('ul', 'unified-edge-key');
+    edgeKey.setAttribute('aria-label', 'Static relation styles');
+    for (const [kind, label] of [['call', 'Calls'], ['render', 'Renders'], ['reference', 'References'], ['inferred', 'Inferred']]) {
+      edgeKey.append(element('li', `unified-${kind}`, label));
+    }
+    context.append(caption, edgeKey);
     const controls = element('div', 'unified-tools');
     const modeLabel = element('label', 'unified-mode', 'Edge mode');
     const menu = element('select');
@@ -397,7 +446,7 @@
       zoom(factor, { x: event.clientX - left, y: event.clientY - top });
     }, { passive: false });
     workspace.append(board, panel);
-    root.append(toolbar, legend, runtimeLegend, compareNotice, workspace);
+    root.append(toolbar, context, legend, runtimeLegend, compareNotice, workspace);
 
     const measure = document.createElement('canvas').getContext('2d');
     const resize = new ResizeObserver(() => {
@@ -494,6 +543,10 @@
         crumbs.append(element('span', 'unified-crumb-divider', '/'), button(titles.get(node.id), () => openScope(node.id), 'unified-crumb'));
       }
       crumbs.lastElementChild.setAttribute('aria-current', 'location');
+      const current = path.at(-1);
+      caption.textContent = current ? (current.id === outside ? `${outsideCaption} · ` : '') +
+        `Inside ${titles.get(current.id)} · ${areaCount(current.children.length)} from static analysis; ` +
+        'arrows are calls, renders or references between them.' : rootCaption;
     }
 
     function openScope(id) {
@@ -627,7 +680,7 @@
     }
 
     function card(node, cardSize, measuring = false) {
-      const entry = element('div', `unified-card${node.expanded ? ' unified-frame' : ''}`);
+      const entry = element('div', `unified-card${node.expanded ? ' unified-frame' : ''}${node.id === outside ? ' unified-outside' : ''}`);
       entry.dataset.node = node.id;
       const { kind, counts, badges, lines, height } = cardSize;
       if (!measuring) entry.style.height = `${height}px`;
@@ -654,6 +707,11 @@
           summary.append(chip);
         }
         text.append(summary);
+      }
+      if (node.expanded || node.id === outside) {
+        const areas = node.expanded ? `${areaCount(node.children.length)} from static analysis · calls, renders or references` : '';
+        text.append(element('span', 'unified-frame-caption', [node.id === outside ? outsideCaption : '', areas]
+          .filter(Boolean).join(' · ')));
       }
       entry.append(text);
       if (node.canExpand) {
@@ -835,9 +893,15 @@
         const edges = new Set(graph.edges.map(edge => edge.id));
         cy.edges().filter(edge => !edges.has(edge.id())).remove();
         cy.add(graph.edges.filter(edge => cy.getElementById(edge.id).empty()).map(edge => ({
-          group: 'edges', data: { id: edge.id, source: edge.from, target: edge.to },
-          classes: edge.kind === 'calls' ? 'unified-call' : edge.kind === 'inferred' ? 'unified-inferred' : ''
+          group: 'edges', data: { id: edge.id, source: edge.from, target: edge.to }
         })));
+        for (const edge of graph.edges) {
+          const line = cy.getElementById(edge.id);
+          const kind = edgeKind(edge);
+          for (const [name, label] of [...Object.entries(relationKinds), ['inferred', 'inferred']]) {
+            line.toggleClass('unified-' + name, kind === label);
+          }
+        }
         for (const status of Object.keys(changeLabels)) {
           for (const node of graph.nodes) cy.getElementById(node.id).toggleClass('change-' + status, node.change?.status === status);
           for (const edge of graph.edges) cy.getElementById(edge.id).toggleClass('change-' + status, edge.change?.status === status);
@@ -905,7 +969,7 @@
         const currentDocStructureRevision = docStructureRevision;
         renderUnifiedInspector(panel, { model, intent, intentError, intentNote, nodes, graph, selected: primary,
           edgeSelection: activeEdge, select, selectEdge, docStructure, docStructureNote,
-          runtimeBuild,
+          runtimeBuild, overview,
           openCode: (file, line, side) => send('unified-open-code', evidencePayload(file, line, side, currentComparisonId)),
           openDocStructure: (file, line) => send('unified-open-doc-structure',
             { file, line, docStructureRevision: currentDocStructureRevision }),
@@ -933,7 +997,8 @@
       const moduleId = node => docStructure?.byBox[node.id]?.catalog?.id;
       const formatKey = JSON.stringify([fonts, graph.nodes.map(node =>
         [node.id, node.parent, visibleTitles.get(node.id), node.source, node.kind, node.canExpand, node.expanded,
-          node.files.length, node.children.length, node.change?.status, boxDocumentCounts[node.id], moduleId(node)])]);
+          node.files.length, node.children.length, node.change?.status, boxDocumentCounts[node.id], moduleId(node),
+          node.testFiles?.filter(test => test.primary).length])]);
       if (measuringKey !== formatKey) {
         measuringKey = formatKey;
         measureResize.disconnect();
@@ -1092,6 +1157,7 @@
         if (message.model.comparison && !model?.comparison) mode = 'changes';
         if (!message.model.comparison && mode === 'changes') mode = 'focused';
         model = message.model;
+        overview = message.overview ?? model.overview;
         ({ intent, intentError, intentNote, comparisonId, comparisonKind, imported } = message);
         ({ docStructure, docStructureNote, docStructureRevision } = message);
         focusBinding = model.comparison ? undefined : {
@@ -1142,12 +1208,18 @@
   }
 
   function renderUnifiedInspector(panel, { model, intent, intentError, intentNote, nodes, graph, selected, edgeSelection, select,
-    selectEdge, openCode, openDocument, extractClaims, runtimeBuild, docStructure, docStructureNote, openDocStructure }) {
+    selectEdge, openCode, openDocument, extractClaims, runtimeBuild, docStructure, docStructureNote, openDocStructure,
+    overview = model.overview }) {
     panel.replaceChildren();
     const add = (parent, tag, cls, text) => { const el = element(tag, cls, text); parent.append(el); return el; };
     const heading = (parent, title) => add(parent, 'h3', 'unified-panel-heading', title);
     const note = (parent, text) => add(parent, 'p', 'unified-panel-note', text);
     const section = title => { const el = add(panel, 'section', 'unified-panel-section'); heading(el, title); return el; };
+    const group = (parent, title) => {
+      const el = add(parent, 'div', 'unified-panel-group');
+      add(el, 'h4', 'unified-doc-heading', title);
+      return el;
+    };
     const path = id => {
       const result = [], seen = new Set();
       for (let n = nodes.get(id); n && !seen.has(n.id); n = nodes.get(n.parent)) { seen.add(n.id); result.unshift(n); }
@@ -1236,11 +1308,11 @@
         callSite(item, site);
       }
     }
-    function structureForBox(details) {
+    function structureForBox(parent, details) {
       if (!details) return;
-      const { catalog, readme, steps, undescribedCalls } = details;
+      const { catalog, readme, steps } = details;
       if (catalog) {
-        const documented = section('Documented as');
+        const documented = group(parent, 'Documented as');
         headNote(documented);
         note(documented, [catalogLabel(catalog), catalog.responsibility].filter(Boolean).join(' · '));
         docLink(documented, catalog);
@@ -1250,13 +1322,13 @@
         }
       }
       if (readme) {
-        const summary = section('README');
+        const summary = group(parent, 'README');
         if (!catalog) headNote(summary);
         note(summary, readme.text);
         docLink(summary, readme);
       }
       if (steps?.length) {
-        const cases = section('Use cases');
+        const cases = group(parent, 'Use cases');
         if (!catalog && !readme) headNote(cases);
         let previousDoc;
         let list;
@@ -1274,25 +1346,17 @@
           if (step.status === 'call recorded') callSite(item, step.site);
         }
       }
-      if (undescribedCalls?.length) undescribed(section('Calls no use case describes'), undescribedCalls);
     }
     function structureOverview() {
-      if (!docStructure && !docStructureNote) return;
       const overview = section('Documented modules');
       headNote(overview);
       if (docStructureNote) note(overview, docStructureNote);
-      if (!docStructure) return;
-      const { matchedCount, withoutCode, stepCounts, undescribedCalls } = docStructure;
-      note(overview, `${matchedCount} matched to boxes`);
-      const missing = add(overview, 'details', 'unified-panel-details');
-      add(missing, 'summary', '', `Modules without analysed code · ${withoutCode.length}`);
-      const list = add(missing, 'ul', 'unified-doc-list');
-      for (const entry of withoutCode) {
-        const item = add(list, 'li', 'unified-doc-claim');
-        note(item, catalogLabel(entry));
-        if (!entry.directory) note(item, `${entry.reference} · documented, no matching folder`);
-        docLink(item, entry);
+      if (!docStructure) {
+        if (!docStructureNote) note(overview, 'No documented modules were recorded.');
+        return overview;
       }
+      const { matchedCount, stepCounts, undescribedCalls } = docStructure;
+      note(overview, `${matchedCount} matched to boxes`);
       add(overview, 'h4', 'unified-doc-heading', 'Use-case steps');
       const totals = add(overview, 'div', 'unified-doc-totals');
       for (const [status, count] of Object.entries(stepCounts)) {
@@ -1303,44 +1367,71 @@
         add(calls, 'summary', '', `Calls no use case describes · ${undescribedCalls.length}`);
         undescribed(calls, undescribedCalls);
       }
+      return overview;
     }
-    function documents(node) {
+    function documents(parent, node) {
       if (intentNote) {
-        note(panel, intentNote);
+        note(parent, intentNote);
         return;
       }
-      const section = add(panel, 'section', 'unified-panel-section');
-      heading(section, 'What the documents say');
       if (intentError) {
-        note(section, intentError);
+        note(parent, intentError);
         return;
       }
       if (!intent) {
-        note(section, 'Extract claims from project documents to see them on the map.');
-        section.append(button('Extract Intent Claims from Docs', extractClaims));
+        parent.append(button('Extract Intent Claims from Docs', extractClaims));
         return;
       }
-      if (model.comparison) note(section, 'Document claims are checked against the current workspace.');
+      if (model.comparison) note(parent, 'Document claims are checked against the current workspace.');
       if (!node) {
-        const totals = add(section, 'div', 'unified-doc-totals');
+        const totals = add(parent, 'div', 'unified-doc-totals');
         for (const [status, count] of Object.entries(intent.totals)) statusChip(totals, status, undefined, ` ${count}`);
-        add(section, 'h4', 'unified-doc-heading', 'Not linked to the map');
-        if (!intent.unlinkedCount) note(section, 'All claims are linked to map boxes.');
-        else {
-          const list = add(section, 'ul', 'unified-doc-list');
-          for (const entry of intent.unlinked) claimRow(list, entry);
-          if (intent.unlinked.length < intent.unlinkedCount) {
-            note(section, `Showing ${intent.unlinked.length} of ${intent.unlinkedCount} unlinked claims.`);
-          }
-        }
         return;
       }
       const groups = groupDocumentClaims(intent.byBox[node.id] ?? []);
-      if (!groups.length) note(section, 'No document claims link to this box.');
       for (const { label, entries } of groups) {
-        add(section, 'h4', 'unified-doc-heading', label);
-        const list = add(section, 'ul', 'unified-doc-list');
+        add(parent, 'h4', 'unified-doc-heading', label);
+        const list = add(parent, 'ul', 'unified-doc-list');
         for (const entry of entries) claimRow(list, entry);
+      }
+    }
+
+    function testReports(parent) {
+      const proof = model.testFiles;
+      for (const { file } of proof?.reports ?? []) note(parent, `A test report exists at ${file}; results are not read yet.`);
+      const more = (proof?.reportCount ?? 0) - (proof?.reports?.length ?? 0);
+      if (more > 0) note(parent, `${more} more ${more === 1 ? 'test report' : 'test reports'} found.`);
+    }
+
+    function notAttached() {
+      const parent = section('Not attached');
+      const tests = model.testFiles;
+      const previews = [
+        ['Unlinked claims', overview?.unattachedClaims, intent?.unlinkedCount, intent?.unlinked, claimRow],
+        ['Unattached test files', overview?.unattachedTestFiles, tests?.unattachedCount, tests?.unattached, (list, entry) => {
+          const item = add(list, 'li', 'unified-proof-file');
+          location(item, '', entry.file, entry.line, 'head');
+          note(item, entry.reason);
+        }],
+        ['Modules without analysed code', overview?.modulesWithoutCode, docStructure?.withoutCode?.length,
+          docStructure?.withoutCode, (list, entry) => {
+            const item = add(list, 'li', 'unified-doc-claim');
+            note(item, catalogLabel(entry));
+            if (!entry.directory) note(item, `${entry.reference} · documented, no matching folder`);
+            docLink(item, entry);
+          }]
+      ];
+      for (const [label, preview, total, entries, render] of previews) {
+        const items = (preview?.items ?? entries ?? []).slice(0, 20);
+        const count = preview?.count ?? total ?? items.length;
+        const details = add(parent, 'details', 'unified-panel-details');
+        add(details, 'summary', '', `${label} · ${count}`);
+        if (!items.length) note(details, 'No items recorded.');
+        else {
+          const list = add(details, 'ul', 'unified-doc-list');
+          for (const entry of items) render(list, entry);
+          if (items.length < count) note(details, `Showing ${items.length} of ${count}.`);
+        }
       }
     }
     function changes(parent, change, subject) {
@@ -1391,14 +1482,31 @@
     function evidence(parent, edge) {
       const inferred = edge.kind === 'inferred';
       const calls = edge.kind === 'calls' || inferred;
-      note(parent, inferred ? inferredRelation(edge) : calls ? 'Static calls' : `Runtime flow · ${edge.kind}`);
+      note(parent, inferred ? inferredRelation(edge) : calls ? `Static ${edgeKind(edge)}` : `Runtime flow · ${edge.kind}`);
       const rows = calls ? (edge.sites || []) : (edge.evidence || []);
       if (!rows.length && !inferred) note(parent, calls ? 'The analysis recorded no call lines for it.' : 'The runtime model recorded no evidence locations for this flow.');
       function renderRows(list, pageRows) {
+        const handlers = new Set();
         for (const row of pageRows) {
+          const handler = edge.kind === 'http' ? row.handler ??
+            (row.side === 'to' && Number.isSafeInteger(row.handlerLine) ? row : undefined) : undefined;
+          const handlerLine = handler?.handlerLine ?? handler?.line;
+          const handlerKey = JSON.stringify([handler?.file, handlerLine, row.revisionSide]);
+          const showHandler = handler && !handlers.has(handlerKey);
+          if (row.side === 'to' && handler && !showHandler) continue;
           const item = add(list, 'div', 'unified-panel-evidence');
           if (row.from?.qualifiedName) note(item, 'Caller · ' + row.from.qualifiedName);
-          location(item, calls ? 'Call site · ' : 'Evidence · ', row.file, row.line, row.revisionSide);
+          if (!handler || row.side !== 'to') {
+            const siteKind = { render: 'Render site · ', reference: 'Reference · ' }[row.kind];
+            const label = row.side === 'to' || !calls && row.kind !== 'operation' && edge.kind !== 'http' && row.side !== 'from' ?
+              'Evidence · ' : siteKind ?? 'Call site · ';
+            location(item, label, row.file, row.line, row.revisionSide);
+          }
+          if (showHandler) {
+            location(item, 'Handler · ', handler.file, handlerLine, row.revisionSide);
+            if (handler.line !== handlerLine) location(item, 'Route declaration · ', handler.file, handler.line, row.revisionSide);
+            handlers.add(handlerKey);
+          }
           if (row.column !== undefined) note(item, 'Column ' + row.column);
           if (row.to) {
             if (row.to.qualifiedName) note(item, 'Callee · ' + row.to.qualifiedName);
@@ -1408,9 +1516,10 @@
         }
       }
       const total = calls ? edge.siteCount : edge.evidenceCount;
+      const siteLabel = edgeKind(edge) === 'renders' ? 'render sites' : edgeKind(edge) === 'references' ? 'references' : 'call sites';
       if (!calls || rows.length <= callSitePageSize) {
         renderRows(parent, rows);
-        if (total > rows.length) note(parent, `Showing ${rows.length} of ${total} ${calls ? 'call sites' : 'evidence locations'}.`);
+        if (total > rows.length) note(parent, `Showing ${rows.length} of ${total} ${calls ? siteLabel : 'evidence locations'}.`);
         return;
       }
       const controls = add(parent, 'div', 'unified-page-controls');
@@ -1419,14 +1528,14 @@
       let offset = 0;
       const previous = button('Previous', () => showPage(offset - callSitePageSize, previous));
       const next = button('Next', () => showPage(offset + callSitePageSize, next));
-      previous.setAttribute('aria-label', 'Previous call sites');
-      next.setAttribute('aria-label', 'Next call sites');
+      previous.setAttribute('aria-label', `Previous ${siteLabel}`);
+      next.setAttribute('aria-label', `Next ${siteLabel}`);
       controls.append(previous, next);
       const list = add(parent, 'div');
       function showPage(start, active) {
         offset = start;
         const end = Math.min(rows.length, offset + callSitePageSize);
-        range.textContent = `Showing ${offset + 1}–${end} of ${total ?? rows.length} call sites.`;
+        range.textContent = `Showing ${offset + 1}–${end} of ${total ?? rows.length} ${siteLabel}.`;
         previous.disabled = offset === 0;
         next.disabled = end === rows.length;
         list.replaceChildren();
@@ -1435,16 +1544,73 @@
       }
       showPage(0);
     }
+    function renderRelations(parent, node) {
+      const direction = edge => edge.from === node.id || (edge.to !== node.id && within(edge.from, node.id));
+      const crossesBox = edge => edge.from === node.id || edge.to === node.id || within(edge.from, node.id) !== within(edge.to, node.id);
+      const isRuntime = edge => edge.kind !== 'calls' && edge.kind !== 'inferred';
+      const visible = (graph.edges || []).filter(edge => edge.number !== undefined && crossesBox(edge))
+        .sort((a, b) => a.number - b.number);
+      const staticEdges = visible.filter(edge => !isRuntime(edge));
+      const runtimeEdges = visible.filter(isRuntime);
+      const visibleFlows = new Set(runtimeEdges.flatMap(edge => (edge.members ?? []).map(id => `${id}:${direction(edge)}`)));
+      for (const flow of model.flows ?? []) {
+        const projections = flow.projections ?? [{ from: flow.from, to: flow.to, rows: flow.evidence ?? [] }];
+        const groups = new Map();
+        for (const projection of projections) {
+          if (!crossesBox(projection) || visibleFlows.has(`${flow.id}:${direction(projection)}`)) continue;
+          const outgoing = direction(projection);
+          const from = outgoing ? node.id : flow.from ?? projection.from;
+          const to = outgoing ? flow.to ?? projection.to : node.id;
+          const key = JSON.stringify([from, to]);
+          if (!groups.has(key)) groups.set(key, { ...flow, from, to, evidence: new Map() });
+          for (const row of projection.rows) groups.get(key).evidence.set(JSON.stringify(row), row);
+        }
+        for (const edge of groups.values()) runtimeEdges.push({ ...edge, evidenceCount: edge.evidence.size,
+          evidence: [...edge.evidence.values()].slice(0, 50) });
+      }
+      const titles = relationTitles([...staticEdges, ...runtimeEdges]);
+      function render(parent, edge, outgoing) {
+        const details = add(parent, 'details', 'unified-panel-relation');
+        const id = outgoing ? edge.to : edge.from;
+        const number = edge.number === undefined ? '' : `${edge.number}. `;
+        const summary = add(details, 'summary', 'unified-panel-relation-summary',
+          `${number}${titles.get(id) ?? id} · ${edgeLabels(edge, true).full}`);
+        summary.title = 'Expand relation evidence';
+        details.addEventListener('toggle', () => {
+          if (edge.number !== undefined) details.append(button('Select relation', () => selectEdge(edge.id), 'unified-panel-link'));
+          if (outgoing && edge.from !== node.id) endpoint(details, edge.from, 'From within box', titles);
+          if (!outgoing && edge.to !== node.id) endpoint(details, edge.to, 'To within box', titles);
+          if (edge.change) changes(details, edge.change, 'relation');
+          evidence(details, edge);
+        }, { once: true });
+      }
+      const relations = group(parent, 'Relations');
+      for (const [outgoing, label] of [[true, 'Outgoing'], [false, 'Incoming']]) {
+        add(relations, 'h5', 'unified-panel-direction', label);
+        const items = staticEdges.filter(edge => direction(edge) === outgoing);
+        if (!items.length) note(relations, 'No visible static relations in this direction.');
+        for (const edge of items) render(relations, edge, outgoing);
+      }
+      if (runtimeEdges.length) {
+        const flows = group(parent, 'Runtime flows');
+        for (const [outgoing, label] of [[true, 'Outgoing'], [false, 'Incoming']]) {
+          const items = runtimeEdges.filter(edge => direction(edge) === outgoing);
+          if (!items.length) continue;
+          add(flows, 'h5', 'unified-panel-direction', label);
+          for (const edge of items) render(flows, edge, outgoing);
+        }
+      }
+    }
     const activeEdge = (graph.edges || []).find(edge => edge.id === edgeSelection);
     if (activeEdge) {
-      const label = activeEdge.kind === 'inferred' ? 'Inferred relation' : activeEdge.kind === 'calls' ? 'Calls' : activeEdge.kind;
-      heading(panel, activeEdge.label || label);
+      heading(panel, edgeLabels(activeEdge, true).full);
       const titles = relationTitles([activeEdge]);
       endpoint(panel, activeEdge.from, 'From', titles);
       endpoint(panel, activeEdge.to, 'To', titles);
       if (activeEdge.change) changes(section('Comparison'), activeEdge.change, 'relation');
       evidence(section(activeEdge.kind === 'inferred' ? 'Analysis relation' :
-        activeEdge.kind === 'calls' ? 'Call sites' : 'Runtime evidence'), activeEdge);
+        activeEdge.kind === 'calls' ? { renders: 'Render sites', references: 'References' }[edgeKind(activeEdge)] ?? 'Call sites' :
+          'Runtime evidence'), activeEdge);
       return;
     }
     const node = nodes.get(selected);
@@ -1459,18 +1625,28 @@
         crumb.append(button(breadcrumbTitles.get(ancestor.id), () => select(ancestor.id), 'unified-panel-link'));
       }
       heading(panel, breadcrumbTitles.get(node.id));
-      if (node.source === 'runtime') note(panel, `Runtime ${node.kind}`);
-      counts(panel, node);
+      const intentSection = section('Intent · documents');
       const structure = docStructure?.byBox[node.id];
+      if (!(structure?.catalog || structure?.readme || structure?.steps?.length || intent?.byBox[node.id]?.length)) {
+        note(intentSection, 'No document describes this box.');
+      }
+      structureForBox(intentSection, structure);
+      documents(intentSection, node);
+
+      const code = section('Code · source of truth');
+      if (node.source === 'runtime') note(code, `Runtime ${node.kind}`);
+      if (node.id === outside) note(code, outsideCaption);
       const fallback = structure?.readme?.text || structure?.catalog?.responsibility;
       const analysisDescription = node.source === 'runtime' ? node.componentDescription : node.description;
-      if (node.description) note(panel, node.description);
+      if (node.source === 'runtime' && node.description) note(code, node.description);
+      if (analysisDescription) note(code, analysisDescription);
       if (!analysisDescription && fallback) {
-        note(panel, 'From docs: ' + fallback);
-        docLink(panel, structure.readme ?? structure.catalog);
-      } else if (!node.description && !analysisDescription) note(panel, 'No description was recorded for this box.');
+        note(code, 'From docs: ' + fallback);
+        docLink(code, structure.readme?.text ? structure.readme : structure.catalog);
+      } else if (!node.description && !analysisDescription) note(code, 'No description was recorded for this box.');
+      counts(code, node);
       if (node.change) {
-        const comparison = section('Comparison');
+        const comparison = group(code, 'Comparison');
         changes(comparison, node.change, 'box');
         const renames = node.change.renames ?? (node.change.renamedFrom === undefined ? [] :
           [{ base: node.change.renamedFrom, head: node.title }]);
@@ -1479,15 +1655,13 @@
             `Analysis component ${head} was named ${base} in ${model.comparison.base}`);
         }
       }
-      if (node.componentDescription) { heading(panel, 'Analysis description'); note(panel, node.componentDescription); }
-      if (node.split) note(panel, 'This component contains files owned by more than one runtime box.');
-      structureForBox(structure);
-      documents(node);
+      if (node.split) note(code, 'This component contains files owned by more than one runtime box.');
+      if (structure?.undescribedCalls?.length) undescribed(group(code, 'Calls no use case describes'), structure.undescribedCalls);
       // Runtime boxes can flatten an analysis component; collect surviving descendant key entities too.
       const entities = [...nodes.values()].filter(n => within(n.id, node.id))
         .flatMap(n => (n.keyEntities ?? []).map(entity => ({ ...entity, revisionSide: n.revisionSide })));
       const ranked = !entities.length && node.mostCalledFiles?.length;
-      const files = section(ranked ? 'Most-called files' : 'Key files');
+      const files = group(code, ranked ? 'Most-called files' : 'Key files');
       const seenEntities = new Set();
       for (const entity of entities) {
         const key = JSON.stringify([entity.qualifiedName, entity.file, entity.line, entity.revisionSide]);
@@ -1509,39 +1683,47 @@
         for (const file of node.files || []) location(allFiles, '', file, 1, node.revisionSide);
         if (!node.files?.length) note(allFiles, 'No source files are associated with this box.');
       }, { once: true });
-      const relations = section('Relations');
-      const related = (graph.edges || []).filter(edge => edge.number !== undefined &&
-        (edge.from === node.id || edge.to === node.id || within(edge.from, node.id) !== within(edge.to, node.id)))
-        .sort((a, b) => a.number - b.number);
-      const titles = relationTitles(related);
-      for (const [outgoing, label] of [[true, 'Outgoing'], [false, 'Incoming']]) {
-        heading(relations, label);
-        const items = related.filter(edge => (edge.from === node.id || (edge.to !== node.id && within(edge.from, node.id))) === outgoing);
-        if (!items.length) note(relations, 'No visible relations in this direction. Change the edge mode or expand the map to inspect more.');
-        for (const edge of items) {
-          const details = add(relations, 'details', 'unified-panel-relation');
-          const label = edge.kind === 'inferred' ? edgeLabels(edge, true).full : edge.label || edge.kind;
-          const id = outgoing ? edge.to : edge.from;
-          const summary = add(details, 'summary', 'unified-panel-relation-summary', `${edge.number}. ${titles.get(id) ?? id} · ${label}`);
-          summary.title = 'Expand relation evidence';
-          details.addEventListener('toggle', () => {
-            details.append(button('Select relation', () => selectEdge(edge.id), 'unified-panel-link'));
-            if (outgoing && edge.from !== node.id) endpoint(details, edge.from, 'From within box', titles);
-            if (!outgoing && edge.to !== node.id) endpoint(details, edge.to, 'To within box', titles);
-            if (edge.change) changes(details, edge.change, 'relation');
-            evidence(details, edge);
-          }, { once: true });
+      renderRelations(code, node);
+
+      const proof = section('Proof · tests');
+      const tests = node.testFiles ?? [];
+      if (!tests.length) note(proof, 'No test file targets this box.');
+      for (const [primary, title] of [[true, 'Primary tests'], [false, 'Additional tests']]) {
+        const entries = tests.filter(test => Boolean(test.primary) === primary);
+        if (!entries.length) continue;
+        const list = add(group(proof, title), 'ul', 'unified-doc-list');
+        for (const test of entries) {
+          const item = add(list, 'li', 'unified-proof-file');
+          location(item, '', test.file, test.line, 'head');
+          add(item, 'span', 'unified-doc-status', test.method);
         }
       }
+      note(proof, 'Test files show what is exercised, not that it passes.');
+      testReports(proof);
       return;
     }
     heading(panel, 'Repository overview');
     note(panel, model.description || 'The analysis recorded no repository description. Run Analyze with CodeBoarding engine to refresh it.');
+    if (model.fromDocs && model.descriptionSource) {
+      const { file, line } = model.descriptionSource;
+      docLink(panel, { doc: file, line }, line, `From docs: ${file}:${line}`);
+    }
+    const running = section('Running system summary');
     const runtime = (model.nodes || []).filter(n => n.source === 'runtime');
-    if (runtimeBuild) panel.append(runtimeBuildNotice(runtimeBuild));
-    else note(panel, `${runtime.length} runtime boxes · ${(model.flows || []).length} runtime flows`);
-    structureOverview();
-    documents();
+    if (runtimeBuild) running.append(runtimeBuildNotice(runtimeBuild));
+    else note(running, `${runtime.length} runtime boxes · ${(model.flows || []).length} runtime flows`);
+    documents(structureOverview());
+    const proof = section('Proof summary');
+    if (!model.testFiles) note(proof, 'Test file inventory unavailable.');
+    else {
+      const { attachedCount, unattachedCount, unattachedReasons, reportCount, partial } = model.testFiles;
+      note(proof, `Test files · ${attachedCount} attached · ${unattachedCount} unattached`);
+      for (const [reason, count] of Object.entries(unattachedReasons ?? {})) note(proof, `${count} · ${reason}`);
+      if (partial) note(proof, 'The test file inventory is partial.');
+      if (!reportCount) note(proof, 'No test reports were found.');
+      else testReports(proof);
+    }
+    notAttached();
     const largest = section('Largest components');
     const components = (model.nodes || []).filter(n => n.kind === 'component')
       .sort((a, b) => (b.files?.length || 0) - (a.files?.length || 0) || (b.methods?.length || 0) - (a.methods?.length || 0) || a.title.localeCompare(b.title)).slice(0, 8);

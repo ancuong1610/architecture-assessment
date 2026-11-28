@@ -116,6 +116,31 @@ test('ready migrates an older WebView tour flag before posting its model', async
   assert.equal(messages[0].tourSeen, true);
 });
 
+test('opens published unanalysed test files on their cited lines and guards against changes and support links', async t => {
+  const { write, ready, open, shown, warnings, messages } = await fixture(t);
+  const proof = 'web/tests/test_handlers.spec.ts';
+  const loose = 'web/tests/loose.test.ts';
+  const support = 'web/tests/test-utils.ts';
+  await write(analysisPath, analysis);
+  await write(proof, '\nimport "../handlers.js";');
+  await write(loose, 'test("external", () => {});');
+  await write(support, 'export const utils = {};');
+  await ready();
+  assert.equal(messages.at(-1).model.testFiles.attachedCount, 1);
+  assert.equal(messages.at(-1).model.testFiles.unattachedCount, 1);
+  await open(proof, 2);
+  await open(loose, 1);
+  assert.deepEqual(shown.map(item => item.options.selection.start.line), [1, 0]);
+  assert.deepEqual(warnings, []);
+  await open(support, 1);
+  assert.equal(shown.length, 2);
+  assert.match(warnings.at(-1), /not indexed/);
+  await write(proof, '\n\nimport "../handlers.js";');
+  await open(proof, 2);
+  assert.equal(shown.at(-1).options.selection, undefined);
+  assert.match(warnings.at(-1), /changed since the analysis/);
+});
+
 test('unified tab explains missing analysis, invalid fields and renders v1 without a runtime model', async t => {
   const { write, ready, messages } = await fixture(t);
   await ready();
@@ -427,7 +452,7 @@ test('links only current published doc structure locations and refreshes without
   watchers.get('docs/**/*.{md,puml}').change();
   await open(3);
   assert.equal(shown.length, 1);
-  await delay(175);
+  await waitForMessages(messages, 2);
   const after = messages.at(-1);
   assert.notEqual(after.docStructureRevision, before.docStructureRevision);
   assert.equal(Object.values(after.docStructure.byBox)[0].catalog.responsibility, 'Updated API');

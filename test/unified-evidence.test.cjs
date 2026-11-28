@@ -108,10 +108,10 @@ test('attaches unanalysed tests by import, colocation, and mirrored path, citing
   await attachTestFiles(proof, side.proof);
   assert.equal(proof.nodes[0].testFiles, undefined);
   assert.deepEqual(proof.nodes[1].testFiles, [
-    { file: 'backend/tests/test_order.py', line: 2, method: 'import', targetFile: service },
-    { file: 'backend/tests/unit/orders/test_mirror.py', line: 1, method: 'mirrored' }
+    { file: 'backend/tests/test_order.py', line: 2, method: 'import', targetFile: service, primary: true },
+    { file: 'backend/tests/unit/orders/test_mirror.py', line: 1, method: 'mirrored', primary: true }
   ]);
-  assert.deepEqual(proof.nodes[2].testFiles.map(item => item.method), ['import', 'colocated']);
+  assert.deepEqual(proof.nodes[2].testFiles.map(item => item.method), ['colocated', 'colocated']);
   assert.deepEqual(proof.testFiles, {
     attachedCount: 4, unattachedCount: 1,
     unattached: [{ file: 'backend/test_missing.py', line: 1, reason: 'No imported, colocated, or mirrored code owner' }],
@@ -121,6 +121,85 @@ test('attaches unanalysed tests by import, colocation, and mirrored path, citing
   const modules = Array.from({ length: 25 }, (_, index) => ({ doc: 'catalog.md', line: index + 1 }));
   const overview = unifiedOverview(proof, { unlinkedCount: 32, unlinked: modules.slice(0, 20) }, { withoutCode: modules });
   assert.deepEqual(Object.values(overview).map(({ count, items }) => [count, items.length]), [[32, 20], [1, 1], [25, 20]]);
+});
+
+test('ranks all deepest owners, suppresses shared hubs, and keeps named and discovered tests separate from support', async t => {
+  const root = await repository(t);
+  const inventory = 'app/inventory/service.py', domain = 'app/domain.py', kernel = 'app/contracts.py';
+  const page = 'web/routes/page.tsx', support = 'web/test-utils.tsx', utility = 'web/lib/utility.ts';
+  const ruby = 'worker/run.rb', rubyTest = 'worker/run.spec.rb';
+  const inventoryTest = 'tests/test_inventory_service.py';
+  const kernelTest = 'tests/test_contracts.py';
+  const routeTest = 'web/routes/page.spec.tsx';
+  const discoveredPy = 'tests/behaviour.py', discoveredTs = 'tests/scenario.ts';
+  const imports = 'from app.contracts import Base\nfrom app.domain import One, Two, Three\n';
+  const contents = {
+    [inventory]: '', [domain]: '', [kernel]: '', [page]: '', [utility]: '', [support]: '', [ruby]: '', [rubyTest]: '',
+    [inventoryTest]: imports + 'from app.inventory import service\n',
+    [kernelTest]: 'from app.contracts import Base\n',
+    [routeTest]: 'import { render } from "../test-utils";\nimport { format } from "../lib/utility";\n',
+    [discoveredPy]: 'import app.domain\nasync def test_async(): pass\n',
+    [discoveredTs]: 'import { format } from "../web/lib/utility";\nit("works", () => format());\n',
+    'tests/README.md': '# Tests', 'tests/__init__.py': imports, 'tests/conftest.py': imports,
+    'test_helpers.py': 'def test_fixture(): pass', 'tests/fixtures/test_examples.py': imports,
+    'tests/support/test_support.py': imports, 'web/test-utils.spec.ts': 'describe("helper", () => {});',
+    'tests/config.ts': 'const setting = "test()";', 'tests/work.py': '"""\ndef test_example(): pass\n"""',
+    'tests/test_aux_one.py': 'from app.domain import One\n', 'tests/test_aux_two.py': 'from app.domain import Two\n',
+    'tests/test_aux_three.py': 'from app.domain import Three\n',
+    'tests/test_missing.py': 'def test_missing(): pass\n'
+  };
+  await Promise.all(Object.entries(contents).map(([file, content]) => write(root, file, content)));
+  const side = await prepareUnifiedSide({ root, analysis: parseAnalysis(fixture) });
+  const nodes = [
+    { id: 'app', source: 'runtime', files: [inventory, domain, kernel] },
+    { id: 'inventory', parent: 'app', title: 'Inventory', files: [inventory] },
+    { id: 'domain', parent: 'app', files: [domain] },
+    { id: 'kernel', parent: 'app', files: [kernel] },
+    { id: 'web', source: 'runtime', files: [page, utility, support] },
+    { id: 'route', parent: 'web', files: [page] },
+    { id: 'helpers', parent: 'web', files: [support] },
+    { id: 'utility', parent: 'web', files: [utility] }, { id: 'worker', files: [ruby, rubyTest] }
+  ];
+  const unified = { nodes };
+  await attachTestFiles(unified, side.proof);
+  const tests = id => nodes.find(node => node.id === id).testFiles ?? [];
+  assert.deepEqual(tests('inventory'), [{ file: inventoryTest, line: 3, method: 'name', targetFile: inventory, primary: true }]);
+  assert.deepEqual(tests('kernel').map(item => [item.file, item.primary]), [[kernelTest, true]]);
+  assert.deepEqual(tests('route'), [{ file: routeTest, line: 1, method: 'colocated', targetFile: page, primary: true }]);
+  assert.deepEqual(tests('utility').map(item => item.file), [discoveredTs]);
+  assert.ok(tests('domain').some(item => item.file === discoveredPy));
+  assert.deepEqual(tests('worker'), [{ file: rubyTest, line: 1, method: 'colocated', targetFile: ruby, primary: true }]);
+  assert.equal(tests('helpers').length + tests('app').length + tests('web').length, 0);
+  assert.equal(unified.testFiles.attachedCount, 9);
+  assert.deepEqual(unified.testFiles.unattached.map(item => item.file), ['tests/test_missing.py']);
+});
+
+test('uses the most distinct imported symbols after naming and assigns every remaining imported owner', async t => {
+  const root = await repository(t);
+  const file = 'test_lifecycle.py';
+  await write(root, file, 'from app.first import A as One, A as Two\nfrom app.second import B, C\n');
+  const side = await prepareUnifiedSide({ root, analysis: parseAnalysis(fixture) });
+  const nodes = [
+    { id: 'first', files: ['app/first.py'] }, { id: 'second', files: ['app/second.py'] }
+  ];
+  const unified = { nodes };
+  await attachTestFiles(unified, side.proof);
+  assert.deepEqual(nodes.map(node => node.testFiles.map(({ method, primary }) => [method, primary])),
+    [[['import', undefined]], [['import', true]]]);
+  assert.equal(unified.testFiles.attachedCount, 1);
+});
+
+test('counts inventoried tests in the runtime denominator and keeps imports at exactly 25 percent', async t => {
+  const root = await repository(t);
+  const service = 'app/service.py', contract = 'app/contract.py';
+  const tests = ['test_a.py', 'test_b.py', 'test_c.py', 'test_d.py'];
+  await Promise.all(tests.map((file, i) => write(root, file,
+    i === 0 ? 'from app.service import main\nfrom app.contract import Model\n' : 'def test_example(): pass\n')));
+  const side = await prepareUnifiedSide({ root, analysis: parseAnalysis(fixture) });
+  const nodes = [{ id: 'root', source: 'runtime', files: tests },
+    { id: 'service', parent: 'root', files: [service] }, { id: 'contract', parent: 'root', files: [contract] }];
+  await attachTestFiles({ nodes }, side.proof);
+  assert.deepEqual(nodes.slice(1).map(node => node.testFiles.map(record => record.file)), [['test_a.py'], ['test_a.py']]);
 });
 
 test('uses a direct analysed call as test evidence and leaves oversized source lines unknown', async t => {
@@ -137,7 +216,7 @@ test('uses a direct analysed call as test evidence and leaves oversized source l
   const unified = composeUnified(side);
   await attachTestFiles(unified, side.proof);
   const api = unified.nodes.find(node => node.id === 'cb:2.2');
-  assert.deepEqual(api.testFiles, [{ file, line: 7, method: 'call', targetFile: 'api/routes.js' }]);
+  assert.deepEqual(api.testFiles, [{ file, line: 7, method: 'import', targetFile: 'api/routes.js', primary: true }]);
 
   await write(root, file, line + ' '.repeat(2 * 1024 * 1024));
   const bounded = composeUnified(await prepareUnifiedSide({ root, analysis }));

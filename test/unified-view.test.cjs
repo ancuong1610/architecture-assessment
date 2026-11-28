@@ -268,13 +268,16 @@ test('wraps a long title into two complete lines and grows boxes and headers by 
 test('chooses short labels from runtime kinds and shows full labels on hover', () => {
   const cases = { http: 'HTTP', db: 'DB', llm: 'LLM', runs: 'uses', queue: 'queue', storage: 'storage', custom: 'custom' };
   for (const [kind, short] of Object.entries(cases)) {
-    const edge = { kind, label: 'First label / Second label' };
+    const edge = { kind, label: 'First label / Second label', evidenceCount: 3 };
     assert.deepEqual(edgeLabels(edge, false), { short, full: '' });
-    assert.deepEqual(edgeLabels(edge, true), { short, full: edge.label });
+    assert.deepEqual(edgeLabels(edge, true), { short, full: `${short} · 3 sites · ${edge.label}` });
   }
-  const calls = { kind: 'calls', label: 'calls REST endpoint' };
+  const calls = { kind: 'calls', label: 'calls REST endpoint', siteCount: 1 };
   assert.deepEqual(edgeLabels(calls, false), { short: '', full: '' });
-  assert.deepEqual(edgeLabels(calls, true), { short: '', full: calls.label });
+  assert.deepEqual(edgeLabels(calls, true), { short: '', full: 'calls · 1 site · calls REST endpoint' });
+  assert.equal(edgeLabels({ kind: 'calls', label: 'calls / renders', siteCount: 3,
+    sites: [{ kind: 'call' }, { kind: 'render' }, { kind: 'render' }] }, true).full,
+  'calls · 3 sites · 1 call site, 2 renders');
   assert.deepEqual(edgeLabels({ kind: 'inferred' }, true),
     { short: 'Inferred', full: 'Inferred relation (no call sites recorded)' });
   assert.deepEqual(edgeLabels({ kind: 'inferred', label: 'Depends on domain' }, true),
@@ -294,7 +297,7 @@ test('labels an inferred relation and opens its recorded call sites from the ins
   assert.match(panel.text, /Callee · domain\.read/);
   panel.find('button').find(button => button.textContent === 'Call site · src/api.js:12').callbacks.get('click')();
   assert.deepEqual(opened, [['src/api.js', 12, undefined]]);
-  assert.equal(edgeLabels(edge, true).full, 'Inferred relation · Depends on domain');
+  assert.equal(edgeLabels(edge, true).full, 'Inferred relation · 1 site · Depends on domain');
 });
 
 test('shows only a provenance note when document claims are withheld', () => {
@@ -432,6 +435,113 @@ const receiveModel = (view, model) => view.receive({ type: 'unified', model, com
 const byText = (container, text) => container.find('button').find(button => button.textContent === text);
 const currentCard = (container, id) => container.querySelector('.unified-overlay')
   .querySelectorAll('.unified-card').find(card => card.dataset.node === id);
+
+test('inspects Intent, Code and Proof in order and opens HTTP and primary and secondary test evidence', () => {
+  const node = { ...box('API'), testFiles: [
+    { file: 'tests/smoke.test.ts', line: 3, method: 'import' },
+    { file: 'tests/test_api.py', line: 9, method: 'name', primary: true }
+  ] };
+  const client = box('Client');
+  const linked = box('View');
+  const nodes = new Map([node, client, linked].map(item => [item.id, item]));
+  const http = { id: 'http', kind: 'http', from: client.id, to: node.id, label: 'GET /orders', projections: [
+    { from: client.id, to: node.id, rows: [{ file: 'src/client.ts', line: 18, side: 'from',
+      handler: { file: 'src/routes.py', line: 25, handlerLine: 26 } },
+    { file: 'src/routes.py', line: 25, handlerLine: 26, side: 'to' }, { file: 'src/legacy.py', line: 41, side: 'to' }] }
+  ] };
+  const edges = [{ id: 'renders', kind: 'calls', number: 1, from: node.id, to: linked.id,
+    sites: [{ file: 'src/api.tsx', line: 4, kind: 'render' }], siteCount: 1 }];
+  const opened = [];
+  const panel = inspector({ model: { ...modelFor([node, client, linked], [], [http]),
+    testFiles: { reportCount: 1, reports: [{ file: 'coverage.xml' }] } }, nodes, selected: node.id,
+  graph: { edges }, openCode: (...args) => opened.push(args) });
+  assert.deepEqual(panel.find('section').map(section => section.children[0].textContent),
+    ['Intent · documents', 'Code · source of truth', 'Proof · tests']);
+  assert.match(panel.text, /No document describes this box\./);
+  assert.ok(byText(panel, 'Extract Intent Claims from Docs'));
+  assert.match(panel.text, /Outgoing.*View · renders · 1 site.*Incoming.*Runtime flows.*Incoming.*Client · HTTP · 3 sites · GET \/orders/);
+  const details = panel.querySelectorAll('.unified-panel-relation');
+  details.forEach(item => item.dispatch('toggle'));
+  const proof = panel.find('section').at(-1);
+  assert.match(proof.text, /Primary tests.*test_api\.py:9.*name.*Additional tests.*smoke\.test\.ts:3.*import/);
+  assert.match(proof.text, /Test files show what is exercised, not that it passes\./);
+  assert.match(proof.text, /A test report exists at coverage\.xml; results are not read yet\./);
+  for (const label of ['Render site · src/api.tsx:4', 'Call site · src/client.ts:18', 'Handler · src/routes.py:26',
+    'Route declaration · src/routes.py:25', 'tests/test_api.py:9', 'tests/smoke.test.ts:3']) byText(panel, label).dispatch('click');
+  assert.deepEqual(opened, [['src/api.tsx', 4, undefined], ['src/client.ts', 18, undefined], ['src/routes.py', 26, undefined],
+    ['src/routes.py', 25, undefined], ['tests/test_api.py', 9, 'head'], ['tests/smoke.test.ts', 3, 'head']]);
+  assert.equal(panel.find('button').filter(button => button.textContent === 'Handler · src/routes.py:26').length, 1);
+  assert.ok(byText(panel, 'Evidence · src/legacy.py:41'));
+  assert.match(inspector({ selected: 'cb:api' }).text, /No test file targets this box\./);
+});
+
+test('overview cites its README and previews the first 20 entries in each unattached group', () => {
+  const entries = (prefix, extra) => Array.from({ length: 24 }, (_, i) => ({ ...extra, id: `${prefix}${i}`, line: i + 1 }));
+  const unattached = entries('test_', { file: 'tests/unowned.test.ts', reason: 'No owner' });
+  const modules = entries('MOD-', { doc: 'docs/modules.md', directory: 'src/missing' });
+  const claims = entries('claim-', { status: 'holds', quote: 'Unlinked example' });
+  const opened = [];
+  const panel = inspector({ model: { nodes: [], fromDocs: true, description: 'An example repository.',
+    descriptionSource: { file: 'README.md', line: 3 }, testFiles: { attachedCount: 8, unattachedCount: 24, unattached,
+      reportCount: 0, unattachedReasons: { 'No owner': 24 } } },
+  intent: { totals: { holds: 24 }, unlinkedCount: 24, unlinked: claims, byBox: {} },
+  docStructure: { byBox: {}, withoutCode: modules, matchedCount: 0, stepCounts: {} },
+  openDocStructure: (...args) => opened.push(args), openCode: (...args) => opened.push(args) });
+  assert.deepEqual(panel.find('section').slice(0, 4).map(section => section.children[0].textContent),
+    ['Running system summary', 'Documented modules', 'Proof summary', 'Not attached']);
+  assert.match(panel.text, /8 attached · 24 unattached.*24 · No owner.*No test reports were found/);
+  const groups = panel.find('section')[3].find('details');
+  assert.deepEqual(groups.map(details => details.children[0].textContent),
+    ['Unlinked claims · 24', 'Unattached test files · 24', 'Modules without analysed code · 24']);
+  for (const group of groups) assert.equal(group.find('li').length, 20);
+  byText(panel, 'From docs: README.md:3').dispatch('click');
+  byText(panel, 'tests/unowned.test.ts:20').dispatch('click');
+  assert.deepEqual(opened, [['README.md', 3], ['tests/unowned.test.ts', 20, 'head']]);
+});
+
+test('adds scope and expanded-frame captions, mutes outside code, and chips only primary test counts', async t => {
+  const { view, container, settled } = webview({ t });
+  const outside = { ...box('box:@cb-outside', ['Tool']), title: 'No recorded calls from the running system' };
+  const app = { ...box('App', ['Route']), source: 'runtime', kind: 'app', testFiles: [{ primary: true }, {}] };
+  const route = { ...box('Route', [], 'App'), testFiles: [{}] };
+  view.receive({ type: 'unified', model: modelFor([app, route, outside, box('Tool', [], outside.id)]),
+    docStructure: { byBox: { App: { catalog: { id: 'MOD-APP', doc: 'docs.md', line: 2 } } }, stepCounts: {} } });
+  await settled();
+  const caption = container.querySelector('.unified-caption');
+  assert.match(caption.textContent, /^Level 0 · Running system.*HTTP, database and LLM flows with code evidence\.$/);
+  assert.match(container.querySelector('.unified-edge-key').text, /Calls.*Renders.*References.*Inferred/);
+  const appCard = () => currentCard(container, app.id);
+  const outsideCard = currentCard(container, outside.id);
+  assert.ok(outsideCard.classList.contains('unified-outside'));
+  assert.match(outsideCard.querySelector('.unified-frame-caption').textContent, /Outside the running system · tools and scripts/);
+  assert.equal(appCard().querySelector('.unified-module-id').textContent, 'MOD-APP');
+  assert.equal(appCard().querySelector('.unified-test-count').textContent, 'tests 1');
+  appCard().querySelector('.unified-expand').dispatch('click');
+  await settled();
+  assert.match(appCard().querySelector('.unified-frame-caption').textContent,
+    /1 code area from static analysis · calls, renders or references/);
+  assert.equal(currentCard(container, route.id).querySelector('.unified-test-count'), undefined);
+  byText(appCard(), '↗').dispatch('click');
+  await settled();
+  assert.match(caption.textContent, /Inside App · 1 code area from static analysis; arrows are calls, renders or references between them\./);
+});
+
+test('draws calls solid, renders dotted, references thin dashed, and inferred with its own pattern', async t => {
+  const web = webview({ t });
+  const nodes = ['A', 'B', 'C', 'D', 'E'].map(id => box(id));
+  const relations = [['B', 'call'], ['C', 'render'], ['D', 'reference'], ['E', 'inferred']].map(([to, kind]) => ({
+    id: to, kind: 'calls', isStatic: kind !== 'inferred', label: kind === 'inferred' ? 'Depends on' : kind + 's',
+    projections: [{ from: 'A', to, rows: [{ file: 'src/a.tsx', line: 2, kind }] }]
+  }));
+  receiveModel(web.view, modelFor(nodes, relations));
+  await web.settled();
+  const edge = id => web.cy.edges().find(edge => edge.target().id() === id);
+  assert.deepEqual(['B', 'C', 'D', 'E'].map(id => edge(id).style('line-style')), ['solid', 'dotted', 'dashed', 'dashed']);
+  assert.ok(edge('D').numericStyle('width') < edge('B').numericStyle('width'));
+  assert.notEqual(edge('D').style('line-dash-pattern'), edge('E').style('line-dash-pattern'));
+  edge('D').emit('mousemove');
+  assert.equal(web.container.querySelector('.unified-edge-label').textContent, 'references · 1 site');
+});
 
 test('duplicate titles use the original parent only when distinct listed boxes share a title', () => {
   const customer = box('Customer app');
