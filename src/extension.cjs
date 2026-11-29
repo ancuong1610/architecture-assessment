@@ -713,6 +713,7 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
         case 'unified-stop':
         case 'unified-explain':
         case 'unified-explain-cancel':
+        case 'unified-journeys':
         case 'unified-view-state':
           await unifiedTab?.receive(message);
           break;

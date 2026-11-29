@@ -14,3 +14,13 @@ test('the extension routes every unified-* message the map view sends', () => {
   const missing = [...sent].filter(type => !extension.includes(`case '${type}':`));
   assert.deepEqual(missing, []);
 });
+
+// And the other way: every message type the map tab posts must reach the view through map.js.
+test('map.js forwards every unified-* message the map tab posts', () => {
+  const tab = fs.readFileSync(path.join(__dirname, '../src/unified-tab.cjs'), 'utf8');
+  const map = fs.readFileSync(path.join(__dirname, '../media/map.js'), 'utf8');
+  const posted = new Set([...tab.matchAll(/type: '(unified[a-z-]*)'/g)].map(match => match[1]));
+  assert.ok(posted.has('unified-journeys'));
+  const missing = [...posted].filter(type => !map.includes(`'${type}'`));
+  assert.deepEqual(missing, []);
+});

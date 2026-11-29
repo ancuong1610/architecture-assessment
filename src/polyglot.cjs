@@ -26,7 +26,7 @@ const LIMIT_ENDPOINTS = 5_000;
 // site initialization, and bytecode writes. The Python process never opens files
 // in the workspace or imports project modules.
 const PYTHON_INSPECTOR = String.raw`
-import ast, base64, json, sys
+import ast, base64, json, re, sys
 
 remaining = 150000
 
@@ -65,13 +65,81 @@ def signature(node):
     suffix = " -> " + ast.unparse(node.returns)[:140] if node.returns is not None else ""
     return ("(" + ", ".join(rows) + ")" + suffix)[:300]
 
+def text(node, limit=140):
+    if node is None:
+        return None
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value[:limit]
+    try:
+        return ast.unparse(node)[:limit]
+    except Exception:
+        return None
+
+def tail(node):
+    name = dotted(node.func if isinstance(node, ast.Call) else node)
+    if not name and isinstance(node, ast.Subscript):
+        name = dotted(node.value)
+    return name.split(".")[-1] if name else ""
+
+def status_number(node):
+    if isinstance(node, ast.Constant) and type(node.value) is int:
+        return node.value
+    if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.isdigit():
+        return int(node.value)
+    found = re.search(r"(?:^|\.)HTTP_(\d{3})(?:_|$)", dotted(node))
+    return int(found.group(1)) if found else None
+
+DEPENDS = ("Depends", "Security")
+PARAMETER_KINDS = ("Query", "Path", "Body", "Header", "Cookie", "Form", "File")
+
+def marker(meta, found):
+    if isinstance(meta, ast.Call):
+        name = tail(meta)
+        if name in DEPENDS:
+            found["injected"] = True
+        elif name in PARAMETER_KINDS:
+            found["kind"] = name.lower()
+
+def annotated(annotation):
+    # Annotated[T, meta...] -> (T, metadata)
+    if isinstance(annotation, ast.Subscript) and tail(annotation.value) == "Annotated":
+        items = annotation.slice.elts if isinstance(annotation.slice, ast.Tuple) else [annotation.slice]
+        if items:
+            return items[0], items[1:]
+    return annotation, []
+
+def parameters(node):
+    args = node.args
+    positional = args.posonlyargs + args.args
+    defaults = [None] * (len(positional) - len(args.defaults)) + list(args.defaults)
+    pairs = list(zip(positional, defaults)) + list(zip(args.kwonlyargs, args.kw_defaults))
+    rows = []
+    for arg, default in pairs:
+        if arg.arg in ("self", "cls"):
+            continue
+        found = dict(injected=False, kind=None)
+        base, metadata = annotated(arg.annotation)
+        for meta in metadata:
+            marker(meta, found)
+        marker(default, found)
+        rows.append(dict(name=arg.arg, type=text(base), injected=found["injected"], kind=found["kind"]))
+        if len(rows) >= 24:
+            break
+    return rows
+
+def parameter_text(node):
+    rows = []
+    for row in parameters(node):
+        rows.append(row["name"] + (": " + row["type"] if row["type"] else ""))
+    return ", ".join(rows)[:300]
+
 class Inspector(ast.NodeVisitor):
     def __init__(self, tree):
         self.owner = ""
         self.in_class = False
         self.ids = set()
         self.remaining = 15000
-        self.output = {key: [] for key in ("symbols", "imports", "calls", "assignments", "registrations", "routes", "bindings")}
+        self.output = {key: [] for key in ("symbols", "imports", "calls", "assignments", "registrations", "routes", "bindings", "models", "aliases", "classes")}
         self.import_calls = {"__import__", "importlib.import_module"}
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -108,7 +176,24 @@ class Inspector(ast.NodeVisitor):
         start_line = min([node.lineno] + [decorator.lineno for decorator in node.decorator_list])
         self.record("symbols", node, key=key, label=label, kind=kind,
                     startLine=start_line, endLine=node.end_lineno,
-                    signature=None if kind == "class" else signature(node))
+                    signature=None if kind == "class" else signature(node),
+                    parameters=None if kind == "class" else parameter_text(node),
+                    paramList=None if kind == "class" else parameters(node),
+                    returns=None if kind == "class" or node.returns is None else text(node.returns))
+        if kind == "class":
+            fields = []
+            for item in node.body:
+                if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
+                    label_type = text(item.annotation)
+                    if label_type is not None and not label_type.startswith("ClassVar"):
+                        fields.append(dict(name=item.target.id, type=label_type))
+            bases = [dotted(base) or text(base, 80) or "" for base in node.bases][:8]
+            decorators = [tail(item) for item in node.decorator_list][:4]
+            self.record("classes", node, key=key, label=label, bases=bases,
+                        methods=[item.name for item in node.body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))][:80])
+            if fields or any(base.split(".")[-1].split("[")[0] == "BaseModel" for base in bases) or "dataclass" in decorators:
+                self.record("models", node, key=key, label=label, bases=bases, decorators=decorators,
+                            fields=fields[:40], more=max(0, len(fields) - 40))
         for decorator in node.decorator_list:
             if isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Attribute):
                 method = decorator.func.attr.upper()
@@ -118,9 +203,20 @@ class Inspector(ast.NodeVisitor):
                     if method == "API_ROUTE":
                         values = next((k.value for k in decorator.keywords if k.arg == "methods"), None)
                         methods = [literal(m) for m in values.elts] if isinstance(values, (ast.List, ast.Tuple)) else []
+                    responses = next((k.value for k in decorator.keywords if k.arg == "responses"), None)
+                    codes = []
+                    if isinstance(responses, ast.Dict):
+                        codes = [status_number(k) for k in responses.keys if k is not None]
+                        codes = sorted(set(code for code in codes if code is not None))[:20]
+                    options = {k.arg: k.value for k in decorator.keywords if k.arg}
+                    operation = literal(options["operation_id"]) if "operation_id" in options else None
                     for method in methods:
                         self.record("routes", decorator, key=key, receiver=dotted(decorator.func.value),
-                                    method=method, path=route)
+                                    method=method, path=route,
+                                    responseModel=text(options.get("response_model")),
+                                    statusCode=status_number(options["status_code"]) if "status_code" in options else None,
+                                    operationId=operation, responseKeys=codes,
+                                    params=parameters(node), returns=text(node.returns))
             self.visit(decorator)
         header = [node.args, node.returns] if kind != "class" else node.bases + node.keywords
         for item in header + getattr(node, "type_params", []):
@@ -156,6 +252,12 @@ class Inspector(ast.NodeVisitor):
     def assignment(self, target, value, node):
         if not isinstance(target, ast.Name):
             return
+        if not self.owner and isinstance(value, ast.Subscript) and tail(value.value) == "Annotated":
+            base, metadata = annotated(value)
+            found = dict(injected=False, kind=None)
+            for meta in metadata:
+                marker(meta, found)
+            self.record("aliases", node, name=target.id, type=text(base), injected=found["injected"], kind=found["kind"])
         self.record("bindings", node, name=target.id)
         if isinstance(value, ast.Call):
             factory = dotted(value.func)
@@ -596,6 +698,41 @@ function appendPython(facts, graph, table, add) {
   }
 
   const endpoints = [];
+  // Details for data journeys. They stay off the graph edges and nodes: the graph is stored and compared.
+  const api = { endpoints: [], models: [], aliases: [], symbols: [], classes: [], calls: [], instantiations: [] };
+  for (const fact of facts) {
+    if (fact.error) continue;
+    for (const model of fact.models ?? []) api.models.push({ file: fact.file, ...model });
+    for (const alias of fact.aliases ?? []) api.aliases.push({ file: fact.file, ...alias });
+    for (const symbol of fact.symbols) {
+      if (symbol.kind === "class") continue;
+      api.symbols.push({ file: fact.file, key: symbol.key, label: symbol.label, kind: symbol.kind, line: symbol.line,
+        startLine: symbol.startLine, endLine: symbol.endLine, parameters: symbol.parameters, returns: symbol.returns,
+        paramList: symbol.paramList ?? [] });
+    }
+    for (const row of fact.classes ?? []) api.classes.push({ file: fact.file, ...row });
+  }
+  // Calls on a parameter (param.method(...)) and constructor calls of known classes: the evidence for port bridges.
+  const classLabels = new Set(api.classes.map(row => row.label));
+  const sites = new Map();
+  for (const fact of facts) {
+    if (fact.error) continue;
+    for (const call of fact.calls) {
+      const parts = call.callee.split(".");
+      const owner = call.owner && fact.definition.get(call.owner);
+      if (parts.length === 2 && owner?.paramList?.some(param => param.name === parts[0]) && api.calls.length < 20000) {
+        api.calls.push({ file: fact.file, owner: call.owner, callee: call.callee, line: call.line });
+      }
+      const label = parts.at(-1);
+      if (classLabels.has(label)) {
+        const key = label + "\0" + fact.file;
+        if (!sites.has(key) && api.instantiations.length < 5000) {
+          sites.set(key, true);
+          api.instantiations.push({ label, file: fact.file, line: call.line });
+        }
+      }
+    }
+  }
   const mounted = new Map();
   routes: for (const { router, fact, route } of decorated) {
     if (!mounted.has(router.id)) mounted.set(router.id, mountPaths(router));
@@ -617,6 +754,11 @@ function appendPython(facts, graph, table, add) {
       }
       if (!endpoint.route.startsWith("/")) continue;
       endpoints.push(endpoint);
+      api.endpoints.push({ method: route.method, route: endpoint.route, file: fact.file, line: endpoint.targetLine,
+        decoratorLine: route.line, key: route.key, function: fact.definition.get(route.key).label,
+        responseModel: route.responseModel ?? null, statusCode: route.statusCode ?? null,
+        operationId: route.operationId ?? null, responseKeys: route.responseKeys ?? [],
+        params: route.params ?? [], returns: route.returns ?? null });
       const registration = mount ?? location.app;
       const registerFile = mount?.file ?? location.app.fact.file;
       add({ kind: "route", source: registration.owner ? symbolId(registerFile, registration.owner) : fileId(registerFile),
@@ -632,7 +774,7 @@ function appendPython(facts, graph, table, add) {
       }
     }
   }
-  return { endpoints, unresolvedCalls };
+  return { endpoints, unresolvedCalls, api };
 }
 
 function manifestPattern(pattern) {
@@ -1034,6 +1176,7 @@ async function augment(directory, input, pythonOptions = {}) {
     if (facts) {
       const parsed = appendPython(facts, graph, table, add);
       endpoints = parsed.endpoints;
+      Object.defineProperty(graph, "pythonApi", { value: parsed.api, enumerable: false });
       if (!graph.coverage.languages.includes("Python")) graph.coverage.languages.push("Python");
       graph.coverage.filesAnalyzed += facts.length;
       graph.coverage.unresolvedCalls += parsed.unresolvedCalls;

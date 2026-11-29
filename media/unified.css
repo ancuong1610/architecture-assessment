@@ -419,7 +419,7 @@
 .unified-panel-summary { display: grid; gap: 2px; margin-block: 6px 10px; }
 .unified-summary-row {
   display: flex; align-items: baseline; gap: 6px; padding: 3px 4px; border: 0; background: transparent;
-  color: inherit; font: inherit; text-align: start; cursor: pointer; border-radius: 3px;
+  color: inherit; font: inherit; text-align: start; cursor: pointer; border-radius: 3px; flex-wrap: wrap;
 }
 .unified-summary-row:hover, .unified-summary-row:focus-visible { background: var(--rule); }
 .unified-summary-row .unified-mark { flex: none; align-self: center; }
@@ -429,3 +429,19 @@
 .unified-answer { border-left: 2px solid var(--vscode-textLink-foreground); padding-left: 10px; }
 .unified-answer ul, .unified-answer ol { margin: 4px 0 4px 18px; padding: 0; }
 .unified-answer code { font-family: var(--vscode-editor-font-family); font-size: 0.95em; }
+
+/* Data journeys: one quiet line under Code, a fold of endpoints, and a step list that replaces the panel body. */
+.unified-summary-data { flex: 1 1 100%; padding-inline-start: calc(3.4em + 18px); color: var(--quiet); font-size: 12px; overflow-wrap: anywhere; }
+.unified-journey-open { display: block; max-width: 100%; font: 12px/1.5 var(--mono); }
+.unified-journey-back { display: block; margin-bottom: 8px; font-weight: 600; }
+.unified-journey-steps { list-style: none; margin: 8px 0 0; padding: 0; counter-reset: journey; }
+.unified-journey-step { position: relative; margin: 0; padding: 6px 0 8px 22px; border-inline-start: 1px solid var(--rule); counter-increment: journey; }
+.unified-journey-step::before {
+  content: counter(journey); position: absolute; inset-inline-start: -9px; top: 6px; width: 17px; height: 17px;
+  border-radius: 50%; background: var(--surface); border: 1px solid var(--rule); font: 600 10px/16px var(--mono); text-align: center;
+}
+.unified-journey-step-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.unified-journey-function { font: 12px/1.5 var(--mono); overflow-wrap: anywhere; }
+.unified-journey-io { font: 11px/1.5 var(--mono); }
+.unified-journey-type { font: 12px/1.5 var(--mono); }
+.unified-journey-fields { margin: 4px 0 4px 8px; padding-left: 8px; border-inline-start: 1px solid var(--rule); }

@@ -2342,3 +2342,187 @@ test('a short hover label keeps full titles and does not repeat its kind', async
   assert.match(text, /^Infrastructure → Neo4j · /);
   assert.doesNotMatch(text, /…/);
 });
+
+// Data journeys: a fixture in the shape the host sends; the view renders exactly what it is given.
+const journeyFingerprint = { analysisFingerprint: 'a', modelFingerprint: 'm' };
+const journeyEndpoint = (id, extra = {}) => {
+  const [method, ...rest] = id.split(' ');
+  return { id, method, path: rest.join(' '), operationId: null,
+    handler: { file: 'api/routes.py', line: 10 + id.length, function: 'handle', box: 'Api' },
+    input: { path: [{ name: 'order_id', type: 'str' }], query: [], body: { type: 'CreateRequest' }, injected: ['repository', 'actor'] },
+    output: { type: 'OrderResponse', status: 201, errors: [404, 422] }, clients: [],
+    steps: [
+      { role: 'client', box: 'Web', function: 'loadOrder', file: 'web/orders.ts', line: 7, in: null, out: 'Order' },
+      { role: 'handler', box: 'Api', function: 'handle', file: 'api/routes.py', line: 12, in: 'order_id: str', out: 'OrderResponse' },
+      { role: 'logic', box: 'Svc', function: 'service.get', file: 'svc/orders.py', line: 3, in: 'order_id', out: 'Order',
+        note: 'no recorded call beyond this point' }],
+    store: [{ op: 'write', store: 'box:@runtime/neo4j', file: 'svc/orders.py', line: 9, box: 'Svc' }], ...extra };
+};
+const journeyIds = ['GET /orders/{order_id}', 'POST /orders', 'PUT /orders/{id}', 'DELETE /orders/{id}', 'GET /health'];
+const journeyData = () => ({
+  endpoints: journeyIds.map(id => journeyEndpoint(id)),
+  types: {
+    CreateRequest: { file: 'api/schemas.py', line: 4, box: 'Api', fields: Array.from({ length: 12 }, (_, i) => ({ name: 'f' + i, type: 'int' })), more: 3 },
+    OrderResponse: { file: 'api/schemas.py', line: 30, box: 'Api', fields: [{ name: 'id', type: 'str' }], more: 0 }
+  },
+  byBox: {
+    Api: { handles: journeyIds, calls: [], reads: 3, writes: 2, inTypes: ['CreateRequest', 'Other', 'Third'], outTypes: ['OrderResponse'] },
+    App: { handles: journeyIds, calls: [], reads: 3, writes: 2, inTypes: ['CreateRequest'], outTypes: ['OrderResponse'] },
+    Svc: { handles: [], calls: [], reads: 0, writes: 0, inTypes: [], outTypes: [] }
+  },
+  coverage: { endpoints: 5, withClients: 1, withStore: 1, truncated: false }
+});
+const journeyModel = () => modelFor([box('Web'), box('App', ['Api', 'Svc']), box('Api', [], 'App'), box('Svc', [], 'App')]);
+const journeyWeb = async (t, extra = {}) => {
+  const web = webview({ t });
+  web.view.receive({ type: 'unified', model: extra.model ?? journeyModel(), ...journeyFingerprint, ...extra.message });
+  await web.settled();
+  return web;
+};
+const pickBox = (web, id) => currentCard(web.container, id).querySelector('.unified-box-title').dispatch('click');
+const asideText = web => web.container.find('aside')[0].text.replace(/\s+/g, ' ');
+
+test('data journeys are requested once per fingerprint, on the first selection of a local map', async t => {
+  const web = await journeyWeb(t);
+  assert.deepEqual(web.sent, []);
+  pickBox(web, 'Web');
+  pickBox(web, 'App');
+  assert.deepEqual(web.sent.map(item => item.type), ['unified-journeys']);
+  assert.deepEqual(JSON.parse(JSON.stringify(web.sent[0].data)), { fingerprint: journeyFingerprint });
+  web.view.receive({ type: 'unified-journeys', fingerprint: journeyFingerprint, dataJourneys: journeyData() });
+  pickBox(web, 'Web');
+  assert.equal(web.sent.length, 1);
+  web.view.receive({ type: 'unified', model: journeyModel(), analysisFingerprint: 'a', modelFingerprint: 'm2' });
+  await web.settled();
+  assert.equal(web.sent.length, 2);
+});
+
+test('the Code row gets one Data line: names when few, counts when many, and nothing while loading', async t => {
+  const web = await journeyWeb(t);
+  pickBox(web, 'App');
+  assert.equal(web.container.querySelector('.unified-summary-data'), undefined);
+  web.view.receive({ type: 'unified-journeys', fingerprint: journeyFingerprint, dataJourneys: journeyData() });
+  assert.equal(web.container.querySelector('.unified-summary-data').textContent, 'Data · 5 endpoints · in CreateRequest · out OrderResponse · writes 2 · reads 3');
+  const code = web.container.querySelectorAll('.unified-summary-row').find(row => row.text.includes('Code'));
+  assert.equal(code.querySelectorAll('.unified-summary-data').length, 1);
+  assert.equal(web.container.querySelectorAll('.unified-summary-row').length, 3);
+  const panel = boxPanel({ id: 'Api', title: 'Api', files: [] }, { options: { journeys: { data: journeyData() }, openJourney() {} } });
+  assert.equal(panel.querySelector('.unified-summary-data').textContent,
+    'Data · 5 endpoints · in CreateRequest, Other, Third · out OrderResponse · writes 2 · reads 3');
+  const empty = boxPanel({ id: 'Svc', title: 'Svc', files: [] }, { options: { journeys: { data: journeyData() }, openJourney() {} } });
+  assert.equal(empty.querySelector('.unified-summary-data'), undefined);
+});
+
+test('the Data journeys fold lists the endpoints of a level-0 box through the aggregate, three first', async t => {
+  const web = await journeyWeb(t);
+  pickBox(web, 'App');
+  web.view.receive({ type: 'unified-journeys', fingerprint: journeyFingerprint, dataJourneys: journeyData() });
+  const fold = web.container.querySelectorAll('.unified-panel-fold').find(item => item.children[0].textContent === 'Data journeys · 5');
+  assert.ok(fold);
+  const open = fold.querySelectorAll('.unified-journey-open');
+  // Ordered by path, then method (no endpoint here has a frontend caller).
+  assert.deepEqual(open.slice(0, 3).map(item => item.textContent), ['GET /health', 'POST /orders', 'PUT /orders/{id}']);
+  assert.match(fold.text, /Show 2 more/);
+  assert.equal(open.length, 5);
+});
+
+test('a journey replaces the panel body with its steps, unfolds types, selects its boxes and Back restores the selection', async t => {
+  const web = await journeyWeb(t);
+  pickBox(web, 'App');
+  web.view.receive({ type: 'unified-journeys', fingerprint: journeyFingerprint, dataJourneys: journeyData() });
+  assert.deepEqual(web.selections.at(-1), ['App']);
+  web.container.querySelectorAll('.unified-journey-open')[0].dispatch('click');
+  await web.settled();
+  assert.deepEqual(web.selections.at(-1), ['Web', 'Svc', 'Api']);
+  assert.ok(currentCard(web.container, 'Api') && currentCard(web.container, 'Svc'));
+  const panel = web.container.find('aside')[0];
+  assert.equal(panel.find('section').some(item => item.children[0].textContent === 'Code · source of truth'), false);
+  const steps = panel.querySelectorAll('.unified-journey-step');
+  assert.equal(steps.length, 3);
+  const text = step => step.text.replace(/\s+/g, ' ');
+  assert.match(text(steps[0]), /client.*Web.*loadOrder.*— → Order.*web\/orders\.ts:7/);
+  assert.match(text(steps[1]), /handler.*Api.*handle.*order_id: str → OrderResponse.*api\/routes\.py:12/);
+  assert.match(text(steps[2]), /logic.*Svc.*service\.get.*no recorded call beyond this point/);
+  const all = asideText(web);
+  assert.match(all, /Injected · repository, actor/);
+  assert.match(all, /Status · 201/);
+  assert.match(all, /Errors · 404, 422/);
+  assert.match(all, /write.*neo4j.*svc\/orders\.py:9/);
+  byText(panel, 'api/routes.py:12').dispatch('click');
+  assert.equal(web.sent.at(-1).type, 'unified-open-code');
+  assert.equal(panel.querySelector('.unified-journey-fields'), undefined);
+  panel.querySelectorAll('.unified-journey-type').find(item => item.textContent === 'CreateRequest').dispatch('click');
+  const fields = panel.querySelector('.unified-journey-fields');
+  assert.equal(fields.find('li').length, 13);
+  assert.match(fields.text, /f0: int/);
+  assert.match(fields.text, /\+3 more/);
+  panel.querySelectorAll('.unified-journey-type').find(item => item.textContent === 'CreateRequest').dispatch('click');
+  assert.equal(panel.querySelector('.unified-journey-fields'), undefined);
+  assert.ok(panel.querySelectorAll('.unified-journey-type').some(item => item.textContent === 'str' && item.tag === 'span'));
+  panel.querySelector('.unified-journey-back').dispatch('click');
+  await web.settled();
+  assert.equal(panel.querySelector('.unified-journey-back'), undefined);
+  assert.deepEqual(web.selections.at(-1), ['App']);
+  assert.ok(web.container.find('aside')[0].find('section').some(item => item.children[0].textContent === 'Code · source of truth'));
+});
+
+test('the journey back button names the box it came from', async t => {
+  const web = await journeyWeb(t);
+  pickBox(web, 'App');
+  web.view.receive({ type: 'unified-journeys', fingerprint: journeyFingerprint, dataJourneys: journeyData() });
+  web.container.querySelectorAll('.unified-journey-open')[1].dispatch('click');
+  await web.settled();
+  assert.equal(web.container.querySelector('.unified-journey-back').textContent, '← App');
+});
+
+test('an HTTP evidence row whose handler matches an endpoint offers its Data journey', () => {
+  const endpoint = journeyEndpoint('GET /orders/{order_id}', { handler: { file: 'src/routes.py', line: 25, function: 'get', box: 'Api' } });
+  const data = { ...journeyData(), endpoints: [endpoint] };
+  const edge = { id: 'http', kind: 'http', from: 'cb:api', to: 'cb:api', label: 'GET /orders', evidenceCount: 2,
+    evidence: [{ file: 'src/client.ts', line: 18, side: 'from', handler: { file: 'src/routes.py', line: 25, handlerLine: 26 } },
+      { file: 'src/other.py', line: 3, side: 'from', handler: { file: 'src/other.py', line: 1 } }] };
+  const opened = [];
+  const panel = inspector({ graph: { edges: [edge] }, edgeSelection: 'http', journeys: { data }, openJourney: id => opened.push(id) });
+  const buttons = panel.querySelectorAll('.unified-journey-open');
+  assert.deepEqual(buttons.map(item => item.textContent), ['Data journey']);
+  buttons[0].dispatch('click');
+  assert.deepEqual(opened, ['GET /orders/{order_id}']);
+  assert.equal(inspector({ graph: { edges: [edge] }, edgeSelection: 'http' }).querySelector('.unified-journey-open'), undefined);
+});
+
+test('a failed journeys request stays quiet until the Data fold is opened, and shows one line there', async t => {
+  const web = await journeyWeb(t);
+  pickBox(web, 'App');
+  web.view.receive({ type: 'unified-journeys', fingerprint: journeyFingerprint, error: 'Data journeys are unavailable: boom.' });
+  const aside = web.container.find('aside')[0];
+  assert.equal(aside.querySelector('.unified-summary-data'), undefined);
+  const fold = aside.querySelectorAll('.unified-panel-fold').find(item => item.children[0].textContent === 'Data journeys');
+  assert.ok(fold);
+  assert.doesNotMatch(wordsOf(fold), /boom/);
+  assert.match(fold.text, /Data journeys are unavailable: boom\./);
+  assert.equal(web.sent.length, 1);
+});
+
+test('comparisons and imported maps never request data journeys', async t => {
+  const compared = webview({ t });
+  compared.view.receive({ type: 'unified', model: { ...journeyModel(), comparison: { base: 'a', head: 'b' } }, comparisonId: 1, ...journeyFingerprint });
+  await compared.settled();
+  currentCard(compared.container, 'Web').querySelector('.unified-box-title').dispatch('click');
+  assert.deepEqual(compared.sent, []);
+  const imported = webview({ t });
+  imported.view.receive({ type: 'unified', model: journeyModel(), imported: true, ...journeyFingerprint });
+  await imported.settled();
+  currentCard(imported.container, 'Web').querySelector('.unified-box-title').dispatch('click');
+  assert.deepEqual(imported.sent, []);
+});
+
+test('endpoints a frontend calls are listed first in the Data journeys fold', async t => {
+  const web = await journeyWeb(t);
+  pickBox(web, 'App');
+  const data = journeyData();
+  data.endpoints = data.endpoints.map(item => item.id === 'GET /orders/{order_id}' ?
+    { ...item, clients: [{ file: 'web/orders.ts', line: 7, box: 'Web' }] } : item);
+  web.view.receive({ type: 'unified-journeys', fingerprint: journeyFingerprint, dataJourneys: data });
+  const fold = web.container.querySelectorAll('.unified-panel-fold').find(item => item.children[0].textContent === 'Data journeys · 5');
+  assert.equal(fold.querySelectorAll('.unified-journey-open')[0].textContent, 'GET /orders/{order_id}');
+});

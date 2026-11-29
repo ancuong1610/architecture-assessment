@@ -17,6 +17,8 @@ const { readBaselineText } = require('./git-evidence.cjs');
 const { historyDocument, historyDocuments } = require('./history-view.cjs');
 const { selectEngine } = require('./engine-select.cjs');
 const { explainLevel } = require('./level-explain.cjs');
+const { buildDataJourneys } = require('./data-journey.cjs');
+const { sourceGraph } = require('./snapshot.cjs');
 
 const ANALYSIS_PATH = '.codeboarding/analysis.json';
 const MAX_MODEL_BYTES = 8 * 1024 * 1024;
@@ -129,6 +131,8 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
   let explainRun;
   let viewStateSent = false;
   const explainCache = new Map();
+  const journeyCache = new Map();
+  const journeyRuns = new Set();
 
   async function publish(message, current, nextFiles = new Set(), nextSource) {
     if (disposed || current !== revision) return;
@@ -536,6 +540,38 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     }
   }
 
+  // Data journeys for the local map on screen. Computed once per fingerprint on the first request, then cached.
+  async function journeys(message) {
+    const view = latest;
+    const unified = view?.message;
+    const fingerprint = message?.fingerprint ?? null;
+    const reply = extra => disposed ? undefined : post({ type: 'unified-journeys', fingerprint, ...extra });
+    if (!unified?.model || view.comparison || comparison || imported) {
+      return reply({ error: 'Data journeys are available for the local map only.' });
+    }
+    if (fingerprint?.analysisFingerprint !== unified.analysisFingerprint ||
+        fingerprint?.modelFingerprint !== unified.modelFingerprint) {
+      return reply({ error: 'stale' });
+    }
+    const key = JSON.stringify([unified.analysisFingerprint, unified.modelFingerprint]);
+    if (!journeyCache.has(key)) {
+      const controller = new AbortController();
+      journeyRuns.add(controller);
+      const run = buildDataJourneys({ root: view.source?.root ?? root, unified: unified.model,
+        analysis: view.source?.analysis, signal: controller.signal,
+        sourceGraph: (directory, _options, options) => sourceGraph(directory, engineOptions?.().pythonOptions, options) })
+        .finally(() => journeyRuns.delete(controller));
+      journeyCache.set(key, run);
+      run.catch(() => journeyCache.delete(key));
+      if (journeyCache.size > 3) journeyCache.delete(journeyCache.keys().next().value);
+    }
+    try {
+      return await reply({ dataJourneys: await journeyCache.get(key) });
+    } catch (error) {
+      return reply({ error: 'Could not build data journeys. ' + (error?.message ?? 'Unknown error.') });
+    }
+  }
+
   // The map the user is looking at, for Ask. Comparisons are not asked: their ids and facts mix two revisions.
   function askContext() {
     const view = latest;
@@ -548,6 +584,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     if (disposed) return;
     if (message?.type === 'unified-explain') return explain(message);
     if (message?.type === 'unified-explain-cancel') return void explainRun?.abort();
+    if (message?.type === 'unified-journeys') return journeys(message);
     if (message?.type === 'unified-tour-seen') return rememberTour();
     if (message?.type === 'unified-view-state') {
       const state = validViewState(message.state);
@@ -670,6 +707,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     disposed = true;
     selectionRun?.abort();
     explainRun?.abort();
+    for (const controller of journeyRuns) controller.abort();
     clearTimeout(scheduled);
     for (const watcher of watchers) watcher.dispose();
   }

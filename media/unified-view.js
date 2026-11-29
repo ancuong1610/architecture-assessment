@@ -752,6 +752,9 @@
     let imported, runtimeBuild;
     let explainState;
     let answer;
+    // Data journeys (the host's reply per map fingerprint), the one that is open, and the selection to restore on Back.
+    const journeyReplies = new Map(), journeyAsked = new Set();
+    let activeJourney, journeySaved;
     let viewKey, viewTimer, viewRestored = false;
     const explainResults = new Map();
     let graph = { nodes: [], edges: [] };
@@ -943,7 +946,7 @@
         renderTour();
         if (restoreFocus) controls.lastElementChild.focus();
       }
-      else if (event.key === 'Escape') select();
+      else if (event.key === 'Escape') { if (activeJourney) closeJourney(); else select(); }
     });
     window.addEventListener('keyup', event => { if (event.key.toLowerCase() === 'h') help.hidden = true; });
     window.addEventListener('blur', () => { help.hidden = true; clearHover(); });
@@ -1147,6 +1150,7 @@
 
     function openScope(id) {
       if (scope === id) return;
+      activeJourney = journeySaved = undefined;
       scope = id;
       activeEdge = hoveredEdge = undefined;
       focusBox = centreBox = lastToggled = undefined;
@@ -1160,6 +1164,7 @@
 
     function select(id, additive = false) {
       if (id && !nodes.has(id)) return;
+      activeJourney = journeySaved = undefined;
       const wasPicked = picked.has(id);
       if (!additive || !id) picked.clear();
       if (id && additive && wasPicked) picked.delete(id);
@@ -1179,7 +1184,59 @@
       onSelection([...picked]);
     }
 
+    const journeyKey = () => focusBinding && (focusBinding.analysisFingerprint || focusBinding.modelFingerprint) ?
+      JSON.stringify([focusBinding.analysisFingerprint, focusBinding.modelFingerprint]) : undefined;
+
+    // The local map asks the host for its data journeys once per fingerprint, on the first box selection.
+    function ensureJourneys() {
+      const key = journeyKey();
+      if (!key || !model || model.comparison || imported || journeyAsked.has(key)) return;
+      journeyAsked.add(key);
+      send('unified-journeys', { fingerprint: { ...focusBinding } });
+    }
+
+    function journeyReply() {
+      const key = journeyKey();
+      return key && !model?.comparison && !imported ? journeyReplies.get(key) : undefined;
+    }
+
+    // Select every box of the journey (the handler last, so it stays primary) so the map numbers its arrows.
+    function openJourney(id) {
+      const endpoint = journeyReply()?.data?.endpoints?.find(item => item?.id === id);
+      if (!endpoint) return;
+      if (!activeJourney) journeySaved = { picked: [...picked], edge: activeEdge, from: [...picked].at(-1) ?? scope };
+      activeJourney = { id, from: journeySaved.from };
+      const steps = Array.isArray(endpoint.steps) ? endpoint.steps : [];
+      const known = box => typeof box === 'string' && nodes.has(box) && (!scope || (box !== scope && isWithin(box, scope)));
+      const main = steps.find(item => item.role === 'handler' && known(item.box))?.box;
+      const ids = [...new Set(steps.map(item => item.box).filter(known))].filter(box => box !== main);
+      if (main) ids.push(main);
+      picked.clear();
+      for (const box of ids) {
+        for (let parent = nodes.get(nodes.get(box).parent); parent && parent.id !== scope; parent = nodes.get(parent.parent)) {
+          expanded.add(parent.id);
+        }
+        picked.add(box);
+      }
+      activeEdge = hoveredEdge = undefined;
+      if (main) centreBox = main;
+      refresh();
+      onSelection([...picked]);
+    }
+
+    function closeJourney() {
+      if (!activeJourney) return;
+      const saved = journeySaved;
+      activeJourney = journeySaved = undefined;
+      picked.clear();
+      for (const id of saved?.picked ?? []) if (nodes.has(id)) picked.add(id);
+      activeEdge = saved?.edge;
+      refresh();
+      onSelection([...picked]);
+    }
+
     function selectEdge(id) {
+      activeJourney = journeySaved = undefined;
       activeEdge = id;
       hoveredEdge = undefined;
       refresh();
@@ -1597,6 +1654,7 @@
       if (!root.isConnected || !scoped) return;
       publishViewState();
       const primary = [...picked].at(-1);
+      if (picked.size || scope) ensureJourneys();
       graph = mapGraph(scoped, { expanded, selected: primary, selectedIds: [...picked], mode, references: showReferences },
         UnifiedModel.visibleGraph);
       references.disabled = mode === 'all' || mode === 'changes';
@@ -1618,6 +1676,7 @@
         renderUnifiedInspector(panel, { model, intent, explain: explainView(), answer,
           dismissAnswer: () => { answer = undefined; refresh(); }, intentError, intentNote, nodes, graph, selected: primary,
           scope, openScope, roleNames: roleLabels(),
+          journeys: journeyReply(), journey: activeJourney, openJourney, closeJourney,
           edgeSelection: activeEdge, select, selectEdge, docStructure, docStructureNote,
           runtimeBuild, overview,
           openCode: (file, line, side) => send('unified-open-code', evidencePayload(file, line, side, currentComparisonId)),
@@ -1843,6 +1902,16 @@
         explainResults.delete(message.key);
         explainResults.set(message.key, message);
         if (explainResults.size > 20) explainResults.delete(explainResults.keys().next().value);
+      } else if (message.type === 'unified-journeys') {
+        const { fingerprint } = message;
+        const key = JSON.stringify([fingerprint?.analysisFingerprint, fingerprint?.modelFingerprint]);
+        journeyReplies.delete(key);
+        journeyReplies.set(key, message.dataJourneys && typeof message.dataJourneys === 'object' && !message.error ?
+          { data: message.dataJourneys } : { error: String(message.error || 'Data journeys are unavailable.') });
+        if (journeyReplies.size > 5) journeyReplies.delete(journeyReplies.keys().next().value);
+        if (activeJourney && !journeyReply()?.data?.endpoints?.some(item => item?.id === activeJourney.id)) {
+          activeJourney = journeySaved = undefined;
+        }
       } else if (message.type === 'unified') {
         if (message.tourSeen === true) tourSeen = true;
         else if (message.tourSeen === false && tourSeen === null) tourSeen = false;
@@ -1866,6 +1935,9 @@
         };
         if (answer && (!focusBinding || answer.binding.analysisFingerprint !== focusBinding.analysisFingerprint ||
             answer.binding.modelFingerprint !== focusBinding.modelFingerprint)) answer = undefined;
+        if (activeJourney && !journeyReply()?.data?.endpoints?.some(item => item?.id === activeJourney.id)) {
+          activeJourney = journeySaved = undefined;
+        }
         boxDocumentCounts = documentCounts(intent);
         status = undefined;
         nodes = new Map(model.nodes.map(node => [node.id, node]));
@@ -1894,6 +1966,7 @@
         answer = undefined;
         explainState = undefined;
         explainResults.clear();
+        activeJourney = journeySaved = undefined;
         mode = 'focused';
         const missing = message.type === 'unified-missing';
         const reason = message.reason || 'CodeBoarding analysis is unavailable.';
@@ -2034,7 +2107,8 @@
 
   function renderUnifiedInspector(panel, { model, intent, intentError, intentNote, nodes, graph, selected, edgeSelection, select,
     selectEdge, openCode, openDocument, extractClaims, runtimeBuild, docStructure, docStructureNote, openDocStructure,
-    overview = model.overview, explain, scope, openScope, answer, dismissAnswer, roleNames = new Map() }) {
+    overview = model.overview, explain, scope, openScope, answer, dismissAnswer, roleNames = new Map(),
+    journeys, journey, openJourney, closeJourney }) {
     panel.replaceChildren();
     const add = (parent, tag, cls, text) => { const el = element(tag, cls, text); parent.append(el); return el; };
     const heading = (parent, title) => add(parent, 'h3', 'unified-panel-heading', title);
@@ -2053,7 +2127,11 @@
       return el;
     };
     // An AI answer to the user's question, shown above everything else and dismissible. It never replaces the map facts.
-    if (answer) {
+    const journeyData = journeys?.data;
+    const endpointsById = new Map((Array.isArray(journeyData?.endpoints) ? journeyData.endpoints : [])
+      .filter(item => item && typeof item.id === 'string').map(item => [item.id, item]));
+    const journeyEndpoint = journey && openJourney ? endpointsById.get(journey.id) : undefined;
+    if (answer && !journeyEndpoint) {
       const box = add(panel, 'section', 'unified-panel-section unified-answer');
       box.setAttribute('aria-label', 'AI answer');
       const head = add(box, 'div', 'unified-answer-head');
@@ -2382,6 +2460,8 @@
           if (showHandler) {
             location(item, 'Handler · ', handler.file, handlerLine, row.revisionSide);
             if (handler.line !== handlerLine) location(item, 'Route declaration · ', handler.file, handler.line, row.revisionSide);
+            const journeyOf = openJourney && endpointAt(handler.file, [handlerLine, handler.line]);
+            if (journeyOf) item.append(button('Data journey', () => openJourney(journeyOf.id), 'unified-panel-link unified-journey-open'));
             handlers.add(handlerKey);
           }
           if (row.column !== undefined) note(item, 'Column ' + row.column);
@@ -2555,6 +2635,107 @@
         }
       }
     }
+    // A type name opens its fields in place (at most 12, then +N more); a name the analysis did not describe stays text.
+    function knownType(text) {
+      const types = journeyData?.types ?? {};
+      const name = Object.hasOwn(types, text) ? text : String(text).match(/[A-Za-z_][\w.]*/gu)?.find(token => Object.hasOwn(types, token));
+      return name && types[name];
+    }
+    function typeLink(parent, text) {
+      const shape = knownType(text);
+      if (!shape) return add(parent, 'span', 'unified-journey-type', String(text));
+      let open;
+      const toggle = button(String(text), () => {
+        if (open) {
+          open.remove();
+          open = undefined;
+        } else {
+          open = add(parent, 'div', 'unified-journey-fields');
+          const fields = Array.isArray(shape.fields) ? shape.fields : [];
+          const list = add(open, 'ul', 'unified-doc-list');
+          for (const field of fields.slice(0, 12)) {
+            // A field whose type the journey describes links to it; any other field stays one plain line.
+            if (!knownType(field.type)) add(list, 'li', 'unified-panel-note', `${field.name}: ${field.type}`);
+            else typeLink(add(list, 'li', 'unified-panel-note', `${field.name}: `), field.type);
+          }
+          const more = (Number.isSafeInteger(shape.more) ? shape.more : 0) + Math.max(0, fields.length - 12);
+          if (!fields.length && !more) add(list, 'li', 'unified-panel-note', 'No fields recorded.');
+          if (more) add(list, 'li', 'unified-panel-note', `+${more} more`);
+          if (shape.file) location(open, 'Defined · ', shape.file, shape.line);
+        }
+        toggle.setAttribute('aria-expanded', String(!!open));
+      }, 'unified-panel-link unified-journey-type');
+      toggle.setAttribute('aria-expanded', 'false');
+      parent.append(toggle);
+      return toggle;
+    }
+    const endpointAt = (file, lines) => [...endpointsById.values()].find(item =>
+      item.handler?.file === file && lines.includes(item.handler.line));
+    if (journeyEndpoint) {
+      const steps = Array.isArray(journeyEndpoint.steps) ? journeyEndpoint.steps : [];
+      const fromNode = journey.from && nodes.get(journey.from);
+      const titles = boxTitles([...visible, ...steps.map(item => nodes.get(item.box)).filter(Boolean),
+        ...(fromNode ? [fromNode] : [])], nodes);
+      panel.append(button(fromNode ? `← ${titles.get(fromNode.id)}` : '← Back', closeJourney, 'unified-panel-link unified-journey-back'));
+      heading(panel, journeyEndpoint.id);
+      note(panel, journeyEndpoint.steps?.some?.(step => step.inferred) ? 'From recorded calls and annotations; steps marked inferred follow a stated rule. The map shows the boxes of this journey.' : 'From recorded calls and annotations. The map shows the boxes of this journey.');
+      const list = add(panel, 'ol', 'unified-journey-steps');
+      let shownRule;
+      steps.forEach(item => {
+        const row = add(list, 'li', 'unified-journey-step');
+        const head = add(row, 'div', 'unified-journey-step-head');
+        add(head, 'span', 'unified-doc-status unified-journey-role', String(item.role));
+        add(head, 'strong', '', titles.get(item.box) ?? String(item.box));
+        if (item.function) add(row, 'div', 'unified-journey-function', item.function);
+        if (item.in || item.out) add(row, 'div', 'unified-panel-note unified-journey-io', `${item.in ?? '—'} → ${item.out ?? '—'}`);
+        location(row, '', item.file, item.line);
+        // A bridged step (port -> implementation) is inferred, not a recorded call: say so and name the rule.
+        if (item.inferred) {
+          const tag = add(row, 'span', 'unified-doc-status unified-journey-inferred', 'inferred');
+          tag.title = item.inferred.rule ?? 'Inferred by a rule, not by a recorded call.';
+          if (item.inferred.rule && item.inferred.rule !== shownRule) add(row, 'div', 'unified-panel-note', item.inferred.rule);
+          shownRule = item.inferred.rule;
+        }
+        if (item.note) note(row, item.note);
+      });
+      const { input = {}, output = {} } = journeyEndpoint;
+      const incoming = section('Input');
+      const params = [...(input.path ?? []).map(param => ['Path', param]), ...(input.query ?? []).map(param => ['Query', param])];
+      for (const [kind, param] of params) {
+        const row = add(incoming, 'div', 'unified-panel-endpoint');
+        add(row, 'span', 'unified-panel-label', `${kind} · ${param.name}: `);
+        typeLink(row, param.type);
+      }
+      if (input.body?.type) {
+        const row = add(incoming, 'div', 'unified-panel-endpoint');
+        add(row, 'span', 'unified-panel-label', 'Body · ');
+        typeLink(row, input.body.type);
+      }
+      if (input.injected?.length) note(incoming, `Injected · ${input.injected.join(', ')}`);
+      if (!params.length && !input.body?.type && !input.injected?.length) note(incoming, 'No input was recorded.');
+      const outgoing = section('Output');
+      if (output.type) {
+        const row = add(outgoing, 'div', 'unified-panel-endpoint');
+        add(row, 'span', 'unified-panel-label', 'Returns · ');
+        typeLink(row, output.type);
+      }
+      if (output.status) note(outgoing, `Status · ${output.status}`);
+      if (output.errors?.length) note(outgoing, `Errors · ${output.errors.join(', ')}`);
+      if (!output.type && !output.status && !output.errors?.length) note(outgoing, 'No output was recorded.');
+      const operations = Array.isArray(journeyEndpoint.store) ? journeyEndpoint.store : [];
+      if (operations.length) {
+        const stores = section('Store operations');
+        const storeList = add(stores, 'ul', 'unified-doc-list');
+        capped(storeList, operations, (operation, host) => {
+          const row = add(host, 'li', 'unified-proof-file');
+          add(row, 'span', 'unified-doc-status', String(operation.op));
+          row.append(' ' + (nodes.get(operation.store)?.title ??
+            String(operation.store).replace(/^box:@runtime\//u, '')));
+          location(row, '', operation.file, operation.line);
+        }, 5);
+      }
+      return;
+    }
     const activeEdge = (graph.edges || []).find(edge => edge.id === edgeSelection);
     if (activeEdge) {
       heading(panel, edgeLabels(activeEdge, true).full);
@@ -2690,6 +2871,20 @@
         note(missing, 'No functions or classes found, so calls to and from these files are not recorded.');
         capped(missing, node.unanalysedFiles, (file, host) => location(host, '', file, 1, node.revisionSide));
       }
+      const methodOrder = { GET: 0, POST: 1, PUT: 2, PATCH: 3, DELETE: 4 };
+      const handles = (Array.isArray(journeyData?.byBox?.[node.id]?.handles) ? journeyData.byBox[node.id].handles : [])
+        .filter(id => endpointsById.has(id))
+        .sort((a, b) => {
+          const x = endpointsById.get(a), y = endpointsById.get(b);
+          return (y.clients?.length ? 1 : 0) - (x.clients?.length ? 1 : 0) || String(x.path).localeCompare(String(y.path)) ||
+            (methodOrder[x.method] ?? 9) - (methodOrder[y.method] ?? 9);
+        });
+      if (handles.length && openJourney) {
+        const data = fold(code, 'Data journeys', handles.length);
+        capped(data, handles, (id, host) => host.append(button(id, () => openJourney(id), 'unified-panel-link unified-journey-open')), 3);
+      } else if (journeys?.error && openJourney) {
+        note(fold(code, 'Data journeys'), journeys.error);
+      }
       if (scoped) note(code, 'Select a box inside to list its arrows with their evidence.');
       else renderRelations(code, node);
 
@@ -2751,6 +2946,18 @@
       const proofText = [own ? plural(own, 'primary test file') + (parts ? ` · ${parts} more in its parts` : '') :
         parts ? plural(parts, 'primary test file') + ' in its parts' : 'No test file targets this box.', node.supportFiles?.length && plural(node.supportFiles.length, 'test support file')]
         .filter(Boolean).join(' · ');
+      const dataInfo = journeyData?.byBox?.[node.id];
+      // A few type names say more than a count; many names say less (they read like a random alphabetical sample).
+      const names = list => {
+        const all = Array.isArray(list) ? list : [];
+        return all.length <= 3 ? all.join(', ') : `${all.length} types`;
+      };
+      const dataParts = dataInfo ? [dataInfo.inTypes?.length && `in ${names(dataInfo.inTypes)}`,
+        dataInfo.outTypes?.length && `out ${names(dataInfo.outTypes)}`, dataInfo.writes && `writes ${dataInfo.writes}`,
+        dataInfo.reads && `reads ${dataInfo.reads}`].filter(Boolean) : [];
+      if (dataInfo?.handles?.length > 3 || (!dataParts.length && dataInfo?.handles?.length)) {
+        dataParts.unshift(plural(dataInfo.handles.length, 'endpoint'));
+      }
       const rows = [['Intent', documentParts.length ? documentParts.join(' · ') : 'No document describes this box.', intentSection],
         ['Code', codeText, code], ['Proof', proofText, proof]];
       rows.forEach(([label, text, target], index) => {
@@ -2761,6 +2968,7 @@
         const glyph = element('span', `unified-mark unified-mark-${label.toLowerCase()} is-${marks[index][1]}`);
         glyph.setAttribute('aria-hidden', 'true');
         row.append(glyph, element('strong', '', label), element('span', '', ' ' + text));
+        if (label === 'Code' && dataParts.length) row.append(element('span', 'unified-summary-data', 'Data · ' + dataParts.join(' · ')));
         summary.append(row);
       });
     }

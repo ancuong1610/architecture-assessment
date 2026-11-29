@@ -816,3 +816,43 @@ test('askContext hands Ask the map on screen with its fingerprints, and nothing 
   tab.dispose();
   assert.equal(tab.askContext(), undefined);
 });
+
+test('journeys reply once per fingerprint from cache, report a stale fingerprint and refuse comparisons', async t => {
+  const { tab, ready, write, messages } = await fixture(t);
+  await write(analysisPath, analysis);
+  await write('web/handlers.js', '\n'.repeat(6) + ' route();');
+  await ready();
+  const { analysisFingerprint, modelFingerprint } = messages.at(-1);
+  const fingerprint = { analysisFingerprint, modelFingerprint };
+  const replies = () => messages.filter(message => message.type === 'unified-journeys');
+  await tab.receive({ type: 'unified-journeys', fingerprint });
+  await tab.receive({ type: 'unified-journeys', fingerprint });
+  assert.equal(replies().length, 2);
+  assert.deepEqual(replies()[0].fingerprint, fingerprint);
+  assert.deepEqual(replies()[0].dataJourneys.endpoints, []);
+  assert.equal(typeof replies()[0].dataJourneys.coverage.reason, 'string');
+  assert.equal(replies()[1].dataJourneys, replies()[0].dataJourneys);
+  await tab.receive({ type: 'unified-journeys', fingerprint: { analysisFingerprint: 'old', modelFingerprint } });
+  assert.equal(replies().at(-1).error, 'stale');
+  assert.equal(replies().at(-1).dataJourneys, undefined);
+});
+
+test('journeys are refused for a comparison and for an imported map', async t => {
+  const { tab, ready, write, messages, vscode, root } = await fixture(t);
+  await write(analysisPath, analysis);
+  await ready();
+  const { analysisFingerprint, modelFingerprint } = messages.at(-1);
+  const request = { type: 'unified-journeys', fingerprint: { analysisFingerprint, modelFingerprint } };
+  const refusal = 'Data journeys are available for the local map only.';
+  await write('other/analysis.json', analysis);
+  await tab.importAnalysis(path.join(root, 'other/analysis.json'));
+  await tab.receive(request);
+  assert.equal(messages.at(-1).error, refusal);
+  await tab.useLocal();
+  vscode.window.showOpenDialog = async () => [{ fsPath: path.join(root, 'other/analysis.json') }];
+  await tab.receive({ type: 'unified-compare' });
+  await tab.receive(request);
+  assert.equal(messages.at(-1).type, 'unified-journeys');
+  assert.equal(messages.at(-1).error, refusal);
+  assert.equal(messages.at(-1).dataJourneys, undefined);
+});
