@@ -53,6 +53,54 @@ function button(label, action, className = 'button') {
   return control
 }
 
+// Below 760 px the header actions fold into one menu so the map keeps most of the height.
+const narrowQuery = '(max-width: 759px)'
+function narrowHeader() {
+  return typeof window.matchMedia === 'function' ? window.matchMedia(narrowQuery).matches : window.innerWidth < 760
+}
+
+function moreMenu(items) {
+  const wrap = element('div', 'actions-more')
+  const toggle = button('More ▾', () => setOpen(menu.hidden, menu.hidden))
+  toggle.setAttribute('aria-haspopup', 'menu')
+  toggle.setAttribute('aria-expanded', 'false')
+  const menu = element('div', 'actions-menu')
+  menu.setAttribute('role', 'menu')
+  menu.setAttribute('aria-label', 'More actions')
+  menu.hidden = true
+  const entries = items.map(({ label, action, disabled }) => {
+    const entry = button(label, () => {
+      setOpen(false, true)
+      action()
+    }, 'button actions-menu-item')
+    entry.setAttribute('role', 'menuitem')
+    entry.disabled = disabled
+    return entry
+  })
+  menu.append(...entries)
+  function setOpen(open, focusFirst) {
+    menu.hidden = !open
+    toggle.setAttribute('aria-expanded', String(open))
+    if (open && focusFirst) entries.find(entry => !entry.disabled)?.focus()
+    else if (!open) toggle.focus()
+  }
+  menu.addEventListener('keydown', event => {
+    const enabled = entries.filter(entry => !entry.disabled)
+    const at = enabled.indexOf(document.activeElement)
+    if (event.key === 'Escape') {
+      event.preventDefault?.()
+      setOpen(false, true)
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault?.()
+      const step = event.key === 'ArrowDown' ? 1 : -1
+      enabled[(at + step + enabled.length) % enabled.length]?.focus()
+    } else if (event.key === 'Home') enabled[0]?.focus()
+    else if (event.key === 'End') enabled.at(-1)?.focus()
+  })
+  wrap.append(toggle, menu)
+  return wrap
+}
+
 function send(type, data = {}) {
   vscode.postMessage({ type, ...data })
 }
@@ -283,33 +331,39 @@ function render() {
   }
   title.append(meta)
   const actions = element('div', 'actions')
-  const refresh = button('Refresh', () => send('refresh'))
-  const importMap = button('Import map', () => send('import'))
+  const items = []
+  const add = (label, action, disabled = false) => items.push({ label, action, disabled })
   const unifiedArchitecture = state.tab === 'architecture' && !showLegacyArchitecture && unifiedView?.hasModel()
-  const copy = button(snapshot?.origin === 'CodeBoarding provider analysis' ? 'Copy map context' : 'Copy agent prompt', () => send('copy'))
-  copy.disabled = !snapshot
-  if (state.tab !== 'git') actions.append(refresh)
+  if (state.tab !== 'git') add('Refresh', () => send('refresh'))
   if (unifiedArchitecture) {
-    actions.append(button('Re-analyse', () => send('unified-analyze')))
+    add('Re-analyse', () => send('unified-analyze'))
     if (snapshot?.intent && (snapshot.system || legacyArchitecture())) {
-      actions.append(button('Last turn', () => {
+      add('Last turn', () => {
         showLegacyArchitecture = true
         state.lastTurnVisible = true
         render()
-      }))
+      })
     }
   } else if (state.tab === 'architecture' && unifiedView?.hasModel()) {
-    actions.append(button('Show unified map', () => {
+    add('Show unified map', () => {
       showLegacyArchitecture = false
       render()
-    }))
+    })
   }
-  actions.append(importMap)
-  actions.append(button('Architecture history', () => send('open-history')))
+  add('Import map', () => send('import'))
+  add('Architecture history', () => send('open-history'))
   if (snapshot?.origin?.startsWith('CodeBoarding') || unifiedImport) {
-    actions.append(button('Use local map', () => send('local')))
+    add('Use local map', () => send('local'))
   }
-  actions.append(copy)
+  add(snapshot?.origin === 'CodeBoarding provider analysis' ? 'Copy map context' : 'Copy agent prompt', () => send('copy'), !snapshot)
+  if (narrowHeader()) actions.append(moreMenu(items))
+  else {
+    for (const { label, action, disabled } of items) {
+      const control = button(label, action)
+      control.disabled = disabled
+      actions.append(control)
+    }
+  }
   header.append(title, actions)
   app.append(header)
 
@@ -1233,7 +1287,12 @@ window.addEventListener('keydown', event => {
       (showLegacyArchitecture || !unifiedView?.hasModel())) architecture.key(event)
   if (state.tab === 'git') gitView.key(event)
 })
+let wasNarrow = narrowHeader()
 window.addEventListener('resize', () => {
+  if (narrowHeader() !== wasNarrow) {
+    wasNarrow = narrowHeader()
+    render()
+  }
   if (state.tab === 'architecture' && state.snapshot?.system &&
       (showLegacyArchitecture || !unifiedView?.hasModel())) architecture.fit()
   if (state.tab === 'git') gitView.fit()

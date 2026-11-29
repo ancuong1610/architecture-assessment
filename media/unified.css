@@ -74,6 +74,8 @@
 .unified-legend-body { display: flex; flex-direction: column; flex: 1 0 100%; gap: 6px; }
 .unified-legend-body[hidden] { display: none; }
 .unified-caption { margin: 0; font-size: 12px; overflow-wrap: anywhere; }
+.unified-status-line { margin: 0; font-size: 12px; color: var(--quiet); }
+.unified-status-line[hidden] { display: none; }
 .unified-edge-key { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; padding: 0; list-style: none; font-size: 11px; }
 .unified-edge-key li { display: flex; align-items: center; gap: 4px; }
 .unified-edge-key li::before { content: ''; width: 16px; border-top: 2px solid currentColor; }
@@ -148,6 +150,13 @@
 }
 .unified-card:focus-within { z-index: 2; }
 .unified-card.unified-frame { align-items: flex-start; }
+/* The frame itself stays transparent so child cards and arrows show; only the header block is opaque, so an arrow
+   that enters the frame from above passes behind the title, counts and caption instead of through them. */
+.unified-card.unified-frame > :is(.unified-card-copy, .unified-card-tools) {
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: var(--unified-bg);
+}
 .unified-card.unified-outside :is(.unified-box-title, .unified-kind) { color: var(--quiet); }
 .unified-card-copy { min-width: 0; flex: 1 1 auto; }
 .unified-card-heading { display: flex; align-items: flex-start; gap: 6px; }
@@ -323,6 +332,19 @@
    inspector scrolls on its own below it, so neither pushes the page out to thousands of pixels. */
 @media (max-width: 760px) {
   .unified-view { min-height: 0; overflow-y: auto; }
+  .unified-toolbar, .unified-tools { flex-wrap: nowrap; overflow-x: auto; }
+  .unified-tools > * { flex: none; }
+  /* Labelled controls collapse to a glyph; the text remains their accessible name and tooltip. */
+  .unified-tools [data-glyph] { font-size: 0; min-width: 32px; }
+  .unified-tools [data-glyph]::before { content: attr(data-glyph); font-size: 14px; }
+  .unified-tools label[data-glyph] select { font-size: 13px; }
+  .unified-caption {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+  }
   .unified-workspace {
     flex: 1 1 0;
     min-height: min(300px, 50dvh);

@@ -489,6 +489,29 @@ details.review-card[open] { border-inline-start-color: var(--accent); }
   .map-layout { grid-template-columns: minmax(0, 1fr); }
   .canvas { height: clamp(265px, 42vh, 400px); }
 }
+/* Header actions folded into one More menu below 760 px. */
+.actions-more { position: relative; }
+.actions-menu {
+  position: absolute;
+  inset-block-start: calc(100% + 4px);
+  inset-inline-end: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 180px;
+  padding: 4px;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: var(--paper);
+  box-shadow: 0 6px 18px rgb(0 0 0 / .22);
+}
+.actions-menu[hidden] { display: none; }
+.actions-menu-item { justify-content: flex-start; text-align: start; }
+@media (max-width: 760px) {
+  .masthead { flex-wrap: nowrap; padding-bottom: 6px; }
+  .masthead h1 { font-size: 18px; }
+}
 @media (max-width: 480px) {
   .button, .tab { min-height: 36px; }
   .change { grid-template-columns: minmax(0, 1fr); justify-items: start; }

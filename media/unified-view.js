@@ -729,6 +729,16 @@
     crumbs.setAttribute('aria-label', 'Map scope');
     const context = element('div', 'unified-context');
     const caption = element('p', 'unified-caption');
+    const statusLine = element('p', 'unified-status-line');
+    statusLine.setAttribute('role', 'status');
+    statusLine.hidden = true;
+    let statusTimer;
+    function flashStatus(text) {
+      statusLine.textContent = text;
+      statusLine.hidden = false;
+      clearTimeout(statusTimer);
+      statusTimer = setTimeout(() => { statusLine.hidden = true; }, 4000);
+    }
     const edgeKey = element('ul', 'unified-edge-key');
     edgeKey.setAttribute('aria-label', 'Static relation styles');
     for (const [kind, label] of [['call', 'Calls'], ['render', 'Renders'], ['reference', 'References'], ['inferred', 'Inferred']]) {
@@ -788,8 +798,18 @@
     const references = button('References', () => { showReferences = !showReferences; refresh(); });
     references.classList.add('unified-references');
     modeLabel.append(menu);
+    // Below 760 px the CSS shows the glyph in place of the text; the text stays as the accessible name and tooltip.
+    const fitButton = button('Fit', () => fit(undefined, { whole: true }));
+    const tourButton = button('Take a tour', startTour);
+    const glyphs = new Map([[compare, '⇄'], [swap, '⇅'], [stop, '■'], [references, '↗'], [fitButton, '⤢'], [tourButton, '?']]);
+    for (const [control, glyph] of glyphs) {
+      control.setAttribute('data-glyph', glyph);
+      control.title = control.textContent;
+    }
+    modeLabel.setAttribute('data-glyph', '≡');
+    modeLabel.title = 'Edge mode';
     controls.append(compare, swap, stop, modeLabel, references, icon('−', 'Zoom out', () => zoom(1 / 1.25)),
-      icon('+', 'Zoom in', () => zoom(1.25)), button('Fit', () => fit(undefined, { whole: true })), button('Take a tour', startTour));
+      icon('+', 'Zoom in', () => zoom(1.25)), fitButton, tourButton);
     toolbar.append(crumbs, controls);
     const workspace = element('div', 'unified-workspace');
     const board = element('div', 'unified-board');
@@ -827,7 +847,7 @@
     // The colour keys fold away; the comparison line (which sides, safe mode) stays visible while comparing.
     legendBody.append(edgeKey, markKey);
     context.append(legend);
-    root.append(toolbar, context, runtimeLegend, compareNotice, workspace);
+    root.append(toolbar, statusLine, context, runtimeLegend, compareNotice, workspace);
 
     const measure = document.createElement('canvas').getContext('2d');
     const resize = new ResizeObserver(() => {
@@ -998,6 +1018,7 @@
           open.map(node => `${trail(node.id)} (level ${level(node.id)} inside)`).join(', ') + '.';
       }
       if (graph.hiddenEdges.length) caption.textContent += ` +${graph.hiddenEdges.length} weaker relations hidden`;
+      caption.title = caption.textContent;
     }
 
     const viewStateOf = () => ({ expanded: [...expanded], scope: scope ?? null, selected: [...picked], edgeMode: mode,
@@ -1133,8 +1154,8 @@
       if (cy) cy.zoom({ level: cy.zoom() * factor, renderedPosition });
     }
 
-    // The Fit button shows the whole map (down to a floor zoom); automatic fits keep text readable.
-    const wholeMapZoom = 0.3;
+    // The Fit button shows the whole map (down to a floor zoom of 0.2); automatic fits keep text readable.
+    const wholeMapZoom = 0.2;
     function fit(id, { whole = false } = {}) {
       if (layoutKey !== placedKey || !canvas.clientWidth || !canvas.clientHeight) {
         pendingFit = { id, whole };
@@ -1150,6 +1171,14 @@
       if (!viewport) return;
       if (whole && viewport.zoom >= wholeMapZoom) {
         cy.viewport(viewport);
+        return;
+      }
+      if (whole && !frame) {
+        // Even the floor zoom cannot show everything: centre the bounding box at the floor and say how to move on.
+        cy.zoom(wholeMapZoom);
+        const bounds = cy.elements().renderedBoundingBox({ includeLabels: false, includeOverlays: false });
+        cy.panBy({ x: (canvas.clientWidth - bounds.w) / 2 - bounds.x1, y: (canvas.clientHeight - bounds.h) / 2 - bounds.y1 });
+        flashStatus('The map is larger than the view at the smallest zoom. Drag to pan or open a box as root.');
         return;
       }
       // A map only slightly taller than the canvas is shown whole instead of clipping its bottom box.

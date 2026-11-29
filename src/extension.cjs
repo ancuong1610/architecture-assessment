@@ -176,7 +176,13 @@ async function openHistory(context, selectedFolder) {
     const sides = await branchComparison(root, pair, { engine: config.get('codeboardingEngine', ''),
       pythonOptions: { pythonExecutable: config.get('pythonExecutable', '') }, ...options });
     options.signal.throwIfAborted();
-    await openPanel(context, 'map', folder, undefined, sides);
+    // Reuse the workspace's open map instead of adding a second map tab.
+    const open = [...unifiedTabs].filter(([, entry]) => entry.root === root && entry.isLocal());
+    const [existing, entry] = open.find(([, { panel }]) => panel.active) ?? open.at(-1) ?? [];
+    if (existing) {
+      entry.panel.reveal();
+      await existing.showComparison(sides, true);
+    } else await openPanel(context, 'map', folder, undefined, sides);
   }
   openHistoryPanel(vscode, context, root, historyDocument, { showArchitecture });
 }
@@ -593,7 +599,7 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
     engineOptions, initialComparison, globalState: context.globalState, workspaceState: context.workspaceState,
     onTourSeen: () => Promise.allSettled([...unifiedTabs.keys()].map(tab => tab.notifyTourSeen())),
     onAnalyze: () => vscode.commands.executeCommand(ANALYZE_CODEBOARDING, folder) }) : undefined;
-  if (unifiedTab) unifiedTabs.set(unifiedTab, { panel, isLocal: () => !importFile && unifiedTab.isLocal() });
+  if (unifiedTab) unifiedTabs.set(unifiedTab, { panel, root, isLocal: () => !importFile && unifiedTab.isLocal() });
   const saves = vscode.workspace.onDidSaveTextDocument(document => {
     if (document.uri.scheme !== 'file') return;
     const relative = path.relative(root, document.uri.fsPath);

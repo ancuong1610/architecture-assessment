@@ -93,10 +93,11 @@ class InspectorElement {
   get text() { return [this.textContent, ...this.children.map(child => child.text ?? child)].join(' '); }
 }
 
-function webview({ t, tourSeen = true, rememberTour, map = false, layoutError, mountError, legendOpen, rememberLegend } = {}) {
+function webview({ t, tourSeen = true, rememberTour, map = false, layoutError, mountError, legendOpen, rememberLegend, width } = {}) {
   const filename = require.resolve('../media/unified-view.js');
   const container = new InspectorElement('main');
   const window = new InspectorElement('window');
+  if (width) window.innerWidth = width;
   const document = new InspectorElement('document');
   document.createElement = tag => new InspectorElement(tag);
   const messages = [];
@@ -973,7 +974,7 @@ test('an unseen panel waits for the host flag and visibility before starting the
   await first.settled();
 });
 
-async function extensionHost(t, { seen = false, analysisOnDisk = true } = {}) {
+async function extensionHost(t, { seen = false, analysisOnDisk = true, stubs = {} } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), 'unified-view-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const analysisFile = path.join(root, '.codeboarding', 'analysis.json');
@@ -1041,6 +1042,7 @@ async function extensionHost(t, { seen = false, analysisOnDisk = true } = {}) {
   Module._load = function (id, ...args) {
     if (id === 'vscode') return vscode;
     const exports = load.call(this, id, ...args);
+    if (stubs[id]) return stubs[id](exports);
     if (id !== './cb-engine.cjs') return exports;
     return { ...exports, validateEngine: async () => 'test-engine', async runCodeBoarding(_root, { signal, onProgress }) {
       onProgress('Analyzing source');
@@ -1063,6 +1065,7 @@ async function extensionHost(t, { seen = false, analysisOnDisk = true } = {}) {
     return panel;
   };
   host.analyze = () => commands.get('architectureAssessment.analyzeCodeBoarding')();
+  host.command = id => commands.get(id)();
   return host;
 }
 
@@ -1242,18 +1245,17 @@ test('expanding fits only the frame when it exceeds the canvas, and collapse pre
 test('Fit caps title shrinkage and centres the selected box, and scope navigation fits again', async t => {
   const web = webview({ t });
   const { view, container } = web;
-  const nodes = Array.from({ length: 12 }, (_, i) => box('Box ' + i));
+  const nodes = Array.from({ length: 24 }, (_, i) => box('Box ' + i));
   nodes.push(box('Scope', ['Child']), box('Child', [], 'Scope'));
-  receiveModel(view, modelFor(nodes, [], nodes.slice(0, 12).map((node, i) => flow(node.id, nodes[i + 1].id))));
+  receiveModel(view, modelFor(nodes, [], nodes.slice(0, 24).map((node, i) => flow(node.id, nodes[i + 1].id))));
   await web.settled();
   assert.equal(web.cy.zoom(), 11 / 14);
   const frame = () => currentCard(container, 'Scope');
   frame().querySelector('.unified-box-title').dispatch('click');
   web.cy.zoom(0.5);
   byText(container, 'Fit').dispatch('click');
-  assert.equal(web.cy.zoom(), 11 / 14);
-  const { x, y } = web.cy.getElementById('Scope').renderedPosition();
-  assert.ok(Math.abs(x - 390) < 0.01 && Math.abs(y - 255) < 0.01);
+  assert.equal(web.cy.zoom(), 0.2, 'the whole map no longer fits above the 0.2 floor, so Fit stops at the floor');
+  assert.equal(container.querySelector('.unified-status-line').hidden, false);
   frame().querySelector('.unified-expand').dispatch('click');
   await web.settled();
   web.cy.zoom(0.5);
@@ -1333,7 +1335,7 @@ test('starting, swapping and stopping a comparison fit the map again', async t =
 test('expansion and Fit keep the header of a tall frame visible at readable zoom', async t => {
   const web = webview({ t });
   const { view, container } = web;
-  const children = Array.from({ length: 21 }, (_, i) => box('Child ' + i, [], 'Frame'));
+  const children = Array.from({ length: 40 }, (_, i) => box('Child ' + i, [], 'Frame'));
   receiveModel(view, modelFor([box('Frame', children.map(node => node.id)), ...children], [],
     children.slice(1).map((node, i) => flow(children[i].id, node.id))));
   await web.settled();
@@ -1344,7 +1346,7 @@ test('expansion and Fit keep the header of a tall frame visible at readable zoom
   assert.ok(Math.abs(expanded.x1) < 0.01 && Math.abs(expanded.y1) < 0.01, JSON.stringify(expanded));
   assert.equal(web.cy.zoom(), 11 / 14);
   currentCard(container, 'Frame').querySelector('.unified-box-title').dispatch('click');
-  byText(container, 'Fit').dispatch('click');
+  currentCard(container, 'Frame').querySelector('.unified-card-tools').find('button')[1].dispatch('click');
   const { y1, h } = web.cy.getElementById('Frame').renderedBoundingBox();
   assert.ok(h > 510);
   assert.ok(y1 >= 0 && y1 + 54 * web.cy.zoom() < 510);
@@ -1972,4 +1974,113 @@ test('an Ask answer bound to another map is not shown, and a new map drops a sta
   view.receive({ type: 'unified', model, analysisFingerprint: 'a2', modelFingerprint: 'm1' });
   await web.settled();
   assert.equal(container.find('aside')[0].querySelector('.unified-answer'), undefined);
+});
+
+test('the whole-map Fit floor is 0.2 and a map that still does not fit is centred with a transient hint', async t => {
+  const web = webview({ t });
+  const nodes = Array.from({ length: 400 }, (_, i) => box('Box ' + i));
+  receiveModel(web.view, modelFor(nodes, [], nodes.slice(1).map((node, i) => flow(nodes[i].id, node.id))));
+  await web.settled();
+  const status = web.container.querySelector('.unified-status-line');
+  assert.equal(status.hidden, true);
+  byText(web.container, 'Fit').dispatch('click');
+  const bounds = web.cy.elements().renderedBoundingBox({ includeLabels: false, includeOverlays: false });
+  assert.ok(web.cy.getFitViewport(web.cy.elements(), 38).zoom < 0.2, 'the fixture needs a zoom below the floor');
+  assert.equal(web.cy.zoom(), 0.2);
+  assert.ok(Math.abs((bounds.x1 + bounds.x2) / 2 - 390) < 1 && Math.abs((bounds.y1 + bounds.y2) / 2 - 255) < 1, JSON.stringify(bounds));
+  assert.equal(status.hidden, false);
+  assert.match(status.textContent, /The map is larger than the view at the smallest zoom\. Drag to pan or open a box as root\./);
+  const timer = [...web.timers.values()].find(item => item.delay === 4000);
+  assert.ok(timer, 'the hint clears after 4 s');
+  web.flushTimers();
+  assert.equal(status.hidden, true);
+});
+
+test('Fit shows a map whose whole-map zoom lies between 0.2 and 0.3 without a hint', async t => {
+  const web = webview({ t });
+  const nodes = Array.from({ length: 14 }, (_, i) => box('Box ' + i));
+  receiveModel(web.view, modelFor(nodes, [], nodes.slice(1).map((node, i) => flow(nodes[i].id, node.id))));
+  await web.settled();
+  const zoom = web.cy.getFitViewport(web.cy.elements(), 38).zoom;
+  assert.ok(zoom >= 0.2 && zoom < 0.3, 'fixture zoom ' + zoom);
+  byText(web.container, 'Fit').dispatch('click');
+  assert.ok(Math.abs(web.cy.zoom() - zoom) < 1e-9);
+  assert.equal(web.container.querySelector('.unified-status-line').hidden, true);
+});
+
+test('an expanded frame keeps only its header opaque in the canvas colour', () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', 'media', 'unified.css'), 'utf8');
+  const header = css.match(/\.unified-card\.unified-frame > :is\(\.unified-card-copy, \.unified-card-tools\) \{([^}]*)\}/)?.[1] ?? '';
+  assert.match(header, /background: var\(--unified-bg\)/);
+  assert.match(header, /padding: \d+px \d+px/);
+  assert.match(css, /--unified-bg: color-mix/);
+  assert.doesNotMatch(css, /\.unified-card\.unified-frame \{[^}]*background/, 'the frame itself stays transparent');
+});
+
+test('below 760 px the toolbar collapses to glyphs and the caption clamps to two lines', async t => {
+  const css = fs.readFileSync(path.join(__dirname, '..', 'media', 'unified.css'), 'utf8');
+  const narrow = css.match(/@media \(max-width: 760px\) \{([\s\S]*?)\n\}/)?.[1] ?? '';
+  assert.match(narrow, /\.unified-toolbar, \.unified-tools \{ flex-wrap: nowrap/);
+  assert.match(narrow, /\[data-glyph\]::before \{ content: attr\(data-glyph\)/);
+  assert.match(narrow, /line-clamp: 2/);
+  const web = webview({ t });
+  receiveModel(web.view, modelFor([box('Leaf')]));
+  await web.settled();
+  const caption = web.container.querySelector('.unified-caption');
+  assert.ok(caption.title && caption.title === caption.textContent, 'the full caption is the tooltip');
+  for (const label of ['Fit', 'Take a tour', 'References']) assert.equal(byText(web.container, label).title, label);
+});
+
+test('below 760 px the header actions fold into a keyboard-operable More menu', async t => {
+  const wide = webview({ t, map: true, width: 1000 });
+  assert.ok(byText(wide.container, 'Refresh') && !byText(wide.container, 'More ▾'));
+  const web = webview({ t, map: true, width: 540 });
+  const { container, messages } = web;
+  const more = byText(container, 'More ▾');
+  assert.ok(more, 'the More button exists');
+  const menu = container.querySelector('.actions-menu');
+  assert.equal(menu.hidden, true);
+  const items = menu.find('button');
+  assert.deepEqual(items.map(item => item.textContent), ['Refresh', 'Import map', 'Architecture history', 'Copy agent prompt']);
+  assert.equal(container.querySelector('.actions').find('button').length, items.length + 1, 'nothing else stays in the row');
+  more.dispatch('click');
+  assert.equal(menu.hidden, false);
+  assert.equal(items[0].focused, true, 'opening focuses the first action');
+  web.document.activeElement = items[0];
+  menu.dispatch('keydown', { key: 'ArrowDown' });
+  assert.equal(items[1].focused, true);
+  menu.dispatch('keydown', { key: 'Escape' });
+  assert.equal(menu.hidden, true);
+  assert.equal(more.focused, true);
+  more.dispatch('click');
+  items[2].dispatch('click');
+  assert.equal(menu.hidden, true);
+  assert.ok(messages.some(message => message.type === 'open-history'));
+});
+
+test('Open in map from History reveals the workspace map and compares there instead of opening a second tab', async t => {
+  const sides = { base: {}, head: {}, lines: [] };
+  const calls = [];
+  let history;
+  const host = await extensionHost(t, { stubs: {
+    './history-view.cjs': exports => ({ ...exports, openHistoryPanel: (_v, _c, _r, _d, options) => { history = options; } }),
+    './unified-compare.cjs': exports => ({ ...exports, branchComparison: async () => sides }),
+    './unified-tab.cjs': exports => ({ ...exports, createUnifiedTab(options) {
+      const tab = exports.createUnifiedTab(options);
+      tab.showComparison = async (...args) => { calls.push(args); };
+      return tab;
+    } })
+  } });
+  const map = await host.open();
+  await map.receive({ type: 'ready' });
+  await host.command('architectureAssessment.openHistory');
+  const options = { signal: new AbortController().signal };
+  await history.showArchitecture({ base: 'a', head: 'b' }, options);
+  assert.equal(host.panels.length, 1, 'no second map panel');
+  assert.equal(map.revealed, 1);
+  assert.deepEqual(calls, [[sides, true]]);
+  map.dispose();
+  await history.showArchitecture({ base: 'a', head: 'b' }, options);
+  assert.equal(host.panels.length, 2, 'with no map open a new one is created');
+  assert.deepEqual(host.errors, []);
 });
