@@ -5,7 +5,7 @@ const path = require('node:path');
 const { test } = require('node:test');
 const { repositoryFiles } = require('../src/analyze.cjs');
 const { snapshot } = require('../src/snapshot.cjs');
-const { analysesSource, collectSystemFacts } = require('../src/system-facts.cjs');
+const { analysesSource, collectSystemFacts, storeAdapterOperations, providerEndpoints } = require('../src/system-facts.cjs');
 const { buildSkeleton } = require('../src/system-model.cjs');
 
 async function fixture(t) {
@@ -94,4 +94,30 @@ test('owns an entry and client calls under src with the root React manifest', as
   const facts = await collectSystemFacts(root, graph, { repositoryFiles });
   assert.equal(facts.runtime.find(fact => fact.kind === 'client').unit, '.');
   assert.deepEqual(buildSkeleton(facts, graph).nodes.filter(node => node.kind === 'app').map(node => node.title), ['Dashboard app']);
+});
+
+test('store adapters are inferred from a store folder plus session operations, one row per function', () => {
+  const repository = [
+    'class Repo:', '    def get(self, id):', '        with self._driver.session() as session:',
+    '            session.execute_read(self._get, id)', '            session.execute_read(self._again, id)',
+    '    def put(self, item):', '        session.execute_write(self._put, item)', '    # session.run("x")'
+  ].join('\n');
+  const rows = storeAdapterOperations('backend/infra/neo4j/repo.py', repository);
+  assert.deepEqual(rows.map(row => [row.line, row.kind, row.rule, row.store]),
+    [[4, 'adapter', 'store folder + session operation', 'neo4j'], [7, 'adapter', 'store folder + session operation', 'neo4j']]);
+  assert.deepEqual(storeAdapterOperations('backend/infra/neo4j/models.py', 'class Node:\n    pass\n'), []);
+  assert.deepEqual(storeAdapterOperations('backend/infra/cache.py', repository), []);
+  assert.deepEqual(storeAdapterOperations('backend/tests/neo4j/test_repo.py', repository), []);
+  assert.deepEqual(storeAdapterOperations('backend/neo4j/README.md', repository), []);
+});
+
+test('provider endpoints are URL literals naming a provider host in code, excluding tests and docs', () => {
+  const hosts = new Set(['ollama']);
+  const code = 'class M:\n    def __init__(self, base_url: str = "http://ollama:11434"):\n        pass\n' +
+    'url = os.environ.get("X_URL", "https://ollama/api/chat")\nother = "http://elsewhere:80"\n# "http://ollama:1"\n';
+  assert.deepEqual(providerEndpoints('backend/m.py', code, hosts).map(row => [row.line, row.kind, row.rule]),
+    [[2, 'endpoint', 'URL to ollama in code'], [4, 'endpoint', 'URL to ollama in code']]);
+  assert.deepEqual(providerEndpoints('backend/m.py', 'x = "http://elsewhere:80"', hosts), []);
+  assert.deepEqual(providerEndpoints('backend/tests/test_m.py', code, hosts), []);
+  assert.deepEqual(providerEndpoints('docs/guide.md', code, hosts), []);
 });

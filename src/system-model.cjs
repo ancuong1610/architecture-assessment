@@ -423,7 +423,10 @@ function structuralEdges(facts, graph, cohorts) {
 }
 
 function boundedFlowEvidence(sites) {
-  const priority = site => site.kind === 'operation' || site.handler ? 2 : testFile.test(site.file) ? 0 : 1;
+  const priority = site => site.kind === 'adapter' ? 3 : site.kind === 'operation' || site.kind === 'endpoint' || site.handler ? 2 :
+    testFile.test(site.file) ? 0 : 1;
+  // Inferred adapter and endpoint rows get a fourth slot so they never evict the driver or handler rows.
+  const limit = sites.some(site => site.kind === 'adapter' || site.kind === 'endpoint') ? 4 : 3;
   const evidence = [];
   for (const site of sites) {
     const index = evidence.findIndex(other => other.file === site.file && other.line === site.line &&
@@ -432,7 +435,7 @@ function boundedFlowEvidence(sites) {
       if (priority(site) > priority(evidence[index])) evidence[index] = site;
       continue;
     }
-    if (evidence.length === 3) {
+    if (evidence.length === limit) {
       const lowest = Math.min(...evidence.map(priority));
       if (priority(site) <= lowest) continue;
       evidence.splice(evidence.findLastIndex(other => priority(other) === lowest), 1);

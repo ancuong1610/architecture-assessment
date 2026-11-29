@@ -9,7 +9,7 @@ const { git } = require('../src/snapshot.cjs');
 const { parseAnalysis } = require('../src/cb-analysis.cjs');
 const { composeUnified } = require('../src/unified-model.cjs');
 const { composeComparison } = require('../src/unified-compare.cjs');
-const { prepareUnifiedSide, attachTestFiles, attachUnanalysedFiles, ignoreMatcher, unifiedOverview, callSiteClassifier } = require('../src/unified-evidence.cjs');
+const { prepareUnifiedSide, attachTestFiles, attachUnanalysedFiles, ignoreMatcher, unifiedOverview, callSiteClassifier, refreshRuntimeEvidence } = require('../src/unified-evidence.cjs');
 const { analysis: fixture } = require('./fixtures/unified-map.cjs');
 
 async function repository(t) {
@@ -314,4 +314,32 @@ test('the ignore matcher follows the common gitignore forms', () => {
   const ignored = ignoreMatcher('# comment\nbuild/\n*.gen.ts\n/root-only.js\ndocs/**/draft.ts\n!keep.gen.ts\n');
   assert.deepEqual(['build/a.ts', 'x/build/b.ts', 'a.gen.ts', 'root-only.js', 'sub/root-only.js', 'docs/a/b/draft.ts',
     'keep.gen.ts', 'src/app.ts'].map(ignored), [true, true, true, true, false, true, false, false]);
+});
+
+test('runtime refresh adds inferred adapter and endpoint evidence to db and LLM flows', async () => {
+  const files = {
+    'api/infra/neo4j/repo.py': 'class Repo:\n    def get(self):\n        return self.session.execute_read(q)\n',
+    'api/infra/neo4j/types.py': 'class T:\n    pass\n',
+    'api/core/llm.py': 'URL = "http://ollama:11434"\n',
+    'api/tests/test_llm.py': 'URL = "http://ollama:11434"\n',
+    'api/other.py': 'URL = "http://example.org"\n',
+    'docker-compose.yml': 'services:\n  models:\n    image: ollama/ollama\n'
+  };
+  const node = (id, kind, extra = {}) => ({ id, kind, title: id.split('/').pop(), code: [], ...extra });
+  const model = { meta: { runtimeDetected: true, flowEvidenceVersion: 1 },
+    nodes: [node('box:@runtime/api', 'service', { code: Object.keys(files).filter(file => file.startsWith('api/')) }),
+      node('box:@runtime/neo4j', 'store'), node('box:@runtime/ollama', 'external', { runtimeEvidence: ['docker-compose.yml'] })],
+    edges: [{ from: 'box:@runtime/api', to: 'box:@runtime/neo4j', kind: 'db', evidence: [{ file: 'docker-compose.yml', line: 1 }] },
+      { from: 'box:@runtime/api', to: 'box:@runtime/ollama', kind: 'llm', evidence: [{ file: 'docker-compose.yml', line: 3 }] }] };
+  const before = JSON.stringify(model);
+  const refreshed = await refreshRuntimeEvidence('/unused', model, async file => files[file], undefined);
+  assert.equal(JSON.stringify(model), before);
+  assert.deepEqual(refreshed.edges[0].evidence, [
+    { file: 'docker-compose.yml', line: 1 },
+    { file: 'api/infra/neo4j/repo.py', line: 3, kind: 'adapter', rule: 'store folder + session operation' }]);
+  assert.deepEqual(refreshed.edges[1].evidence, [
+    { file: 'docker-compose.yml', line: 3 },
+    { file: 'api/core/llm.py', line: 1, kind: 'endpoint', rule: 'URL to ollama in code' }]);
+  const again = await refreshRuntimeEvidence('/unused', refreshed, async file => files[file], undefined);
+  assert.equal(again, refreshed);
 });

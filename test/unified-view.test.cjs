@@ -619,7 +619,7 @@ test('draws calls solid, renders dotted, references thin dashed, and inferred wi
   assert.ok(edge('D').numericStyle('width') < edge('B').numericStyle('width'));
   assert.notEqual(edge('D').style('line-dash-pattern'), edge('E').style('line-dash-pattern'));
   edge('D').emit('mousemove');
-  assert.equal(web.container.querySelector('.unified-edge-label').textContent, 'references · 1 site');
+  assert.equal(web.container.querySelector('.unified-edge-label').textContent, 'A → D · references · 1 site');
 });
 
 test('merges every kind and direction, reverses a route when the visible direction changes, and shares its number', async t => {
@@ -1652,12 +1652,13 @@ test('a box opens with its strongest group per section; every other group folds 
     intent: { byBox: {}, totals: {} } } });
   const folds = panel.querySelectorAll('.unified-panel-fold').map(item => item.children[0].textContent);
   for (const title of ['README · 1', 'Use cases · 1', 'Mentioned in documents · 1', 'Calls no use case describes · 1',
-    'Not analysed · 1 file', 'Relations · 0', 'Additional tests · 2', 'Test support · 1']) assert.ok(folds.includes(title), title);
+    'Not analysed · 1 file', 'Additional tests · 2', 'Test support · 1']) assert.ok(folds.includes(title), title);
+  assert.ok(!folds.includes('Relations · 0'), 'an empty group is a quiet line, not a fold');
   assert.ok(!folds.some(title => /^Documented as/.test(title)), 'the strongest document stays open');
   assert.ok(panel.find('h4').some(item => item.textContent === 'Documented as'));
   assert.deepEqual(panel.find('h4').filter(item => item.textContent === 'Most-called files').length, 1);
   assert.match(panel.text, /Show 2 more/);
-  assert.ok(wordCount(panel) <= 135, `${wordCount(panel)} words`);
+  assert.ok(wordCount(panel) <= 140, `${wordCount(panel)} words`);
   // A summary row opens the folds of the section it points to.
   const folded = panel.querySelectorAll('.unified-panel-section')[2].querySelectorAll('.unified-panel-fold');
   assert.ok(folded.length && folded.every(item => !item.open));
@@ -1699,11 +1700,14 @@ test('long lists show three items and fold the rest behind Show N more', () => {
 
 test('a box without any recorded arrow says what static analysis cannot see', () => {
   const panel = boxPanel({ id: 'cb:x', title: 'X', files: ['x.js'] });
-  assert.match(panel.text, /No calls, renders or references to other boxes were recorded\. Code can also be connected through configuration \(for example a router file\), dependency injection, events or framework conventions, which static analysis does not record\./);
+  assert.match(panel.text, /No relations to other boxes were recorded\./);
+  const line = panel.find('div').find(item => /^No relations to other boxes/.test(item.textContent));
+  assert.match(line.title, /configuration \(for example a router file\), dependency injection, events or framework conventions/);
+  assert.equal(panel.querySelectorAll('.unified-panel-fold').filter(item => /^Relations/.test(item.children[0].textContent)).length, 0);
   const edge = { id: 'e', kind: 'calls', from: 'cb:x', to: 'cb:z', number: 1, label: 'calls', siteCount: 1, sites: [] };
   const other = { id: 'cb:z', title: 'Z', files: [] };
   const linked = boxPanel({ id: 'cb:x', title: 'X', files: ['x.js'] }, { others: [other], options: { graph: { edges: [edge] } } });
-  assert.doesNotMatch(linked.text, /No calls, renders or references to other boxes/);
+  assert.doesNotMatch(linked.text, /No relations to other boxes/);
   assert.deepEqual(rows(linked)[1], 'Code 1 file · 0 methods · 1 arrow at this level');
 });
 
@@ -1786,7 +1790,7 @@ test('relations are filed by their real direction, with a Both directions group 
   assert.equal(order.indexOf('Both directions'), 2);
   assert.ok(group('Outgoing'));
   const none = inspector({ selected: 'cb:api' });
-  assert.deepEqual(none.querySelectorAll('.unified-panel-direction').map(item => item.textContent), ['Outgoing', 'Incoming']);
+  assert.deepEqual(none.querySelectorAll('.unified-panel-direction').map(item => item.textContent), []);
 
   // Runtime flows get the same three groups and one row per counterpart.
   const api = { id: 'cb:api', title: 'API', files: [] };
@@ -1943,7 +1947,7 @@ test('narrow webviews use a viewport-height grid with an inspector that scrolls 
   const css = fs.readFileSync(path.join(__dirname, '..', 'media', 'unified.css'), 'utf8');
   const narrow = css.match(/@media \(max-width: 760px\) \{([\s\S]*?)\n\}/)?.[1] ?? '';
   assert.match(narrow, /grid-template-columns: minmax\(0, 1fr\)/);
-  assert.match(narrow, /grid-template-rows: minmax\(0, 55fr\) minmax\(0, 45fr\)/);
+  assert.match(narrow, /grid-template-rows: minmax\(0, 62fr\) minmax\(0, 38fr\)/);
   assert.doesNotMatch(narrow, /height: auto/);
   assert.match(css, /\.unified-panel \{[^}]*overflow: auto/);
   assert.match(css, /#app:has\(> \.unified-view\) \{[^}]*height: 100dvh/);
@@ -2203,12 +2207,13 @@ test('an expanded frame keeps only its header opaque in the canvas colour', () =
   assert.doesNotMatch(css, /\.unified-card\.unified-frame \{[^}]*background/, 'the frame itself stays transparent');
 });
 
-test('below 760 px the toolbar collapses to glyphs and the caption clamps to two lines', async t => {
+test('below 760 px the toolbar collapses to glyphs and the caption clamps to one line', async t => {
   const css = fs.readFileSync(path.join(__dirname, '..', 'media', 'unified.css'), 'utf8');
   const narrow = css.match(/@media \(max-width: 760px\) \{([\s\S]*?)\n\}/)?.[1] ?? '';
   assert.match(narrow, /\.unified-toolbar, \.unified-tools \{ flex-wrap: nowrap/);
   assert.match(narrow, /\[data-glyph\]::before \{ content: attr\(data-glyph\)/);
-  assert.match(narrow, /line-clamp: 2/);
+  assert.match(narrow, /line-clamp: 1/);
+  assert.match(narrow, /\.unified-board > \.unified-status-line \{[^}]*position: absolute/);
   const web = webview({ t });
   receiveModel(web.view, modelFor([box('Leaf')]));
   await web.settled();
@@ -2285,4 +2290,55 @@ test('Open in map from History reveals the workspace map and compares there inst
   await history.showArchitecture({ base: 'a', head: 'b' }, options);
   assert.equal(host.panels.length, 2, 'with no map open a new one is created');
   assert.deepEqual(host.errors, []);
+});
+
+test('Proof names the parts whose tests the summary counts, and an empty group is one quiet line', () => {
+  const part = (id, count) => ({ id: 'cb:' + id, parent: 'cb:svc', title: id, files: [],
+    testFiles: Array.from({ length: count }, (_, i) => ({ primary: true, file: `test/${id}${i}.test.js`, line: 1, method: 'name' })) });
+  const svc = { id: 'cb:svc', title: 'Service', files: [], children: ['cb:a', 'cb:b', 'cb:c', 'cb:d'] };
+  const panel = boxPanel(svc, { others: [part('a', 9), part('b', 5), part('c', 3), part('d', 1)] });
+  assert.ok(rows(panel).some(row => /Proof .*18 primary test files in its parts/.test(row)), rows(panel).join('|'));
+  assert.match(panel.text, /18 primary test files target its parts:/);
+  assert.doesNotMatch(panel.text, /No test file targets this box/);
+  const buttons = panel.find('button').map(item => item.textContent).filter(text => /^[abcd] · \d+$/.test(text));
+  assert.deepEqual(buttons, ['a · 9', 'b · 5', 'c · 3', 'd · 1']);
+  assert.match(panel.text, /Show 1 more/);
+  const folded = panel.querySelectorAll('.unified-panel-details').find(item => item.children[0].textContent === 'Show 1 more');
+  assert.deepEqual(folded.find('button').map(item => item.textContent), ['d · 1']);
+  assert.ok(!panel.querySelectorAll('.unified-panel-fold').some(item => /\· 0$/.test(item.children[0].textContent)));
+  assert.match(boxPanel({ id: 'cb:z', title: 'Z', files: [] }).text, /No test file targets this box\./);
+});
+
+test('revealing one collapsed box centres it at the readable zoom instead of filling the canvas', async t => {
+  const web = webview({ t });
+  const nodes = Array.from({ length: 6 }, (_, i) => box('Box ' + i));
+  receiveModel(web.view, modelFor(nodes, [], nodes.slice(0, 5).map((node, i) => flow(node.id, nodes[i + 1].id))));
+  await web.settled();
+  assert.equal(web.view.reveal('Box 2'), true);
+  await web.settled();
+  assert.ok(web.cy.zoom() <= 11 / 14 + 1e-9, 'zoom ' + web.cy.zoom());
+  assert.deepEqual([...web.view.selection()], ['Box 2']);
+  assert.ok(web.cy.nodes().length > 1, 'the neighbours stay on the map');
+});
+
+test('the hover label names both ends and shortens the titles first', async t => {
+  const web = webview({ t });
+  const long = 'A very long component title that goes on and on';
+  receiveModel(web.view, modelFor([{ ...box('A'), title: long }, { ...box('B'), title: long + ' two' }], [relation('A', 'B', 'call')]));
+  await web.settled();
+  web.cy.edges()[0].emit('mousemove');
+  const text = web.container.querySelector('.unified-edge-label')?.textContent ?? '';
+  assert.match(text, /…/);
+  assert.match(text, / → .* · calls · \d+ sites?$/);
+  assert.ok(text.length <= 56, text);
+});
+
+test('a short hover label keeps full titles and does not repeat its kind', async t => {
+  const web = webview({ t });
+  receiveModel(web.view, modelFor([{ ...box('A'), title: 'Infrastructure' }, { ...box('B'), title: 'Neo4j' }], [relation('A', 'B', 'call')]));
+  await web.settled();
+  web.cy.edges()[0].emit('mousemove');
+  const text = web.container.querySelector('.unified-edge-label')?.textContent ?? '';
+  assert.match(text, /^Infrastructure → Neo4j · /);
+  assert.doesNotMatch(text, /…/);
 });

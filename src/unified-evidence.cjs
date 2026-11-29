@@ -9,7 +9,7 @@ const { localGit } = require('./architecture-history.cjs');
 const { readSource } = require('./polyglot.cjs');
 const { readBaselineText } = require('./git-evidence.cjs');
 const { commonFolder, gitInventory, localInventory, markdownLines, readmeParagraph, OVERVIEW_READMES } = require('./doc-structure.cjs');
-const { httpHandler, neo4jOperations, testFile } = require('./system-facts.cjs');
+const { httpHandler, neo4jOperations, storeAdapterOperations, providerEndpoints, testFile } = require('./system-facts.cjs');
 const { boundedFlowEvidence } = require('./system-model.cjs');
 const { isNamedTest, testDirectory, evidenceOnlyFile } = require('./unified-model.cjs');
 
@@ -127,15 +127,42 @@ function callSiteClassifier(file, text) {
   };
 }
 
+const composeName = /(?:^|\/)(?:docker-)?compose(?:\.[\w-]+)?\.ya?ml$/i;
+const providerKinds = new Set(['db', 'llm', 'queue', 'storage']);
+
+// Host names that mean this provider: its box name and title plus compose services running its image.
+async function providerHosts(node, read) {
+  const name = node.id.slice(runtimePrefix.length).toLowerCase();
+  const hosts = new Set([name, String(node.title ?? '').toLowerCase(), ...(node.tech ?? []).map(tech => String(tech).toLowerCase())]);
+  hosts.delete('');
+  for (const file of node.runtimeEvidence ?? []) {
+    const text = composeName.test(file) && await read(file);
+    if (!text) continue;
+    for (const block of text.split(/^(?=  [\w.-]+:[ \t]*$)/m)) {
+      const service = /^  ([\w.-]+):[ \t]*$/m.exec(block)?.[1];
+      if (service && new RegExp('^\\s+image:\\s*\\S*\\b' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'm').test(block)) {
+        hosts.add(service.toLowerCase());
+      }
+    }
+  }
+  return hosts;
+}
+
 async function refreshRuntimeEvidence(root, model, read, pythonOptions, signal) {
-  if (model?.meta?.runtimeDetected !== true || model.meta.flowEvidenceVersion === 1) return model;
+  if (model?.meta?.runtimeDetected !== true) return model;
   const nodes = new Map(model.nodes.map(node => [node.id, node]));
-  const neo4j = model.edges.filter(edge => edge.kind === 'db' && edge.to === runtimePrefix + 'neo4j' &&
-    !edge.evidence?.some(site => site.kind === 'operation'));
+  const has = (edge, kind) => edge.evidence?.some(site => site.kind === kind);
+  const neo4j = model.edges.filter(edge => edge.kind === 'db' && edge.to === runtimePrefix + 'neo4j' && !has(edge, 'operation'));
+  const adapters = model.edges.filter(edge => edge.kind === 'db' && nodes.get(edge.to)?.kind === 'store' && !has(edge, 'adapter'));
+  const endpoints = model.edges.filter(edge => providerKinds.has(edge.kind) && ['store', 'external'].includes(nodes.get(edge.to)?.kind) &&
+    !has(edge, 'endpoint'));
   const http = model.edges.filter(edge => edge.kind === 'http' && nodes.get(edge.to)?.kind === 'service' &&
     edge.evidence?.some(site => !site.handler && site.side !== 'to' && localPath(site.file)));
-  if (!neo4j.length && !http.length) return model;
+  if (!neo4j.length && !adapters.length && !endpoints.length && !http.length) return model;
   const replacements = new Map();
+  const extend = (edge, sites) => {
+    if (sites.length) replacements.set(edge, boundedFlowEvidence([...(replacements.get(edge) ?? edge.evidence ?? []), ...sites]));
+  };
   for (const edge of neo4j) {
     const operationSites = [];
     for (const file of nodes.get(edge.from)?.code ?? []) {
@@ -144,7 +171,32 @@ async function refreshRuntimeEvidence(root, model, read, pythonOptions, signal) 
       if (text === undefined) continue;
       for (const line of neo4jOperations(text)) operationSites.push({ file, line, kind: 'operation' });
     }
-    if (operationSites.length) replacements.set(edge, boundedFlowEvidence([...(edge.evidence ?? []), ...operationSites]));
+    extend(edge, operationSites);
+  }
+  for (const edge of adapters) {
+    const store = (nodes.get(edge.to).id.slice(runtimePrefix.length).toLowerCase().replace(/^postgresql$/, 'postgres')
+      .replace(/^mongo$/, 'mongodb'));
+    const sites = [];
+    for (const file of nodes.get(edge.from)?.code ?? []) {
+      if (!/\/(?:neo4j|postgres(?:ql)?|redis|mongo(?:db)?|mysql|mariadb)\//i.test('/' + file) || !sourcePath.test(file)) continue;
+      const text = await read(file);
+      if (text === undefined) continue;
+      // The first operation per file is enough to locate the adapter; the rest would crowd out driver creation.
+      const [first] = storeAdapterOperations(file, text).filter(row => row.store === store);
+      if (first) sites.push({ file: first.file, line: first.line, kind: first.kind, rule: first.rule });
+    }
+    extend(edge, sites);
+  }
+  for (const edge of endpoints) {
+    const hosts = await providerHosts(nodes.get(edge.to), read);
+    const perFile = [];
+    for (const file of nodes.get(edge.from)?.code ?? []) {
+      if (!sourcePath.test(file) || testFile.test(file)) continue;
+      const text = await read(file);
+      if (text !== undefined) perFile.push(providerEndpoints(file, text, hosts));
+    }
+    // One location per file first, so the bounded evidence spans the code that holds endpoints.
+    extend(edge, [...perFile.map(rows => rows.slice(0, 1)), ...perFile.map(rows => rows.slice(1))].flat());
   }
   if (http.length) {
     const graph = await sourceGraph(root, pythonOptions, { signal }).catch(() => undefined);
@@ -545,4 +597,4 @@ async function attachUnanalysedFiles(unified, { root, commit, analysis } = {}) {
 
 const evidenceSourcePath = file => sourcePath.test(file) || isNamedTest(file) || reportPath.test(file);
 
-module.exports = { prepareUnifiedSide, attachTestFiles, attachUnanalysedFiles, ignoreMatcher, unifiedOverview, sourceHash, callSiteClassifier, evidenceSourcePath };
+module.exports = { refreshRuntimeEvidence, prepareUnifiedSide, attachTestFiles, attachUnanalysedFiles, ignoreMatcher, unifiedOverview, sourceHash, callSiteClassifier, evidenceSourcePath };

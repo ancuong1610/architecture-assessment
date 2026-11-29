@@ -57,6 +57,43 @@ function classify(module) {
 
 const withoutPythonBlocks = text => text.replace(/("""|''')[\s\S]*?\1/g, literal => literal.replace(/[^\n]/g, ' '));
 
+const storeFolders = { neo4j: 'neo4j', postgres: 'postgres', postgresql: 'postgres', redis: 'redis', mongo: 'mongodb',
+  mongodb: 'mongodb', mysql: 'mysql', mariadb: 'mariadb' };
+const sessionCall = /(?<![\w.])((?:self\.)?_?(?:session|tx|transaction|driver))\.(execute_write|execute_read|run|execute|execute_query)\s*\(/g;
+const functionStart = /^[ \t]*(?:(?:async[ \t]+)?def[ \t]+\w+|(?:export[ \t]+)?(?:async[ \t]+)?function\b|(?:async[ \t]+)?\w+[ \t]*\([^)]*\)[ \t]*(?::[^{]+)?\{[ \t]*$)/;
+
+// Inferred: a file under a store-named folder that runs session or transaction operations is that store's adapter.
+function storeAdapterOperations(file, text) {
+  if (testFile.test(file) || document.test(file) || !/\.(?:py|[cm]?[jt]s|[jt]sx)$/i.test(file)) return [];
+  const store = file.split('/').slice(0, -1).map(segment => storeFolders[segment.toLowerCase()]).find(Boolean);
+  if (!store) return [];
+  const python = /\.py$/i.test(file);
+  const code = (python ? withoutPythonBlocks(text) : text).replace(python ? /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|#[^\n]*/g :
+    /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\/\/[^\n]*/g, literal => literal.replace(/[^\n]/g, ' '));
+  const rows = [];
+  let fn = 0;
+  code.split('\n').forEach((line, index) => {
+    if (functionStart.test(line)) fn = index + 1;
+    sessionCall.lastIndex = 0;
+    if (sessionCall.test(line) && !rows.some(row => row.fn === fn)) rows.push({ fn, line: index + 1 });
+  });
+  return rows.slice(0, 3).map(({ line }) => ({ file, line, kind: 'adapter', rule: 'store folder + session operation', store }));
+}
+
+// Inferred: an http(s) string literal naming a provider host is that provider's endpoint.
+function providerEndpoints(file, text, hosts) {
+  if (testFile.test(file) || document.test(file) || !hosts?.size || !/\.(?:py|[cm]?[jt]s|[jt]sx)$/i.test(file)) return [];
+  const rows = [];
+  withoutPythonBlocks(text).split('\n').forEach((line, index) => {
+    if (/^\s*(?:#|\/\/)/.test(line)) return;
+    for (const match of line.matchAll(/["'`]https?:\/\/([A-Za-z0-9._-]+)(?::\d+)?(?:\/[^"'`\s]*)?["'`]/g)) {
+      const host = match[1].toLowerCase();
+      if (hosts.has(host)) { rows.push({ file, line: index + 1, kind: 'endpoint', rule: 'URL to ' + host + ' in code' }); break; }
+    }
+  });
+  return rows;
+}
+
 function neo4jOperations(text) {
   const code = withoutPythonBlocks(text).replace(/"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|#[^\n]*/g,
     literal => literal.replace(/[^\n]/g, ' '));
@@ -574,5 +611,5 @@ async function collectSystemFacts(root, graph, { repositoryFiles = listRepositor
   return facts;
 }
 
-module.exports = { collectSystemFacts, urlTarget, configDirectory, inConfigDirectory, testFile, analysesSource,
+module.exports = { storeAdapterOperations, providerEndpoints, collectSystemFacts, urlTarget, configDirectory, inConfigDirectory, testFile, analysesSource,
   neo4jOperations, httpHandler };

@@ -159,7 +159,13 @@
   }
 
   // A folded group: the summary carries the title and the count, the content stays one click away.
+  // A group with nothing in it is one quiet line, not a fold to open.
   function fold(parent, title, count) {
+    if (count === 0) {
+      const line = element('div', 'unified-panel-note unified-panel-empty', `${title} · 0`);
+      parent.append(line);
+      return line;
+    }
     const details = element('details', 'unified-panel-details unified-panel-fold');
     details.append(element('summary', '', count === undefined ? title : `${title} · ${count}`));
     parent.append(details);
@@ -456,8 +462,33 @@
     };
   }
 
-  function canvasLabel(edge, { emphasized = false, levelZero = false } = {}) {
-    if (emphasized) return { number: edge.number, text: edgeLabels(edge, true).full };
+  // The hover label names both ends. The titles shrink first (an ellipsis) so the kind and the count always stay readable;
+  // about 52 characters is the 320 px the label may take.
+  function endpointLabel(edge, titles) {
+    const full = edgeLabels(edge, true).full;
+    const from = titles?.get(edge.from), to = titles?.get(edge.to);
+    if (!from || !to) return full;
+    const twoWay = edge.directions?.length === 2;
+    const detail = twoWay ? edge.directions.map(({ counts }) => Object.entries(counts).filter(([, count]) => count)
+      .map(([type, count]) => `${kindName(type)} ${count}`).join(', ') || 'no sites').join(' / ') : full;
+    const arrow = twoWay ? ' ⇄ ' : ' → ';
+    // Drop a trailing word that only repeats the kind ("DB · 1 site · database").
+    const words = detail.split(' · ');
+    const kind = words[0]?.toLowerCase();
+    const repeat = { db: 'database', llm: 'llm', http: 'http' }[kind];
+    const shown = words.filter((word, index) => !(index > 0 && word.toLowerCase() === repeat)).join(' · ');
+    // Shorten titles only when the whole label is too long, the longer title first.
+    const budget = 54 - shown.length - 3 - arrow.length;
+    let [a, b] = [from, to];
+    const shorten = title => title.slice(0, Math.max(6, title.length - 2)) + '…';
+    while (a.length + b.length > budget && (a.length > 7 || b.length > 7)) {
+      if (a.length >= b.length) a = shorten(a.replace(/…$/, '')); else b = shorten(b.replace(/…$/, ''));
+    }
+    return `${a}${arrow}${b} · ${shown}`;
+  }
+
+  function canvasLabel(edge, { emphasized = false, levelZero = false, titles } = {}) {
+    if (emphasized) return { number: edge.number, text: endpointLabel(edge, titles) };
     // A selection numbers its relations on the canvas; their wording lives in the inspector list so labels never pile up.
     if (edge.number !== undefined) return { number: edge.number };
     if (!levelZero) return {};
@@ -875,8 +906,11 @@
     const narrowView = typeof window !== 'undefined' && typeof window.matchMedia === 'function' ?
       window.matchMedia('(max-width: 759px)') : undefined;
     function placeContextControls() {
-      if (narrowView?.matches) controls.replaceChildren(legendToggle, explainBar, ...toolItems);
-      else {
+      if (narrowView?.matches) {
+        controls.replaceChildren(legendToggle, explainBar, ...toolItems);
+        board.append(statusLine);
+      } else {
+        root.replaceChildren(toolbar, statusLine, context, runtimeLegend, compareNotice, workspace);
         controls.replaceChildren(...toolItems);
         context.replaceChildren(caption, legendToggle, explainBar, legendBody, legend);
       }
@@ -1264,6 +1298,14 @@
           expanded.size ? { label: 'Collapse all', run: collapseAll } : undefined);
         return;
       }
+      // One box never fills the canvas: a collapsed card is centred at the readable zoom, an open frame at 1.0 at most.
+      if (frame) {
+        const cap = frame.hasClass('unified-frame') ? 1 : readableZoom;
+        if (viewport.zoom > cap) {
+          placeAt(cap, frame);
+          return;
+        }
+      }
       // A map only slightly taller than the canvas is shown whole instead of clipping its bottom box.
       if (viewport.zoom >= readableZoom || readableZoom / viewport.zoom < 1.15 || (whole && viewport.zoom >= wholeMapZoom)) {
         cy.viewport(viewport);
@@ -1420,7 +1462,7 @@
           line.toggleClass('unified-faint', faint);
           line.toggleClass('unified-hub', edge.hub && !active && !hover && edge.number === undefined);
           line.toggleClass('unified-dim', dim);
-          const { number, text, avoidBoxes } = canvasLabel(edge, { emphasized: hover || edge.id === activeEdge, levelZero });
+          const { number, text, avoidBoxes } = canvasLabel(edge, { emphasized: hover || edge.id === activeEdge, levelZero, titles: visibleTitles });
           if (!line.length || (number === undefined && !text)) continue;
           const badge = element('div', 'unified-edge-badge');
           const marker = element('div', 'unified-edge-marker');
@@ -2328,9 +2370,14 @@
           if (row.from?.qualifiedName) note(item, 'Caller · ' + row.from.qualifiedName);
           if (!handler || row.side !== 'to') {
             const siteKind = { render: 'Render site · ', reference: 'Reference · ' }[row.kind];
-            const label = row.side === 'to' || !calls && row.kind !== 'operation' && edge.kind !== 'http' && row.side !== 'from' ?
-              'Evidence · ' : siteKind ?? 'Call site · ';
+            // Inferred rows (store adapter by folder, provider URL in code) say so and name their rule.
+            const inferredKind = { adapter: 'Adapter (inferred) · ', endpoint: 'Endpoint in code (inferred) · ',
+              operation: 'Driver call · ' }[row.kind];
+            const label = inferredKind ?? (row.side === 'to' || !calls && edge.kind !== 'http' && row.side !== 'from' ?
+              'Evidence · ' : siteKind ?? 'Call site · ');
             location(item, label, row.file, row.line, row.revisionSide);
+            if (row.rule) add(item, 'span', 'unified-doc-status', 'rule: ' + row.rule).title =
+              'Inferred by a rule, not by a resolved call. Open the line to check it.';
           }
           if (showHandler) {
             location(item, 'Handler · ', handler.file, handlerLine, row.revisionSide);
@@ -2348,7 +2395,11 @@
             note(item, 'also resolves to: ' + (others.length ? others : row.targets)
               .map(target => `${target.qualifiedName} (${target.file}:${target.line})`).join(', '));
           }
-          for (const key of ['reason', 'snippet', 'description', 'detail', 'kind']) if (typeof row[key] === 'string' && row[key]) note(item, row[key]);
+          // The kind is already in the row label for inferred and driver rows; do not repeat it.
+          for (const key of ['reason', 'snippet', 'description', 'detail', 'kind']) {
+            if (key === 'kind' && ['adapter', 'endpoint', 'operation', 'call', 'render', 'reference'].includes(row.kind)) continue;
+            if (typeof row[key] === 'string' && row[key]) note(item, row[key]);
+          }
         }
       }
       const total = calls ? edge.siteCount : edge.evidenceCount;
@@ -2462,18 +2513,19 @@
         }, { once: true });
       }
       const groups = [['outgoing', 'Outgoing'], ['incoming', 'Incoming'], ['both', 'Both directions']];
+      const none = !visible.length && !hidden.length && !flowEdges.length;
       const relations = fold(parent, 'Relations', staticEdges.length);
-      for (const [kind, label] of groups) {
+      if (none) {
+        relations.textContent = 'No relations to other boxes were recorded.';
+        relations.title = 'Code can also be connected through configuration (for example a router file), dependency injection, ' +
+          'events or framework conventions, which static analysis does not record.';
+      }
+      else if (staticEdges.length) for (const [kind, label] of groups) {
         const items = staticEdges.filter(edge => directionKind(edge) === kind);
         if (kind === 'both' && !items.length) continue;
         add(relations, 'h5', 'unified-panel-direction', label);
         if (!items.length) note(relations, 'No visible static relations in this direction.');
         capped(relations, items, (edge, host) => render(host, edge, kind));
-      }
-      if (!visible.length && !hidden.length && !flowEdges.length) {
-        note(relations, 'No calls, renders or references to other boxes were recorded. Code can also be connected through ' +
-          'configuration (for example a router file), dependency injection, events or framework conventions, which static ' +
-          'analysis does not record.');
       }
       if (hidden.length) {
         const weaker = fold(parent, 'Weaker relations hidden from the map', hidden.length);
@@ -2643,7 +2695,23 @@
 
       const proof = section('Proof · tests');
       const tests = node.testFiles ?? [];
-      if (!tests.length) note(proof, 'No test file targets this box.');
+      const primaryOf = n => (n.testFiles ?? []).filter(test => test.primary).length;
+      const own = primaryOf(node);
+      const subtree = [...nodes.values()].filter(n => within(n.id, node.id)).reduce((sum, n) => sum + primaryOf(n), 0);
+      const parts = subtree - own;
+      if (!own && parts) {
+        // The summary row counts the parts, so the section names them: the top three as buttons, the rest folded.
+        const perPart = (node.children ?? []).map(child => nodes.get(child?.id ?? child)).filter(Boolean)
+          .map(child => ({ child, count: [...nodes.values()].filter(n => within(n.id, child.id)).reduce((sum, n) => sum + primaryOf(n), 0) }))
+          .filter(entry => entry.count).sort((a, b) => b.count - a.count);
+        const partTitles = boxTitles(perPart.map(entry => entry.child), nodes);
+        note(proof, `${subtree} primary test ${subtree === 1 ? 'file' : 'files'} target its parts:`);
+        const partList = add(proof, 'ul', 'unified-doc-list');
+        capped(partList, perPart, (entry, host) => {
+          const item = host.tag === 'ul' ? add(host, 'li') : host;
+          item.append(button(`${partTitles.get(entry.child.id) ?? entry.child.title} · ${entry.count}`, () => go(entry.child.id), 'unified-panel-link'));
+        }, 3);
+      } else if (!tests.length && !parts) note(proof, 'No test file targets this box.');
       for (const [primary, title] of [[true, 'Primary tests'], [false, 'Additional tests']]) {
         const entries = tests.filter(test => Boolean(test.primary) === primary);
         if (!entries.length) continue;
@@ -2667,10 +2735,6 @@
 
       // Intent / Code / Proof in one line each, with the same glyphs and counts as the card marks.
       const claims = intent?.byBox[node.id]?.length ?? 0;
-      const own = (node.testFiles ?? []).filter(test => test.primary).length;
-      const subtree = [...nodes.values()].filter(n => within(n.id, node.id))
-        .reduce((sum, n) => sum + (n.testFiles ?? []).filter(test => test.primary).length, 0);
-      const parts = subtree - own;
       const marks = cardMarks({ ...node, documented: Boolean(structure?.catalog || structure?.readme || structure?.mentions?.length),
         documentCounts: documentCounts(intent)[node.id], outsideRunning: within(node.id, outside), subtreeTests: subtree }).marks;
       const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;

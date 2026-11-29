@@ -77,6 +77,7 @@
 .unified-caption { margin: 0; font-size: 12px; overflow-wrap: anywhere; }
 .unified-status-line { margin: 0; font-size: 12px; color: var(--quiet); }
 .unified-status-line[hidden] { display: none; }
+.unified-panel-empty { margin: 4px 0; font-size: 12px; color: var(--quiet); }
 .unified-edge-key { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; padding: 0; list-style: none; font-size: 11px; }
 .unified-edge-key li { display: flex; align-items: center; gap: 4px; }
 .unified-edge-key li::before { content: ''; width: 16px; border-top: 2px solid currentColor; }
@@ -330,10 +331,10 @@
 .unified-panel-location { display: block; max-width: 100%; font: 11px/1.5 var(--mono); }
 .unified-panel-location:hover, .unified-panel-link:hover, .unified-crumb:hover { text-decoration: underline; }
 
-/* Narrow webviews keep the whole screen: the map takes about 55% of the height left under the header and the
+/* Narrow webviews keep the whole screen: the map takes about 62% of the height left under the header and the
    inspector scrolls on its own below it, so neither pushes the page out to thousands of pixels. */
 @media (max-width: 760px) {
-  .unified-view { min-height: 0; overflow-y: auto; }
+  .unified-view { min-height: 0; overflow-y: auto; gap: 6px; }
   .unified-toolbar, .unified-tools { flex-wrap: nowrap; overflow-x: auto; }
   .unified-tools > * { flex: none; }
   /* Labelled controls collapse to a glyph; the text remains their accessible name and tooltip. */
@@ -347,15 +348,25 @@
   .unified-caption {
     display: -webkit-box;
     -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
+    -webkit-line-clamp: 1;
+    line-clamp: 1;
     overflow: hidden;
+  }
+  /* The status line floats over the top of the canvas so it never pushes the map down. */
+  .unified-board > .unified-status-line {
+    position: absolute;
+    inset: 6px 8px auto;
+    z-index: 3;
+    padding: 2px 8px;
+    border-radius: 4px;
+    background: var(--unified-bg);
+    border: 1px solid var(--rule);
   }
   .unified-workspace {
     flex: 1 1 0;
     min-height: min(300px, 50dvh);
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 55fr) minmax(0, 45fr);
+    grid-template-rows: minmax(0, 62fr) minmax(0, 38fr);
   }
   .unified-panel { border-inline-start: 0; border-top: 1px solid var(--rule); }
   .unified-tour, .unified-tour.unified-tour-corner { inset-inline: 12px; width: auto; max-width: none; max-block-size: 42%; }
