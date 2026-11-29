@@ -49,18 +49,58 @@ function commonFolder(files) {
 }
 const folderLabel = folder => (folder.split('/').at(-1) || 'Root').replace(/[_-]+/g, ' ')
   .replace(/\b\w/g, letter => letter.toUpperCase());
+const listFiles = (names, roleOf) => names.slice(0, 6).map((name, index) => roleOf(index) ?
+  `${name} (${roleOf(index).toLowerCase()})` : name).join(', ') + (names.length > 6 ? `, and ${names.length - 6} more` : '');
 function looseBucket(component, files) {
   if (!looseTitle.test(component.title) || !files.length) return {};
   const folder = commonFolder(files);
   const names = files.map(file => file.split('/').at(-1));
+  const direct = files.every(file => file.split('/').length === folder.split('/').filter(Boolean).length + 1);
   const title = files.length === 1 ? (fileRole(files[0]) ? fileRole(files[0]) + ' \u00b7 ' + names[0] : names[0]) :
-    folderLabel(folder) + ' \u00b7 top-level files';
-  const listed = names.slice(0, 6).map((name, index) => fileRole(files[index]) ?
-    `${name} (${fileRole(files[index]).toLowerCase()})` : name).join(', ') +
-    (names.length > 6 ? `, and ${names.length - 6} more` : '');
-  const description = component.description?.trim() ? component.description :
-    `Files directly in ${folder || '.'}/, not in a subfolder: ${listed}.`;
+    folderLabel(folder) + (direct ? ' \u00b7 top-level files' : ' \u00b7 other files');
+  let description = component.description;
+  if (!description?.trim()) {
+    if (direct) {
+      description = `Files directly in ${folder || '.'}/, not in a subfolder: ${listFiles(names, i => fileRole(files[i]))}.`;
+    } else {
+      const groups = new Map();
+      for (const file of files) {
+        const dir = file.split('/').slice(0, -1).join('/');
+        const label = dir === folder ? 'directly in ' + (folder || '.') + '/' : 'in ' + dir.slice(folder ? folder.length + 1 : 0) + '/';
+        (groups.get(label) ?? groups.set(label, []).get(label)).push(file.split('/').at(-1));
+      }
+      description = `Files in ${folder || '.'}/ and its subfolders: ` +
+        [...groups].map(([label, list]) => `${label}: ${list.join(', ')}`).join('; ') + '.';
+    }
+  }
   return { title, description, analysisTitle: component.title };
+}
+
+// A group the analysis named after one of its files misleads when it holds several unrelated files.
+const stemOf = file => { const base = file.split('/').at(-1); const dot = base.lastIndexOf('.'); return dot > 0 ? base.slice(0, dot) : base; };
+function renameByStems(node) {
+  if (node.source !== 'codeboarding' || node.analysisTitle || !node.files?.length) return;
+  const stems = [...new Set(node.files.map(stemOf))];
+  if (stems.length < 2) return;
+  const folder = commonFolder(node.files);
+  if (folderLabel(folder).toLowerCase() === node.title.toLowerCase()) return;
+  const named = node.files.filter(file => folderLabel(stemOf(file)).toLowerCase() === node.title.toLowerCase());
+  if (named.length !== 1) return;
+  const order = (node.mostCalledFiles ?? []).filter(file => node.files.includes(file));
+  const ranked = [...new Set([...order, ...[...node.files].sort(byId)].map(stemOf))];
+  let prefix = ranked.reduce((common, stem) => { let i = 0; while (i < common.length && common[i] === stem[i]) i++; return common.slice(0, i); }, ranked[0]);
+  prefix = prefix.slice(0, Math.max(prefix.lastIndexOf('_'), prefix.lastIndexOf('-')) + 1);
+  const usePrefix = prefix.length >= 4 && ranked.every(stem => stem.length > prefix.length);
+  const labels = usePrefix ? ranked.map(stem => stem.slice(prefix.length)) : ranked;
+  const shown = labels.slice(0, 3).join(', ');
+  const rest = labels.length > 3 ? ` +${labels.length - 3}` : '';
+  const original = node.title;
+  node.analysisTitle = original;
+  node.title = usePrefix ? `${prefix.slice(0, -1)}: ${shown}${rest}` : shown + rest;
+  if (!node.description?.trim()) {
+    node.description = `The analysis named this group after ${named[0].split('/').at(-1)}; it holds ${node.files.length} files: ` +
+      listFiles(node.files.map(file => file.split('/').at(-1)), () => undefined) + '.';
+  }
 }
 
 function ancestors(nodes, id) {
@@ -334,7 +374,7 @@ function composeUnified({ model, analysis, componentBoxes, siteKinds, readmeDesc
       // A generated loose-bucket description lists its files; rebuild it so the count stays true.
       if (dest.analysisTitle) {
         const rebuilt = looseBucket({ title: dest.analysisTitle, description: '' }, dest.files);
-        if (rebuilt.description && /^Files directly in /.test(dest.description ?? '')) dest.description = rebuilt.description;
+        if (rebuilt.description && /^Files (?:directly )?in /.test(dest.description ?? '')) dest.description = rebuilt.description;
       }
     }
     if (unplaced.length) leaf.strays = unplaced;
@@ -550,6 +590,11 @@ function composeUnified({ model, analysis, componentBoxes, siteKinds, readmeDesc
   const rankFiles = rankComponentFiles(analysis, siteKinds);
   for (const node of nodes.values()) if (!node.keyEntities?.length && node.files.length) {
     node.mostCalledFiles = rankFiles(node.files, node.methods);
+  }
+  for (const node of nodes.values()) renameByStems(node);
+  for (const node of nodes.values()) {
+    for (const item of node.movedOut ?? []) if (nodes.get(item.to)) item.toTitle = nodes.get(item.to).title;
+    for (const item of node.movedIn ?? []) if (nodes.get(item.from)) item.fromTitle = nodes.get(item.from).title;
   }
   if (componentBoxes) for (const [id, boxes] of covers) componentBoxes.set(id, boxes);
   const unified = {

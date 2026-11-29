@@ -523,7 +523,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
       });
       if (!result || signal.aborted) return void await status('idle');
       const reply = { type: 'unified-explain', key, level: result.level, engine: result.engine, sentences: result.sentences,
-        gaps: result.gaps, dropped: result.dropped, fingerprint,
+        gaps: result.gaps, names: result.names, dropped: result.dropped, fingerprint,
         facts: result.facts.map(({ id: factId, kind, text, refs, cite }) => ({ id: factId, kind, text, refs, ...(cite && { cite }) })) };
       explainCache.set(cacheKey, reply);
       if (explainCache.size > 20) explainCache.delete(explainCache.keys().next().value);

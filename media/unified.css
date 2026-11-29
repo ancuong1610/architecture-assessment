@@ -70,6 +70,7 @@
 .unified-breadcrumb { color: var(--quiet); min-width: 0; }
 .unified-context { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; color: var(--quiet); }
 .unified-legend-toggle { padding: 1px 8px; font-size: 12px; }
+.unified-references[data-badge]::after { content: ' ' attr(data-badge); font-size: 10px; opacity: 0.7; }
 .unified-legend-toggle[aria-expanded="true"] { border-color: var(--unified-accent); }
 .unified-legend-body { display: flex; flex-direction: column; flex: 1 0 100%; gap: 6px; }
 .unified-legend-body[hidden] { display: none; }
@@ -174,6 +175,7 @@
   pointer-events: auto;
 }
 .unified-box-title:hover { text-decoration: underline; }
+.unified-role { display: block; margin-top: 1px; font-size: 11px; font-style: italic; color: var(--quiet); overflow-wrap: anywhere; }
 .unified-count { display: block; margin-top: 2px; white-space: nowrap; font: 11px/1.35 var(--mono); color: var(--quiet); }
 .unified-doc-count {
   padding-inline: 4px;
@@ -338,6 +340,10 @@
   .unified-tools [data-glyph] { font-size: 0; min-width: 32px; }
   .unified-tools [data-glyph]::before { content: attr(data-glyph); font-size: 14px; }
   .unified-tools label[data-glyph] select { font-size: 13px; }
+  /* The Legend and Explain buttons sit in the toolbar row here, so the status text scrolls with it. */
+  .unified-tools .unified-explain-bar { flex-wrap: nowrap; margin: 0; flex: none; }
+  .unified-tools .unified-legend-toggle { padding: 1px 4px; }
+  .unified-context { gap: 4px 8px; }
   .unified-caption {
     display: -webkit-box;
     -webkit-box-orient: vertical;

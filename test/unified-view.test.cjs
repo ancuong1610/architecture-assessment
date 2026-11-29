@@ -97,7 +97,10 @@ function webview({ t, tourSeen = true, rememberTour, map = false, layoutError, m
   const filename = require.resolve('../media/unified-view.js');
   const container = new InspectorElement('main');
   const window = new InspectorElement('window');
-  if (width) window.innerWidth = width;
+  if (width) {
+    window.innerWidth = width;
+    window.matchMedia = () => ({ matches: width < 760, addEventListener() {} });
+  }
   const document = new InspectorElement('document');
   document.createElement = tag => new InspectorElement(tag);
   const messages = [];
@@ -525,7 +528,7 @@ test('inspects Intent, Code and Proof in order and opens HTTP and primary and se
   details.forEach(item => item.dispatch('toggle'));
   const proof = panel.find('section').at(-1);
   assert.match(proof.text, /Primary tests.*test_api\.py:9.*name.*Additional tests.*smoke\.test\.ts:3.*import/);
-  assert.match(proof.text, /Test files show what is exercised, not that it passes\./);
+  assert.equal(proof.children[0].title, 'Test files show what is exercised, not that it passes.');
   assert.match(proof.text, /A test report exists at coverage\.xml; results are not read yet\./);
   for (const label of ['Render site · src/api.tsx:4', 'Call site · src/client.ts:18', 'Handler · src/routes.py:26',
     'Route declaration · src/routes.py:25', 'tests/test_api.py:9', 'tests/smoke.test.ts:3']) byText(panel, label).dispatch('click');
@@ -548,10 +551,12 @@ test('overview cites its README and previews the first 20 entries in each unatta
   intent: { totals: { holds: 24 }, unlinkedCount: 24, unlinked: claims, byBox: {} },
   docStructure: { byBox: {}, withoutCode: modules, matchedCount: 0, stepCounts: {} },
   openDocStructure: (...args) => opened.push(args), openCode: (...args) => opened.push(args) });
-  assert.deepEqual(panel.find('section').slice(0, 4).map(section => section.children[0].textContent),
-    ['Running system summary', 'Documented modules', 'Proof summary', 'Not attached']);
-  assert.match(panel.text, /8 attached · 24 unattached.*24 · No owner.*No test reports were found/);
-  const groups = panel.find('section')[3].find('details');
+  assert.deepEqual(panel.find('section').slice(0, 3).map(section => section.children[0].textContent),
+    ['Running system summary', 'Documented modules', 'Proof summary']);
+  assert.match(panel.text, /8 test files attached · 24 not.*24 · No owner.*No test reports were found/);
+  const notAttached = panel.querySelectorAll('.unified-panel-fold').find(item => /^Not attached/.test(item.children[0].textContent));
+  assert.equal(notAttached.children[0].textContent, 'Not attached · 72');
+  const groups = notAttached.find('details').slice(1);
   assert.deepEqual(groups.map(details => details.children[0].textContent),
     ['Unlinked claims · 24', 'Unattached test files · 24', 'Modules without analysed code · 24']);
   for (const group of groups) assert.equal(group.find('li').length, 20);
@@ -589,7 +594,9 @@ test('adds scope and expanded-frame captions, mutes outside code, and draws the 
   assert.match(appCard().querySelector('.unified-frame-caption').textContent,
     /1 code area from static analysis · calls, renders or references/);
   // The caption names what is open in place, so it never describes only level 0 while a frame shows level 1.
-  assert.match(container.querySelector('.unified-caption').textContent, /Open in place: App \(level 1 inside\)\./);
+  assert.match(container.querySelector('.unified-caption').textContent, /1 box open in place\./);
+  assert.doesNotMatch(container.querySelector('.unified-caption').textContent, /level 1 inside/);
+  assert.match(container.querySelector('.unified-caption').title, /Open in place: App \(level 1 inside\)\./);
   assert.match(marks(currentCard(container, route.id)).title, /Proof: no test file/);
   byText(appCard(), '↗').dispatch('click');
   await settled();
@@ -684,7 +691,8 @@ test('budgets each depth by call count, lists weaker neighbours, and keeps every
   assert.ok(cy.edges().every(line => line.hasClass('unified-hub')));
   lineTo(targets[14]).emit('mousemove');
   assert.ok(!lineTo(targets[14]).hasClass('unified-hub'));
-  assert.match(container.querySelector('.unified-caption').textContent, /\+3 weaker relations hidden/);
+  assert.doesNotMatch(container.querySelector('.unified-caption').textContent, /weaker relations hidden/);
+  assert.match(container.find('button').find(item => item.textContent === 'References').title, /3 weaker relations hidden/);
   currentCard(container, 'Center').querySelector('.unified-box-title').dispatch('click');
   assert.ok(cy.edges().every(line => !line.hasClass('unified-hub')));
   assert.match(container.find('aside')[0].text, /Weaker relations hidden from the map.*Peer03.*Peer02.*Peer01/);
@@ -1089,6 +1097,40 @@ test('a fresh map routes its ready message through the extension and uses the st
   assert.equal(tour.hidden, true);
 });
 
+test('Project cards name the map box first, and Explore opens that box on the repository level, not inside the old scope', async t => {
+  const web = webview({ t, map: true });
+  const { window, container, settled } = web;
+  const backend = { ...box('box:@runtime/backend'), title: 'Backend service', source: 'runtime', kind: 'service' };
+  const frame = box('Frame', ['Inner']);
+  const model = modelFor([backend, frame, box('Inner', [], 'Frame'), box('Loose')]);
+  const component = (id, title, extra) => ({ id, kind: 'component', label: title, parent: null,
+    overview: { title, summary: 'Summary.', source: { file: 'README.md', line: 1 } }, ...extra });
+  const send = data => window.dispatch('message', { data });
+  send({ type: 'unified', model, analysisFingerprint: 'a', modelFingerprint: 'm',
+    docStructure: { byBox: { 'box:@runtime/backend': { catalog: { id: 'MOD-B', name: 'CCT Backend', doc: 'd.md', line: 1 } } }, stepCounts: {} } });
+  await settled();
+  // Real snapshots use their own ids ("box:backend"); the card is matched to the map box by its README folder.
+  send({ type: 'snapshot', snapshot: { project: 'p', nodes: [component('box:backend', 'CCT Backend',
+    { overview: { title: 'CCT Backend', summary: 'Summary.', source: { file: 'backend/README.md', line: 3 } } }),
+    component('Orphan', 'Notes')], edges: [] } });
+  // Open a scope first: this is what the old Explore wrongly kept.
+  currentCard(container, 'Frame').querySelector('.unified-expand').dispatch('click');
+  await settled();
+  currentCard(container, 'Frame').querySelector('.unified-card-tools').find('button')[2].dispatch('click');
+  await settled();
+  assert.match(container.querySelector('.unified-caption').textContent, /Inside Frame/, 'a scope is open before Explore');
+  byText(container, 'Project').dispatch('click');
+  const headings = container.find('h3').map(item => item.textContent);
+  assert.ok(headings.includes('Backend service · CCT Backend (MOD-B)'), headings.join('|'));
+  assert.ok(headings.includes('Notes'), 'a card without a box keeps its document title');
+  assert.ok(byText(container, 'Explore Backend service') && byText(container, 'Explore Notes'));
+  byText(container, 'Explore Backend service').dispatch('click');
+  await settled();
+  assert.ok(currentCard(container, 'box:@runtime/backend'), 'the repository level shows the box');
+  assert.doesNotMatch(container.querySelector('.unified-caption').textContent, /Inside/);
+  assert.equal(container.find('aside')[0].querySelector('.unified-panel-heading').textContent, 'Backend service');
+});
+
 test('a hidden map skips the automatic tour after another panel records it', async t => {
   const host = await extensionHost(t);
   const hidden = webview({ t, map: true });
@@ -1254,7 +1296,7 @@ test('Fit caps title shrinkage and centres the selected box, and scope navigatio
   frame().querySelector('.unified-box-title').dispatch('click');
   web.cy.zoom(0.5);
   byText(container, 'Fit').dispatch('click');
-  assert.equal(web.cy.zoom(), 0.2, 'the whole map no longer fits above the 0.2 floor, so Fit stops at the floor');
+  assert.ok(Math.abs(web.cy.zoom() - 11 / 14 * 0.75) < 1e-9, 'the whole map is too large, so Fit stops at three quarters of the readable zoom');
   assert.equal(container.querySelector('.unified-status-line').hidden, false);
   frame().querySelector('.unified-expand').dispatch('click');
   await web.settled();
@@ -1398,7 +1440,7 @@ test('the inspector links ranked fallback files and shows a base name with the e
     model: { nodes: [node], comparison: { base: 'main', head: 'feature' } }, openCode: (...args) => opened.push(args) });
   assert.match(panel.text, /Unchanged.*Named Previous API in main/);
   assert.match(panel.text, /Analysis component Request handlers was named Handlers in main/);
-  assert.match(panel.text, /Most-called files.*Derived from the call graph/);
+  assert.match(panel.find('h4').find(item => item.textContent === 'Most-called files').title, /Derived from the call graph/);
   byText(panel, 'src/api.js').dispatch('click');
   assert.deepEqual(opened, [['src/api.js', 1, 'head']]);
 });
@@ -1487,6 +1529,52 @@ test('a box gets its own explain button and its summary follows the Proof sectio
   assert.equal(container.find('aside')[0].find('section').filter(section => /^AI summary/.test(section.children[0].textContent)).length, 1);
 });
 
+test('AI role names show on the card and in the inspector while the level explanation is current, and never replace the title', async t => {
+  const { view, container, settled } = webview({ t });
+  const app = { ...box('App'), source: 'runtime', kind: 'app', title: 'Customer app' };
+  const other = box('Other');
+  const model = modelFor([app, other]);
+  view.receive({ type: 'unified', model, analysisFingerprint: 'a', modelFingerprint: 'm' });
+  await settled();
+  const levelKey = JSON.stringify([null, null, []]);
+  assert.equal(currentCard(container, 'App').querySelector('.unified-role'), undefined);
+  view.receive(explainResult(levelKey, { names: [{ box: 'App', label: 'Booking front end', refs: ['f1'] },
+    { box: 'Other', label: 'x'.repeat(41), refs: ['f1'] }] }));
+  await settled();
+  const role = currentCard(container, 'App').querySelector('.unified-role');
+  assert.equal(role.textContent, 'AI · Booking front end');
+  assert.equal(currentCard(container, 'Other').querySelector('.unified-role'), undefined, 'an over-long label is ignored');
+  assert.equal(currentCard(container, 'App').querySelector('.unified-box-title').textContent, 'Customer app');
+  // Selecting the box keeps the label on the card and adds it under the inspector heading.
+  currentCard(container, 'App').querySelector('.unified-box-title').dispatch('click');
+  await settled();
+  const panel = container.find('aside')[0];
+  assert.equal(panel.querySelector('.unified-role').textContent, 'AI · Booking front end');
+  assert.equal(panel.querySelector('.unified-panel-heading').textContent, 'Customer app');
+  assert.equal(currentCard(container, 'App').querySelector('.unified-role').textContent, 'AI · Booking front end');
+  // A changed model makes the explanation stale; the label goes with it.
+  view.receive({ type: 'unified', model, analysisFingerprint: 'a', modelFingerprint: 'changed' });
+  await settled();
+  assert.equal(currentCard(container, 'App').querySelector('.unified-role'), undefined);
+  assert.equal(container.find('aside')[0].querySelector('.unified-role'), undefined);
+  // The same labels are not shown while comparing.
+  view.receive({ type: 'unified', model, analysisFingerprint: 'a', modelFingerprint: 'm' });
+  await settled();
+  assert.ok(currentCard(container, 'App').querySelector('.unified-role'), 'a matching fingerprint shows it again');
+  view.receive({ type: 'unified', model: { ...model, comparison: { base: 'x', head: 'y' } }, comparisonId: 1 });
+  await settled();
+  assert.equal(currentCard(container, 'App').querySelector('.unified-role'), undefined);
+});
+
+test('a card reserves a line and the width for its AI role label', () => {
+  const plain = measureCard(card({ title: 'App' }), measure);
+  const named = measureCard(card({ title: 'App', role: 'Booking front end' }), measure);
+  assert.equal(named.role, 'AI · Booking front end');
+  assert.equal(named.height - plain.height, 16);
+  assert.ok(named.width >= measure('AI · Booking front end', 'counts') + 13 + 10 + 4);
+  assert.equal(plain.role, '');
+});
+
 test('comparisons disable the explain button and hide stored summaries', async t => {
   const { view, container, settled } = webview({ t });
   const nodes = [box('A'), box('B')];
@@ -1535,15 +1623,78 @@ test('the inspector opens every box with one Intent, Code and Proof line each th
   assert.equal(scrolled, 1);
 });
 
-test('long lists show five items and fold the rest behind Show N more', () => {
-  const tests = Array.from({ length: 7 }, (_, index) => ({ primary: true, file: `t${index}.test.js`, line: index + 1, method: 'm' + index }));
+const wordsOf = el => {
+  if (!(el instanceof InspectorElement)) return String(el);
+  if (el.tag === 'details' && !el.open) return wordsOf(el.children.find(child => child.tag === 'summary') ?? '');
+  return [el.textContent, ...el.children.map(wordsOf)].join(' ');
+};
+const wordCount = el => wordsOf(el).split(/\s+/).filter(Boolean).length;
+
+test('the Intent summary row names a module by id, else by name, else as the module catalog', () => {
+  const node = { id: 'cb:api', title: 'API', files: ['a.js'] };
+  const row = catalog => rows(boxPanel(node, { options: { docStructure: { byBox: { 'cb:api': { catalog: { doc: 'd.md', line: 1, ...catalog } } },
+    stepCounts: {} } } }))[0];
+  assert.equal(row({ id: 'MOD-API', name: 'API' }), 'Intent module MOD-API');
+  assert.equal(row({ name: 'HTTP adapter' }), 'Intent module HTTP adapter');
+  assert.equal(row({}), 'Intent module catalog');
+  assert.doesNotMatch(row({ name: 'HTTP adapter' }), /undefined/);
+});
+
+test('a box opens with its strongest group per section; every other group folds behind its title and count', () => {
+  const tests = Array.from({ length: 6 }, (_, index) => ({ primary: index < 4, file: `t${index}.test.js`, line: 1, method: 'name' }));
+  const node = { id: 'cb:x', title: 'X', files: ['a.js', 'b.js', 'c.js', 'd.js', 'e.js'], methods: [], unanalysedFiles: ['u.js'],
+    mostCalledFiles: ['a.js', 'b.js', 'c.js', 'd.js', 'e.js'], testFiles: tests, supportFiles: ['test/setup.js'] };
+  const catalog = { id: 'MOD-X', name: 'X', responsibility: 'Does X', doc: 'd.md', line: 1 };
+  const step = { doc: 'd.md', title: 'Flow', titleLine: 1, line: 2, from: 'A', to: 'B', label: 'x', status: 'module call recorded' };
+  const panel = boxPanel(node, { options: {
+    docStructure: { byBox: { 'cb:x': { catalog, readme: { text: 'Read me.', doc: 'r.md', line: 1 }, steps: [step],
+      mentions: [{ text: 'm', doc: 'm.md', line: 1 }], undescribedCalls: [{ from: 'A', to: 'C' }] } }, stepCounts: {} },
+    intent: { byBox: {}, totals: {} } } });
+  const folds = panel.querySelectorAll('.unified-panel-fold').map(item => item.children[0].textContent);
+  for (const title of ['README · 1', 'Use cases · 1', 'Mentioned in documents · 1', 'Calls no use case describes · 1',
+    'Not analysed · 1 file', 'Relations · 0', 'Additional tests · 2', 'Test support · 1']) assert.ok(folds.includes(title), title);
+  assert.ok(!folds.some(title => /^Documented as/.test(title)), 'the strongest document stays open');
+  assert.ok(panel.find('h4').some(item => item.textContent === 'Documented as'));
+  assert.deepEqual(panel.find('h4').filter(item => item.textContent === 'Most-called files').length, 1);
+  assert.match(panel.text, /Show 2 more/);
+  assert.ok(wordCount(panel) <= 135, `${wordCount(panel)} words`);
+  // A summary row opens the folds of the section it points to.
+  const folded = panel.querySelectorAll('.unified-panel-section')[2].querySelectorAll('.unified-panel-fold');
+  assert.ok(folded.length && folded.every(item => !item.open));
+  panel.querySelectorAll('.unified-summary-row')[2].dispatch('click');
+  assert.ok(folded.every(item => item.open === true));
+  assert.equal(panel.querySelectorAll('.unified-panel-section')[1].querySelectorAll('.unified-panel-fold').some(item => item.open), false);
+});
+
+test('the repository overview is a few lines with its details folded and stays short', () => {
+  const unattached = Array.from({ length: 4 }, (_, i) => ({ file: `tests/u${i}.test.ts`, line: 1, reason: 'No owner' }));
+  const nodes = Array.from({ length: 8 }, (_, i) => ({ id: `c${i}`, title: `Component ${i}`, kind: 'component', files: ['a.js'], methods: [] }));
+  const panel = inspector({ model: { nodes, flows: [{}, {}], description: 'An example repository that does a few things well.',
+    coverage: { total_files: 590, analyzed: 157, not_analyzed: 433, not_analyzed_by_reason: { other: 330, codeboardingignore: 103 } },
+    coverageNote: { text: 'Some long note about what is not analysed and why.' },
+    testFiles: { attachedCount: 56, unattachedCount: 4, unattached, reportCount: 0, unattachedReasons: { 'No owner': 4 } } },
+  docStructure: { byBox: {}, matchedCount: 12, withoutCode: [{ id: 'M', doc: 'd.md', line: 1 }], stepCounts: { 'module call recorded': 47 },
+    undescribedCalls: [{ from: 'A', to: 'B' }] }, nodes: new Map(nodes.map(item => [item.id, item])) });
+  for (const line of ['157 of 590 files analysed', '56 test files attached · 4 not', '13 documented modules · 12 matched to boxes · 47 use-case steps']) {
+    assert.ok(panel.text.includes(line), line);
+  }
+  const folds = panel.querySelectorAll('.unified-panel-fold').map(item => item.children[0].textContent);
+  for (const title of ['Largest components · 8', 'Coverage details', 'Step status · 1', 'Not attached · 5', 'Test file details · 1']) {
+    assert.ok(folds.includes(title), title);
+  }
+  assert.ok(wordCount(panel) <= 140, `${wordCount(panel)} words`);
+  assert.ok(panel.text.includes('Component 0'), 'folded content is still there');
+});
+
+test('long lists show three items and fold the rest behind Show N more', () => {
+  const tests = Array.from({ length: 5 }, (_, index) => ({ primary: true, file: `t${index}.test.js`, line: index + 1, method: 'm' + index }));
   const panel = boxPanel({ id: 'cb:x', title: 'X', files: ['x.js'], methods: [], testFiles: tests });
   const list = panel.querySelectorAll('.unified-doc-list')[0];
-  assert.equal(list.children.filter(item => item.tag === 'li' && item.className === 'unified-proof-file').length, 5);
+  assert.equal(list.children.filter(item => item.tag === 'li' && item.className === 'unified-proof-file').length, 3);
   const folded = panel.querySelectorAll('.unified-panel-details').find(details => /Show 2 more/.test(details.text));
   assert.ok(folded);
   assert.equal(folded.matches(item => item.className === 'unified-proof-file').length, 2);
-  assert.doesNotMatch(boxPanel({ id: 'cb:y', title: 'Y', files: [], testFiles: tests.slice(0, 5) }).text, /Show \d+ more/);
+  assert.doesNotMatch(boxPanel({ id: 'cb:y', title: 'Y', files: [], testFiles: tests.slice(0, 3) }).text, /Show \d+ more/);
 });
 
 test('a box without any recorded arrow says what static analysis cannot see', () => {
@@ -1560,7 +1711,8 @@ test('Proof lists test support files apart from tests and opens them at line 1',
   const opened = [];
   const panel = boxPanel({ id: 'cb:x', title: 'X', files: ['x.js'], supportFiles: ['test/setup.ts'] },
     { options: { openCode: (...args) => opened.push(args) } });
-  assert.match(panel.text, /Test support · setup and helpers, not tests/);
+  assert.match(panel.text, /Test support · 1/);
+  assert.equal(panel.querySelectorAll('.unified-panel-fold').find(item => /^Test support/.test(item.text.trim())).children[0].title, 'Setup and helpers, not tests');
   panel.find('button').find(button => button.textContent === 'test/setup.ts:1').dispatch('click');
   assert.deepEqual(opened, [['test/setup.ts', 1, 'head']]);
   assert.doesNotMatch(boxPanel({ id: 'cb:x', title: 'X', files: [] }).text, /Test support/);
@@ -1772,6 +1924,21 @@ test('the view state is published after 400 ms and restored once with only the i
   assert.deepEqual(scoped.selections.at(-1) ?? [], [], 'a selection outside the scope is dropped');
 });
 
+test('restoring more than two open boxes keeps only the selection\'s ancestors open', async t => {
+  const model = modelFor([box('A', ['A1']), box('A1', ['A2'], 'A'), box('A2', [], 'A1'), box('B', ['B1']), box('B1', [], 'B'),
+    box('C', ['C1']), box('C1', [], 'C')]);
+  const many = webview({ t });
+  many.view.receive({ type: 'unified', model, viewState: { expanded: ['A', 'B', 'C'], selected: ['A2'], edgeMode: 'focused' } });
+  await many.settled();
+  assert.ok(currentCard(many.container, 'A1') && currentCard(many.container, 'A2'), 'the selection stays visible');
+  assert.equal(currentCard(many.container, 'B1'), undefined);
+  assert.equal(currentCard(many.container, 'C1'), undefined);
+  const few = webview({ t });
+  few.view.receive({ type: 'unified', model, viewState: { expanded: ['B', 'C'], selected: [], edgeMode: 'focused' } });
+  await few.settled();
+  assert.ok(currentCard(few.container, 'B1') && currentCard(few.container, 'C1'), 'two open boxes are restored as saved');
+});
+
 test('narrow webviews use a viewport-height grid with an inspector that scrolls on its own', () => {
   const css = fs.readFileSync(path.join(__dirname, '..', 'media', 'unified.css'), 'utf8');
   const narrow = css.match(/@media \(max-width: 760px\) \{([\s\S]*?)\n\}/)?.[1] ?? '';
@@ -1976,33 +2143,52 @@ test('an Ask answer bound to another map is not shown, and a new map drops a sta
   assert.equal(container.find('aside')[0].querySelector('.unified-answer'), undefined);
 });
 
-test('the whole-map Fit floor is 0.2 and a map that still does not fit is centred with a transient hint', async t => {
+test('the whole-map Fit floor is three quarters of the readable zoom; a larger map shows what fits with a hint', async t => {
   const web = webview({ t });
+  const floor = 11 / 14 * 0.75;
   const nodes = Array.from({ length: 400 }, (_, i) => box('Box ' + i));
   receiveModel(web.view, modelFor(nodes, [], nodes.slice(1).map((node, i) => flow(nodes[i].id, node.id))));
   await web.settled();
   const status = web.container.querySelector('.unified-status-line');
   assert.equal(status.hidden, true);
   byText(web.container, 'Fit').dispatch('click');
-  const bounds = web.cy.elements().renderedBoundingBox({ includeLabels: false, includeOverlays: false });
-  assert.ok(web.cy.getFitViewport(web.cy.elements(), 38).zoom < 0.2, 'the fixture needs a zoom below the floor');
-  assert.equal(web.cy.zoom(), 0.2);
-  assert.ok(Math.abs((bounds.x1 + bounds.x2) / 2 - 390) < 1 && Math.abs((bounds.y1 + bounds.y2) / 2 - 255) < 1, JSON.stringify(bounds));
+  assert.ok(web.cy.getFitViewport(web.cy.elements(), 38).zoom < floor, 'the fixture needs a zoom below the floor');
+  assert.ok(Math.abs(web.cy.zoom() - floor) < 1e-9);
   assert.equal(status.hidden, false);
-  assert.match(status.textContent, /The map is larger than the view at the smallest zoom\. Drag to pan or open a box as root\./);
-  const timer = [...web.timers.values()].find(item => item.delay === 4000);
-  assert.ok(timer, 'the hint clears after 4 s');
+  assert.match(status.textContent, /The whole map is too large to read at once\. Showing what fits\./);
+  assert.equal(byText(status, 'Collapse all'), undefined, 'nothing is open, so there is nothing to collapse');
+  assert.ok([...web.timers.values()].find(item => item.delay === 4000), 'the hint clears after 4 s');
   web.flushTimers();
   assert.equal(status.hidden, true);
 });
 
-test('Fit shows a map whose whole-map zoom lies between 0.2 and 0.3 without a hint', async t => {
+test('the Fit hint offers Collapse all when boxes are open, and collapsing fits the map again', async t => {
   const web = webview({ t });
-  const nodes = Array.from({ length: 14 }, (_, i) => box('Box ' + i));
+  const nodes = Array.from({ length: 60 }, (_, i) => box('Box ' + i));
+  nodes.push(box('Scope', ['Child']), box('Child', [], 'Scope'));
+  receiveModel(web.view, modelFor(nodes, [], nodes.slice(1, 60).map((node, i) => flow(nodes[i].id, node.id))));
+  await web.settled();
+  currentCard(web.container, 'Scope').querySelector('.unified-expand').dispatch('click');
+  await web.settled();
+  byText(web.container, 'Fit').dispatch('click');
+  const status = web.container.querySelector('.unified-status-line');
+  assert.equal(status.hidden, false);
+  assert.ok(byText(status, 'Collapse all'));
+  assert.ok([...web.timers.values()].find(item => item.delay === 10000), 'a hint with a button stays 10 s');
+  byText(status, 'Collapse all').dispatch('click');
+  await web.settled();
+  assert.equal(byText(status, 'Collapse all'), undefined, 'nothing is open any more');
+  assert.equal(currentCard(web.container, 'Scope').classList.contains('unified-frame'), false);
+});
+
+test('Fit shows a map whose whole-map zoom lies between the floor and readable zoom without a hint', async t => {
+  const web = webview({ t });
+  const floor = 11 / 14 * 0.75;
+  const nodes = Array.from({ length: 6 }, (_, i) => box('Box ' + i));
   receiveModel(web.view, modelFor(nodes, [], nodes.slice(1).map((node, i) => flow(nodes[i].id, node.id))));
   await web.settled();
   const zoom = web.cy.getFitViewport(web.cy.elements(), 38).zoom;
-  assert.ok(zoom >= 0.2 && zoom < 0.3, 'fixture zoom ' + zoom);
+  assert.ok(zoom >= floor && zoom < 11 / 14 / 1.15, 'fixture zoom ' + zoom);
   byText(web.container, 'Fit').dispatch('click');
   assert.ok(Math.abs(web.cy.zoom() - zoom) < 1e-9);
   assert.equal(web.container.querySelector('.unified-status-line').hidden, true);
@@ -2029,6 +2215,22 @@ test('below 760 px the toolbar collapses to glyphs and the caption clamps to two
   const caption = web.container.querySelector('.unified-caption');
   assert.ok(caption.title && caption.title === caption.textContent, 'the full caption is the tooltip');
   for (const label of ['Fit', 'Take a tour', 'References']) assert.equal(byText(web.container, label).title, label);
+});
+
+test('below 760 px the Legend and Explain buttons join the toolbar row; wide, they stay in the context row', async t => {
+  for (const [width, inToolbar] of [[540, true], [1000, false]]) {
+    const web = webview({ t, width });
+    receiveModel(web.view, modelFor([box('Leaf')]));
+    await web.settled();
+    const tools = web.container.querySelector('.unified-tools');
+    const context = web.container.querySelector('.unified-context');
+    assert.equal(tools.contains(byText(web.container, 'Legend')), inToolbar);
+    assert.equal(tools.contains(web.container.querySelector('.unified-explain-bar')), inToolbar);
+    assert.equal(context.contains(byText(web.container, 'Legend')), !inToolbar);
+    assert.ok(byText(web.container, 'Explain this level'));
+  }
+  const css = fs.readFileSync(path.join(__dirname, '..', 'media', 'unified.css'), 'utf8');
+  assert.match(css.match(/@media \(max-width: 760px\) \{([\s\S]*?)\n\}/)?.[1] ?? '', /\.unified-tools \.unified-explain-bar \{ flex-wrap: nowrap/);
 });
 
 test('below 760 px the header actions fold into a keyboard-operable More menu', async t => {

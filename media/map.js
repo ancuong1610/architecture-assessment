@@ -288,6 +288,13 @@ function diffButton(position) {
 function showNode(id) {
   if (!legacyArchitecture()) {
     state.tab = 'architecture'
+    // The unified map shows the box on the repository level, whatever scope was open before.
+    if (!showLegacyArchitecture && unifiedView?.reveal(id)) {
+      state.query = ''
+      persist()
+      render()
+      return
+    }
     architecture.reveal(id, true)
     render()
     return
@@ -475,12 +482,24 @@ function renderProject() {
   }
 
   const components = (state.children.get(null) || []).filter(node => node.overview)
+  // The map's box title comes first ("Customer app"), then the document's own title and module id.
+  function boxHeading(component) {
+    const source = component.overview.source?.file ?? component.overview.source
+    const folder = typeof source === 'string' && source.includes('/') ? source.slice(0, source.lastIndexOf('/')) : undefined
+    const info = unifiedView?.hasModel() ? unifiedView.boxInfo(component.id, folder) : undefined
+    const document = component.overview.title
+    if (!info) return { title: document, name: document, id: component.id }
+    const same = info.title.toLowerCase() === document.toLowerCase()
+    return { name: info.title, id: info.id,
+      title: info.title + (same ? '' : ' · ' + document) + (info.moduleId ? ` (${info.moduleId})` : '') }
+  }
   function componentCards(items) {
     const list = element('ul', 'guide-grid')
     for (const component of items) {
       const card = element('li', 'guide-card')
+      const heading = boxHeading(component)
       card.append(
-        element('h3', '', component.overview.title),
+        element('h3', '', heading.title),
         element('p', '', component.overview.summary)
       )
       const highlights = (component.overview.highlights || []).filter(line => !/^(?:npm |pnpm |yarn |pip |uv |python )/.test(line))
@@ -491,7 +510,7 @@ function renderProject() {
       }
       card.append(
         locationButton(component.overview.source),
-        button('Explore ' + component.overview.title, () => showNode(component.id)),
+        button('Explore ' + heading.name, () => showNode(heading.id)),
       )
       list.append(card)
     }

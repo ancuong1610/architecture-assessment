@@ -674,7 +674,8 @@ test('explain asks for consent with the fact count, runs the engine without sour
   const run = async (engine, prompt, options) => {
     prompts.push({ engine, prompt, options });
     return { sentences: [{ text: 'The API is the entry.', refs: ['f1'] }, { text: 'Made up.', refs: ['f404'] }],
-      gaps: [{ text: 'Nothing shows tests pass.', refs: ['f1'] }] };
+      gaps: [{ text: 'Nothing shows tests pass.', refs: ['f1'] }],
+      names: [{ box: 'not-a-box', label: 'Invented', refs: ['f1'] }] };
   };
   const { tab, ready, write, messages, vscode } = await fixture(t, undefined, undefined, undefined, { runEngine: run });
   vscode.window.showWarningMessage = async (message, options, ...buttons) => {
@@ -696,7 +697,8 @@ test('explain asks for consent with the fact count, runs the engine without sour
   const explained = messages.filter(message => message.type === 'unified-explain');
   assert.equal(explained.length, 1);
   assert.deepEqual(explained[0].sentences.map(sentence => sentence.text), ['The API is the entry.']);
-  assert.equal(explained[0].dropped, 1);
+  assert.deepEqual(explained[0].names, []);
+  assert.equal(explained[0].dropped, 2);
   assert.equal(explained[0].key, JSON.stringify([null, null, []]));
   assert.ok(explained[0].facts.length > 0 && explained[0].facts.every(fact => /^f\d+$/.test(fact.id)));
   assert.deepEqual(messages.filter(message => message.type === 'unified-explain-status').map(message => message.state), ['running', 'idle']);

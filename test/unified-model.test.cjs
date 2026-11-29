@@ -404,6 +404,24 @@ test('moves test support out of a box and names a single loose file by role', ()
   assert.equal(node.description, 'Files directly in app/, not in a subfolder: root.tsx (app shell).');
 });
 
+test('a group named after one of several files is renamed after its files, and an other-files bucket says where files sit', () => {
+  const unified = loose([['1', 'Organisations', ['a', 'b', 'c', 'd']], ['2', 'Export Openapi', ['e', 'f']],
+    ['3', 'Loose Files in Scripts', ['g', 'h', 'i']], ['4', 'Whole', ['j', 'k']]],
+  { 'api/orders.py': 'a', 'api/organisations.py': 'b', 'api/persons.py': 'c', 'api/products.py': 'd',
+    'exports/export_openapi.py': 'e', 'exports/export_travel_agent_graph.py': 'f',
+    'scripts/rebuild.py': 'g', 'scripts/seed/loader.py': 'h', 'scripts/seed/schema.py': 'i',
+    'whole/whole.py': 'j', 'whole/other.py': 'k' });
+  const node = id => unified.nodes.find(item => item.id === id);
+  assert.equal(node('cb:1').title, 'orders, organisations, persons +1');
+  assert.equal(node('cb:1').analysisTitle, 'Organisations');
+  assert.match(node('cb:1').description, /^The analysis named this group after organisations\.py; it holds 4 files: /);
+  assert.equal(node('cb:2').title, 'export: openapi, travel_agent_graph');
+  assert.equal(node('cb:3').title, 'Scripts \u00b7 other files');
+  assert.equal(node('cb:3').description, 'Files in scripts/ and its subfolders: directly in scripts/: rebuild.py; in seed/: loader.py, schema.py.');
+  assert.equal(node('cb:4').title, 'Whole', 'a folder-derived name covering the whole folder is left alone');
+  assert.equal(node('cb:4').analysisTitle, undefined);
+});
+
 test('hides a support-only component and hands its file to the runtime owner', () => {
   const unified = loose([['1', 'Loose Files in Staff', ['v']]], { 'app/vitest.setup.local.ts': 'v' });
   assert.equal(unified.nodes.some(node => node.id === 'cb:1'), false);

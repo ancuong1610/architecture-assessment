@@ -158,6 +158,20 @@
     items.slice(limit).forEach(item => renderItem(item, host));
   }
 
+  // A folded group: the summary carries the title and the count, the content stays one click away.
+  function fold(parent, title, count) {
+    const details = element('details', 'unified-panel-details unified-panel-fold');
+    details.append(element('summary', '', count === undefined ? title : `${title} · ${count}`));
+    parent.append(details);
+    return details;
+  }
+
+  // Groups appear in order of strength: the first is open, every later one folds behind its title and count.
+  function strongestFirst(openGroup) {
+    let used = false;
+    return (parent, title, count) => used ? fold(parent, title, count) : (used = true, openGroup(parent, title));
+  }
+
   // Depth of a box in the hierarchy; a top-level box is level 1, and the boxes inside it are shown at that level.
   const countOf = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
@@ -259,8 +273,11 @@
     const countWidth = measure(countText, 'counts') + badges.length * 10 + markWidth;
     const contentWidth = Math.max(...lines.map(measureTitle)) + headingSpace;
     const width = Math.max(200, Math.ceil(horizontalSpace + Math.max(contentWidth, countWidth)));
-    const height = (node.expanded ? 54 : 64) + (lines.length - 1) * 18;
-    return { kind, counts, badges, strip, lines, width, height };
+    // An AI role label takes a second line under the title; it never replaces the code-derived title.
+    const role = node.role ? `AI · ${node.role}` : '';
+    const roleWidth = role ? measure(role, 'counts') + 13 + 10 + controlSpace + 4 : 0;
+    const height = (node.expanded ? 54 : 64) + (lines.length - 1) * 18 + (role ? 16 : 0);
+    return { kind, counts, badges, strip, lines, role, width: Math.max(width, Math.ceil(roleWidth)), height };
   }
 
   function measuredCardSize(card, bounds) {
@@ -733,11 +750,14 @@
     statusLine.setAttribute('role', 'status');
     statusLine.hidden = true;
     let statusTimer;
-    function flashStatus(text) {
+    // A transient hint; with an action it carries one button and stays long enough to be used.
+    function flashStatus(text, action) {
+      statusLine.replaceChildren();
       statusLine.textContent = text;
+      if (action) statusLine.append(' ', button(action.label, () => { statusLine.hidden = true; action.run(); }, 'button unified-status-action'));
       statusLine.hidden = false;
       clearTimeout(statusTimer);
-      statusTimer = setTimeout(() => { statusLine.hidden = true; }, 4000);
+      statusTimer = setTimeout(() => { statusLine.hidden = true; }, action ? 10000 : 4000);
     }
     const edgeKey = element('ul', 'unified-edge-key');
     edgeKey.setAttribute('aria-label', 'Static relation styles');
@@ -849,6 +869,23 @@
     context.append(legend);
     root.append(toolbar, statusLine, context, runtimeLegend, compareNotice, workspace);
 
+    // Below 760 px the Legend and Explain buttons join the toolbar row (as glyphs) so the canvas keeps its height.
+    legendToggle.setAttribute('data-glyph', '◧');
+    const toolItems = [...controls.children];
+    const narrowView = typeof window !== 'undefined' && typeof window.matchMedia === 'function' ?
+      window.matchMedia('(max-width: 759px)') : undefined;
+    function placeContextControls() {
+      if (narrowView?.matches) controls.replaceChildren(legendToggle, explainBar, ...toolItems);
+      else {
+        controls.replaceChildren(...toolItems);
+        context.replaceChildren(caption, legendToggle, explainBar, legendBody, legend);
+      }
+    }
+    if (narrowView) {
+      narrowView.addEventListener?.('change', placeContextControls);
+      placeContextControls();
+    }
+
     const measure = document.createElement('canvas').getContext('2d');
     const resize = new ResizeObserver(() => {
       if (cy && root.isConnected) { cy.resize(); placeOverlays(); }
@@ -941,6 +978,19 @@
       return JSON.stringify([primary ?? null, primary ? null : scope ?? null, primary ? [] : [...expanded].sort()]);
     };
 
+    // AI role labels of the boxes shown, from the explanation of this very level while it is current.
+    function roleLabels() {
+      const labels = new Map();
+      if (!model || model.comparison) return labels;
+      const result = explainResults.get(JSON.stringify([null, scope ?? null, [...expanded].sort()]));
+      if (!result?.names || result.fingerprint?.modelFingerprint !== focusBinding?.modelFingerprint ||
+          result.fingerprint?.analysisFingerprint !== focusBinding?.analysisFingerprint) return labels;
+      for (const { box, label } of result.names) {
+        if (typeof box === 'string' && typeof label === 'string' && label.length <= 40 && !labels.has(box)) labels.set(box, label);
+      }
+      return labels;
+    }
+
     function explainView() {
       const key = explainKey();
       const result = explainResults.get(key);
@@ -982,6 +1032,7 @@
       explainBar.replaceChildren();
       const busy = view.state === 'requested' || view.state === 'running';
       const run = button('Explain this level', view.run, 'button unified-explain-run');
+      run.setAttribute('data-glyph', '✦');
       run.disabled = busy || !!view.disabled;
       if (view.disabled) run.title = view.disabled;
       else run.title = 'Ask Claude or Codex for a short summary of the facts at this level. Nothing is sent until you confirm.';
@@ -1014,11 +1065,10 @@
           return names.join(' › ');
         };
         const level = id => boxLevel(nodes, id);
-        caption.textContent += ' Open in place: ' +
+        caption.textContent += ` ${open.length === 1 ? '1 box' : `${open.length} boxes`} open in place.`;
+        caption.title = caption.textContent + ' Open in place: ' +
           open.map(node => `${trail(node.id)} (level ${level(node.id)} inside)`).join(', ') + '.';
-      }
-      if (graph.hiddenEdges.length) caption.textContent += ` +${graph.hiddenEdges.length} weaker relations hidden`;
-      caption.title = caption.textContent;
+      } else caption.title = caption.textContent;
     }
 
     const viewStateOf = () => ({ expanded: [...expanded], scope: scope ?? null, selected: [...picked], edgeMode: mode,
@@ -1045,6 +1095,8 @@
       for (const id of Array.isArray(saved.expanded) ? saved.expanded : []) {
         if (known(id) && nodes.get(id).canExpand && inScope(id)) expanded.add(id);
       }
+      // Many open boxes are clutter on return: keep only the ancestors of the selection (added below) and the scope.
+      if (expanded.size > 2) expanded.clear();
       picked.clear();
       for (const id of [].concat(saved.selected ?? [])) {
         if (!known(id) || !inScope(id)) continue;
@@ -1154,8 +1206,44 @@
       if (cy) cy.zoom({ level: cy.zoom() * factor, renderedPosition });
     }
 
-    // The Fit button shows the whole map (down to a floor zoom of 0.2); automatic fits keep text readable.
-    const wholeMapZoom = 0.2;
+    // The Fit button shows the whole map, but never smaller than three quarters of the readable zoom.
+    const wholeMapZoom = readableZoom * 0.75;
+
+    // Collapse every open box; a selection inside one moves to the box that now shows it.
+    function collapseAll() {
+      const previous = [...picked];
+      const outer = id => {
+        let top;
+        for (let node = nodes.get(id); node && node.id !== scope; node = nodes.get(node.parent)) if (expanded.has(node.id)) top = node.id;
+        return top ?? id;
+      };
+      const next = previous.map(outer);
+      expanded.clear();
+      picked.clear();
+      for (const id of next) picked.add(id);
+      activeEdge = hoveredEdge = undefined;
+      pendingFit = { whole: true };
+      refresh();
+      if (next.some((id, index) => id !== previous[index])) onSelection([...picked]);
+    }
+
+    // Show the level at `level` zoom, centred on `target`, or from the top-left margin when there is nothing to centre on.
+    function placeAt(level, target) {
+      cy.zoom(level);
+      if (!target) {
+        const bounds = cy.elements().renderedBoundingBox({ includeLabels: false, includeOverlays: false });
+        const margin = 38;
+        cy.panBy({ x: (bounds.w <= canvas.clientWidth ? (canvas.clientWidth - bounds.w) / 2 : margin) - bounds.x1,
+          y: margin - bounds.y1 });
+      } else if (target.hasClass('unified-frame')) {
+        const bounds = cardBounds(target.id());
+        const header = cardSizes.get(target.id());
+        const width = bounds.w <= canvas.clientWidth ? bounds.w : header.width * level;
+        cy.panBy({ x: (canvas.clientWidth - width) / 2 - bounds.x1,
+          y: (canvas.clientHeight - header.height * level) / 2 - bounds.y1 });
+      } else cy.center(target);
+    }
+
     function fit(id, { whole = false } = {}) {
       if (layoutKey !== placedKey || !canvas.clientWidth || !canvas.clientHeight) {
         pendingFit = { id, whole };
@@ -1169,38 +1257,19 @@
       const frame = visibleBox(id);
       const viewport = cy.getFitViewport(frame ?? cy.elements(), 38);
       if (!viewport) return;
-      if (whole && viewport.zoom >= wholeMapZoom) {
-        cy.viewport(viewport);
-        return;
-      }
-      if (whole && !frame) {
-        // Even the floor zoom cannot show everything: centre the bounding box at the floor and say how to move on.
-        cy.zoom(wholeMapZoom);
-        const bounds = cy.elements().renderedBoundingBox({ includeLabels: false, includeOverlays: false });
-        cy.panBy({ x: (canvas.clientWidth - bounds.w) / 2 - bounds.x1, y: (canvas.clientHeight - bounds.h) / 2 - bounds.y1 });
-        flashStatus('The map is larger than the view at the smallest zoom. Drag to pan or open a box as root.');
+      if (whole && !frame && viewport.zoom < wholeMapZoom) {
+        // The whole map cannot stay legible: show what fits around the selection and offer to open fewer boxes.
+        placeAt(wholeMapZoom, visibleBox([...picked].at(-1)) ?? visibleBox(lastToggled));
+        flashStatus('The whole map is too large to read at once. Showing what fits.',
+          expanded.size ? { label: 'Collapse all', run: collapseAll } : undefined);
         return;
       }
       // A map only slightly taller than the canvas is shown whole instead of clipping its bottom box.
-      if (viewport.zoom >= readableZoom || readableZoom / viewport.zoom < 1.15) {
+      if (viewport.zoom >= readableZoom || readableZoom / viewport.zoom < 1.15 || (whole && viewport.zoom >= wholeMapZoom)) {
         cy.viewport(viewport);
         return;
       }
-      const target = frame ?? visibleBox([...picked].at(-1)) ?? visibleBox(lastToggled);
-      cy.zoom(readableZoom);
-      if (!target) {
-        // Nothing to centre on (for example after opening a box as root): place the whole map, not an arbitrary box.
-        const bounds = cy.elements().renderedBoundingBox({ includeLabels: false, includeOverlays: false });
-        const margin = 38;
-        cy.panBy({ x: (bounds.w <= canvas.clientWidth ? (canvas.clientWidth - bounds.w) / 2 : margin) - bounds.x1,
-          y: margin - bounds.y1 });
-      } else if (target.hasClass('unified-frame')) {
-        const bounds = cardBounds(target.id());
-        const header = cardSizes.get(target.id());
-        const width = bounds.w <= canvas.clientWidth ? bounds.w : header.width * readableZoom;
-        cy.panBy({ x: (canvas.clientWidth - width) / 2 - bounds.x1,
-          y: (canvas.clientHeight - header.height * readableZoom) / 2 - bounds.y1 });
-      } else cy.center(target);
+      placeAt(readableZoom, frame ?? visibleBox([...picked].at(-1)) ?? visibleBox(lastToggled));
     }
 
     function applyPendingFit() {
@@ -1213,7 +1282,7 @@
     function card(node, cardSize, measuring = false) {
       const entry = element('div', `unified-card${node.expanded ? ' unified-frame' : ''}${node.id === outside ? ' unified-outside' : ''}`);
       entry.dataset.node = node.id;
-      const { kind, counts, badges, strip, lines, height } = cardSize;
+      const { kind, counts, badges, strip, lines, height, role } = cardSize;
       if (!measuring) entry.style.height = `${height}px`;
       const text = element('div', 'unified-card-copy');
       const heading = element('div', 'unified-card-heading');
@@ -1226,6 +1295,11 @@
       heading.append(title);
       if (kind) heading.append(element('span', 'unified-kind', kind));
       text.append(heading);
+      if (role) {
+        const line = element('span', 'unified-role', role);
+        line.title = 'Written by an AI from the cited facts. The title above comes from the code.';
+        text.append(line);
+      }
       const summary = element('span', 'unified-count', counts);
       for (const [label, className] of badges) {
         if (summary.childNodes.length) summary.append(' · ');
@@ -1485,6 +1559,10 @@
         UnifiedModel.visibleGraph);
       references.disabled = mode === 'all' || mode === 'changes';
       references.setAttribute('aria-pressed', String(references.disabled || showReferences));
+      const weaker = graph.hiddenEdges.length;
+      references.title = weaker ? `References adds weaker links · ${weaker} weaker relation${weaker === 1 ? '' : 's'} hidden` : 'References';
+      if (weaker) references.setAttribute('data-badge', String(weaker));
+      else references.removeAttribute('data-badge');
       visibleTitles = boxTitles(graph.nodes, nodes);
       if (step >= 0) updateTourCopy();
       if (!graph.edges.some(edge => edge.id === activeEdge)) activeEdge = undefined;
@@ -1497,7 +1575,7 @@
         for (const el of cards.values()) el.classList.remove('unified-explain-hit');
         renderUnifiedInspector(panel, { model, intent, explain: explainView(), answer,
           dismissAnswer: () => { answer = undefined; refresh(); }, intentError, intentNote, nodes, graph, selected: primary,
-          scope, openScope,
+          scope, openScope, roleNames: roleLabels(),
           edgeSelection: activeEdge, select, selectEdge, docStructure, docStructureNote,
           runtimeBuild, overview,
           openCode: (file, line, side) => send('unified-open-code', evidencePayload(file, line, side, currentComparisonId)),
@@ -1535,8 +1613,9 @@
       const markInputs = node => ({ documented: Boolean(docStructure?.byBox[node.id]?.catalog || docStructure?.byBox[node.id]?.readme ||
           docStructure?.byBox[node.id]?.mentions?.length),
         outsideRunning: isWithin(node.id, outside), subtreeTests: subtreeTests.get(node.id) ?? 0 });
+      const roles = roleLabels();
       const formatKey = JSON.stringify([fonts, graph.nodes.map(node =>
-        [node.id, node.parent, visibleTitles.get(node.id), node.source, node.kind, node.canExpand, node.expanded,
+        [node.id, roles.get(node.id), node.parent, visibleTitles.get(node.id), node.source, node.kind, node.canExpand, node.expanded,
           node.files.length, node.children.length, node.change?.status, boxDocumentCounts[node.id], moduleId(node),
           node.testFiles?.filter(test => test.primary).length, markInputs(node).documented, markInputs(node).outsideRunning,
           markInputs(node).subtreeTests])]);
@@ -1545,7 +1624,7 @@
         measureResize.disconnect();
         measuringCards = new Map(graph.nodes.map(node => {
           const format = measureCard({ ...node, title: visibleTitles.get(node.id),
-            documentCounts: boxDocumentCounts[node.id], moduleId: moduleId(node), ...markInputs(node) }, (text, part) => {
+            documentCounts: boxDocumentCounts[node.id], moduleId: moduleId(node), role: roles.get(node.id), ...markInputs(node) }, (text, part) => {
             measure.font = fonts[part];
             return measure.measureText(text).width;
           });
@@ -1788,7 +1867,37 @@
       redraw();
     }
 
-    return { render, receive, selection: () => model?.comparison ? [] : [...picked],
+    // Show a box from elsewhere (the Project tab): leave any opened scope, open only the ancestors, select it and fit to it.
+    function reveal(id) {
+      if (!model || model.comparison || !nodes.has(id)) return false;
+      if (scope) {
+        scope = undefined;
+        setScoped();
+      }
+      pendingFit = { id };
+      centreBox = id;
+      select(id);
+      return true;
+    }
+
+    // The code-derived title of a box and its documented module id, so other tabs can name boxes as the map does.
+    // `id` may be a map box id, or a folder (for example the folder of a README) that a box covers.
+    function boxInfo(id, folder) {
+      if (!model || model.comparison) return undefined;
+      const node = nodes.get(id) ?? (folder !== undefined ? boxForFolder(folder) : undefined);
+      return node ? { id: node.id, title: node.title, moduleId: docStructure?.byBox[node.id]?.catalog?.id } : undefined;
+    }
+    // The box whose code lives in `folder`: the runtime box of that folder, else the deepest box whose files all sit in it.
+    function boxForFolder(folder) {
+      const runtime = nodes.get('box:@runtime/' + folder);
+      if (runtime) return runtime;
+      const inside = file => folder === '.' || file.startsWith(folder + '/');
+      const depth = node => { let d = 0; for (let n = node; n; n = nodes.get(n.parent)) d++; return d; };
+      return [...nodes.values()].filter(node => node.files?.length && node.files.every(inside))
+        .sort((a, b) => depth(a) - depth(b) || b.files.length - a.files.length)[0];
+    }
+
+    return { render, receive, selection: () => model?.comparison ? [] : [...picked], reveal, boxInfo,
       hasModel: () => !!model, isComparing: () => !!model?.comparison };
   }
 
@@ -1883,11 +1992,18 @@
 
   function renderUnifiedInspector(panel, { model, intent, intentError, intentNote, nodes, graph, selected, edgeSelection, select,
     selectEdge, openCode, openDocument, extractClaims, runtimeBuild, docStructure, docStructureNote, openDocStructure,
-    overview = model.overview, explain, scope, openScope, answer, dismissAnswer }) {
+    overview = model.overview, explain, scope, openScope, answer, dismissAnswer, roleNames = new Map() }) {
     panel.replaceChildren();
     const add = (parent, tag, cls, text) => { const el = element(tag, cls, text); parent.append(el); return el; };
     const heading = (parent, title) => add(parent, 'h3', 'unified-panel-heading', title);
     const note = (parent, text) => add(parent, 'p', 'unified-panel-note', text);
+    // A long paragraph shows its first words; the whole text sits in a fold so nothing is lost.
+    const longNote = (parent, text, limit = 24) => {
+      const words = String(text).trim().split(/\s+/);
+      if (words.length <= limit + 6) return note(parent, text);
+      note(parent, words.slice(0, limit).join(' ') + ' …');
+      note(fold(parent, 'Full text'), text);
+    };
     const section = title => { const el = add(panel, 'section', 'unified-panel-section'); heading(el, title); return el; };
     const group = (parent, title) => {
       const el = add(parent, 'div', 'unified-panel-group');
@@ -2002,11 +2118,11 @@
         callSite(item, site);
       });
     }
-    function structureForBox(parent, details) {
+    function structureForBox(parent, details, grp = group) {
       if (!details) return;
       const { catalog, readme, steps, mentions } = details;
       if (catalog) {
-        const documented = group(parent, 'Documented as');
+        const documented = grp(parent, 'Documented as', 1);
         headNote(documented);
         note(documented, [catalogLabel(catalog), catalog.responsibility].filter(Boolean).join(' · '));
         docLink(documented, catalog);
@@ -2016,13 +2132,13 @@
         }
       }
       if (readme) {
-        const summary = group(parent, 'README');
+        const summary = grp(parent, 'README', 1);
         if (!catalog) headNote(summary);
-        note(summary, readme.text);
+        longNote(summary, readme.text);
         docLink(summary, readme);
       }
       if (steps?.length) {
-        const cases = group(parent, 'Use cases');
+        const cases = grp(parent, 'Use cases', steps.length);
         if (!catalog && !readme) headNote(cases);
         // Evidence links module pairs, not the named operation, so say so before any status chip.
         note(cases, 'Status checks the module pair in code, not the named operation.');
@@ -2051,7 +2167,7 @@
         });
       }
       if (mentions?.length) {
-        const mentioned = group(parent, 'Mentioned in documents');
+        const mentioned = grp(parent, 'Mentioned in documents', mentions.length);
         if (!catalog && !readme && !steps?.length) headNote(mentioned);
         capped(mentioned, mentions, (mention, host) => {
           const item = add(host, 'div', 'unified-panel-evidence');
@@ -2069,21 +2185,20 @@
         return overview;
       }
       const { matchedCount, stepCounts, undescribedCalls } = docStructure;
-      note(overview, `${matchedCount} matched to boxes`);
-      add(overview, 'h4', 'unified-doc-heading', 'Use-case steps');
-      const totals = add(overview, 'div', 'unified-doc-totals');
+      const stepTotal = Object.values(stepCounts).reduce((sum, count) => sum + count, 0);
+      const documented = matchedCount + (docStructure.withoutCode?.length ?? 0);
+      note(overview, `${countOf(documented, 'documented module')} · ${matchedCount} matched to boxes · ${countOf(stepTotal, 'use-case step')}`);
+      const totals = add(fold(overview, 'Step status', Object.keys(stepCounts).length), 'div', 'unified-doc-totals');
       for (const [status, count] of Object.entries(stepCounts)) {
         const chip = add(totals, 'span', 'unified-doc-status', `${stepStatusLabels[status] ?? status} · ${count}`);
         if (stepStatusHelp[status]) chip.title = stepStatusHelp[status];
       }
       if (undescribedCalls?.length) {
-        const calls = add(overview, 'details', 'unified-panel-details');
-        add(calls, 'summary', '', `Calls no use case describes · ${undescribedCalls.length}`);
-        undescribed(calls, undescribedCalls);
+        undescribed(fold(overview, 'Calls no use case describes', undescribedCalls.length), undescribedCalls);
       }
       return overview;
     }
-    function documents(parent, node) {
+    function documents(parent, node, grp = group) {
       if (intentNote) {
         note(parent, intentNote);
         return;
@@ -2104,8 +2219,8 @@
       }
       const groups = groupDocumentClaims(intent.byBox[node.id] ?? []);
       for (const { label, entries } of groups) {
-        add(parent, 'h4', 'unified-doc-heading', label);
-        const list = add(parent, 'ul', 'unified-doc-list');
+        const host = grp(parent, label, entries.length);
+        const list = add(host, 'ul', 'unified-doc-list');
         capped(list, entries, (entry, host) => claimRow(host, entry));
       }
     }
@@ -2118,7 +2233,6 @@
     }
 
     function notAttached() {
-      const parent = section('Not attached');
       const tests = model.testFiles;
       const previews = [
         ['Unlinked claims', overview?.unattachedClaims, intent?.unlinkedCount, intent?.unlinked, claimRow],
@@ -2135,11 +2249,13 @@
             docLink(item, entry);
           }]
       ];
-      for (const [label, preview, total, entries, render] of previews) {
+      const sized = previews.map(([label, preview, total, entries, render]) => {
         const items = (preview?.items ?? entries ?? []).slice(0, 20);
-        const count = preview?.count ?? total ?? items.length;
-        const details = add(parent, 'details', 'unified-panel-details');
-        add(details, 'summary', '', `${label} · ${count}`);
+        return { label, items, render, count: preview?.count ?? total ?? items.length };
+      });
+      const parent = fold(panel, 'Not attached', sized.reduce((sum, entry) => sum + entry.count, 0));
+      for (const { label, items, render, count } of sized) {
+        const details = fold(parent, label, count);
         if (!items.length) note(details, 'No items recorded.');
         else {
           const list = add(details, 'ul', 'unified-doc-list');
@@ -2346,7 +2462,7 @@
         }, { once: true });
       }
       const groups = [['outgoing', 'Outgoing'], ['incoming', 'Incoming'], ['both', 'Both directions']];
-      const relations = group(parent, 'Relations');
+      const relations = fold(parent, 'Relations', staticEdges.length);
       for (const [kind, label] of groups) {
         const items = staticEdges.filter(edge => directionKind(edge) === kind);
         if (kind === 'both' && !items.length) continue;
@@ -2360,11 +2476,11 @@
           'analysis does not record.');
       }
       if (hidden.length) {
-        const weaker = group(parent, 'Weaker relations hidden from the map');
+        const weaker = fold(parent, 'Weaker relations hidden from the map', hidden.length);
         capped(weaker, hidden, (edge, host) => render(host, edge));
       }
       if (flowEdges.length) {
-        const flows = group(parent, 'Runtime flows');
+        const flows = fold(parent, 'Runtime flows', flowEdges.length);
         for (const [kind, label] of groups) {
           const items = flowEdges.filter(edge => directionKind(edge) === kind);
           if (!items.length) continue;
@@ -2422,6 +2538,11 @@
         crumb.append(button(breadcrumbTitles.get(ancestor.id), () => go(ancestor.id), 'unified-panel-link'));
       }
       heading(panel, scoped ? `Inside ${breadcrumbTitles.get(node.id)}` : breadcrumbTitles.get(node.id));
+      if (roleNames.has(node.id)) {
+        const role = note(panel, `AI · ${roleNames.get(node.id)}`);
+        role.className += ' unified-role';
+        role.title = 'Written by an AI from the cited facts. The title above comes from the code.';
+      }
       if (scoped) {
         const shown = visible.filter(item => item.id !== node.id).length;
         const arrows = (graph.edges ?? []).length;
@@ -2444,8 +2565,9 @@
           intent?.byBox[node.id]?.length)) {
         note(intentSection, 'No document describes this box.');
       }
-      structureForBox(intentSection, structure);
-      documents(intentSection, node);
+      const intentGroup = strongestFirst(group);
+      structureForBox(intentSection, structure, intentGroup);
+      documents(intentSection, node, intentGroup);
 
       const code = section('Code · source of truth');
       if (node.source === 'runtime') note(code, `Runtime ${node.kind}`);
@@ -2457,12 +2579,11 @@
       const fallback = structure?.readme?.text || structure?.catalog?.responsibility;
       const analysisDescription = node.source === 'runtime' ? node.componentDescription : node.description;
       if (node.source === 'runtime' && node.description) note(code, node.description);
-      if (analysisDescription) note(code, analysisDescription);
+      if (analysisDescription) longNote(code, analysisDescription);
       // The Intent section already quotes this text, so Code only points to it.
       if (!analysisDescription && fallback) {
         note(code, structure.readme?.text ? 'Described in Intent (README).' : 'Described in Intent (module catalog).');
       } else if (!node.description && !analysisDescription) note(code, 'No description was recorded for this box.');
-      counts(code, node);
       if (node.change) {
         const comparison = group(code, 'Comparison');
         changes(comparison, node.change, 'box');
@@ -2483,7 +2604,9 @@
       }
       if (node.strays?.length) note(code, `Outside this folder: ${node.strays.map(file => file.split('/').at(-1)).join(', ')}.`);
       if (node.split) note(code, 'This component contains files owned by more than one runtime box.');
-      if (structure?.undescribedCalls?.length) undescribed(group(code, 'Calls no use case describes'), structure.undescribedCalls);
+      if (structure?.undescribedCalls?.length) {
+        undescribed(fold(code, 'Calls no use case describes', structure.undescribedCalls.length), structure.undescribedCalls);
+      }
       // Runtime boxes can flatten an analysis component; collect surviving descendant key entities too.
       const seenEntities = new Set();
       const entities = [...nodes.values()].filter(n => within(n.id, node.id))
@@ -2498,11 +2621,11 @@
         const item = add(host, 'div', 'unified-panel-key-file');
         note(item, entity.qualifiedName);
         location(item, '', entity.file, entity.line, entity.revisionSide);
-      });
+      }, 3);
       if (ranked) {
-        note(files, 'Derived from the call graph. Ranked by incoming calls from outside this box, then by method count.');
+        files.children[0].title = 'Derived from the call graph. Ranked by incoming calls from outside this box, then by method count.';
         capped(files, node.mostCalledFiles, (file, host) =>
-          host.append(button(file, () => openCode(file, 1, node.revisionSide), 'unified-panel-location')));
+          host.append(button(file, () => openCode(file, 1, node.revisionSide), 'unified-panel-location')), 3);
       } else if (!seenEntities.size) note(files, 'The analysis recorded no key entities for this box.');
       const allFiles = add(files, 'details', 'unified-panel-details');
       add(allFiles, 'summary', '', node.files?.length === 1 ? 'The 1 file' : `All ${node.files?.length || 0} files`);
@@ -2511,7 +2634,7 @@
         if (!node.files?.length) note(allFiles, 'No source files are associated with this box.');
       }, { once: true });
       if (node.unanalysedFiles?.length) {
-        const missing = group(code, `Not analysed · ${countOf(node.unanalysedFiles.length, 'file')}`);
+        const missing = fold(code, 'Not analysed', countOf(node.unanalysedFiles.length, 'file'));
         note(missing, 'No functions or classes found, so calls to and from these files are not recorded.');
         capped(missing, node.unanalysedFiles, (file, host) => location(host, '', file, 1, node.revisionSide));
       }
@@ -2524,20 +2647,22 @@
       for (const [primary, title] of [[true, 'Primary tests'], [false, 'Additional tests']]) {
         const entries = tests.filter(test => Boolean(test.primary) === primary);
         if (!entries.length) continue;
-        const list = add(group(proof, title), 'ul', 'unified-doc-list');
+        const list = add(primary ? group(proof, title) : fold(proof, title, entries.length), 'ul', 'unified-doc-list');
         capped(list, entries, (test, host) => {
           const item = add(host, 'li', 'unified-proof-file');
           location(item, '', test.file, test.line, 'head');
           const chip = add(item, 'span', 'unified-doc-status', testMatchLabels[test.method] ?? test.method);
           if (testMatchHelp[test.method]) chip.title = testMatchHelp[test.method];
-        });
+        }, 3);
       }
       if (node.supportFiles?.length) {
-        const support = group(proof, 'Test support · setup and helpers, not tests');
+        const support = fold(proof, 'Test support', node.supportFiles.length);
+        support.children[0].title = 'Setup and helpers, not tests';
         capped(support, node.supportFiles, (file, host) => location(host, '', file, 1, 'head'));
       }
-      note(proof, 'Test files show what is exercised, not that it passes.');
-      testReports(proof);
+      proof.children[0].title = 'Test files show what is exercised, not that it passes.';
+      const reportCount = model.testFiles?.reportCount || model.testFiles?.reports?.length;
+      if (reportCount) testReports(fold(proof, 'Test reports', reportCount));
       if (explain) renderExplanation(panel, explain, { openCode, openDocStructure });
 
       // Intent / Code / Proof in one line each, with the same glyphs and counts as the card marks.
@@ -2549,7 +2674,8 @@
       const marks = cardMarks({ ...node, documented: Boolean(structure?.catalog || structure?.readme || structure?.mentions?.length),
         documentCounts: documentCounts(intent)[node.id], outsideRunning: within(node.id, outside), subtreeTests: subtree }).marks;
       const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
-      const documentParts = [structure?.catalog && `module ${structure.catalog.id}`, structure?.readme && 'README',
+      const documentParts = [structure?.catalog && ((structure.catalog.id ?? structure.catalog.name) ?
+        `module ${structure.catalog.id ?? structure.catalog.name}` : 'module catalog'), structure?.readme && 'README',
         structure?.steps?.length && plural(structure.steps.length, 'use-case step'),
         structure?.mentions?.length && plural(structure.mentions.length, 'document mention'), claims && plural(claims, 'doc claim')]
         .filter(Boolean);
@@ -2564,7 +2690,10 @@
       const rows = [['Intent', documentParts.length ? documentParts.join(' · ') : 'No document describes this box.', intentSection],
         ['Code', codeText, code], ['Proof', proofText, proof]];
       rows.forEach(([label, text, target], index) => {
-        const row = button('', () => target.scrollIntoView?.({ block: 'start' }), 'unified-summary-row');
+        const row = button('', () => {
+          for (const folded of target.querySelectorAll?.('.unified-panel-fold') ?? []) folded.open = true;
+          target.scrollIntoView?.({ block: 'start' });
+        }, 'unified-summary-row');
         const glyph = element('span', `unified-mark unified-mark-${label.toLowerCase()} is-${marks[index][1]}`);
         glyph.setAttribute('aria-hidden', 'true');
         row.append(glyph, element('strong', '', label), element('span', '', ' ' + text));
@@ -2583,7 +2712,7 @@
       return;
     }
     heading(panel, 'Repository overview');
-    note(panel, model.description || 'The analysis recorded no repository description. Run Analyze with CodeBoarding engine to refresh it.');
+    longNote(panel, model.description || 'The analysis recorded no repository description. Run Analyze with CodeBoarding engine to refresh it.', 40);
     if (model.fromDocs && model.descriptionSource) {
       const { file, line } = model.descriptionSource;
       docLink(panel, { doc: file, line }, line, `From docs: ${file}:${line}`);
@@ -2598,31 +2727,36 @@
     if (!model.testFiles) note(proof, 'Test file inventory unavailable.');
     else {
       const { attachedCount, unattachedCount, unattachedReasons, reportCount, partial } = model.testFiles;
-      note(proof, `Test files · ${attachedCount} attached · ${unattachedCount} unattached`);
-      for (const [reason, count] of Object.entries(unattachedReasons ?? {})) note(proof, `${count} · ${reason}`);
-      if (partial) note(proof, 'The test file inventory is partial.');
-      if (!reportCount) note(proof, 'No test reports were found.');
-      else testReports(proof);
+      note(proof, `${countOf(attachedCount, 'test file')} attached · ${unattachedCount} not`);
+      const reasons = Object.entries(unattachedReasons ?? {});
+      const more = fold(proof, 'Test file details', reasons.length + (reportCount ? 1 : 0));
+      for (const [reason, count] of reasons) note(more, `${count} · ${reason}`);
+      if (partial) note(more, 'The test file inventory is partial.');
+      if (!reportCount) note(more, 'No test reports were found.');
+      else testReports(more);
     }
     notAttached();
-    const largest = section('Largest components');
     const components = (model.nodes || []).filter(n => n.kind === 'component')
       .sort((a, b) => (b.files?.length || 0) - (a.files?.length || 0) || (b.methods?.length || 0) - (a.methods?.length || 0) || a.title.localeCompare(b.title)).slice(0, 8);
+    const largest = fold(panel, 'Largest components', components.length);
     const titles = boxTitles(components, nodes);
     for (const component of components) {
       largest.append(button(titles.get(component.id), () => select(component.id), 'unified-panel-link'));
       counts(largest, component);
     }
     if (!components.length) note(largest, 'No analysis components were recorded. Run Analyze with CodeBoarding engine.');
-    const coverage = section('File coverage');
     const c = model.coverage || {};
-    const metric = (label, value) => note(coverage, `${label}: ${Number.isFinite(value) ? value : 'not reported'}`);
+    const coverage = section('File coverage');
+    if (!Object.keys(c).length) note(coverage, 'Coverage was not reported. Run Analyze with CodeBoarding engine to refresh the analysis.');
+    else note(coverage, Number.isFinite(c.analyzed) && Number.isFinite(c.total_files) ?
+      `${c.analyzed} of ${countOf(c.total_files, 'file')} analysed` : 'Coverage was only partly reported.');
+    const detail = fold(coverage, 'Coverage details');
+    const metric = (label, value) => note(detail, `${label}: ${Number.isFinite(value) ? value : 'not reported'}`);
     metric('Total files', c.total_files);
     metric('Analysed', c.analyzed);
     metric('Not analysed', c.not_analyzed);
     for (const [reason, value] of Object.entries(c.not_analyzed_by_reason || {})) metric('Not analysed · ' + reason, value);
-    if (model.coverageNote?.text) note(coverage, model.coverageNote.text);
-    if (!Object.keys(c).length) note(coverage, 'Coverage was not reported. Run Analyze with CodeBoarding engine to refresh the analysis.');
+    if (model.coverageNote?.text) note(detail, model.coverageNote.text);
   }
 
   if (typeof module === 'object' && module.exports) module.exports = {
