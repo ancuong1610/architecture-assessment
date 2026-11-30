@@ -16,7 +16,8 @@ const { openHistoryPanel, historyDocument: committedDocument, historyDocuments, 
 const { createGitTab } = require('./git-tab.cjs');
 const { createUnifiedTab } = require('./unified-tab.cjs');
 const { branchComparison } = require('./unified-compare.cjs');
-const { progressMessage, runCodeBoarding, validateEngine } = require('./cb-engine.cjs');
+const { progressMessage, runCodeBoarding, setEngineResolver, validateEngine } = require('./cb-engine.cjs');
+const { ensureEngine, managedEngineDirectory, resetEngine } = require('./engine-setup.cjs');
 const { GIT_FOCUS_FILE } = require('./branch-summary.cjs');
 const { askArchitecture, draftArchitecture, openCodexSidebar } = require('./codex-view.cjs');
 const { selectEngine } = require('./engine-select.cjs');
@@ -28,6 +29,26 @@ const selectionOwners = new Map();
 const systemBuilds = new Set();
 const ANALYZE_CODEBOARDING = 'architectureAssessment.analyzeCodeBoarding';
 const codeboardingRuns = new Map();
+let engineOutput;
+const SETUP_ENGINE = 'architectureAssessment.setUpEngine';
+const RESET_ENGINE = 'architectureAssessment.resetEngine';
+
+// A valid analysis engine, set up once after approval. Callers continue their own action when this resolves.
+function engineFor(context, signal) {
+  return ensureEngine(vscode, context, { output: engineOutput, signal });
+}
+
+// Synchronous hint for code that cannot wait: the configured engine, else the managed install when it exists.
+function engineHint(context, folderUri) {
+  const configured = vscode.workspace.getConfiguration('architectureAssessment', folderUri).get('codeboardingEngine', '');
+  if (configured) return configured;
+  const managed = managedEngineDirectory(context);
+  return require('node:fs').existsSync(path.join(managed, 'pyproject.toml')) ? managed : '';
+}
+
+function engineHandled(error) {
+  return error?.code === 'ENGINE_CANCELLED' || error?.reported === true;
+}
 const unifiedTabs = new Map();
 
 function mapSelection(graph, ids) {
@@ -104,7 +125,13 @@ async function analyzeCodeBoarding(context, selectedFolder, output) {
   let published = false;
   try {
     const config = vscode.workspace.getConfiguration('architectureAssessment', folder.uri);
-    const engine = await validateEngine(config.get('codeboardingEngine', ''));
+    let engine;
+    try {
+      engine = await validateEngine(config.get('codeboardingEngine', ''));
+    } catch (error) {
+      if (error.code !== 'ENGINE_PATH') throw error;
+      engine = await engineFor(context, controller.signal);
+    }
     const llm = config.get('codeboardingLlm', 'none');
     if (llm === 'configured') {
       const approval = await vscode.window.showWarningMessage('Analyze with the configured CodeBoarding LLM?', {
@@ -144,6 +171,7 @@ async function analyzeCodeBoarding(context, selectedFolder, output) {
     codeboardingRuns.delete(root);
   }
   if (controller.signal.aborted && !published) return;
+  if (engineHandled(failure)) return;
   if (!failure) {
     const tabs = [...unifiedTabs].filter(([tab, entry]) => tab.root === root && entry.isLocal());
     const selected = tabs.find(([, { panel }]) => panel.active) ?? tabs.at(-1);
@@ -173,8 +201,9 @@ async function openHistory(context, selectedFolder) {
   const root = await realpath(folder.uri.fsPath);
   async function showArchitecture(pair, options) {
     const config = vscode.workspace.getConfiguration('architectureAssessment', folder.uri);
-    const sides = await branchComparison(root, pair, { engine: config.get('codeboardingEngine', ''),
-      pythonOptions: { pythonExecutable: config.get('pythonExecutable', '') }, ...options });
+    const engine = engineHint(context, folder.uri);
+    const sides = await branchComparison(root, pair, { engine,
+      pythonOptions: { pythonExecutable: config.get('pythonExecutable', ''), engine }, ...options });
     options.signal.throwIfAborted();
     // Reuse the workspace's open map instead of adding a second map tab.
     const open = [...unifiedTabs].filter(([, entry]) => entry.root === root && entry.isLocal());
@@ -193,8 +222,8 @@ async function extractWorkspaceClaims(selectedFolder) {
     candidate.uri.scheme === 'file' && candidate.uri.fsPath === selectedFolder.uri?.fsPath) : await workspace();
   if (!folder) return;
   const config = vscode.workspace.getConfiguration('architectureAssessment', folder.uri);
-  const engine = config.get('claimsEngine', 'codex');
-  const executable = config.get(engine === 'claude' ? 'claudeExecutable' : 'codexExecutable', engine);
+  const { engine, executable: found } = await selectEngine(vscode, folder.uri);
+  const executable = found ?? config.get(engine === 'claude' ? 'claudeExecutable' : 'codexExecutable', engine);
   const { discoverDocuments, extractClaims } = require('./extract.cjs');
   const root = await realpath(folder.uri.fsPath);
   const discovered = await discoverDocuments(root);
@@ -369,8 +398,8 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
 
   function engineOptions() {
     const config = vscode.workspace.getConfiguration('architectureAssessment', folder.uri);
-    return { engine: config.get('codeboardingEngine', ''),
-      pythonOptions: { pythonExecutable: config.get('pythonExecutable', '') } };
+    const engine = engineHint(context, folder.uri);
+    return { engine, pythonOptions: { pythonExecutable: config.get('pythonExecutable', ''), engine } };
   }
 
   async function showBranchArchitecture(pair, options) {
@@ -473,8 +502,8 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
     const controller = new AbortController();
     const title = current?.system ? 'Update architecture map' : 'Build architecture map';
     const config = vscode.workspace.getConfiguration('architectureAssessment', folder.uri);
-    const engine = config.get('claimsEngine', 'codex');
-    const executable = config.get(engine === 'claude' ? 'claudeExecutable' : 'codexExecutable', engine);
+    const { engine, executable: found } = await selectEngine(vscode, folder.uri);
+    const executable = found ?? config.get(engine === 'claude' ? 'claudeExecutable' : 'codexExecutable', engine);
     systemRun = controller;
     systemBuilds.add(root);
     panel.webview.postMessage({ type: 'system-building', active: true });
@@ -936,7 +965,7 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
   if (mode === 'compare' && !base) await compare();
 }
 
-function activate(context) {
+function activateFull(context) {
   function register(name, mode) {
     return vscode.commands.registerCommand(name, () => openPanel(context, mode).catch(error =>
       vscode.window.showErrorMessage('Architecture Assessment: ' + error.message)));
@@ -958,7 +987,11 @@ function activate(context) {
     }
     return codeboardingOutput;
   }
+  engineOutput = output;
+  // Branch comparisons reach the engine deep inside cb-engine. The resolver sets it up there, on first need.
+  setEngineResolver(({ signal }) => engineFor(context, signal));
   context.subscriptions.push(
+    { dispose() { setEngineResolver(undefined); } },
     { dispose() { for (const controller of codeboardingRuns.values()) controller.abort(); } },
     vscode.workspace.registerTextDocumentContentProvider(DIFF_SCHEME, {
       provideTextDocumentContent: uri => historyDocuments.get(uri.query) ?? ''
@@ -982,12 +1015,47 @@ function activate(context) {
     vscode.commands.registerCommand(ANALYZE_CODEBOARDING, folder => analyzeCodeBoarding(context, folder, output).catch(error =>
       vscode.window.showErrorMessage('Architecture Assessment: ' + error.message))),
     register('architectureAssessment.compare', 'compare'),
+    vscode.commands.registerCommand(SETUP_ENGINE, async () => {
+      try {
+        const engine = await engineFor(context);
+        vscode.window.showInformationMessage(`The analysis engine is ready: ${engine}`);
+      } catch (error) {
+        if (!engineHandled(error)) vscode.window.showErrorMessage('Architecture Assessment: ' + error.message);
+      }
+    }),
+    vscode.commands.registerCommand(RESET_ENGINE, () => resetEngine(vscode, context).then(removed => {
+      if (removed) vscode.window.showInformationMessage('The analysis engine was removed.');
+    }).catch(error => vscode.window.showErrorMessage('Architecture Assessment: ' + error.message))),
     register('architectureAssessment.importCodeBoarding', 'import'),
     vscode.commands.registerCommand('architectureAssessment.renderCodeBoardingDocs', () => renderDocumentation().catch(error =>
       vscode.window.showErrorMessage('Architecture Assessment: ' + error.message))),
     vscode.commands.registerCommand('architectureAssessment.compareCodeBoardingExports', () => openExportComparison().catch(error =>
       vscode.window.showErrorMessage('Architecture Assessment: ' + error.message)))
   );
+}
+
+// Restricted Mode: the map runs local analysis tools, so only a hint is offered until the folder is trusted.
+function activate(context) {
+  if (vscode.workspace.isTrusted !== false) return activateFull(context);
+  const disposables = [];
+  const item = vscode.window.createStatusBarItem?.(vscode.StatusBarAlignment?.Left, 100);
+  if (item) {
+    item.text = '$(shield) Architecture: trust this folder';
+    item.tooltip = 'The architecture map runs local analysis tools, so it needs a trusted folder. Select to manage workspace trust.';
+    item.command = 'workbench.trust.manage';
+    item.show();
+    disposables.push(item);
+  }
+  const commands = require('../package.json').contributes?.commands ?? [];
+  for (const { command } of commands) {
+    disposables.push(vscode.commands.registerCommand(command, () => vscode.commands.executeCommand('workbench.trust.manage')));
+  }
+  const grant = vscode.workspace.onDidGrantWorkspaceTrust?.(() => {
+    grant.dispose();
+    for (const disposable of disposables.splice(0)) disposable.dispose();
+    activateFull(context);
+  });
+  context.subscriptions.push(...disposables, grant ?? { dispose() {} });
 }
 
 module.exports = { activate, page };

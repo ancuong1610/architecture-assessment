@@ -448,7 +448,7 @@ test('VS Code extraction uses trusted workspace settings and cancellable progres
     commands: { registerCommand: (name, command) => commands.set(name, command) },
     workspace: {
       workspaceFolders: [{ uri: { scheme: 'file', fsPath: root } }],
-      isTrusted: false,
+      isTrusted: true,
       registerTextDocumentContentProvider: () => disposable,
       onDidCloseTextDocument: () => disposable,
       getConfiguration: () => ({ get: name => ({ claimsEngine: 'claude', claudeExecutable: executable })[name] })
@@ -478,6 +478,7 @@ test('VS Code extraction uses trusted workspace settings and cancellable progres
   }
   const extract = commands.get('architectureAssessment.extractClaims');
   const output = path.join(root, '.architecture-assessment/claims.json');
+  vscode.workspace.isTrusted = false;
   await extract();
   assert.match(errors.pop(), /trust the workspace/i);
   assert.equal(warnings.length, 0);

@@ -345,7 +345,7 @@ function validFile(file) {
     file.split("/").every(part => part !== "." && part !== ".." && part && !excluded.has(part.toLowerCase()));
 }
 
-async function interpreter(root, { python, pythonExecutable, workspaceRoot = root }, warnings, minMinor) {
+async function interpreter(root, { python, pythonExecutable, engine, workspaceRoot = root }, warnings, minMinor) {
   const outside = (directory, file) => {
     const relative = path.relative(directory, file);
     return relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative);
@@ -373,6 +373,13 @@ async function interpreter(root, { python, pythonExecutable, workspaceRoot = roo
     }
     const binary = location && await executable(location);
     if (binary || minMinor === undefined) return { configured, binary };
+  }
+  // The managed engine's environment is Python 3.12. It avoids the macOS /usr/bin/python3 stub that opens an install dialog.
+  if (typeof engine === "string" && path.isAbsolute(engine)) {
+    const venv = process.platform === "win32" ? path.join(engine, ".venv", "Scripts", "python.exe") : path.join(engine, ".venv", "bin", "python");
+    const location = await fs.realpath(venv).catch(() => undefined);
+    const binary = location && outsideWorkspace(location) && await executable(location);
+    if (binary) return { binary };
   }
   const directories = (process.env.PATH || "").split(path.delimiter).filter(directory => path.isAbsolute(directory));
   const suffix = process.platform === "win32" ? ".exe" : "";

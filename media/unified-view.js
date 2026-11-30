@@ -749,7 +749,7 @@
     let nodes = new Map();
     let intent, intentError, intentNote, comparisonId, comparisonKind, focusBinding, boxDocumentCounts = {};
     let docStructure, docStructureNote, docStructureRevision, overview;
-    let imported, runtimeBuild;
+    let imported, runtimeBuild, legendByDefault = false;
     let explainState;
     let answer;
     // Data journeys (the host's reply per map fingerprint), the one that is open, and the selection to restore on Back.
@@ -814,6 +814,7 @@
     legendBody.id = 'unified-legend';
     const legendToggle = button('Legend', () => {
       legendOpen = !legendOpen;
+      legendByDefault = false;
       applyLegend();
       try {
         if (rememberLegend) rememberLegend(legendOpen);
@@ -957,6 +958,15 @@
       if (tourSeen === false && root.isConnected && graph.nodes.length && document.visibilityState !== 'hidden') startTour();
     }
 
+    // The legend starts open on the very first run so the keys are visible; it folds away once the tour is over,
+    // unless the user chose a state themselves.
+    function collapseDefaultLegend() {
+      if (!legendByDefault) return;
+      legendByDefault = false;
+      legendOpen = false;
+      applyLegend();
+    }
+
     function startTour(event) {
       if (!tourSeen) { tourSeen = true; rememberTour(); }
       step = 0;
@@ -990,12 +1000,13 @@
       back.disabled = step === 0;
       const next = button(step === tour.length - 1 ? 'Done' : 'Next', () => {
         step = step === tour.length - 1 ? -1 : step + 1;
+        if (step < 0) collapseDefaultLegend();
         renderTour();
         if (step >= 0) guide.querySelector('.unified-tour-next')?.focus();
         else controls.lastElementChild.focus();
       }, 'button unified-tour-next');
       actions.append(back, next);
-      const dismiss = icon('×', 'Close tour', () => { step = -1; renderTour(); controls.lastElementChild.focus(); });
+      const dismiss = icon('×', 'Close tour', () => { step = -1; collapseDefaultLegend(); renderTour(); controls.lastElementChild.focus(); });
       guide.replaceChildren(dismiss, element('p', 'unified-tour-progress', `${step + 1} of ${tour.length}`),
         element('h3', '', title), tourCopy, actions);
     }
@@ -1697,7 +1708,7 @@
         badges.clear();
         canvas.removeAttribute('data-layout');
         state.hidden = false;
-        state.textContent = 'The analysis contains no boxes for this scope. Return to the repository or run Analyze with CodeBoarding engine.';
+        state.textContent = 'The analysis contains no boxes for this scope. Return to the repository or analyze it again.';
         return;
       }
       const style = getComputedStyle(root);
@@ -1829,10 +1840,13 @@
           message.setAttribute('role', 'status');
           notice.append(message);
           if (status.missing) {
-            notice.append(button('Analyze with CodeBoarding engine', () => send('unified-analyze'), 'button primary'),
-              element('p', 'unified-fallback-detail', 'Analysis runs locally without AI by default.'));
+            notice.append(button('Analyze repository', () => send('unified-analyze'), 'button primary'),
+              element('p', 'unified-fallback-detail',
+                'Runs on this computer without AI. The first time, it also sets up the analysis engine (about 2–4 minutes).'));
           }
-          notice.append(compare, compareNotice);
+          // Compare needs a map to compare against, so it only appears with one.
+          compare.remove();
+          notice.append(compareNotice);
           container.append(notice);
         }
         return false;
@@ -1957,7 +1971,7 @@
         }
         if (legendOpen === undefined) {
           try { legendOpen = JSON.parse(globalThis.localStorage?.getItem('unified-legend') ?? 'null') ?? undefined; } catch { /* Optional. */ }
-          legendOpen ??= tourSeen !== true;
+          if (legendOpen === undefined) { legendOpen = tourSeen !== true; legendByDefault = legendOpen; }
         }
         applyLegend();
       } else if (message.type === 'unified-missing' || message.type === 'unified-error') {
@@ -1971,6 +1985,7 @@
         const missing = message.type === 'unified-missing';
         const reason = message.reason || 'CodeBoarding analysis is unavailable.';
         status = { missing, reason: missing ? reason.replace(/ Run Analyze with CodeBoarding engine(?: again)?\.$/, '') : reason };
+        if (status.reason === 'analysis.json is missing.') status.reason = 'This repository has not been analysed yet.';
         if (picked.size) { picked.clear(); onSelection([]); }
         expanded.clear();
         scope = activeEdge = hoveredEdge = placedKey = layoutKey = layoutPending = centreBox = focusBox =
@@ -2020,7 +2035,7 @@
     const notice = element('div', 'unified-runtime-notice');
     const text = modelBuilt ? 'The running-system layer has no detected runtime boxes.' :
       'The running-system layer is unavailable for this workspace.';
-    const action = button(building ? 'Building architecture map…' : 'Build architecture map', build);
+    const action = button(building ? 'Adding the running system…' : 'Add the running system (apps, services, databases)', build);
     action.disabled = building;
     notice.append(element('p', '', text), action);
     return notice;
@@ -2984,7 +2999,7 @@
       return;
     }
     heading(panel, 'Repository overview');
-    longNote(panel, model.description || 'The analysis recorded no repository description. Run Analyze with CodeBoarding engine to refresh it.', 40);
+    longNote(panel, model.description || 'The analysis recorded no repository description. Analyze the repository again to refresh it.', 40);
     if (model.fromDocs && model.descriptionSource) {
       const { file, line } = model.descriptionSource;
       docLink(panel, { doc: file, line }, line, `From docs: ${file}:${line}`);
@@ -3016,10 +3031,10 @@
       largest.append(button(titles.get(component.id), () => select(component.id), 'unified-panel-link'));
       counts(largest, component);
     }
-    if (!components.length) note(largest, 'No analysis components were recorded. Run Analyze with CodeBoarding engine.');
+    if (!components.length) note(largest, 'No analysis components were recorded. Analyze the repository again.');
     const c = model.coverage || {};
     const coverage = section('File coverage');
-    if (!Object.keys(c).length) note(coverage, 'Coverage was not reported. Run Analyze with CodeBoarding engine to refresh the analysis.');
+    if (!Object.keys(c).length) note(coverage, 'Coverage was not reported. Analyze the repository again to refresh the analysis.');
     else note(coverage, Number.isFinite(c.analyzed) && Number.isFinite(c.total_files) ?
       `${c.analyzed} of ${countOf(c.total_files, 'file')} analysed` : 'Coverage was only partly reported.');
     const detail = fold(coverage, 'Coverage details');

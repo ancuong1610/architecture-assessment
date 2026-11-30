@@ -60,7 +60,7 @@ async function loadAnalysis(root) {
   const file = await localFile(root, ANALYSIS_PATH);
   if (!file) {
     if (await localStat(root, ANALYSIS_PATH)) {
-      throw new Error('analysis.json document must be a readable regular file in the workspace.');
+      throw new Error('The saved analysis must be a readable regular file in the workspace.');
     }
     return null;
   }
@@ -68,9 +68,9 @@ async function loadAnalysis(root) {
     return await readAnalysis(file);
   } catch (error) {
     if (error.code === 'ENOENT') return null;
-    if (error instanceof SyntaxError) throw new Error('analysis.json document must contain valid JSON.');
+    if (error instanceof SyntaxError) throw new Error('The saved analysis must contain valid JSON.');
     if (error.message.startsWith('CodeBoarding analysis: ')) throw error;
-    throw new Error('Could not read the analysis.json document.');
+    throw new Error('Could not read the saved analysis.');
   }
 }
 
@@ -229,7 +229,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     }
     if (disposed || current !== revision) return;
     if (!analysis) {
-      return publish({ type: 'unified-missing', reason: 'analysis.json is missing. Run Analyze with CodeBoarding engine.' }, current);
+      return publish({ type: 'unified-missing', reason: 'This repository has not been analysed yet. Run Analyze with CodeBoarding engine.' }, current);
     }
 
     let model;
@@ -410,7 +410,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
       let sides;
       if (choice === 'Analysis file') {
         const [selected] = await vscode.window.showOpenDialog({
-          title: 'Select analysis.json', defaultUri: vscode.Uri.file(root), canSelectMany: false, filters: { JSON: ['json'] }
+          title: 'Select an analysis file', defaultUri: vscode.Uri.file(root), canSelectMany: false, filters: { JSON: ['json'] }
         }) ?? [];
         if (!selected || !active()) return;
         await compareStatus('running', 'Reading the analysis file…');

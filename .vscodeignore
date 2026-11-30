@@ -3,3 +3,7 @@ AGENTS.md
 test/**
 *.vsix
 .DS_Store
+.harness/**
+scripts/**
+docs/**
+examples/**

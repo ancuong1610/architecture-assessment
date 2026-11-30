@@ -18,13 +18,14 @@
     "architecture-assessment": "./bin/assessment.cjs"
   },
   "scripts": {
-    "check": "node --check src/extension.cjs && node --check src/worker.cjs && node --check src/map-state.cjs && node --check src/snapshot.cjs && node --check src/model-at.cjs && node --check src/model-diff.cjs && node --check src/branch-overview.cjs && node --check src/git-tab.cjs && node --check src/branch-summary.cjs && node --check test/branch-summary.test.cjs && node --check src/analyze.cjs && node --check src/codeboarding.cjs && node --check src/cb-analysis.cjs && node --check src/cb-engine.cjs && node --check test/cb-engine.test.cjs && node --check src/unified-model.cjs && node --check src/unified-intent.cjs && node --check src/doc-structure.cjs && node --check src/unified-tab.cjs && node --check src/data-journey.cjs && node --check src/unified-boxes.cjs && node --check src/level-explain.cjs && node --check src/engine-select.cjs && node --check test/level-explain.test.cjs && node --check scripts/dump-unified.cjs && node --check scripts/edge-metrics.cjs && node --check src/boarding-data.cjs && node --check src/boarding-view.cjs && node --check src/boarding-docs.cjs && node --check src/export-comparison.cjs && node --check src/polyglot.cjs && node --check src/intent.cjs && node --check src/intent-text.cjs && node --check src/extract.cjs && node --check src/git-evidence.cjs && node --check src/upstream.cjs && node --check src/slice-review.cjs && node --check src/pull-requests.cjs && node --check src/pr-dashboard.cjs && node --check media/map.js && node --check media/unified-view.js && node --check media/markdown.js && node --check media/architecture-view.js && node --check media/git-view.js && node --check test/git-tab.test.cjs && node --check media/pr-dashboard.js && node --check bin/assessment.cjs && node --check src/architecture-history.cjs && node --check src/history-worker.cjs && node --check src/history-view.cjs && node --check src/codex-focus.cjs && node --check src/codex-cli.cjs && node --check src/codex-view.cjs && node --check media/history.js && node --check src/harness-bridge.cjs && node --check src/visual-focus.cjs && node --check src/history-patch.cjs && node --check src/codex-sessions.cjs && node --check src/turns.cjs && node --check src/mcp.cjs && node --check plugin/scripts/run-hook.cjs",
+    "check": "node --check src/extension.cjs && node --check src/worker.cjs && node --check src/map-state.cjs && node --check src/snapshot.cjs && node --check src/model-at.cjs && node --check src/model-diff.cjs && node --check src/branch-overview.cjs && node --check src/git-tab.cjs && node --check src/branch-summary.cjs && node --check test/branch-summary.test.cjs && node --check src/analyze.cjs && node --check src/codeboarding.cjs && node --check src/cb-analysis.cjs && node --check src/cb-engine.cjs && node --check test/cb-engine.test.cjs && node --check src/unified-model.cjs && node --check src/unified-intent.cjs && node --check src/doc-structure.cjs && node --check src/unified-tab.cjs && node --check src/data-journey.cjs && node --check src/unified-boxes.cjs && node --check src/level-explain.cjs && node --check src/engine-select.cjs && node --check src/engine-setup.cjs && node --check test/engine-setup.test.cjs && node --check test/engine-activation.test.cjs && node --check test/level-explain.test.cjs && node --check scripts/dump-unified.cjs && node --check scripts/edge-metrics.cjs && node --check src/boarding-data.cjs && node --check src/boarding-view.cjs && node --check src/boarding-docs.cjs && node --check src/export-comparison.cjs && node --check src/polyglot.cjs && node --check src/intent.cjs && node --check src/intent-text.cjs && node --check src/extract.cjs && node --check src/git-evidence.cjs && node --check src/upstream.cjs && node --check src/slice-review.cjs && node --check src/pull-requests.cjs && node --check src/pr-dashboard.cjs && node --check media/map.js && node --check media/unified-view.js && node --check media/markdown.js && node --check media/architecture-view.js && node --check media/git-view.js && node --check test/git-tab.test.cjs && node --check media/pr-dashboard.js && node --check bin/assessment.cjs && node --check src/architecture-history.cjs && node --check src/history-worker.cjs && node --check src/history-view.cjs && node --check src/codex-focus.cjs && node --check src/codex-cli.cjs && node --check src/codex-view.cjs && node --check media/history.js && node --check src/harness-bridge.cjs && node --check src/visual-focus.cjs && node --check src/history-patch.cjs && node --check src/codex-sessions.cjs && node --check src/turns.cjs && node --check src/mcp.cjs && node --check plugin/scripts/run-hook.cjs",
     "test": "node --test test/*.test.cjs",
     "package": "vsce package --allow-missing-repository --skip-license --out architecture-assessment.vsix"
   },
   "capabilities": {
     "untrustedWorkspaces": {
-      "supported": false
+      "supported": "limited",
+      "description": "In Restricted Mode only a status bar hint is shown. The architecture map runs local analysis tools (git, Python, the analysis engine), so it needs a trusted folder."
     },
     "virtualWorkspaces": {
       "supported": false
@@ -57,8 +58,8 @@
             "codex",
             "claude"
           ],
-          "default": "codex",
-          "description": "CLI engine used to extract intent claims from workspace Markdown."
+          "default": "claude",
+          "description": "CLI engine used for Ask and intent claim extraction. When this setting is not set explicitly, Claude is used if its CLI is installed, otherwise Codex."
         },
         "architectureAssessment.claudeExecutable": {
           "type": "string",
@@ -82,7 +83,7 @@
           "type": "string",
           "default": "",
           "scope": "machine",
-          "description": "Absolute path to a CodeBoarding research-nollm checkout with --safe-static and --no-llm support."
+          "description": "Absolute path to a CodeBoarding research-nollm checkout with --safe-static and --no-llm support. Leave empty to let the extension set up its own copy once, after you approve it."
         },
         "architectureAssessment.codeboardingLlm": {
           "type": "string",
@@ -165,6 +166,16 @@
         "category": "Architecture Assessment"
       },
       {
+        "command": "architectureAssessment.setUpEngine",
+        "title": "Set Up Analysis Engine",
+        "category": "Architecture Assessment"
+      },
+      {
+        "command": "architectureAssessment.resetEngine",
+        "title": "Reset Analysis Engine",
+        "category": "Architecture Assessment"
+      },
+      {
         "command": "architectureAssessment.compare",
         "title": "Open Map Against Git Baseline",
         "category": "Architecture Assessment"
@@ -194,5 +205,9 @@
   },
   "devDependencies": {
     "@vscode/vsce": "4.1.1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ancuong1610/architecture-assessment.git"
   }
 }

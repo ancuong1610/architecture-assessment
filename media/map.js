@@ -418,6 +418,9 @@ function render() {
         app.append(banner)
       }
       if (!showLegacyArchitecture && unifiedView?.render(app, { building: state.buildingSystem })) break
+      // The unified flow owns the first run: no second "Build architecture map" call to action beside it.
+      // The legacy builder stays reachable through its command and the legacy views above.
+      if (!showLegacyArchitecture && unifiedView && !legacyArchitecture() && !snapshot?.system) break
       if (legacyArchitecture()) renderMap()
       else architecture.render(app, { showLastTurn: state.lastTurnVisible, building: state.buildingSystem })
       break

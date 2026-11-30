@@ -10,6 +10,7 @@ const { performance } = require('node:perf_hooks');
 const { promisify } = require('node:util');
 const { parseAnalysis, readAnalysisText } = require('./cb-analysis.cjs');
 const { parseIntentToml } = require('./intent-text.cjs');
+const { toolDirectories } = require('./engine-select.cjs');
 
 const TIMEOUT_MS = 60 * 60 * 1000;
 const HOMEBREW_UV = '/opt/homebrew/bin/uv';
@@ -33,11 +34,26 @@ async function validateEngine(engine) {
       }
     } catch { /* Missing, inaccessible or invalid engine manifest. */ }
   }
-  throw failure('ENGINE_PATH', 'Set architectureAssessment.codeboardingEngine to the engine checkout.');
+  throw failure('ENGINE_PATH', 'Set architectureAssessment.codeboardingEngine to the engine checkout, or run "Architecture Assessment: Set Up Analysis Engine".');
+}
+
+// Lets the extension set the engine up on first use. Without a resolver a missing engine is a plain ENGINE_PATH error.
+let engineResolver;
+function setEngineResolver(resolver) {
+  engineResolver = resolver;
+}
+
+async function resolveEngine(engine, { signal } = {}) {
+  try {
+    return await validateEngine(engine);
+  } catch (error) {
+    if (error.code !== 'ENGINE_PATH' || !engineResolver) throw error;
+    return validateEngine(await engineResolver({ signal }));
+  }
 }
 
 async function engineRevision(engine, { signal } = {}) {
-  const checkout = await validateEngine(engine);
+  const checkout = await resolveEngine(engine, { signal });
   const { stdout } = await exec('git', ['-C', checkout, 'rev-parse', '--verify', 'HEAD'],
     { signal, timeout: 10000, maxBuffer: 4096, env: { PATH: process.env.PATH } });
   return stdout.trim();
@@ -81,7 +97,8 @@ async function isExecutable(file) {
 async function findUv(searchPath = process.env.PATH ?? '', executable = isExecutable) {
   const name = process.platform === 'win32' ? 'uv.exe' : 'uv';
   const candidates = searchPath.split(path.delimiter).filter(Boolean).map(dir => path.resolve(dir, name));
-  for (const file of new Set([...candidates, HOMEBREW_UV])) {
+  const fallbacks = toolDirectories().map(dir => path.resolve(dir, name));
+  for (const file of new Set([...candidates, HOMEBREW_UV, ...fallbacks])) {
     if (await executable(file)) return file;
   }
   throw failure('ENGINE_UV', 'Install uv to run the CodeBoarding engine.');
@@ -253,7 +270,7 @@ async function runCodeBoarding(root, { engine, llm = 'none', outputDir = path.jo
   root = await fs.realpath(root);
   outputDir = isWithin(requestedRoot, path.resolve(outputDir))
     ? path.join(root, path.relative(requestedRoot, path.resolve(outputDir))) : path.resolve(outputDir);
-  const checkout = await validateEngine(engine);
+  const checkout = await resolveEngine(engine, { signal });
   if (isWithin(root, checkout)) throw failure('ENGINE_PATH', 'Set the CodeBoarding engine checkout outside the analyzed workspace.');
   const home = await fs.realpath(env.HOME || os.homedir()).catch(() => null);
   if (!home || isWithin(root, home)) {
@@ -305,4 +322,4 @@ async function runCodeBoarding(root, { engine, llm = 'none', outputDir = path.jo
   }
 }
 
-module.exports = { engineRevision, findUv, progressMessage, runCodeBoarding, scrubStaging, validateEngine };
+module.exports = { engineRevision, findUv, progressMessage, runCodeBoarding, scrubStaging, setEngineResolver, validateEngine };

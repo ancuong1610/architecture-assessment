@@ -152,7 +152,7 @@ test('unified tab explains missing analysis, invalid fields and renders v1 witho
   assert.match(messages.at(-1).reason, /Run Analyze with CodeBoarding engine/);
   await write(analysisPath, '{');
   await ready();
-  assert.match(messages.at(-1).reason, /analysis\.json document.*valid JSON/);
+  assert.match(messages.at(-1).reason, /saved analysis.*valid JSON/);
   await write(analysisPath, { metadata: { format_version: 'v0' } });
   await ready();
   assert.equal(messages.at(-1).type, 'unified-missing');

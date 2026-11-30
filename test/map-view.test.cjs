@@ -48,7 +48,8 @@ test('Open Map handles model builds, selection, file updates, the latest turn an
       registerTextDocumentContentProvider: () => disposables,
       onDidCloseTextDocument: () => disposables,
       onDidSaveTextDocument: () => disposables,
-      getConfiguration: () => ({ get: (_, fallback) => fallback }),
+      getConfiguration: () => ({ get: (key, fallback) => (key === 'claimsEngine' ? 'codex' : fallback),
+        inspect: key => (key === 'claimsEngine' ? { globalValue: 'codex' } : undefined) }),
       openTextDocument: async uri => ({ uri, lineCount: (await fs.readFile(uri.fsPath, 'utf8')).split('\n').length }),
       createFileSystemWatcher: ({ pattern }) => {
         const watcher = { pattern, onDidCreate: fn => { watcher.create = fn; }, onDidChange() {}, onDidDelete() {}, dispose() {} };

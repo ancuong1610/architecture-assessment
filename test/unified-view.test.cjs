@@ -50,6 +50,17 @@ class InspectorElement {
   getContext() { return { measureText: text => ({ width: measure(text, 'title') }) }; }
   getBoundingClientRect() { return { width: 200, height: 0 }; }
   focus() { this.focused = true; }
+  insertBefore(child, before) {
+    child.remove?.();
+    child.parentElement = this;
+    const at = this.children.indexOf(before);
+    this.children.splice(at < 0 ? this.children.length : at, 0, child);
+  }
+  prepend(...children) {
+    const rest = this.children.splice(0);
+    this.append(...children);
+    this.children.push(...rest);
+  }
   append(...children) {
     for (const child of children) {
       if (child instanceof InspectorElement) {
@@ -167,7 +178,11 @@ function webview({ t, tourSeen = true, rememberTour, map = false, layoutError, m
     document.querySelector = selector => selector === '#app' ? container : null;
     Object.assign(context, { acquireVsCodeApi: () => ({ getState: () => ({}), setState() {},
       postMessage: message => messages.push(structuredClone(message)) }),
-      createArchitectureView: () => ({ setSnapshot() {}, render() {} }),
+      createArchitectureView: () => ({ setSnapshot() {}, render(app) {
+        const legacy = document.createElement('button');
+        legacy.textContent = 'Build architecture map';
+        app.append(legacy);
+      } }),
       createGitView: () => ({}) });
     vm.runInContext(fs.readFileSync(filename, 'utf8'), context, { filename });
   } else {
@@ -195,13 +210,13 @@ test('the local map offers a runtime build in the overview and canvas legend', (
   const { view, container, messages } = webview();
   const model = { nodes: [], flows: [] };
   view.receive({ type: 'unified', model });
-  const buildButtons = () => container.find('button').filter(button => button.textContent === 'Build architecture map');
+  const buildButtons = () => container.find('button').filter(button => button.textContent === 'Add the running system (apps, services, databases)');
   assert.equal(buildButtons().length, 2);
   assert.match(container.find('aside')[0].text, /The running-system layer is unavailable for this workspace/);
   for (const button of buildButtons()) button.callbacks.get('click')();
   assert.deepEqual(messages, ['build-system', 'build-system']);
   view.render(container, { building: true });
-  const busy = container.find('button').filter(button => button.textContent === 'Building architecture map…');
+  const busy = container.find('button').filter(button => button.textContent === 'Adding the running system…');
   assert.equal(busy.length, 2);
   assert.ok(busy.every(button => button.disabled));
   view.receive({ type: 'unified', model, modelFingerprint: 'built' });
@@ -1077,6 +1092,48 @@ async function extensionHost(t, { seen = false, analysisOnDisk = true, stubs = {
   return host;
 }
 
+test('the missing-analysis state offers one primary action, hides Compare and never names a file', async t => {
+  const web = webview({ t, map: true });
+  const { window, container, messages } = web;
+  window.dispatch('message', { data: { type: 'snapshot', snapshot: { nodes: [], edges: [] } } });
+  window.dispatch('message', { data: { type: 'unified-missing', reason: 'This repository has not been analysed yet. Run Analyze with CodeBoarding engine.' } });
+  assert.match(container.text, /This repository has not been analysed yet\./);
+  const primary = container.find('button').filter(button => /primary/.test(button.className));
+  assert.deepEqual(primary.map(button => button.textContent), ['Analyze repository']);
+  assert.match(container.text, /Runs on this computer without AI\. The first time, it also sets up the analysis engine \(about 2–4 minutes\)\./);
+  assert.equal(byText(container, 'Compare with…'), undefined);
+  assert.equal(byText(container, 'Build architecture map'), undefined, 'no legacy card beside the unified call to action');
+  assert.doesNotMatch(container.text, /analysis\.json|Analyze with CodeBoarding engine/);
+  primary[0].dispatch('click');
+  assert.deepEqual(messages.at(-1), { type: 'unified-analyze' });
+});
+
+test('Compare appears only once a map exists', () => {
+  const { view, container } = webview();
+  view.receive({ type: 'unified-missing', reason: 'This repository has not been analysed yet.' });
+  view.render(container);
+  assert.equal(byText(container, 'Compare with…'), undefined);
+  view.receive({ type: 'unified-missing', reason: 'The saved analysis must contain valid JSON. Run Analyze with CodeBoarding engine again.' });
+  view.render(container);
+  assert.equal(byText(container, 'Compare with…'), undefined);
+  assert.doesNotMatch(container.text, /analysis\.json/);
+  receiveModel(view, modelFor([box('Leaf')]));
+  assert.ok(byText(container, 'Compare with…'));
+});
+
+test('the legend is open on the first run and folds away only after the tour', async t => {
+  const web = webview({ t, tourSeen: false });
+  receiveModel(web.view, modelFor([box('Leaf')]));
+  await web.settled();
+  const body = web.container.querySelector('.unified-legend-body');
+  assert.equal(body.hidden, false);
+  const tour = web.container.querySelector('.unified-tour');
+  assert.equal(tour.hidden, false);
+  assert.equal(body.hidden, false, 'still open while the tour runs');
+  byText(tour, '×').dispatch('click');
+  assert.equal(body.hidden, true, 'folded once the tour is over');
+});
+
 test('a fresh map routes its ready message through the extension and uses the stored tour flag', async t => {
   const web = webview({ t, map: true });
   const { window, container, messages, settled } = web;
@@ -1162,7 +1219,7 @@ test('a corrupt stored model is shown as an unavailable running-system layer', a
   await panel.receive(web.messages[0]);
   await web.settled();
   assert.match(web.container.querySelector('.unified-runtime-notice').text, /running-system layer is unavailable/);
-  assert.ok(byText(web.container, 'Build architecture map'));
+  assert.ok(byText(web.container, 'Add the running system (apps, services, databases)'));
   assert.equal(fs.readFileSync(modelFile, 'utf8'), 'corrupt model');
 });
 

@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { PassThrough } = require('node:stream');
 const test = require('node:test');
+const { toolDirectories } = require('../src/engine-select.cjs');
 const { findUv, progressMessage, runCodeBoarding, validateEngine } = require('../src/cb-engine.cjs');
 const { analysis } = require('./fixtures/unified-map.cjs');
 const { MODEL_PATH } = require('../src/system-model.cjs');
@@ -172,14 +173,15 @@ test('uv discovery tries PATH in order, then Homebrew, then provides an install 
   assert.deepEqual(checked.splice(0), candidates.slice(0, 2));
   assert.equal(await findUv(searchPath, exists(homebrew)), homebrew);
   assert.deepEqual(checked.splice(0), [...candidates, homebrew]);
+  const everywhere = [...new Set([...candidates, homebrew, ...toolDirectories().map(dir => path.resolve(dir, uvName))])];
   await assert.rejects(findUv(searchPath, exists()), { code: 'ENGINE_UV', message: /Install uv/ });
-  assert.deepEqual(checked, [...candidates, homebrew]);
+  assert.deepEqual(checked, everywhere, 'common user directories are searched after PATH and Homebrew');
 });
 
 test('engine validation requires the CodeBoarding project name in a regular pyproject.toml', async t => {
   const { base, engine, root } = await fixture(t);
   const manifest = path.join(engine, 'pyproject.toml');
-  const invalid = { code: 'ENGINE_PATH', message: /Set architectureAssessment\.codeboardingEngine to the engine checkout/ };
+  const invalid = { code: 'ENGINE_PATH', message: /architectureAssessment\.codeboardingEngine to the engine checkout/ };
   assert.equal(await validateEngine(engine), engine);
   for (const candidate of ['', ' ', root, path.join(base, 'missing')]) await assert.rejects(validateEngine(candidate), invalid);
   for (const content of [
@@ -292,7 +294,7 @@ test('the analyze command builds a missing runtime model, preserves existing byt
   const load = Module._load;
   Module._load = function (id, parent, isMain) {
     if (id === 'vscode') return vscode;
-    if (id === './cb-engine.cjs') return { progressMessage, validateEngine, runCodeBoarding: async (directory, options) => {
+    if (id === './cb-engine.cjs') return { progressMessage, validateEngine, setEngineResolver() {}, runCodeBoarding: async (directory, options) => {
       runs.push([directory, options.engine, options.llm]);
       options.onProgress('2026-11-27 22:54:00 INFO [infra.install:698] Engine progress');
       if (options.llm === 'configured') throw Object.assign(new Error('Engine failed'), { logLines: ['last line'] });
@@ -300,16 +302,18 @@ test('the analyze command builds a missing runtime model, preserves existing byt
     return load.call(this, id, parent, isMain);
   };
   try {
-    require('../src/extension.cjs').activate({ subscriptions });
+    require('../src/extension.cjs').activate({ subscriptions, globalStorageUri: { fsPath: path.join(root, '..', 'engine-storage') } });
   } finally {
     Module._load = load;
   }
 
   const analyze = commands.get('architectureAssessment.analyzeCodeBoarding');
   await analyze();
-  assert.match(errors.at(-1), /Set architectureAssessment\.codeboardingEngine/);
-  assert.deepEqual(actions, [['workbench.action.openSettings', 'architectureAssessment.codeboardingEngine']]);
+  // No engine anywhere: the first-use setup prompt appears (declined here), and nothing runs or fails loudly.
+  assert.match(notices.at(-1)[0], /^Set up the analysis engine\?/);
+  assert.equal(errors.length, 0);
   assert.equal(runs.length, 0);
+  notices.length = 0; // The prompt is not part of the completion notices counted below.
 
   config.codeboardingEngine = engine;
   await fs.mkdir(path.join(root, 'web'));
@@ -339,7 +343,7 @@ test('the analyze command builds a missing runtime model, preserves existing byt
   await analyze();
   assert.match(logs.at(-1), /Could not build the running-system layer/);
   assert.equal(notices.length, 3);
-  assert.equal(errors.length, 1);
+  assert.equal(errors.length, 0);
   config.codeboardingLlm = 'configured';
   await analyze();
   assert.equal(runs.length, 3);
