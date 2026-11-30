@@ -41,8 +41,14 @@ class InspectorElement {
       }
     };
     this.callbacks = new Map();
+    this.attributes = new Map();
   }
   get childNodes() { return this.children; }
+  get textContent() {
+    if (!this.children.length) return this.ownText;
+    return [this.ownText, ...this.children.map(child => child instanceof InspectorElement ? child.textContent : child)].join('');
+  }
+  set textContent(value) { this.ownText = value; this.replaceChildren(); }
   get isConnected() { return !!this.parentElement; }
   get lastElementChild() { return this.children.at(-1); }
   get clientWidth() { return 780; }
@@ -79,8 +85,12 @@ class InspectorElement {
     this.children = [];
     this.append(...children);
   }
-  setAttribute() {}
-  removeAttribute(name) { if (name === 'data-layout') delete this.dataset.layout; }
+  setAttribute(name, value) { this.attributes.set(name, String(value)); }
+  getAttribute(name) { return this.attributes.get(name); }
+  removeAttribute(name) {
+    this.attributes.delete(name);
+    if (name === 'data-layout') delete this.dataset.layout;
+  }
   addEventListener(event, callback) { this.callbacks.set(event, callback); }
   dispatch(event, data = {}) { this.callbacks.get(event)?.({ stopPropagation() {}, ...data }); }
   contains(node) { return this.matches(element => element === node).length > 0; }
@@ -101,7 +111,7 @@ class InspectorElement {
   find(tag) {
     return this.matches(element => element.tag === tag);
   }
-  get text() { return [this.textContent, ...this.children.map(child => child.text ?? child)].join(' '); }
+  get text() { return [this.ownText, ...this.children.map(child => child.text ?? child)].join(' ').replace(/ {2,}/g, ' '); }
 }
 
 function webview({ t, tourSeen = true, rememberTour, map = false, layoutError, mountError, legendOpen, rememberLegend, width } = {}) {
@@ -475,6 +485,7 @@ const relation = (from, to, ...kinds) => ({
 const modelFor = (nodes, relations = [], flows = []) => ({ nodes, relations, flows, comparison: undefined });
 const receiveModel = (view, model) => view.receive({ type: 'unified', model, comparisonId: model.comparison && 1 });
 const byText = (container, text) => container.find('button').find(button => button.textContent === text);
+const byLabel = (container, label) => container.find('button').find(button => button.getAttribute('aria-label') === label);
 const currentCard = (container, id) => container.querySelector('.unified-overlay')
   .querySelectorAll('.unified-card').find(card => card.dataset.node === id);
 
@@ -629,7 +640,7 @@ test('draws calls solid, renders dotted, references thin dashed, and inferred wi
   await web.settled();
   const edge = id => web.cy.edges().find(edge => edge.target().id() === id);
   assert.equal(edge('D'), undefined);
-  byText(web.container, 'References').dispatch('click');
+  byLabel(web.container, 'References').dispatch('click');
   assert.deepEqual(['B', 'C', 'D', 'E'].map(id => edge(id).style('line-style')), ['solid', 'dotted', 'dashed', 'dashed']);
   assert.ok(edge('D').numericStyle('width') < edge('B').numericStyle('width'));
   assert.notEqual(edge('D').style('line-dash-pattern'), edge('E').style('line-dash-pattern'));
@@ -707,7 +718,9 @@ test('budgets each depth by call count, lists weaker neighbours, and keeps every
   lineTo(targets[14]).emit('mousemove');
   assert.ok(!lineTo(targets[14]).hasClass('unified-hub'));
   assert.doesNotMatch(container.querySelector('.unified-caption').textContent, /weaker relations hidden/);
-  assert.match(container.find('button').find(item => item.textContent === 'References').title, /3 weaker relations hidden/);
+  const references = byLabel(container, 'References · 3 weaker relations hidden');
+  assert.match(references.title, /3 weaker relations hidden/);
+  assert.equal(references.querySelector('.unified-count-badge').textContent, '3');
   currentCard(container, 'Center').querySelector('.unified-box-title').dispatch('click');
   assert.ok(cy.edges().every(line => !line.hasClass('unified-hub')));
   assert.match(container.find('aside')[0].text, /Weaker relations hidden from the map.*Peer03.*Peer02.*Peer01/);
@@ -970,7 +983,7 @@ test('the edge mode select supports hold H and Escape and the tour handles a lea
   currentCard(container, 'Leaf').querySelector('.unified-box-title').dispatch('click');
   press('Escape');
   assert.deepEqual(selections.at(-1), []);
-  byText(container, 'Take a tour').dispatch('click');
+  byLabel(container, 'Take a tour').dispatch('click');
   const tour = container.querySelector('.unified-tour');
   byText(tour, 'Next').dispatch('click');
   byText(tour, 'Next').dispatch('click');
@@ -1148,7 +1161,7 @@ test('a fresh map routes its ready message through the extension and uses the st
   window.dispatch('message', { data: { type: 'snapshot', snapshot: { nodes: [], edges: [] } } });
   assert.equal(tour.hidden, true);
   assert.deepEqual(messages, [{ type: 'ready' }]);
-  byText(container, 'Take a tour').dispatch('click');
+  byLabel(container, 'Take a tour').dispatch('click');
   assert.equal(tour.hidden, false);
   byText(tour, '×').dispatch('click');
   assert.equal(tour.hidden, true);
@@ -1352,7 +1365,7 @@ test('Fit caps title shrinkage and centres the selected box, and scope navigatio
   const frame = () => currentCard(container, 'Scope');
   frame().querySelector('.unified-box-title').dispatch('click');
   web.cy.zoom(0.5);
-  byText(container, 'Fit').dispatch('click');
+  byLabel(container, 'Fit').dispatch('click');
   assert.ok(Math.abs(web.cy.zoom() - 11 / 14 * 0.75) < 1e-9, 'the whole map is too large, so Fit stops at three quarters of the readable zoom');
   assert.equal(container.querySelector('.unified-status-line').hidden, false);
   frame().querySelector('.unified-expand').dispatch('click');
@@ -1683,7 +1696,7 @@ test('the inspector opens every box with one Intent, Code and Proof line each th
 const wordsOf = el => {
   if (!(el instanceof InspectorElement)) return String(el);
   if (el.tag === 'details' && !el.open) return wordsOf(el.children.find(child => child.tag === 'summary') ?? '');
-  return [el.textContent, ...el.children.map(wordsOf)].join(' ');
+  return [el.ownText, ...el.children.map(wordsOf)].join(' ');
 };
 const wordCount = el => wordsOf(el).split(/\s+/).filter(Boolean).length;
 
@@ -1913,21 +1926,21 @@ test('the tour covers levels, boxes as code, arrows, drill down, the inspector, 
   receiveModel(web.view, modelFor([box('Frame', ['Child']), box('Child', [], 'Frame')]));
   await web.settled();
   const tour = web.container.querySelector('.unified-tour');
-  const workspace = web.container.querySelector('.unified-workspace');
-  assert.equal(tour.parentElement, workspace, 'the card is placed over the inspector, not inside the map board');
+  const board = web.container.querySelector('.unified-board');
+  assert.equal(tour.parentElement, board, 'the tour sits inside the board');
+  assert.ok(!web.container.querySelector('.unified-viewport').contains(tour), 'the guide has its own space below the map');
   const titles = [];
   for (let step = 0; step < 7; step++) {
     titles.push(tour.find('h3')[0].textContent);
     const copy = tour.find('p').filter(item => item.className !== 'unified-tour-progress').map(item => item.textContent).join(' ');
     assert.ok((copy.match(/[.!?](?:\s|$)/g) ?? []).length <= 2, copy);
-    assert.equal(tour.classList.contains('unified-tour-corner'), titles.at(-1) === 'Inspector');
     if (step < 6) byText(tour, 'Next').dispatch('click');
   }
   assert.deepEqual(titles, ['Levels', 'Boxes are code', 'Arrows', 'Drill down', 'Inspector', 'Explain this level', 'Compare with a branch']);
   byText(tour, 'Done').dispatch('click');
   assert.equal(tour.hidden, true);
   const copyOf = index => {
-    byText(web.container, 'Take a tour').dispatch('click');
+    byLabel(web.container, 'Take a tour').dispatch('click');
     for (let i = 0; i < index; i++) byText(tour, 'Next').dispatch('click');
     return tour.text;
   };
@@ -1937,7 +1950,7 @@ test('the tour covers levels, boxes as code, arrows, drill down, the inspector, 
   assert.match(copyOf(5), /Nothing is sent until you confirm/);
   assert.match(copyOf(6), /Compare with…/);
   const css = fs.readFileSync(path.join(__dirname, '..', 'media', 'unified.css'), 'utf8');
-  assert.match(css, /\.unified-tour \{[^}]*position: absolute[^}]*inset-inline: auto 12px/);
+  assert.match(css, /\.unified-tour \{[^}]*align-self: flex-start[^}]*width: min\(300px,/);
 });
 
 test('the view state is published after 400 ms and restored once with only the ids that still exist', async t => {
@@ -1954,7 +1967,7 @@ test('the view state is published after 400 ms and restored once with only the i
   const menu = web.container.find('select')[0];
   menu.value = 'all';
   menu.dispatch('change');
-  byText(web.container, 'References').dispatch('click');
+  byLabel(web.container, 'References').dispatch('click');
   await web.settled();
   assert.equal(web.timers.size, 1, 'rapid changes collapse into one pending message');
   assert.equal([...web.timers.values()][0].delay, 400);
@@ -2050,8 +2063,9 @@ test('a fitted map less than 15% taller than the canvas is zoomed out to fit ins
   // Five boxes with three two-line titles are a little taller than the canvas at readable zoom.
   const slightly = await zoomFor(5, 3);
   assert.ok(slightly < readable - 0.01 && slightly > readable / 1.15, `zoom ${slightly}`);
-  // Six plain boxes are much taller, so they keep the readable zoom and start at the top.
-  assert.equal(await zoomFor(6, 0), readable);
+  // Six plain boxes fit when zoomed to no less than three quarters of the readable zoom, so the whole level shows.
+  const six = await zoomFor(6, 0);
+  assert.ok(six >= readable * 0.75 && six < readable, `zoom ${six}`);
 });
 
 test('explain citations show three buttons per sentence and fold the rest behind +N', async t => {
@@ -2212,7 +2226,7 @@ test('the whole-map Fit floor is three quarters of the readable zoom; a larger m
   await web.settled();
   const status = web.container.querySelector('.unified-status-line');
   assert.equal(status.hidden, true);
-  byText(web.container, 'Fit').dispatch('click');
+  byLabel(web.container, 'Fit').dispatch('click');
   assert.ok(web.cy.getFitViewport(web.cy.elements(), 38).zoom < floor, 'the fixture needs a zoom below the floor');
   assert.ok(Math.abs(web.cy.zoom() - floor) < 1e-9);
   assert.equal(status.hidden, false);
@@ -2231,7 +2245,7 @@ test('the Fit hint offers Collapse all when boxes are open, and collapsing fits 
   await web.settled();
   currentCard(web.container, 'Scope').querySelector('.unified-expand').dispatch('click');
   await web.settled();
-  byText(web.container, 'Fit').dispatch('click');
+  byLabel(web.container, 'Fit').dispatch('click');
   const status = web.container.querySelector('.unified-status-line');
   assert.equal(status.hidden, false);
   assert.ok(byText(status, 'Collapse all'));
@@ -2250,7 +2264,7 @@ test('Fit shows a map whose whole-map zoom lies between the floor and readable z
   await web.settled();
   const zoom = web.cy.getFitViewport(web.cy.elements(), 38).zoom;
   assert.ok(zoom >= floor && zoom < 11 / 14 / 1.15, 'fixture zoom ' + zoom);
-  byText(web.container, 'Fit').dispatch('click');
+  byLabel(web.container, 'Fit').dispatch('click');
   assert.ok(Math.abs(web.cy.zoom() - zoom) < 1e-9);
   assert.equal(web.container.querySelector('.unified-status-line').hidden, true);
 });
@@ -2264,19 +2278,35 @@ test('an expanded frame keeps only its header opaque in the canvas colour', () =
   assert.doesNotMatch(css, /\.unified-card\.unified-frame \{[^}]*background/, 'the frame itself stays transparent');
 });
 
-test('below 760 px the toolbar collapses to glyphs and the caption clamps to one line', async t => {
+test('the grouped toolbar keeps its action names and uses VS Code theme colours at both widths', async t => {
   const css = fs.readFileSync(path.join(__dirname, '..', 'media', 'unified.css'), 'utf8');
-  const narrow = css.match(/@media \(max-width: 760px\) \{([\s\S]*?)\n\}/)?.[1] ?? '';
-  assert.match(narrow, /\.unified-toolbar, \.unified-tools \{ flex-wrap: nowrap/);
-  assert.match(narrow, /\[data-glyph\]::before \{ content: attr\(data-glyph\)/);
-  assert.match(narrow, /line-clamp: 1/);
-  assert.match(narrow, /\.unified-board > \.unified-status-line \{[^}]*position: absolute/);
-  const web = webview({ t });
-  receiveModel(web.view, modelFor([box('Leaf')]));
-  await web.settled();
-  const caption = web.container.querySelector('.unified-caption');
-  assert.ok(caption.title && caption.title === caption.textContent, 'the full caption is the tooltip');
-  for (const label of ['Fit', 'Take a tour', 'References']) assert.equal(byText(web.container, label).title, label);
+  const harness = fs.readFileSync(path.join(__dirname, '..', 'media', 'unified-harness.html'), 'utf8');
+  assert.match(harness, /get\('theme'\) === 'light'\) document.body.classList.remove\('vscode-dark'\)/);
+  assert.match(css, /\.unified-tools \.button, \.unified-context-actions \.button \{[^}]*var\(--vscode-button-secondaryBackground,[^}]*var\(--vscode-button-secondaryForeground,/);
+  assert.match(css, /\.unified-caption \{[^}]*line-clamp: 2/);
+  assert.match(css, /\.unified-viewport > \.unified-status-line \{[^}]*position: absolute/);
+  for (const width of [540, 1000]) {
+    const web = webview({ t, width });
+    receiveModel(web.view, modelFor([box('Leaf')]));
+    await web.settled();
+    const { container } = web;
+    const caption = container.querySelector('.unified-caption');
+    assert.equal(caption.title, caption.textContent, 'the full caption is the tooltip');
+    // Narrow, the Legend and Explain buttons join the toolbar as a first group; the three tool groups follow.
+    const all = container.querySelector('.unified-tools').children;
+    assert.equal(all.length, width < 760 ? 4 : 3);
+    const groups = width < 760 ? all.slice(1) : all;
+    assert.equal(groups[0].find('button')[0].textContent, 'Compare with…');
+    const arrows = groups[1].find('select')[0];
+    assert.match(arrows.parentElement.textContent, /^Arrows:Same levelFocusedAll$/);
+    assert.equal(arrows.getAttribute('aria-label'), 'Arrows');
+    assert.equal(byLabel(groups[1], 'References').title, 'References');
+    for (const [label, glyph] of [['Zoom out', '−'], ['Zoom in', '+'], ['Fit', '⤢'], ['Take a tour', '?']]) {
+      const button = byLabel(groups[2], label);
+      assert.equal(button.title, label);
+      assert.equal(button.textContent, glyph);
+    }
+  }
 });
 
 test('below 760 px the Legend and Explain buttons join the toolbar row; wide, they stay in the context row', async t => {
@@ -2295,31 +2325,38 @@ test('below 760 px the Legend and Explain buttons join the toolbar row; wide, th
   assert.match(css.match(/@media \(max-width: 760px\) \{([\s\S]*?)\n\}/)?.[1] ?? '', /\.unified-tools \.unified-explain-bar \{ flex-wrap: nowrap/);
 });
 
-test('below 760 px the header actions fold into a keyboard-operable More menu', async t => {
-  const wide = webview({ t, map: true, width: 1000 });
-  assert.ok(byText(wide.container, 'Refresh') && !byText(wide.container, 'More ▾'));
-  const web = webview({ t, map: true, width: 540 });
-  const { container, messages } = web;
-  const more = byText(container, 'More ▾');
-  assert.ok(more, 'the More button exists');
-  const menu = container.querySelector('.actions-menu');
-  assert.equal(menu.hidden, true);
-  const items = menu.find('button');
-  assert.deepEqual(items.map(item => item.textContent), ['Refresh', 'Import map', 'Architecture history', 'Copy agent prompt']);
-  assert.equal(container.querySelector('.actions').find('button').length, items.length + 1, 'nothing else stays in the row');
-  more.dispatch('click');
-  assert.equal(menu.hidden, false);
-  assert.equal(items[0].focused, true, 'opening focuses the first action');
-  web.document.activeElement = items[0];
-  menu.dispatch('keydown', { key: 'ArrowDown' });
-  assert.equal(items[1].focused, true);
-  menu.dispatch('keydown', { key: 'Escape' });
-  assert.equal(menu.hidden, true);
-  assert.equal(more.focused, true);
-  more.dispatch('click');
-  items[2].dispatch('click');
-  assert.equal(menu.hidden, true);
-  assert.ok(messages.some(message => message.type === 'open-history'));
+test('every width shows Refresh and a keyboard-operable More actions menu', async t => {
+  for (const width of [540, 1000]) {
+    const web = webview({ t, map: true, width });
+    const { container, messages } = web;
+    const refresh = byLabel(container, 'Refresh');
+    const more = byLabel(container, 'More actions');
+    assert.equal(refresh.textContent, '↻');
+    assert.equal(more.textContent, '⋯');
+    assert.equal(more.getAttribute('aria-haspopup'), 'menu');
+    refresh.dispatch('click');
+    assert.deepEqual(messages.at(-1), { type: 'refresh' });
+    const menu = container.querySelector('.actions-menu');
+    assert.equal(menu.getAttribute('role'), 'menu');
+    assert.equal(menu.hidden, true);
+    const items = menu.find('button');
+    assert.deepEqual(items.map(item => item.textContent), ['Import map', 'Architecture history', 'Copy agent prompt']);
+    assert.equal(container.querySelector('.actions').find('button').length, items.length + 2);
+    more.dispatch('click');
+    assert.equal(menu.hidden, false);
+    assert.equal(more.getAttribute('aria-expanded'), 'true');
+    assert.equal(items[0].focused, true, 'opening focuses the first action');
+    web.document.activeElement = items[0];
+    menu.dispatch('keydown', { key: 'ArrowDown' });
+    assert.equal(items[1].focused, true);
+    menu.dispatch('keydown', { key: 'Escape' });
+    assert.equal(menu.hidden, true);
+    assert.equal(more.focused, true);
+    more.dispatch('click');
+    items[1].dispatch('click');
+    assert.equal(menu.hidden, true);
+    assert.deepEqual(messages.at(-1), { type: 'open-history' });
+  }
 });
 
 test('Open in map from History reveals the workspace map and compares there instead of opening a second tab', async t => {

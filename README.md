@@ -12,8 +12,17 @@ your coding agent, so you and the agent talk about the same boxes.
 *Level 0 of a real project (Christopher Columbus Travel: two React apps, a FastAPI backend, Neo4j and Ollama), built
 with AI labels.*
 
-> **Status:** research prototype (v0.10.0), built for a Master thesis on architecture-centric feedback in agentic
-> software development. Tested on macOS with VS Code 1.95+. 677 automated tests pass (one opt-in real-engine test is skipped by default).
+> **Status:** research prototype (v0.11.0), built for a Master thesis on architecture-centric feedback in agentic
+> software development. Tested on macOS with VS Code 1.95+. 858 automated tests pass (one opt-in real-engine test is skipped by default).
+
+## Install and use
+
+1. Download `architecture-assessment-<version>.vsix` from the [latest release](https://github.com/ancuong1610/architecture-assessment/releases/latest).
+2. In VS Code: **Extensions: Install from VSIX…** and pick the file.
+3. Open a repository, trust the folder, click **Architecture** in the status bar, then **Analyze repository**.
+   The first run asks once to set up the analysis engine (about 2–4 minutes: it downloads the pinned engine and its
+   Python packages; nothing from your repository is sent). Git is required; `uv` is offered in a terminal if missing.
+4. Optional: install and sign in to the Claude Code CLI for *Explain this level* and *Ask Claude*.
 
 ---
 

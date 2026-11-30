@@ -53,43 +53,54 @@ function button(label, action, className = 'button') {
   return control
 }
 
-// Below 760 px the header actions fold into one menu so the map keeps most of the height.
-const narrowQuery = '(max-width: 759px)'
-function narrowHeader() {
-  return typeof window.matchMedia === 'function' ? window.matchMedia(narrowQuery).matches : window.innerWidth < 760
+function headerIcon(glyph, label, action) {
+  const control = button(glyph, action, 'button actions-icon')
+  control.setAttribute('aria-label', label)
+  control.title = label
+  return control
 }
 
 function moreMenu(items) {
   const wrap = element('div', 'actions-more')
-  const toggle = button('More ▾', () => setOpen(menu.hidden, menu.hidden))
+  const toggle = headerIcon('⋯', 'More actions', () => setOpen(menu.hidden))
   toggle.setAttribute('aria-haspopup', 'menu')
   toggle.setAttribute('aria-expanded', 'false')
   const menu = element('div', 'actions-menu')
   menu.setAttribute('role', 'menu')
   menu.setAttribute('aria-label', 'More actions')
   menu.hidden = true
-  const entries = items.map(({ label, action, disabled }) => {
+  const entries = items.map(({ label, action, disabledReason }) => {
     const entry = button(label, () => {
-      setOpen(false, true)
+      setOpen(false)
       action()
     }, 'button actions-menu-item')
     entry.setAttribute('role', 'menuitem')
-    entry.disabled = disabled
+    entry.tabIndex = -1
+    entry.disabled = !!disabledReason
+    if (disabledReason) entry.title = disabledReason
     return entry
   })
   menu.append(...entries)
-  function setOpen(open, focusFirst) {
+  const enabled = entries.filter(entry => !entry.disabled)
+  function setOpen(open, target = open ? enabled[0] : toggle) {
     menu.hidden = !open
     toggle.setAttribute('aria-expanded', String(open))
-    if (open && focusFirst) entries.find(entry => !entry.disabled)?.focus()
-    else if (!open) toggle.focus()
+    target?.focus()
   }
+  toggle.addEventListener('keydown', event => {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+    event.preventDefault()
+    setOpen(true, event.key === 'ArrowUp' ? enabled.at(-1) : enabled[0])
+  })
+  wrap.addEventListener('focusout', event => {
+    if (!menu.hidden && !wrap.contains(event.relatedTarget)) setOpen(false, null)
+  })
   menu.addEventListener('keydown', event => {
-    const enabled = entries.filter(entry => !entry.disabled)
     const at = enabled.indexOf(document.activeElement)
     if (event.key === 'Escape') {
       event.preventDefault?.()
-      setOpen(false, true)
+      event.stopPropagation()
+      setOpen(false)
     } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault?.()
       const step = event.key === 'ArrowDown' ? 1 : -1
@@ -339,9 +350,9 @@ function render() {
   title.append(meta)
   const actions = element('div', 'actions')
   const items = []
-  const add = (label, action, disabled = false) => items.push({ label, action, disabled })
+  const add = (label, action, disabledReason) => items.push({ label, action, disabledReason })
   const unifiedArchitecture = state.tab === 'architecture' && !showLegacyArchitecture && unifiedView?.hasModel()
-  if (state.tab !== 'git') add('Refresh', () => send('refresh'))
+  if (state.tab !== 'git') actions.append(headerIcon('↻', 'Refresh', () => send('refresh')))
   if (unifiedArchitecture) {
     add('Re-analyse', () => send('unified-analyze'))
     if (snapshot?.intent && (snapshot.system || legacyArchitecture())) {
@@ -362,15 +373,9 @@ function render() {
   if (snapshot?.origin?.startsWith('CodeBoarding') || unifiedImport) {
     add('Use local map', () => send('local'))
   }
-  add(snapshot?.origin === 'CodeBoarding provider analysis' ? 'Copy map context' : 'Copy agent prompt', () => send('copy'), !snapshot)
-  if (narrowHeader()) actions.append(moreMenu(items))
-  else {
-    for (const { label, action, disabled } of items) {
-      const control = button(label, action)
-      control.disabled = disabled
-      actions.append(control)
-    }
-  }
+  add(snapshot?.origin === 'CodeBoarding provider analysis' ? 'Copy map context' : 'Copy agent prompt', () => send('copy'),
+    snapshot ? undefined : 'Analyze the repository to prepare the agent prompt.')
+  actions.append(moreMenu(items))
   header.append(title, actions)
   app.append(header)
 
@@ -414,6 +419,7 @@ function render() {
         status.setAttribute('role', 'status')
         const update = button('Update', () => send('build-system'))
         update.disabled = state.buildingSystem
+        if (update.disabled) update.title = 'The running-system analysis is in progress.'
         banner.append(status, update)
         app.append(banner)
       }
@@ -778,7 +784,10 @@ function renderMap() {
     ))
     const visible = matches.slice(0, limit)
     gallerySummary.textContent = `Nodes · ${matches.length} of ${allNodes.length}`
-    for (const control of [fit, zoomIn, zoomOut]) control.disabled = !visible.length
+    for (const [control, label] of [[fit, 'Fit map'], [zoomIn, 'Zoom in'], [zoomOut, 'Zoom out']]) {
+      control.disabled = !visible.length
+      control.title = control.disabled ? 'There are no visible nodes.' : label
+    }
     for (const node of visible) {
       const entry = nodeOverlay(node.id)
       const item = button(node.label, () => chooseDisplayedNode(node.id), 'node-button')
@@ -810,6 +819,7 @@ function renderMap() {
         } catch {
           graphArea.replaceChildren(element('p', 'canvas-empty', 'Graph unavailable. Explore the node list below.'))
           fit.disabled = true
+          fit.title = 'The graph is unavailable.'
         }
       })
     }
@@ -975,6 +985,7 @@ function updateSelection() {
     String(state.selectedIds.has(item.dataset.node) || item.dataset.node === state.inspectedRemoval))
   const count = state.selectedIds.size
   state.clearSelection.disabled = !count && !state.inspectedRemoval
+  state.clearSelection.title = state.clearSelection.disabled ? 'Select a node first.' : ''
   state.selectionStatus.textContent = count ? `${count} selected` : ''
   updateGraphSelection()
   renderInspector()
@@ -1099,6 +1110,7 @@ function renderReview() {
   if (review?.baseCommit) {
     const copy = button('Copy Markdown report', () => send('copy-review'))
     copy.disabled = !canDiff
+    if (copy.disabled) copy.title = state.refreshing ? 'Wait for the review to finish refreshing.' : 'Resolve the review error to copy the report.'
     actions.append(copy)
   }
   const scope = review?.baseCommit ? `Working tree against ${review.base || review.baseCommit.slice(0, 12)}` : ''
@@ -1312,12 +1324,7 @@ window.addEventListener('keydown', event => {
       (showLegacyArchitecture || !unifiedView?.hasModel())) architecture.key(event)
   if (state.tab === 'git') gitView.key(event)
 })
-let wasNarrow = narrowHeader()
 window.addEventListener('resize', () => {
-  if (narrowHeader() !== wasNarrow) {
-    wasNarrow = narrowHeader()
-    render()
-  }
   if (state.tab === 'architecture' && state.snapshot?.system &&
       (showLegacyArchitecture || !unifiedView?.hasModel())) architecture.fit()
   if (state.tab === 'git') gitView.fit()

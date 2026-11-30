@@ -152,7 +152,8 @@ test('cancels before launch and terminates an in-flight lookup', async t => {
   const expected = assert.rejects(lookup, { name: 'AbortError' });
   let pid;
   try {
-    for (let attempt = 0; attempt < 100 && !pid; attempt++) {
+    // Under a full parallel test run, starting the fake CLI can take more than a second.
+    for (let attempt = 0; attempt < 500 && !pid; attempt++) {
       pid = Number(await fs.readFile(pidFile, 'utf8').catch(() => ''));
       if (!pid) await delay(10);
     }

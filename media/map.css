@@ -1,17 +1,20 @@
 :root {
   color-scheme: light;
-  --paper: var(--vscode-editor-background, #fff);
-  --surface: var(--vscode-sideBar-background, #f5f6f8);
-  --ink: var(--vscode-editor-foreground, #24292f);
-  --quiet: var(--vscode-descriptionForeground, #57606a);
-  --rule: var(--vscode-panel-border, #d0d7de);
-  --node-border: var(--vscode-editorWidget-border, #8593a4);
-  --edge: #65758a;
-  --speckle: #cbd2dc;
-  --accent: var(--vscode-textLink-foreground, #005b9f);
-  --button: var(--vscode-button-background, #005b9f);
-  --on-accent: var(--vscode-button-foreground, #fff);
-  --selected: var(--vscode-list-activeSelectionBackground, #d9eaff);
+  --paper: var(--vscode-editor-background, Canvas);
+  --surface: var(--vscode-sideBar-background, Canvas);
+  --ink: var(--vscode-editor-foreground, CanvasText);
+  --quiet: var(--vscode-descriptionForeground, var(--ink));
+  --rule: var(--vscode-panel-border, GrayText);
+  --node-border: var(--vscode-editorWidget-border, var(--rule));
+  --edge: var(--vscode-descriptionForeground, var(--ink));
+  --speckle: color-mix(in srgb, var(--quiet) 20%, var(--paper));
+  --accent: var(--vscode-textLink-foreground, LinkText);
+  --focus: var(--vscode-focusBorder, var(--accent));
+  --button: var(--vscode-button-background, Highlight);
+  --on-accent: var(--vscode-button-foreground, HighlightText);
+  --selected: var(--vscode-list-activeSelectionBackground, Highlight);
+  --on-selected: var(--vscode-list-activeSelectionForeground, HighlightText);
+  --hover: var(--vscode-list-hoverBackground, var(--surface));
   --added: var(--vscode-gitDecoration-addedResourceForeground, #14622b);
   --modified: var(--vscode-gitDecoration-modifiedResourceForeground, #7b500d);
   --deleted: var(--vscode-gitDecoration-deletedResourceForeground, #a12627);
@@ -25,17 +28,6 @@
 
 body.vscode-dark {
   color-scheme: dark;
-  --paper: var(--vscode-editor-background, #1e1e1e);
-  --surface: var(--vscode-sideBar-background, #252526);
-  --ink: var(--vscode-editor-foreground, #e4e4e4);
-  --quiet: var(--vscode-descriptionForeground, #abaeb4);
-  --rule: var(--vscode-panel-border, #454545);
-  --node-border: var(--vscode-editorWidget-border, #667384);
-  --edge: #93a4b6;
-  --speckle: #424850;
-  --accent: var(--vscode-textLink-foreground, #4fc1ff);
-  --button: var(--vscode-button-background, #0e639c);
-  --selected: var(--vscode-list-activeSelectionBackground, #173f5f);
   --added: var(--vscode-gitDecoration-addedResourceForeground, #89d185);
   --modified: var(--vscode-gitDecoration-modifiedResourceForeground, #e2c08d);
   --deleted: var(--vscode-gitDecoration-deletedResourceForeground, #f48771);
@@ -57,6 +49,7 @@ body.vscode-high-contrast, body.vscode-high-contrast-light {
   --button: var(--accent);
   --on-accent: var(--vscode-editor-background);
   --selected: var(--vscode-editor-background);
+  --on-selected: var(--ink);
 }
 
 * { box-sizing: border-box; }
@@ -89,10 +82,15 @@ code, pre { font-family: var(--mono); }
 
 button, input { font: inherit; color: inherit; }
 button { cursor: pointer; }
-button:disabled { opacity: .55; cursor: default; }
+button:disabled { color: var(--quiet); cursor: default; }
+button:enabled:hover { box-shadow: inset 0 0 0 1px var(--focus); }
+button:enabled:active { box-shadow: inset 0 0 0 2px var(--focus); }
 button, input, summary { outline-offset: 3px; }
 button:focus-visible, input:focus-visible, summary:focus-visible {
-  outline: 2px solid var(--vscode-focusBorder, var(--accent));
+  outline: 2px solid var(--focus);
+}
+@media (prefers-reduced-motion: no-preference) {
+  button { transition: background-color 100ms, border-color 100ms, box-shadow 100ms, color 100ms; }
 }
 
 .eyebrow {
@@ -107,11 +105,11 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  flex-wrap: wrap;
   padding-bottom: 10px;
   border-bottom: 1px solid var(--rule);
 }
 .masthead-title { min-width: 0; }
+.masthead .actions { flex: none; }
 .snapshot-meta, .actions {
   display: flex;
   flex-wrap: wrap;
@@ -144,10 +142,10 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   font-size: 13px;
   font-weight: 600;
 }
-.button:enabled:hover { border-color: var(--accent); }
-.button[aria-pressed="true"] { border-color: var(--accent); background: var(--selected); }
+.button:enabled:hover { border-color: var(--focus); }
+.button[aria-pressed="true"] { border-color: var(--focus); background: var(--selected); color: var(--on-selected); }
 .button.primary { background: var(--button); border-color: var(--button); color: var(--on-accent); }
-.button.primary:hover { text-decoration: underline; }
+.button.primary:enabled:hover { background: var(--vscode-button-hoverBackground, var(--button)); text-decoration: underline; }
 
 .notice {
   margin-top: 12px;
@@ -489,7 +487,18 @@ details.review-card[open] { border-inline-start-color: var(--accent); }
   .map-layout { grid-template-columns: minmax(0, 1fr); }
   .canvas { height: clamp(265px, 42vh, 400px); }
 }
-/* Header actions folded into one More menu below 760 px. */
+.actions .actions-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0;
+  background: var(--paper);
+  font-size: 17px;
+  line-height: 1;
+}
+.actions .actions-icon:enabled:hover { background: var(--hover); }
 .actions-more { position: relative; }
 .actions-menu {
   position: absolute;
@@ -503,13 +512,24 @@ details.review-card[open] { border-inline-start-color: var(--accent); }
   padding: 4px;
   border: 1px solid var(--rule);
   border-radius: 6px;
-  background: var(--paper);
-  box-shadow: 0 6px 18px rgb(0 0 0 / .22);
+  background: var(--vscode-menu-background, var(--paper));
+  color: var(--vscode-menu-foreground, var(--ink));
+  box-shadow: 0 6px 18px var(--vscode-widget-shadow, transparent);
 }
 .actions-menu[hidden] { display: none; }
-.actions-menu-item { justify-content: flex-start; text-align: start; }
+.actions-menu-item {
+  text-align: start;
+  color: inherit;
+  background: transparent;
+  border-color: transparent;
+}
+.actions-menu-item:enabled:is(:hover, :focus-visible) {
+  background: var(--vscode-menu-selectionBackground, var(--selected));
+  color: var(--vscode-menu-selectionForeground, var(--on-selected));
+  outline-offset: 0;
+}
 @media (max-width: 760px) {
-  .masthead { flex-wrap: nowrap; padding-bottom: 6px; }
+  .masthead { padding-bottom: 6px; }
   .masthead h1 { font-size: 18px; }
 }
 @media (max-width: 480px) {

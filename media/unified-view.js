@@ -34,8 +34,8 @@
     mirrored: 'The test file path mirrors a source path in this box, for example test/api/user.test.js and src/api/user.js.'
   };
   const flowKinds = { runs: 'uses', http: 'HTTP', db: 'DB', llm: 'LLM', queue: 'queue', storage: 'storage' };
-  const titleFontSize = 14;
-  const readableZoom = 11 / titleFontSize;
+  const titleFontSize = 13;
+  const readableZoom = 11 / 14; // Keep the established viewport scale when a whole level cannot fit.
   const callSitePageSize = 50;
   const modes = [['same-level', 'Same level'], ['focused', 'Focused'], ['all', 'All']];
   const changeLabels = { added: 'Added', modified: 'Modified', deleted: 'Deleted', regrouped: 'Regrouped',
@@ -117,7 +117,7 @@
     ['Explain this level', 'This asks Claude or Codex to summarise the facts at this level. Nothing is sent until you confirm, and gaps are listed.'],
     ['Compare with a branch', 'Compare with… marks what changed against another branch. Swap or stop from the same toolbar.']
   ];
-  const tourArrowStep = 2, tourDrillStep = 3, tourInspectorStep = 4;
+  const tourArrowStep = 2, tourDrillStep = 3;
 
   function element(tag, className, text) {
     const el = document.createElement(tag);
@@ -167,7 +167,10 @@
       return line;
     }
     const details = element('details', 'unified-panel-details unified-panel-fold');
-    details.append(element('summary', '', count === undefined ? title : `${title} · ${count}`));
+    const summary = element('summary', '', title);
+    if (count !== undefined) summary.append(element('span', 'unified-fold-divider', ' · '),
+      element('span', 'unified-count-badge', count));
+    details.append(summary);
     parent.append(details);
     return details;
   }
@@ -281,7 +284,7 @@
     const width = Math.max(200, Math.ceil(horizontalSpace + Math.max(contentWidth, countWidth)));
     // An AI role label takes a second line under the title; it never replaces the code-derived title.
     const role = node.role ? `AI · ${node.role}` : '';
-    const roleWidth = role ? measure(role, 'counts') + 13 + 10 + controlSpace + 4 : 0;
+    const roleWidth = role ? measure(role, 'counts') + horizontalSpace : 0;
     const height = (node.expanded ? 54 : 64) + (lines.length - 1) * 18 + (role ? 16 : 0);
     return { kind, counts, badges, strip, lines, role, width: Math.max(width, Math.ceil(roleWidth)), height };
   }
@@ -701,11 +704,20 @@
   }
 
   function graphStyle(view) {
-    const computed = view ? getComputedStyle(view) : { getPropertyValue: () => '#777777' };
-    const color = name => computed.getPropertyValue('--unified-' + name).trim();
-    return [
-      { selector: 'node', style: { shape: 'round-rectangle', 'background-color': color('card'),
-        'border-width': 1.4, 'border-color': color('border'), width: 'data(width)', height: 'data(height)' } },
+    const swatch = view && element('span');
+    if (swatch) {
+      swatch.hidden = true;
+      view.append(swatch);
+    }
+    const color = name => {
+      if (!swatch) return undefined;
+      const property = '--unified-' + name;
+      swatch.style.color = `var(${property})`;
+      return getComputedStyle(swatch).color ?? getComputedStyle(view).getPropertyValue(property).trim();
+    };
+    const styles = [
+      { selector: 'node', style: { shape: 'round-rectangle', 'corner-radius': 6, 'background-color': color('card'),
+        'border-width': 1, 'border-color': color('border'), width: 'data(width)', height: 'data(height)' } },
       { selector: 'node.unified-outside', style: { 'border-style': 'dotted', 'border-width': 2,
         'background-color': color('outside') } },
       { selector: 'node.unified-frame', style: { 'background-color': color('frame'), 'background-opacity': 0.74,
@@ -718,7 +730,6 @@
       { selector: 'edge.unified-hub', style: { opacity: 0.45 } },
       { selector: 'edge.unified-active', style: { width: 2.6, 'z-index': 1 } },
       { selector: 'edge.unified-accent-edge', style: { 'line-color': color('accent'), 'target-arrow-color': color('accent'), 'source-arrow-color': color('accent') } },
-      { selector: 'node.unified-active', style: { 'border-color': color('accent'), 'border-width': 3 } },
       { selector: 'node.unified-dim', style: { 'background-opacity': 0.35, 'border-opacity': 0.42 } },
       { selector: 'edge.unified-dim', style: { opacity: 0.22 } },
       { selector: 'node.change-unchanged', style: { 'border-style': 'solid' } },
@@ -727,8 +738,6 @@
       { selector: 'node.change-regrouped', style: { 'border-style': 'dashed', 'border-width': 2.5 } },
       { selector: 'node.change-deleted', style: { 'border-style': 'dotted', 'border-color': color('deleted'), 'border-width': 2.5,
         'background-opacity': 0.42 } },
-      { selector: 'node.unified-active.change-added, node.unified-active.change-modified, node.unified-active.change-deleted',
-        style: { 'border-width': 4 } },
       { selector: 'node.unified-frame', style: { 'border-style': 'dashed' } },
       ...['added', 'modified', 'deleted'].map(status => ({ selector: 'edge.change-' + status, style: {
         'line-style': { added: 'solid', modified: 'dashed', deleted: 'dotted' }[status],
@@ -741,6 +750,8 @@
       { selector: 'edge.unified-faint', style: { opacity: 0.27 } },
       { selector: 'edge.unified-hovered', style: { width: 3.2, 'z-index': 2 } }
     ];
+    swatch?.remove();
+    return styles;
   }
 
   function createUnifiedView({ send, redraw, tourSeen = false, rememberTour = () => {}, onSelection = () => {},
@@ -803,9 +814,11 @@
     for (const [kind, label, states] of [['intent', 'Intent', [['documented', 'documented'], ['contradicted', 'contradicted'], ['none', 'none']]],
       ['code', 'Code', [['analysed', 'analysed'], ['outside', 'outside the running system'], ['none', 'none']]],
       ['proof', 'Proof', [['tested', 'test file'], ['none', 'none']]]]) {
-      const item = element('li', '', label + ' ');
+      const item = element('li', '', label);
       for (const [state, text] of states) {
-        item.append(element('span', `unified-mark unified-mark-${kind} is-${state}`), ' ' + text + ' ');
+        const mark = element('span', 'unified-mark-key-state');
+        mark.append(element('span', `unified-mark unified-mark-${kind} is-${state}`), text);
+        item.append(mark);
       }
       markKey.append(item);
     }
@@ -827,11 +840,19 @@
       legendBody.hidden = !legendOpen;
       legendToggle.setAttribute('aria-expanded', String(!!legendOpen));
       legendToggle.classList.toggle('is-open', !!legendOpen);
+      placeChangeKey();
     }
-    context.append(caption, legendToggle, explainBar, legendBody);
+    const contextActions = element('div', 'unified-context-actions');
+    contextActions.append(legendToggle, explainBar);
+    context.append(caption, contextActions, legendBody);
     const controls = element('div', 'unified-tools');
-    const modeLabel = element('label', 'unified-mode', 'Edge mode');
+    const compareGroup = element('div', 'unified-tool-group');
+    const viewGroup = element('div', 'unified-tool-group unified-view-controls');
+    const zoomGroup = element('div', 'unified-tool-group');
+    const zoomButtons = element('div', 'unified-zoom-buttons');
+    const modeLabel = element('label', 'unified-mode', 'Arrows:');
     const menu = element('select');
+    menu.setAttribute('aria-label', 'Arrows');
     for (const [value, label] of modes) {
       const option = element('option', '', label);
       option.value = value;
@@ -846,28 +867,32 @@
     const stop = button('Stop comparing', () => send('unified-stop'));
     const legend = element('div', 'unified-compare-legend');
     legend.setAttribute('aria-label', 'Architecture comparison');
+    const changeKey = element('ul', 'unified-compare-key');
+    for (const [status, label] of Object.entries(changeLabels)) {
+      changeKey.append(element('li', 'change-' + status, status === 'regrouped' ?
+        'Regrouped: same code, different grouping' : label));
+    }
     const runtimeLegend = element('div');
     runtimeLegend.setAttribute('role', 'group');
     runtimeLegend.setAttribute('aria-label', 'Running-system layer');
     const compareNotice = element('p', 'unified-compare-notice');
-    const references = button('References', () => { showReferences = !showReferences; refresh(); });
-    references.classList.add('unified-references');
+    const references = button('References', () => { showReferences = !showReferences; refresh(); }, 'button unified-references');
+    const referenceCount = element('span', 'unified-count-badge');
+    referenceCount.setAttribute('aria-hidden', 'true');
+    references.append(referenceCount);
+    references.setAttribute('aria-label', 'References');
     modeLabel.append(menu);
-    // Below 760 px the CSS shows the glyph in place of the text; the text stays as the accessible name and tooltip.
-    const fitButton = button('Fit', () => fit(undefined, { whole: true }));
-    const tourButton = button('Take a tour', startTour);
-    const glyphs = new Map([[compare, '⇄'], [swap, '⇅'], [stop, '■'], [references, '↗'], [fitButton, '⤢'], [tourButton, '?']]);
-    for (const [control, glyph] of glyphs) {
-      control.setAttribute('data-glyph', glyph);
-      control.title = control.textContent;
-    }
-    modeLabel.setAttribute('data-glyph', '≡');
-    modeLabel.title = 'Edge mode';
-    controls.append(compare, swap, stop, modeLabel, references, icon('−', 'Zoom out', () => zoom(1 / 1.25)),
-      icon('+', 'Zoom in', () => zoom(1.25)), fitButton, tourButton);
+    zoomButtons.append(icon('−', 'Zoom out', () => zoom(1 / 1.25)), icon('+', 'Zoom in', () => zoom(1.25)),
+      icon('⤢', 'Fit', () => fit(undefined, { whole: true })));
+    const tourButton = icon('?', 'Take a tour', startTour);
+    compareGroup.append(compare, swap, stop);
+    viewGroup.append(modeLabel, references);
+    zoomGroup.append(zoomButtons, tourButton);
+    controls.append(compareGroup, viewGroup, zoomGroup);
     toolbar.append(crumbs, controls);
     const workspace = element('div', 'unified-workspace');
     const board = element('div', 'unified-board');
+    const viewport = element('div', 'unified-viewport');
     const canvas = element('div', 'unified-canvas');
     const overlay = element('div', 'unified-overlay');
     const measuringArea = element('div', 'unified-measuring');
@@ -890,7 +915,8 @@
     guide.hidden = true;
     guide.setAttribute('aria-label', 'Map tour');
     const tourCopy = element('p');
-    board.append(canvas, overlay, measuringArea, state, help);
+    viewport.append(canvas, overlay, measuringArea, state, help);
+    board.append(viewport, guide);
     overlay.addEventListener('wheel', event => {
       if (!cy) return;
       event.preventDefault();
@@ -898,30 +924,35 @@
       const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
       zoom(factor, { x: event.clientX - left, y: event.clientY - top });
     }, { passive: false });
-    workspace.append(board, panel, guide);
-    // The colour keys fold away; the comparison line (which sides, safe mode) stays visible while comparing.
-    legendBody.append(edgeKey, markKey);
+    workspace.append(board, panel);
+    const changeRow = element('div', 'unified-legend-row');
+    changeRow.append(element('span', 'unified-legend-label', 'Changes'), changeKey);
+    for (const [name, key] of [['Arrows', edgeKey], ['Marks', markKey]]) {
+      const row = element('div', 'unified-legend-row');
+      row.append(element('span', 'unified-legend-label', name), key);
+      legendBody.append(row);
+    }
+    legendBody.append(changeRow);
     context.append(legend);
     root.append(toolbar, statusLine, context, runtimeLegend, compareNotice, workspace);
 
-    // Below 760 px the Legend and Explain buttons join the toolbar row (as glyphs) so the canvas keeps its height.
-    legendToggle.setAttribute('data-glyph', '◧');
-    const toolItems = [...controls.children];
     const narrowView = typeof window !== 'undefined' && typeof window.matchMedia === 'function' ?
-      window.matchMedia('(max-width: 759px)') : undefined;
-    function placeContextControls() {
+      window.matchMedia('(max-width: 760px)') : undefined;
+    // Below 760 px the Legend and Explain buttons join the toolbar row and the status line overlays the canvas,
+    // so the map keeps its height; wide, they sit under the caption.
+    legendToggle.setAttribute('data-glyph', '◧');
+    function placeStatusLine() {
       if (narrowView?.matches) {
-        controls.replaceChildren(legendToggle, explainBar, ...toolItems);
-        board.append(statusLine);
+        viewport.append(statusLine);
+        controls.prepend(contextActions);
       } else {
-        root.replaceChildren(toolbar, statusLine, context, runtimeLegend, compareNotice, workspace);
-        controls.replaceChildren(...toolItems);
-        context.replaceChildren(caption, legendToggle, explainBar, legendBody, legend);
+        root.insertBefore(statusLine, context);
+        context.insertBefore(contextActions, caption.nextSibling ?? null);
       }
     }
     if (narrowView) {
-      narrowView.addEventListener?.('change', placeContextControls);
-      placeContextControls();
+      narrowView.addEventListener?.('change', placeStatusLine);
+      placeStatusLine();
     }
 
     const measure = document.createElement('canvas').getContext('2d');
@@ -945,7 +976,7 @@
         const restoreFocus = guide.contains(document.activeElement);
         step = -1;
         renderTour();
-        if (restoreFocus) controls.lastElementChild.focus();
+        if (restoreFocus) tourButton.focus();
       }
       else if (event.key === 'Escape') { if (activeJourney) closeJourney(); else select(); }
     });
@@ -988,25 +1019,25 @@
 
     function renderTour() {
       guide.hidden = step < 0;
-      for (const el of [context, board, panel, explainBar, compare]) el.classList.remove('unified-tour-target');
+      legendToggle.classList.toggle('unified-tour-target', step === 0);
+      explainBar.querySelector('.unified-explain-run')?.classList.toggle('unified-tour-target', step === 5);
+      compare.classList.toggle('unified-tour-target', step === 6);
       updateTourCopy();
       if (step < 0) return;
-      // The card sits over the inspector, or over the board's empty corner when the step is about the inspector.
-      guide.classList.toggle('unified-tour-corner', step === tourInspectorStep);
-      [context, board, board, board, panel, explainBar, compare][step].classList.add('unified-tour-target');
       const [title] = tour[step];
       const actions = element('div', 'unified-tour-actions');
       const back = button('Back', () => { step--; renderTour(); guide.querySelector('button:not(:disabled)')?.focus(); });
       back.disabled = step === 0;
+      if (back.disabled) back.title = 'This is the first step.';
       const next = button(step === tour.length - 1 ? 'Done' : 'Next', () => {
         step = step === tour.length - 1 ? -1 : step + 1;
         if (step < 0) collapseDefaultLegend();
         renderTour();
         if (step >= 0) guide.querySelector('.unified-tour-next')?.focus();
-        else controls.lastElementChild.focus();
+        else tourButton.focus();
       }, 'button unified-tour-next');
       actions.append(back, next);
-      const dismiss = icon('×', 'Close tour', () => { step = -1; collapseDefaultLegend(); renderTour(); controls.lastElementChild.focus(); });
+      const dismiss = icon('×', 'Close tour', () => { step = -1; collapseDefaultLegend(); renderTour(); tourButton.focus(); });
       guide.replaceChildren(dismiss, element('p', 'unified-tour-progress', `${step + 1} of ${tour.length}`),
         element('h3', '', title), tourCopy, actions);
     }
@@ -1080,15 +1111,16 @@
       explainBar.replaceChildren();
       const busy = view.state === 'requested' || view.state === 'running';
       const run = button('Explain this level', view.run, 'button unified-explain-run');
-      run.setAttribute('data-glyph', '✦');
+      run.classList.toggle('unified-tour-target', step === 5);
       run.disabled = busy || !!view.disabled;
       if (view.disabled) run.title = view.disabled;
+      else if (busy) run.title = 'A summary is already in progress.';
       else run.title = 'Ask Claude or Codex for a short summary of the facts at this level. Nothing is sent until you confirm.';
       explainBar.append(run);
       appendExplainStatus(explainBar, view);
     }
 
-        function renderBreadcrumb() {
+    function renderBreadcrumb() {
       crumbs.replaceChildren(button('Repository', () => openScope(), 'unified-crumb'));
       const path = [];
       for (let node = nodes.get(scope); node; node = nodes.get(node.parent)) path.unshift(node);
@@ -1298,6 +1330,8 @@
         if (node?.canExpand && !expanded.has(node.id)) toggle(node.id);
       });
       cy.on('tap', 'edge', event => selectEdge(event.target.id()));
+      cy.on('mouseover mouseout', 'node', event =>
+        cards.get(event.target.id())?.classList.toggle('unified-card-hover', event.type === 'mouseover'));
       cy.on('mousemove', event => {
         const target = event.target;
         updateHover(target.isEdge?.() ? target.id() : undefined);
@@ -1374,8 +1408,8 @@
           return;
         }
       }
-      // A map only slightly taller than the canvas is shown whole instead of clipping its bottom box.
-      if (viewport.zoom >= readableZoom || readableZoom / viewport.zoom < 1.15 || (whole && viewport.zoom >= wholeMapZoom)) {
+      // Opening a level uses the same fit threshold as the toolbar, with the readable view as its fallback.
+      if ((!frame && viewport.zoom >= wholeMapZoom) || viewport.zoom >= readableZoom || readableZoom / viewport.zoom < 1.15) {
         cy.viewport(viewport);
         return;
       }
@@ -1410,18 +1444,18 @@
         line.title = 'Written by an AI from the cited facts. The title above comes from the code.';
         text.append(line);
       }
-      const summary = element('span', 'unified-count', counts);
+      const summary = element('div', 'unified-count');
+      const metadata = element('span', '', counts);
       for (const [label, className] of badges) {
-        if (summary.childNodes.length) summary.append(' · ');
+        if (metadata.childNodes.length) metadata.append(' · ');
         const chip = element('span', className, label);
         if (className.includes('unified-module-id')) {
           const { doc, line } = docStructure.byBox[node.id].catalog;
           chip.title = `${doc}:${line}`;
         }
-        summary.append(chip);
+        metadata.append(chip);
       }
-      if (summary.childNodes.length) summary.append(' ');
-      summary.append(markStrip(strip));
+      summary.append(metadata, markStrip(strip));
       text.append(summary);
       if (node.expanded || node.id === outside) {
         const areas = node.expanded ? `${areaCount(node.children.length)} from static analysis · calls, renders or references` : '';
@@ -1455,6 +1489,7 @@
         const box = cy.getElementById(id).renderedBoundingBox({ includeLabels: false, includeOverlays: false });
         el.style.transform = `translate(${box.x1}px, ${box.y1}px) scale(${scale})`;
         el.style.width = `${box.w / scale}px`;
+        el.style.setProperty('--unified-box-height', `${box.h / scale}px`);
         boxes.push(box);
         // A frame's header row holds the title and the i, fit, open and collapse tools; badges keep off it.
         const header = cardSizes.get(id)?.height;
@@ -1511,10 +1546,11 @@
         cy.nodes().forEach(node => {
           const id = node.id();
           const dimmed = highlightBoxes && !focus(id);
-          node.toggleClass('unified-active', emphasized ? ends.includes(id) : picked.has(id));
           node.toggleClass('unified-dim', dimmed);
-          cards.get(id)?.classList.toggle('unified-dim', dimmed);
-          cards.get(id)?.querySelector('.unified-box-title')?.setAttribute('aria-pressed', String(picked.has(id)));
+          const card = cards.get(id);
+          card?.classList.toggle('unified-dim', dimmed);
+          card?.classList.toggle('unified-card-active', emphasized ? ends.includes(id) : picked.has(id));
+          card?.querySelector('.unified-box-title')?.setAttribute('aria-pressed', String(picked.has(id)));
         });
         overlay.querySelectorAll('.unified-edge-badge').forEach(el => el.remove());
         badges.clear();
@@ -1671,9 +1707,14 @@
       references.disabled = mode === 'all' || mode === 'changes';
       references.setAttribute('aria-pressed', String(references.disabled || showReferences));
       const weaker = graph.hiddenEdges.length;
-      references.title = weaker ? `References adds weaker links · ${weaker} weaker relation${weaker === 1 ? '' : 's'} hidden` : 'References';
-      if (weaker) references.setAttribute('data-badge', String(weaker));
-      else references.removeAttribute('data-badge');
+      const hiddenRelations = `${weaker} weaker relation${weaker === 1 ? '' : 's'} hidden`;
+      const referenceReason = mode === 'all' ? 'All arrows already includes references.' :
+        mode === 'changes' ? 'Changes mode shows only changed relations.' : '';
+      references.title = [referenceReason || (weaker ? 'References adds weaker links' : 'References'),
+        weaker ? hiddenRelations : ''].filter(Boolean).join(' · ');
+      references.setAttribute('aria-label', weaker ? `References · ${hiddenRelations}` : 'References');
+      referenceCount.hidden = !weaker;
+      referenceCount.textContent = weaker ? String(weaker) : '';
       visibleTitles = boxTitles(graph.nodes, nodes);
       if (step >= 0) updateTourCopy();
       if (!graph.edges.some(edge => edge.id === activeEdge)) activeEdge = undefined;
@@ -1713,7 +1754,7 @@
       }
       const style = getComputedStyle(root);
       const mono = style.getPropertyValue('--mono').trim();
-      const fonts = { title: `600 ${titleFontSize}px ${style.fontFamily}`, kind: `10px ${mono}`, counts: `11px ${mono}` };
+      const fonts = { title: `600 ${titleFontSize}px ${style.fontFamily}`, kind: `10px ${mono}`, counts: `11.5px ${style.fontFamily}` };
       const moduleId = node => docStructure?.byBox[node.id]?.catalog?.id;
       // Proof on a collapsed box counts its parts too, or a tested service would look untested at level 0.
       const subtreeTests = new Map();
@@ -1797,10 +1838,18 @@
       });
     }
 
+    function placeChangeKey() {
+      const parent = model?.comparison && !legendOpen ? legend : changeRow;
+      if (changeKey.parentElement !== parent) parent.append(changeKey);
+    }
+
     function renderCompareControls() {
       const sides = model?.comparison;
       swap.hidden = stop.hidden = legend.hidden = !sides;
       compare.disabled = swap.disabled = compareStatus?.state === 'running';
+      compare.title = compare.disabled ? 'An architecture comparison is in progress.' : compare.textContent;
+      swap.title = swap.disabled ? compare.title : swap.textContent;
+      stop.title = stop.textContent;
       compareNotice.hidden = !compareStatus?.message;
       compareNotice.textContent = compareStatus?.message ?? '';
       compareNotice.setAttribute('role', compareStatus?.state === 'error' ? 'alert' : 'status');
@@ -1811,12 +1860,7 @@
           const runtime = runtimeLabels[model.runtimeComparison?.[role]];
           names.append(element('span', '', [role === 'base' ? 'Base' : 'Head', sides[role], runtime].filter(Boolean).join(' · ')));
         }
-        const key = element('ul', 'unified-compare-key');
-        for (const [status, label] of Object.entries(changeLabels)) {
-          key.append(element('li', 'change-' + status, status === 'regrouped' ?
-            'Regrouped: same code, different grouping' : label));
-        }
-        legend.replaceChildren(names, key);
+        legend.replaceChildren(names);
         if (comparisonKind === 'git') {
           const loss = model.comparison?.safeModeLoss;
           legend.append(element('p', 'unified-compare-safe-mode',
@@ -1828,6 +1872,7 @@
       } else {
         changesOption.remove();
       }
+      placeChangeKey();
       menu.value = mode;
     }
 
@@ -1835,17 +1880,24 @@
       renderCompareControls();
       if (!model) {
         if (status) {
-          const notice = element('div', 'unified-fallback');
-          const message = element('p', '', status.reason);
-          message.setAttribute('role', 'status');
+          const notice = element('div', status.missing ? 'unified-fallback unified-first-run' : 'unified-fallback');
+          const message = element(status.missing ? 'h2' : 'p', '', status.reason);
+          if (status.missing) notice.setAttribute('aria-live', 'polite');
+          else message.setAttribute('role', 'status');
           notice.append(message);
           if (status.missing) {
-            notice.append(button('Analyze repository', () => send('unified-analyze'), 'button primary'),
-              element('p', 'unified-fallback-detail',
-                'Runs on this computer without AI. The first time, it also sets up the analysis engine (about 2–4 minutes).'));
+            const symbol = element('span', 'unified-first-run-icon');
+            symbol.setAttribute('aria-hidden', 'true');
+            notice.prepend(symbol);
+            const steps = element('ol', 'unified-first-run-steps');
+            for (const text of ['Sets up the analysis engine (first time only)', 'Analyses the code on this computer, without AI',
+              'Shows the map']) steps.append(element('li', '', text));
+            const next = element('div', 'unified-first-run-next');
+            next.append(element('h3', '', 'What happens'), steps);
+            notice.append(element('p', 'unified-fallback-detail',
+              'Runs on this computer without AI. The first time, it also sets up the analysis engine (about 2–4 minutes).'),
+            button('Analyze repository', () => send('unified-analyze'), 'button primary'), next);
           }
-          // Compare needs a map to compare against, so it only appears with one.
-          compare.remove();
           notice.append(compareNotice);
           container.append(notice);
         }
@@ -1856,7 +1908,6 @@
       } : undefined;
       runtimeLegend.hidden = !runtimeBuild;
       runtimeLegend.replaceChildren(...(runtimeBuild ? [runtimeBuildNotice(runtimeBuild)] : []));
-      if (compare.parentElement !== controls) controls.prepend(compare);
       if (compareNotice.parentElement !== root) root.insertBefore(compareNotice, workspace);
       const reattached = root.parentElement !== container;
       if (reattached) container.append(root);
@@ -2037,6 +2088,7 @@
       'The running-system layer is unavailable for this workspace.';
     const action = button(building ? 'Adding the running system…' : 'Add the running system (apps, services, databases)', build);
     action.disabled = building;
+    if (building) action.title = 'The running-system analysis is in progress.';
     notice.append(element('p', '', text), action);
     return notice;
   }
@@ -2520,6 +2572,8 @@
         range.textContent = `Showing ${offset + 1}–${end} of ${total ?? rows.length} ${siteLabel}.`;
         previous.disabled = offset === 0;
         next.disabled = end === rows.length;
+        previous.title = previous.disabled ? 'This is the first page.' : '';
+        next.title = next.disabled ? 'This is the last page.' : '';
         list.replaceChildren();
         renderRows(list, rows.slice(offset, end));
         if (active?.disabled) (active === previous ? next : previous).focus();
@@ -2803,6 +2857,7 @@
         const run = button(scoped ? 'Explain this level' : 'Explain this box', explain.run, 'button unified-explain-run');
         run.disabled = busy || !!explain.disabled;
         if (explain.disabled) run.title = explain.disabled;
+        else if (busy) run.title = 'A summary is already in progress.';
         actions.append(run);
         appendExplainStatus(actions, explain);
       }
