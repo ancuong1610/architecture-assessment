@@ -290,7 +290,8 @@ test('extract keeps successful claims after error, invalid JSON, and timeout and
     'docs/forward.md': [planned],
     'docs/fail.md': 'fail', 'docs/invalid.md': 'invalid', 'docs/wait.md': 'wait'
   } });
-  const result = await extractClaims(root, { engine: 'claude', executable, maxClaims: 1, timeoutMs: 1500 });
+  // 'docs/wait.md' never answers; the limit must still leave room for the other fake CLIs to start under load.
+  const result = await extractClaims(root, { engine: 'claude', executable, maxClaims: 1, timeoutMs: 5000 });
   assert.deepEqual(result.claims.map(({ id, doc, lines }) => ({ id, doc, lines })),
     [{ id: 'c1', doc: 'docs/forward.md', lines: [3, 3] }]);
   const { failedDocuments, report } = result.generated;

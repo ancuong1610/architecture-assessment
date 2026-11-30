@@ -1839,6 +1839,8 @@
     }
 
     function placeChangeKey() {
+      // The change colours only mean something while comparing; without a comparison the row is noise.
+      changeRow.hidden = !model?.comparison;
       const parent = model?.comparison && !legendOpen ? legend : changeRow;
       if (changeKey.parentElement !== parent) parent.append(changeKey);
     }

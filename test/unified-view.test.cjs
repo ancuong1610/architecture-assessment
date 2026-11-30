@@ -1950,7 +1950,7 @@ test('the tour covers levels, boxes as code, arrows, drill down, the inspector, 
   assert.match(copyOf(5), /Nothing is sent until you confirm/);
   assert.match(copyOf(6), /Compare with…/);
   const css = fs.readFileSync(path.join(__dirname, '..', 'media', 'unified.css'), 'utf8');
-  assert.match(css, /\.unified-tour \{[^}]*align-self: flex-start[^}]*width: min\(300px,/);
+  assert.match(css, /\.unified-tour \{[^}]*position: absolute[^}]*left: 8px[^}]*bottom: 8px[^}]*width: min\(300px,/);
 });
 
 test('the view state is published after 400 ms and restored once with only the ids that still exist', async t => {

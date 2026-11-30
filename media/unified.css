@@ -187,6 +187,7 @@
 
 .unified-board {
   display: flex;
+  position: relative;
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
@@ -382,14 +383,15 @@
 .unified-help { z-index: 6; inset-block-start: 12px; pointer-events: none; }
 .unified-help dl { display: grid; grid-template-columns: auto auto; column-gap: 18px; row-gap: 3px; margin-bottom: 0; }
 .unified-help dd { margin: 0; color: var(--quiet); font-family: var(--mono); }
-/* The tour occupies space below the map viewport, so cards and inspector controls stay clear. */
+/* The tour floats over the bottom-left corner of the map, so it never shrinks the canvas. */
 .unified-tour {
-  position: relative;
-  align-self: flex-start;
-  flex: 0 0 auto;
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  z-index: 5;
   width: min(300px, calc(100% - 16px));
-  max-block-size: min(165px, 55%);
-  margin: 0 8px 8px;
+  max-block-size: min(180px, 55%);
+  margin: 0;
   overflow: auto;
   box-shadow: 0 3px 14px var(--vscode-widget-shadow, transparent);
 }
