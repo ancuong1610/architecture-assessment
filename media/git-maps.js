@@ -233,17 +233,26 @@
       }
       if (typeof ELK !== 'function' || typeof cytoscape !== 'function' || !layout) {
         note.textContent = 'Map layout libraries could not load. Reload the map or reinstall the extension.'
+        dataKey = undefined
         return
       }
       note.textContent = 'Arranging the maps…'
-      elk ??= new ELK()
-      layoutMaps(elk, data.rows, data.arrows).then(result => {
+      const failed = () => {
         if (token !== run) return
-        placement = result
-        draw()
-      }, () => {
-        if (token === run) note.textContent = 'Could not arrange these maps. Pick another level or refresh the comparison.'
-      })
+        dataKey = undefined
+        note.hidden = false
+        note.textContent = 'Could not arrange these maps. Pick another level or refresh the comparison.'
+      }
+      try {
+        elk ??= new ELK()
+        layoutMaps(elk, data.rows, data.arrows).then(result => {
+          if (token !== run) return
+          placement = result
+          draw()
+        }).catch(failed)
+      } catch {
+        failed()
+      }
     }
 
     // rows: one per box at this level; arrows: from mapEdges; sides: [{ side, ref, commit }, { side, ref, commit }].

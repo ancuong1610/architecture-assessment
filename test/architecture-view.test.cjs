@@ -181,7 +181,7 @@ async function mount(fields = {}, { remembered = {}, startView = 'architecture',
     for (const [id, callback] of [...timers]) { timers.delete(id); callback(); }
   };
   return { app, messages, byClass, btn, card, select, doubleClick, key, snapshot, resize, receive, settle, tickClock, now: () => clock.now, maps: () => live.map(item => item.cy),
-    containers: () => live.map(item => item.container), observers };
+    containers: () => live.map(item => item.container), observers, context };
 }
 
 test('legacy focus, Last turn and imported snapshots can replace the visible unified map', async () => {
@@ -382,6 +382,31 @@ test('Git tab: a map that measures 0 x 0 is never resized (that would blank its 
   resizes.length = 0;
   for (const observer of watching) observer.callback([]);
   assert.equal(resizes.length, 2);
+});
+
+test('Git tab: a map that failed to load or draw says so and is tried again on the next refresh', async () => {
+  const failures = [
+    ['the libraries are missing', context => { context.cytoscape = undefined; }, /libraries could not load/],
+    ['drawing throws', context => { context.cytoscape = () => { throw new Error('boom'); }; }, /Could not arrange these maps/],
+    ['ELK cannot start', context => { context.ELK = class { constructor() { throw new Error('no elk'); } }; }, /Could not arrange these maps/]
+  ];
+  for (const [name, breakIt, expected] of failures) {
+    const { app, btn, byClass, receive, settle, maps, context } = await mount();
+    const { data } = gitComparison();
+    const { cytoscape, ELK } = context;
+    btn('Git').click();
+    receive({ type: 'git-graph-result', data: graphData });
+    byClass('git-lane-label')[1].click();
+    breakIt(context);
+    receive({ type: 'git-compare-result', data });
+    await settle();
+    assert.match(app.textContent, expected, name);
+    assert.equal(maps().length, 0, name);
+    Object.assign(context, { cytoscape, ELK });
+    btn('Refresh').click();
+    await settle();
+    assert.equal(maps().length, 2, name + ': the same comparison is drawn once the problem is gone');
+  }
 });
 
 test('Git tab: clicking a box marks it in both maps and shows its details; Inside moves both maps one level down', async () => {
