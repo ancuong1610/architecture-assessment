@@ -966,12 +966,14 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
   if (mode === 'compare' && !base) await compare();
 }
 
+const SERVER_CLI = path.join(__dirname, '..', 'bin', 'assessment.cjs');
+
 // One action gives the user's coding agent the architecture MCP server for this project.
 async function connectCodingAgent(context) {
   const folder = vscode.workspace.workspaceFolders?.[0];
   if (!folder) throw new Error('Open a folder first.');
   const root = folder.uri.fsPath;
-  const cliPath = path.join(context.extensionPath, 'bin', 'assessment.cjs');
+  const cliPath = SERVER_CLI;
   const result = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
     title: 'Connecting your coding agent to the architecture map…' },
   () => agentLink.connectAgents({ root, cliPath, engineEnv: engineHint(context, folder.uri) }));
@@ -992,8 +994,9 @@ async function connectCodingAgent(context) {
 function startAgentLink(context) {
   const folder = vscode.workspace.workspaceFolders?.[0];
   if (!folder) return;
-  const cliPath = path.join(context.extensionPath, 'bin', 'assessment.cjs');
-  agentLink.ensureAgentLink(context, { root: folder.uri.fsPath, cliPath, engineEnv: engineHint(context, folder.uri) })
+  const cliPath = SERVER_CLI;
+  Promise.resolve().then(() => agentLink.ensureAgentLink(context, { root: folder.uri.fsPath, cliPath,
+    engineEnv: engineHint(context, folder.uri) }))
     .then(() => agentLink.offerAgentLink(context, {
       ask: (message, ...actions) => vscode.window.showInformationMessage(message, ...actions),
       connect: () => connectCodingAgent(context)
