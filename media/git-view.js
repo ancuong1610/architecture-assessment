@@ -410,10 +410,11 @@ function createGitView({ send, redraw }) {
   function renderMaps(view, rows, arrows) {
     renderBreadcrumb(view)
     renderLegend(view)
+    // On the page first: a map resized while detached measures 0 x 0 and clears its canvas.
+    view.append(maps.node)
     maps.update({ rows, arrows, selected,
       sides: [{ side: 'Left', ref: refLabel(left), commit: short(comparison.base) },
         { side: 'Right', ref: refLabel(right), commit: short(comparison.head) }] })
-    view.append(maps.node)
     renderArrowList(view, arrows)
     if (selected) {
       const panel = element('aside', 'inspector architecture-details git-box-details')

@@ -90,6 +90,7 @@ async function mount(fields = {}, { remembered = {}, startView = 'architecture',
   const select = label => all(app).find(node => node.tagName === 'select' && node.attributes['aria-label'] === label);
   const live = [];
   allLive.push(live);
+  const observers = [];
   const timers = new Map();
   const clock = { now: Date.parse('2026-12-07T10:00:00Z') };
   const context = vm.createContext({
@@ -106,6 +107,11 @@ async function mount(fields = {}, { remembered = {}, startView = 'architecture',
       live.push({ cy, container });
       cy.destroy = () => { live.splice(live.findIndex(item => item.cy === cy), 1); destroy(); };
       return cy;
+    },
+    ResizeObserver: class {
+      constructor(callback) { this.callback = callback; this.targets = []; this.disconnected = false; observers.push(this); }
+      observe(target) { this.targets.push(target); }
+      disconnect() { this.disconnected = true; }
     },
     Date: class extends Date { static now() { return clock.now; } },
     setTimeout: callback => { const id = timers.size + 1 + Math.random(); timers.set(id, callback); return id; },
@@ -174,7 +180,8 @@ async function mount(fields = {}, { remembered = {}, startView = 'architecture',
     clock.now += seconds * 1000;
     for (const [id, callback] of [...timers]) { timers.delete(id); callback(); }
   };
-  return { app, messages, byClass, btn, card, select, doubleClick, key, snapshot, resize, receive, settle, tickClock, now: () => clock.now, maps: () => live.map(item => item.cy) };
+  return { app, messages, byClass, btn, card, select, doubleClick, key, snapshot, resize, receive, settle, tickClock, now: () => clock.now, maps: () => live.map(item => item.cy),
+    containers: () => live.map(item => item.container), observers };
 }
 
 test('legacy focus, Last turn and imported snapshots can replace the visible unified map', async () => {
@@ -351,6 +358,30 @@ test('Git tab: the two maps pan and zoom together, and Fit shows both whole', as
   btn('Fit').click();
   assert.deepEqual([left.zoom(), left.pan()], [right.zoom(), right.pan()]);
   assert.ok(left.zoom() <= 1 && left.zoom() >= 0.2);
+});
+
+test('Git tab: a map that measures 0 x 0 is never resized (that would blank its canvas) and redraws when it gets a size', async () => {
+  const { btn, byClass, receive, settle, maps, containers, observers } = await mount();
+  const { data } = gitComparison();
+  btn('Git').click();
+  receive({ type: 'git-graph-result', data: graphData });
+  byClass('git-lane-label')[1].click();
+  receive({ type: 'git-compare-result', data });
+  await settle();
+  const resizes = [];
+  for (const cy of maps()) { const resize = cy.resize.bind(cy); cy.resize = () => { resizes.push(cy); return resize(); }; }
+  for (const container of containers()) container.clientWidth = 0;
+  byClass('git-card-main')[0].click();
+  assert.equal(resizes.length, 0, 'a canvas with no size is left alone');
+  for (const container of containers()) container.clientWidth = 1200;
+  byClass('git-card-main')[1].click();
+  assert.equal(resizes.length, 2, 'both maps are resized once they have a size');
+  // A canvas that gets its size later redraws itself.
+  const watching = observers.filter(observer => !observer.disconnected);
+  assert.equal(watching.length, 2);
+  resizes.length = 0;
+  for (const observer of watching) observer.callback([]);
+  assert.equal(resizes.length, 2);
 });
 
 test('Git tab: clicking a box marks it in both maps and shows its details; Inside moves both maps one level down', async () => {

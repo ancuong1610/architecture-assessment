@@ -74,8 +74,15 @@
       canvas.addEventListener('wheel', event => { if (!event.ctrlKey && !event.metaKey) event.stopImmediatePropagation() }, { capture: true })
       frame.append(canvas, overlay)
       holder.append(title, frame)
-      return { holder, title, frame, canvas, overlay, cards: new Map(), cy: undefined }
+      return { holder, title, frame, canvas, overlay, cards: new Map(), cy: undefined, watcher: undefined }
     })
+    // A canvas that gets its size later (the tab was hidden, the panel was resized) redraws itself.
+    if (typeof ResizeObserver === 'function') {
+      for (const pane of panes) {
+        pane.watcher = new ResizeObserver(() => resizeIfSized(pane))
+        pane.watcher.observe(pane.canvas)
+      }
+    }
     const strip = element('div', 'git-map-panes')
     strip.append(panes[0].holder, panes[1].holder)
     root.append(tools, note, strip)
@@ -87,6 +94,16 @@
     let run = 0
     let following = false
     let fitted = false
+
+    // Cytoscape clears its drawing when it is resized while detached or 0 x 0, and nothing redraws it: resize only a canvas that has a size.
+    const sized = pane => pane.canvas.clientWidth > 0 && pane.canvas.clientHeight > 0
+
+    function resizeIfSized(pane) {
+      if (!pane.cy || !sized(pane)) return
+      pane.cy.resize()
+      if (!fitted && placement) fit()
+      paintViewport(pane)
+    }
 
     const side = index => row => (index === 0 ? row.onBase : row.onHead)
     const present = index => new Set(data.rows.filter(side(index)).map(row => row.id))
@@ -244,8 +261,7 @@
         arrange()
         return
       }
-      for (const pane of panes) pane.cy?.resize()
-      if (!fitted && placement) fit()
+      for (const pane of panes) resizeIfSized(pane)
       paintSelection()
     }
 
@@ -257,7 +273,7 @@
     zoomOut.setAttribute('aria-label', 'Zoom both maps out')
     tools.append(fitButton, zoomIn, zoomOut, element('span', 'muted git-map-hint', 'Drag to move both maps. Ctrl or Cmd and scroll to zoom.'))
 
-    return { node: root, update, destroy() { run++; for (const pane of panes) pane.cy?.destroy() } }
+    return { node: root, update, destroy() { run++; for (const pane of panes) { pane.watcher?.disconnect(); pane.cy?.destroy() } } }
   }
 
   const api = { createGitMaps, layoutMaps, unionGraph, arrowId, CARD }
