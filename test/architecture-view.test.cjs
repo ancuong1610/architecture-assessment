@@ -409,6 +409,29 @@ test('Git tab: a map that failed to load or draw says so and is tried again on t
   }
 });
 
+test('Git tab: the cards always follow the canvas transform, after Fit and after a new level', async () => {
+  const { btn, byClass, receive, settle, maps, containers } = await mount();
+  const { data } = gitComparison();
+  btn('Git').click();
+  receive({ type: 'git-graph-result', data: graphData });
+  byClass('git-lane-label')[1].click();
+  receive({ type: 'git-compare-result', data });
+  await settle();
+  const follows = () => maps().every((cy, index) => byClass('git-map-cards')[index].style.transform
+    === `translate(${cy.pan().x}px, ${cy.pan().y}px) scale(${cy.zoom()})`);
+  assert.ok(follows());
+  // Fit lands on the viewport the maps already have: Cytoscape fires no event, the cards must still agree.
+  for (const overlay of byClass('git-map-cards')) overlay.style.transform = 'stale';
+  btn('Fit').click();
+  assert.ok(follows(), 'Fit repaints both overlays');
+  // A new level on canvases that cannot be fitted (no size) starts from the new canvas, not the old transform.
+  for (const container of containers()) container.clientWidth = 0;
+  for (const overlay of byClass('git-map-cards')) overlay.style.transform = 'stale';
+  byClass('git-card-inside')[0].click();
+  await settle();
+  assert.ok(follows(), 'a new layout paints the overlays from its own viewport');
+});
+
 test('Git tab: clicking a box marks it in both maps and shows its details; Inside moves both maps one level down', async () => {
   const { btn, byClass, receive, settle, maps, doubleClick } = await mount();
   const { data } = gitComparison();

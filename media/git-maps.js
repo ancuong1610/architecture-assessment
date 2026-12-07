@@ -142,6 +142,11 @@
       const tall = Math.max(...boxes.map(box => box.y + box.height / 2)) - top
       const zoom = Math.max(MIN_ZOOM, Math.min(1, (width - 2 * PADDING) / wide, (height - 2 * PADDING) / tall))
       pane.cy.viewport({ zoom, pan: { x: (width - wide * zoom) / 2 - left * zoom, y: (height - tall * zoom) / 2 - top * zoom } })
+      // Cytoscape fires no viewport event when the viewport does not change: sync both panes and paint their cards explicitly.
+      for (const other of panes) {
+        if (other !== pane && other.cy) other.cy.viewport({ zoom: pane.cy.zoom(), pan: pane.cy.pan() })
+        if (other.cy) paintViewport(other)
+      }
       fitted = true
     }
 
@@ -205,6 +210,7 @@
         pane.cy.on('viewport', () => follow(pane))
       })
       fit()
+      for (const pane of panes) paintViewport(pane)
       paintSelection()
     }
 
@@ -225,6 +231,7 @@
         pane.cy = undefined
         pane.cards.clear()
         pane.overlay.replaceChildren()
+        pane.overlay.style.transform = ''
       }
       note.hidden = false
       if (!data.rows.length) {
