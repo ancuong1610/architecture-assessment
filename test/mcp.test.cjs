@@ -503,7 +503,7 @@ test('serve exchanges MCP messages with a real client and advertises available t
   const { result: list } = await server.request('tools/list');
   assert.deepEqual(list.tools.map(tool => tool.name), [
     'get_overview', 'get_component', 'get_element', 'get_dependencies', 'get_changes', 'get_intent', 'get_view_state', 'focus_view', 'highlight',
-    'compare_branches', 'post_branch_summary'
+    'compare_branches', 'post_branch_summary', 'get_level_facts', 'post_explanation'
   ]);
   assert.ok(list.tools.every(tool => tool.description && tool.inputSchema.type === 'object'));
 
