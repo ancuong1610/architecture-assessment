@@ -4,28 +4,32 @@ const { localGit } = require('./architecture-history.cjs');
 const { changedFilesFromNameStatus } = require('./model-diff.cjs');
 
 const TEST_PATH = /(?:^|\/)(?:tests?|__tests__)\/|\.(?:test|spec)\.[^/]*$/i;
-const DOC_PATH = /(?:^|\/)docs?\/|\.(?:md|mdx)$/i;
+const DOC_FILE = /\.(?:md|mdx|rst|txt|adoc)$/i;
 const CHANGELOG = /^changelog/i;
 const CODE_PATH = /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|rb|php|cs|cpp|cc|c|h|hpp|swift|scala|vue|svelte)$/i;
-const LIMIT = { maxBuffer: 16 * 1024 * 1024 };
-const DIFF_FLAGS = ['--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--text'];
+const MAX_BUFFER = 16 * 1024 * 1024;
+const MAX_ADDED = 400;
+const SHOWABLE = /\.(?:[cm]?[jt]sx?|py)$/i;
+const DIFF_FLAGS = ['--no-ext-diff', '--no-textconv', '--no-color', '--no-renames'];
 
 // Doc and test files are the only files a forecast may read. CHANGELOG files are neither.
 function fileClass(file) {
   const name = file.slice(file.lastIndexOf('/') + 1);
   if (CHANGELOG.test(name)) return 'other';
   if (TEST_PATH.test(file)) return 'test';
-  if (DOC_PATH.test(file)) return 'doc';
-  return CODE_PATH.test(file) ? 'code' : 'other';
+  if (CODE_PATH.test(file)) return 'code';
+  return DOC_FILE.test(file) ? 'doc' : 'other';
 }
 
 function addedLines(patch) {
   const lines = [];
   let line = 0;
+  let inHunk = false;
   for (const text of patch.split('\n')) {
+    if (text.startsWith('diff --git ')) { inHunk = false; line = 0; continue; }
     const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(text);
-    if (hunk) line = Number(hunk[1]);
-    else if (line && text.startsWith('+') && !text.startsWith('+++')) lines.push({ line: line++, text: text.slice(1) });
+    if (hunk) { line = Number(hunk[1]); inHunk = true; }
+    else if (inHunk && text.startsWith('+')) lines.push({ line: line++, text: text.slice(1) });
   }
   return lines;
 }
@@ -52,22 +56,40 @@ function parseImports(file, content) {
   return [...new Set(seen.sort((a, b) => a[0] - b[0]).map(([, name]) => name))];
 }
 
-async function forecastInput(root, { base, head }) {
-  const listing = await localGit(root, ['diff', '--name-status', '-z', '--no-renames', '--no-ext-diff', base, head], LIMIT);
+async function resolveRef(root, ref) {
+  if (typeof ref !== 'string' || !ref || ref.startsWith('-')) throw new Error(`Invalid git ref: ${String(ref)}`);
+  return (await localGit(root, ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`])).trim();
+}
+
+const tooLarge = error => error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || /maxBuffer/i.test(error?.message ?? '');
+
+// fileBuffer bounds the output of each per-file git call; a file beyond it is skipped, not fatal.
+async function forecastInput(root, { base: baseRef, head: headRef, fileBuffer = MAX_BUFFER }) {
+  const [base, head] = await Promise.all([resolveRef(root, baseRef), resolveRef(root, headRef)]);
+  const limit = { maxBuffer: fileBuffer };
+  const listing = await localGit(root, ['diff', '--name-status', '-z', '--no-renames', '--no-ext-diff', base, head, '--'], { maxBuffer: MAX_BUFFER });
   const changes = changedFilesFromNameStatus(listing).filter(file => ['doc', 'test'].includes(fileClass(file.path)));
   const docs = [];
   const tests = [];
+  const skipped = [];
   for (const file of changes.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)) {
     const deleted = file.status === 'D';
-    const patch = deleted ? '' : await localGit(root, ['diff', '-U0', ...DIFF_FLAGS, base, head, '--', file.path], LIMIT);
-    const entry = { path: file.path, status: file.status, added: addedLines(patch) };
-    if (fileClass(file.path) === 'doc') docs.push(entry);
-    else {
-      const content = deleted ? '' : await localGit(root, ['show', `${head}:${file.path}`], LIMIT);
-      tests.push({ ...entry, imports: parseImports(file.path, content) });
+    try {
+      const patch = deleted ? '' : await localGit(root, ['diff', '-U0', ...DIFF_FLAGS, base, head, '--', file.path], limit);
+      const all = addedLines(patch);
+      const entry = { path: file.path, status: file.status, added: all.slice(0, MAX_ADDED), ...(all.length > MAX_ADDED ? { truncated: true } : {}) };
+      if (fileClass(file.path) === 'doc') docs.push(entry);
+      else {
+        const content = deleted || !SHOWABLE.test(file.path) ? '' : await localGit(root, ['show', `${head}:${file.path}`], limit);
+        tests.push({ ...entry, imports: parseImports(file.path, content) });
+      }
+    } catch (error) {
+      if (!tooLarge(error)) throw error;
+      skipped.push({ path: file.path, reason: 'file too large (output exceeded the buffer limit)' });
     }
   }
-  return { base, head, docs, tests, ...(docs.length || tests.length ? {} : { reason: 'no docs or tests changed' }) };
+  return { base, head, docs, tests, ...(skipped.length ? { skipped } : {}),
+    ...(docs.length || tests.length || skipped.length ? {} : { reason: 'no docs or tests changed' }) };
 }
 
 module.exports = { fileClass, forecastInput, parseImports };

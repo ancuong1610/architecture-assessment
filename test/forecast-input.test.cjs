@@ -74,3 +74,63 @@ test('a branch that only changes code has an empty forecast input with a reason'
   const head = await commit('head');
   assert.deepEqual(await forecastInput(root, { base, head }), { base, head, docs: [], tests: [], reason: 'no docs or tests changed' });
 });
+
+test('fileClass: a code extension is never a doc, and only doc-like files under docs/ are docs', () => {
+  const table = {
+    'src/doc/parser.ts': 'code', 'docs/site/src/App.tsx': 'code', 'docs/build.py': 'code',
+    'docs/a.rst': 'doc', 'docs/a.txt': 'doc', 'docs/a.adoc': 'doc', 'docs/a.mdx': 'doc', 'doc/img/x.png': 'other',
+    'docs/api.test.ts': 'test', 'docs/tests/x.js': 'test'
+  };
+  for (const [file, expected] of Object.entries(table)) assert.equal(fileClass(file), expected, file);
+});
+
+test('forecastInput rejects refs that look like options and resolves refs to SHAs', async t => {
+  const { root, write, commit } = await repo(t);
+  await write('docs/a.md', 'a\n');
+  const base = await commit('base');
+  await write('docs/a.md', 'a\nb\n');
+  const head = await commit('head');
+  await assert.rejects(forecastInput(root, { base: '--output=/tmp/x', head }));
+  await assert.rejects(forecastInput(root, { base, head: '-h' }));
+  const viaName = await forecastInput(root, { base: 'HEAD~1', head: 'HEAD' });
+  assert.equal(viaName.base, base);
+  assert.equal(viaName.head, head);
+});
+
+test('added lines starting with ++ keep their text and later line numbers', async t => {
+  const { root, write, commit } = await repo(t);
+  await write('docs/a.md', 'one\n');
+  const base = await commit('base');
+  await write('docs/a.md', 'one\n++ two\n+++ three\nfour\n');
+  const head = await commit('head');
+  const result = await forecastInput(root, { base, head });
+  assert.deepEqual(result.docs[0].added, [{ line: 2, text: '++ two' }, { line: 3, text: '+++ three' }, { line: 4, text: 'four' }]);
+});
+
+test('binary doc files add no lines and unsupported test files are not shown', async t => {
+  const { root, write, commit } = await repo(t);
+  await write('docs/a.md', 'one\n');
+  const base = await commit('base');
+  await write('docs/a.md', Buffer.from([0x41, 0x00, 0x42, 0x0a]).toString('latin1'));
+  await write('tests/data.test.json', '{"x": 1}\n');
+  const head = await commit('head');
+  const result = await forecastInput(root, { base, head });
+  assert.deepEqual(result.docs[0].added, []);
+  assert.deepEqual(result.tests[0].imports, []);
+});
+
+test('oversized files are skipped with a reason and added lines are capped at 400 per file', async t => {
+  const { root, write, commit } = await repo(t);
+  await write('docs/a.md', 'one\n');
+  const base = await commit('base');
+  await write('docs/long.md', Array.from({ length: 1000 }, (_, i) => `line ${i}`).join('\n') + '\n');
+  const head = await commit('head');
+  const result = await forecastInput(root, { base, head });
+  assert.equal(result.docs[0].added.length, 400);
+  assert.equal(result.docs[0].truncated, true);
+  assert.deepEqual(result.skipped ?? [], []);
+  const big = await forecastInput(root, { base, head, fileBuffer: 5000 });
+  assert.equal(big.docs.length, 0);
+  assert.equal(big.skipped[0].path, 'docs/long.md');
+  assert.match(big.skipped[0].reason, /too large|buffer/i);
+});
