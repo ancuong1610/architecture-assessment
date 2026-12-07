@@ -533,3 +533,20 @@ test('git-forecast-cancel stops a forecast that waits for consent and nothing is
   await running;
   assert.equal(statuses().length, before);
 });
+
+test('git-open-file opens a docs or test file of the comparison at the head commit, and nothing else', async t => {
+  const { view, base, head } = await forecastView(t);
+  const file = 'backend/tests/test_api.py';
+  await view.receive({ type: 'git-open-file', path: file, line: 2, commit: head });
+  assert.equal(view.sources.length, 1);
+  assert.match(view.sources[0].doc.content, /test_advisor_handles_empty_question/);
+  assert.equal(view.sources[0].options.selection.start.line, 1);
+  const before = view.messages.length;
+  for (const bad of [{ path: 'backend/src/cct/core/x.py', commit: head }, { path: file, commit: base }]) {
+    await view.receive({ type: 'git-open-file', ...bad });
+    assert.equal(view.messages.at(-1).type, 'git-error');
+  }
+  assert.equal(view.messages.length, before + 2);
+  assert.equal(view.sources.length, 1);
+  assert.ok(Array.isArray(view.messages.find(message => message.type === 'git-compare-result').data.baseEdges));
+});

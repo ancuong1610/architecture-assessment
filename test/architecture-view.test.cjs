@@ -861,3 +861,66 @@ test('agent highlight and Last turn overlays mark boxes by box id', async () => 
   snapshot({ focus: { action: 'focus', nodes: [main.id] } });
   assert.equal(card(main.id).attributes['aria-pressed'], 'true');
 });
+
+test('Git tab: the Forecast view shows the base map plus the forecast, with evidence links, clock and Cancel', async () => {
+  const { app, btn, byClass, messages, receive, settle, tickClock, now } = await mount();
+  const { data, db } = gitComparison();
+  btn('Git').click();
+  receive({ type: 'git-graph-result', data: graphData });
+  assert.equal(btn('Forecast'), undefined, 'no right branch yet');
+  byClass('git-lane-label')[1].click();
+  assert.ok(btn('Forecast'));
+  receive({ type: 'git-compare-result', data: { ...data, baseEdges: [{ from: frontend.id, to: api.id, kind: 'http', label: 'Request' }] } });
+  await settle();
+  assert.equal(btn('Forecast with Claude CLI'), undefined);
+  btn('Forecast').click();
+  const asked = messages.findLast(item => item.type === 'git-forecast');
+  assert.deepEqual(asked, { type: 'git-forecast', base: data.base, head: data.head, method: 'baseline', runId: asked.runId });
+  assert.match(app.textContent, /Preparing forecast…/);
+  const evidence = [{ file: 'docs/plan.md', line: 7 }];
+  const forecast = { boxes: [{ id: frontend.id, level: 0, status: 'changed', evidence, reason: 'The plan changes it.' },
+    { newName: 'Billing', level: 0, status: 'added', evidence, reason: 'The plan adds billing.' }], arrows: [] };
+  const status = (runId, state, fields) => receive({ type: 'git-forecast-status', base: data.base, head: data.head, method: fields?.method ?? 'baseline', runId, state, ...fields });
+  status(asked.runId + 99, 'ready', { forecast: { boxes: [], arrows: [] }, dropped: [] });
+  assert.match(app.textContent, /Preparing forecast…/, 'a status of another run is ignored');
+  status(asked.runId, 'ready', { forecast, dropped: [] });
+  await settle();
+  assert.equal(byClass('git-meaning')[0].textContent, 'Forecast from docs and tests of feat/api; no code read.');
+  assert.deepEqual(byClass('git-pane-side').map(item => item.textContent), ['Left', 'Forecast ·']);
+  assert.equal(byClass('git-pane-ref')[1].textContent, 'feat/api');
+  assert.equal(btn('⇄').disabled, true);
+  const [left, right] = byClass('git-map');
+  const billing = cardsOf(right).find(item => item.firstElementChild.dataset.node === 'forecast:Billing');
+  assert.ok(billing && billing.className.split(' ').includes('forecast'));
+  assert.equal(all(billing).find(item => item.className === 'git-card-badge').textContent, 'forecast');
+  assert.ok(cardsOf(right).find(item => item.firstElementChild.dataset.node === frontend.id).className.split(' ').includes('forecast'));
+  assert.ok(!cardsOf(left).some(item => item.className.split(' ').includes('forecast')), 'the left map is the plain base');
+  assert.equal(cardsOf(left).length, 2);
+
+  billing.firstElementChild.click();
+  const link = btn('docs/plan.md:7');
+  link.click();
+  assert.deepEqual(messages.at(-1), { type: 'git-open-file', path: 'docs/plan.md', line: 7, commit: data.head });
+
+  btn('Forecast with Claude CLI').click();
+  const llm = messages.findLast(item => item.type === 'git-forecast');
+  assert.deepEqual([llm.method, llm.runId > asked.runId], ['llm', true]);
+  assert.ok(btn('Cancel'));
+  status(llm.runId, 'running', { method: 'llm', agent: 'Claude CLI', startedAt: now() });
+  assert.match(app.textContent, /Running Claude CLI… 0:00/);
+  tickClock(12);
+  assert.match(app.textContent, /Running Claude CLI… 0:12/);
+  btn('Cancel').click();
+  assert.deepEqual(messages.at(-1), { type: 'git-forecast-cancel' });
+  assert.doesNotMatch(app.textContent, /Running Claude CLI/);
+  status(llm.runId, 'ready', { method: 'llm', forecast: { boxes: [], arrows: [] }, dropped: [] });
+  assert.ok(cardsOf(byClass('git-map')[1]).some(item => item.className.split(' ').includes('forecast')), 'a cancelled run cannot come back');
+
+  btn('Forecast').click();
+  await settle();
+  assert.match(byClass('git-meaning')[0].textContent, /^Left is main, right is feat\/api/);
+  assert.deepEqual(byClass('git-pane-side').map(item => item.textContent), ['Left', 'Right']);
+  assert.equal(btn('⇄').disabled, false);
+  assert.ok(!cardsOf(byClass('git-map')[1]).some(item => item.className.split(' ').includes('forecast')));
+  assert.equal(cardsOf(byClass('git-map')[1]).find(item => item.firstElementChild.dataset.node === db.id) !== undefined, true);
+});

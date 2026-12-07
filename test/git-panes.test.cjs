@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { paneRows, mapEdges, explainComparison } = require('../media/git-panes.js');
+const { paneRows, mapEdges, explainComparison, forecastRows } = require('../media/git-panes.js');
 
 const node = (id, title, level, children = []) => ({ id, title, role: title + ' role', kind: 'service', level, children });
 const baseNodes = [node('a', 'Frontend', 0, ['a1']), node('b', 'API', 0), node('c', 'Queue', 0), node('a1', 'Pages', 1)];
@@ -103,4 +103,32 @@ test('the meaning line says when nothing architectural changed, and where it loo
     arrows: 1, files: 3, scopeTitle: 'Frontend' });
   assert.equal(scoped, 'Left is a, right is b (2 commits ahead, 0 behind). Inside Frontend: 1 box added; 1 arrow changed. Coloured boxes are where the change happens.');
   assert.doesNotMatch(scoped, /branched off/);
+});
+
+test('forecastRows draws the base map plus the forecast: changed and removed boxes keep their place, added ones appear on the right only', () => {
+  const evidence = [{ file: 'docs/a.md', line: 3 }];
+  const forecast = {
+    boxes: [{ id: 'b', level: 0, status: 'changed', evidence, reason: 'tests import it' },
+      { id: 'c', level: 0, status: 'removed', evidence, reason: 'docs drop it' },
+      { newName: 'billing', level: 0, status: 'added', evidence, reason: 'docs name it' }],
+    arrows: [{ from: 'a', to: 'billing', kind: 'call', status: 'added', evidence, reason: 'x' },
+      { from: 'a', to: 'b', kind: 'call', status: 'removed', evidence, reason: 'y' }]
+  };
+  const { rows, arrows } = forecastRows({ baseNodes, baseEdges: [{ from: 'a', to: 'b', kind: 'call' }], forecast, scope: null });
+  assert.deepEqual(rows.map(row => [row.id, row.status, row.onBase, row.onHead, !!row.forecast]), [
+    ['a', 'unchanged', true, true, false], ['b', 'changed', true, true, true], ['c', 'removed', true, false, true],
+    ['forecast:billing', 'added', false, true, true]]);
+  assert.equal(rows[1].text, 'tests import it');
+  assert.equal(rows[3].title, 'billing');
+  assert.deepEqual(arrows.map(arrow => [arrow.from, arrow.to, arrow.base, arrow.head, arrow.forecast]),
+    [['a', 'b', 'removed', undefined, true], ['a', 'forecast:billing', undefined, 'added', true]]);
+});
+
+test('forecastRows puts new level-1 boxes at the top level and inside a level-0 box, and nothing inside a deeper scope', () => {
+  const forecast = { boxes: [{ newName: 'ledger', level: 1, status: 'added', evidence: [], reason: '' }], arrows: [] };
+  const ids = scope => forecastRows({ baseNodes, forecast, scope }).rows.map(row => row.id);
+  assert.ok(ids(null).includes('forecast:ledger'));
+  assert.ok(ids('a').includes('forecast:ledger'));
+  assert.ok(!ids('a1').includes('forecast:ledger'));
+  assert.deepEqual(forecastRows({ baseNodes, forecast: undefined, scope: null }).rows.map(row => row.forecast), [undefined, undefined, undefined]);
 });

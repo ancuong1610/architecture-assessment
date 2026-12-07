@@ -47,11 +47,13 @@
       { selector: 'node.chg-moved', style: { 'border-color': colour('moved'), 'border-width': 2.5 } },
       { selector: 'node.chg-affected', style: { 'border-color': colour('affected'), 'border-width': 1.5, 'border-style': 'dashed' } },
       { selector: 'node.git-selected', style: { 'overlay-color': colour('accent'), 'overlay-opacity': 0.2, 'overlay-padding': 5 } },
+      { selector: 'node.forecast', style: { 'border-style': 'dashed' } },
       { selector: 'edge', style: { width: 1.5, 'curve-style': 'taxi', 'taxi-direction': 'vertical', ...arrow('edge'),
         'target-arrow-shape': 'triangle', 'arrow-scale': 0.9 } },
       { selector: 'edge.chg-flow-added', style: { width: 2.6, ...arrow('added') } },
       { selector: 'edge.chg-flow-removed', style: { width: 2.6, 'line-style': 'dashed', ...arrow('removed') } },
-      { selector: 'edge.chg-flow-relabelled', style: { width: 2.6, ...arrow('changed') } }
+      { selector: 'edge.chg-flow-relabelled', style: { width: 2.6, ...arrow('changed') } },
+      { selector: 'edge.forecast', style: { 'line-style': 'dashed' } }
     ]
   }
 
@@ -159,18 +161,22 @@
 
     function card(row, index) {
       const { x, y } = placement.positions.get(row.id)
-      const label = STATUS_WORDS[row.status]
-      const holder = element('div', `git-card chg-${row.status}`)
+      // A forecast mark belongs to the right map; the left map is the plain base.
+      const forecast = row.forecast && index === 1
+      const status = row.forecast && index === 0 ? 'unchanged' : row.status
+      const label = STATUS_WORDS[status]
+      const holder = element('div', `git-card chg-${status}${forecast ? ' forecast' : ''}`)
       holder.dataset.kind = BOX_KINDS.includes(row.kind) ? row.kind : 'other'
       Object.assign(holder.style, { left: x - CARD.width / 2 + 'px', top: y - CARD.height / 2 + 'px',
         width: CARD.width + 'px', height: CARD.height + 'px' })
       const open = button('', () => onSelect(row.id), 'git-card-main')
       open.dataset.node = row.id
       open.setAttribute('aria-pressed', 'false')
-      open.setAttribute('aria-label', `${row.title}${label ? ', ' + label : ''}, ${index === 0 ? 'left' : 'right'} side`)
+      open.setAttribute('aria-label', `${row.title}${label ? ', ' + (forecast ? 'forecast ' : '') + label : ''}, ${index === 0 ? 'left' : 'right'} side`)
       open.title = [row.title, row.text].filter(Boolean).join(': ')
       open.append(element('span', 'git-card-title', row.title))
-      if (label) open.append(element('span', 'git-card-badge', label))
+      if (forecast) open.append(element('span', 'git-card-badge', 'forecast'))
+      else if (label) open.append(element('span', 'git-card-badge', label))
       if (row.role) open.append(element('span', 'git-card-role', row.role))
       holder.append(open)
       if (row.hasChildren) {
@@ -188,11 +194,13 @@
       const nodes = data.rows.filter(side(index)).map(row => {
         const { x, y } = placement.positions.get(row.id)
         return { group: 'nodes', data: { id: row.id, width: CARD.width, height: CARD.height }, position: { x, y },
-          classes: row.status === 'unchanged' ? '' : 'chg-' + row.status }
+          classes: [row.forecast && index === 0 || row.status === 'unchanged' ? '' : 'chg-' + row.status,
+            row.forecast && index === 1 ? 'forecast' : ''].filter(Boolean).join(' ') }
       })
       const edges = data.arrows.filter(arrow => (index === 0 ? arrow.onBase : arrow.onHead) && ids.has(arrow.from) && ids.has(arrow.to))
         .map(arrow => ({ group: 'edges', data: { id: arrowId(arrow), source: arrow.from, target: arrow.to },
-          classes: ['added', 'removed', 'relabelled'].includes(index === 0 ? arrow.base : arrow.head) ? 'chg-flow-' + (index === 0 ? arrow.base : arrow.head) : '' }))
+          classes: [['added', 'removed', 'relabelled'].includes(index === 0 ? arrow.base : arrow.head) && !(arrow.forecast && index === 0)
+            ? 'chg-flow-' + (index === 0 ? arrow.base : arrow.head) : '', arrow.forecast && index === 1 ? 'forecast' : ''].filter(Boolean).join(' ') }))
       return [...nodes, ...edges]
     }
 

@@ -100,7 +100,8 @@ async function compare(root, message, signal) {
     return [box.id, { status: mark === 'hatched' ? 'unanalysed' : box.status, text, kinds: box.kinds, testsOnly: box.testsOnly }];
   }));
   const productionMap = { ...model, edges: model.edges.filter(edge => !testOnlyEdge(edge)) };
-  return { ...result, target, branch, other, ahead, behind, baseNodes, model: productionMap, files, ghostNodes, overlay: { boxes, flows: result.diff.flows } };
+  const baseEdges = (before.edges ?? []).filter(edge => !testOnlyEdge(edge)).map(({ from, to, kind, label }) => ({ from, to, kind, label }));
+  return { ...result, target, branch, other, ahead, behind, baseNodes, baseEdges, model: productionMap, files, ghostNodes, overlay: { boxes, flows: result.diff.flows } };
 }
 
 async function runRead(root, message, signal) {
@@ -309,7 +310,9 @@ function createGitTab({ root, panel, vscode, folderUri, onShowArchitecture }) {
     if (!selected || message.commit !== selected.head || !['head', 'base'].includes(side)) {
       throw new Error('Open evidence from the latest Git comparison.');
     }
-    if (!selected.source[side].has(message.path)) throw new Error('Select evidence from the latest Git comparison.');
+    // Forecast evidence is a docs or test file the comparison changed, read at the head commit.
+    const known = message.type === 'git-open-file' ? side === 'head' && selected.changed.has(message.path) : selected.source[side].has(message.path);
+    if (!known) throw new Error('Select evidence from the latest Git comparison.');
     const text = await readBaselineText(root, selected[side], message.path, { exactLocal: true });
     if (text === null) throw new Error('The committed source is unavailable as text.');
     if (disposed || lastCompare !== selected) return;
@@ -362,7 +365,7 @@ function createGitTab({ root, panel, vscode, folderUri, onShowArchitecture }) {
     if (type === 'git-summary-cancel') return stopSummary();
     if (type === 'git-forecast') return runForecastMessage(message);
     if (type === 'git-forecast-cancel') return stopForecast();
-    if (type === 'git-open-diff' || type === 'open-code') {
+    if (type === 'git-open-diff' || type === 'open-code' || type === 'git-open-file') {
       try { await openComparison(message); }
       catch (failure) { error(type, failure); }
       return;
