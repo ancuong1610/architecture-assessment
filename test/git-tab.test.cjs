@@ -411,6 +411,26 @@ test('every summary status echoes the runId of its request; a posted summary has
   assert.equal('runId' in posted, false);
 });
 
+test('a tips comparison summarises the commits of both sides, not only the right one', async t => {
+  const { root } = await createCompareRepo(t);
+  const view = mount(t, root);
+  const executable = path.join(root, 'fake-claude');
+  const observed = path.join(root, 'observed-prompt.txt');
+  await fs.writeFile(executable, `#!${process.execPath}\n` +
+    `const fs = require('node:fs'); fs.writeFileSync(${JSON.stringify(observed)}, fs.readFileSync(0));\n` +
+    `console.log(JSON.stringify({structured_output: {sentences: []}}));\n`, { mode: 0o700 });
+  view.settings.claimsEngine = 'claude';
+  view.settings.claudeExecutable = executable;
+  view.approve = 'Summarise';
+  await view.receive({ type: 'git-compare', branch: branchA, other: ref(EXPECTED.c.branch), mode: 'tips' });
+  const { base, head, mode } = view.messages.at(-1).data;
+  assert.equal(mode, 'tips');
+  await view.receive({ type: 'git-summarise', base, head, includeCode: false, runId: 1 });
+  const prompt = await fs.readFile(observed, 'utf8');
+  assert.match(prompt, /Add advisor and dashboard tests/);
+  assert.match(prompt, /Add booking route, customer call and Neo4j query/);
+});
+
 test('the Git tab compares the two branch tips, so swapping left and right reverses the change', async t => {
   const { root, commits } = await createCompareRepo(t);
   const view = mount(t, root);

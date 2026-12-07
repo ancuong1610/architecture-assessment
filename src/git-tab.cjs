@@ -185,7 +185,9 @@ function createGitTab({ root, panel, vscode, folderUri, onShowArchitecture }) {
       if (!isCurrent()) return;
       if (!executable) throw new Error('Install or sign in to the Codex or Claude CLI to summarise.');
       const log = await localGit(root, ['log', '-50', '-z', '--encoding=UTF-8', '--no-color', '--no-notes',
-        '--no-show-signature', '--no-decorate', '--format=%s', `${compare.base}..${compare.head}`, '--'], { signal });
+        '--no-show-signature', '--no-decorate', '--format=%s',
+        // Tips compare the two branches as they are: the left side's own commits count too.
+        `${compare.base}${compare.mode === 'tips' ? '...' : '..'}${compare.head}`, '--'], { signal });
       const result = await summariseWithEngine(compare, { engine, executable, root, signal, commits: log.split('\0').filter(Boolean),
         includeCode: message.includeCode === true,
         onConsent: async ({ engine, bytes, includesCode }) => {
