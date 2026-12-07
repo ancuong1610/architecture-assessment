@@ -471,3 +471,65 @@ test('the Git tab compares the two branch tips, so swapping left and right rever
   assert.deepEqual([flow(forward).status, flow(backward).status], ['added', 'removed']);
   assert.equal(forward.ghostNodes.length, 0);
 });
+
+async function forecastView(t) {
+  const { root } = await createCompareRepo(t);
+  const view = mount(t, root);
+  const executable = path.join(root, 'fake-claude');
+  await fs.writeFile(executable, `#!${process.execPath}\n` +
+    `const schema = JSON.parse(process.argv[process.argv.indexOf('--json-schema') + 1]);\n` +
+    `if (!schema.properties.boxes) process.exit(2);\n` +
+    `require('node:fs').readFileSync(0);\n` +
+    `console.log(JSON.stringify({structured_output: {boxes: [], arrows: []}}));\n`, { mode: 0o700 });
+  view.settings.claimsEngine = 'claude';
+  view.settings.claudeExecutable = executable;
+  await view.receive({ type: 'git-compare', branch: ref(EXPECTED.c.branch) });
+  const { base, head } = view.messages.at(-1).data;
+  const statuses = () => view.messages.filter(message => message.type === 'git-forecast-status');
+  return { root, view, base, head, statuses };
+}
+
+test('a baseline forecast runs without consent, echoes its runId and is stored', async t => {
+  const { root, view, base, head, statuses } = await forecastView(t);
+  await view.receive({ type: 'git-forecast', base, head, method: 'baseline', runId: 4 });
+  assert.deepEqual(statuses().map(status => status.state), ['preparing', 'ready']);
+  for (const status of statuses()) assert.deepEqual([status.runId, status.base, status.head, status.method], [4, base, head, 'baseline']);
+  const ready = statuses().at(-1);
+  assert.ok(ready.forecast.boxes.length > 0);
+  assert.ok(Array.isArray(ready.dropped));
+  assert.equal(view.confirms.length, 0);
+  const stored = await fs.readdir(path.join(root, '.architecture-assessment', 'forecasts'));
+  assert.equal(stored.length, 1);
+});
+
+test('a forecast for another comparison is ignored', async t => {
+  const { view, base, statuses } = await forecastView(t);
+  await view.receive({ type: 'git-forecast', base, head: base, method: 'baseline', runId: 1 });
+  assert.deepEqual(statuses(), []);
+});
+
+test('the llm forecast waits for consent, then shows running with a clock and the result', async t => {
+  const { view, base, head, statuses } = await forecastView(t);
+  await view.receive({ type: 'git-forecast', base, head, method: 'llm', runId: 2 });
+  assert.equal(statuses().at(-1).state, 'idle', 'declining the dialog runs nothing');
+  assert.match(view.confirms[0].options.detail, /Engine: claude\nRequest size: [\d,]+ bytes\nIncludes code excerpts: No/);
+  view.approve = 'Forecast';
+  await view.receive({ type: 'git-forecast', base, head, method: 'llm', runId: 3 });
+  const states = statuses().filter(status => status.runId === 3);
+  assert.deepEqual(states.map(status => status.state), ['preparing', 'running', 'ready']);
+  assert.equal(typeof states[1].startedAt, 'number');
+  assert.deepEqual(states[2].forecast, { boxes: [], arrows: [] });
+});
+
+test('git-forecast-cancel stops a forecast that waits for consent and nothing is posted afterwards', async t => {
+  const { view, base, head, statuses } = await forecastView(t);
+  let answer;
+  view.approve = new Promise(resolve => { answer = resolve; });
+  const running = view.receive({ type: 'git-forecast', base, head, method: 'llm', runId: 5 });
+  while (!view.confirms.length) await delay(5);
+  const before = statuses().length;
+  await view.receive({ type: 'git-forecast-cancel' });
+  answer('Forecast');
+  await running;
+  assert.equal(statuses().length, before);
+});
