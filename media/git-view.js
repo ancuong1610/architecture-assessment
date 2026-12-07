@@ -124,10 +124,10 @@ function createGitView({ send, redraw }) {
   }
 
   function renderSummary(view) {
-    const { cli, codex } = comparison.summaryOptions ?? {}
+    const { cli, agent } = comparison.summaryOptions ?? {}
     const actions = element('div', 'git-actions git-summary-actions')
     const summarise = button('Summarise this branch', () => beginSummary(cli ? 'git-summarise' : 'git-summary-agent'))
-    summarise.disabled = summaryBusy() || (!cli && !codex)
+    summarise.disabled = summaryBusy() || (!cli && !agent)
     const label = element('label')
     const checkbox = element('input')
     checkbox.type = 'checkbox'
@@ -136,20 +136,22 @@ function createGitView({ send, redraw }) {
     checkbox.addEventListener('change', () => { includeCode = checkbox.checked })
     label.append(checkbox, element('span', '', 'include code excerpts'))
     actions.append(summarise, label)
-    if (codex) {
-      const sendToCodex = button('Send to Codex chat', () => beginSummary('git-summary-agent'))
-      sendToCodex.disabled = summaryBusy()
-      sendToCodex.title = 'Requires the Architecture Assessment MCP server in Codex.'
-      actions.append(sendToCodex)
+    if (agent) {
+      const sendToAgent = button(`Send to ${agent} chat`, () => beginSummary('git-summary-agent'))
+      sendToAgent.disabled = summaryBusy()
+      sendToAgent.title = `Your ${agent} session reads the comparison through the architecture MCP server and posts the summary back.`
+      actions.append(sendToAgent)
     }
     view.append(actions)
 
     const status = {
-      preparing: 'Preparing branch summary…', running: 'Summarising branch…', waiting: 'Waiting for agent…',
-      timeout: 'Agent summary timed out after 5 minutes.', error: summary?.message,
+      preparing: 'Preparing branch summary…',
+      running: summary?.agent ? `Running ${summary.agent}…` : 'Summarising branch…',
+      waiting: `Waiting for ${summary?.agent ?? 'your coding agent'}… send the request in its chat.`,
+      timeout: `${summary?.agent ?? 'The agent'} did not answer within 5 minutes.`, error: summary?.message,
       ready: summary?.sentences?.length ? undefined : 'No summary sentences cited changes in this comparison.'
     }[summary?.state]
-    const description = !cli && !codex ? 'Install or sign in to the Codex or Claude CLI to summarise.' : status
+    const description = !cli && !agent ? 'Connect a coding agent, or install the Claude or Codex CLI, to summarise.' : status
     if (description) {
       const notice = element('p', 'muted git-summary', description)
       notice.setAttribute('role', summary?.state === 'error' ? 'alert' : 'status')

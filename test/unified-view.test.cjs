@@ -1554,8 +1554,14 @@ test('explain this level never runs on its own, asks via the caption button and 
     fingerprint: { analysisFingerprint: 'a', modelFingerprint: 'm' } }));
   assert.ok(run().disabled);
   assert.match(container.querySelector('.unified-explain-bar').text, /Waiting for your confirmation/);
-  view.receive({ type: 'unified-explain-status', state: 'running', key: JSON.stringify([null, null, []]) });
-  assert.match(container.querySelector('.unified-explain-bar').text, /Explaining from the listed facts/);
+  view.receive({ type: 'unified-explain-status', state: 'waiting-agent', agent: 'Claude Code', startedAt: Date.now() - 12000,
+    key: JSON.stringify([null, null, []]) });
+  assert.match(container.querySelector('.unified-explain-bar').text, /Waiting for Claude Code… 0:1[23]/);
+  assert.match(container.querySelector('.unified-explain-bar').text, /send the request in its chat/i);
+  assert.ok(run().disabled);
+  view.receive({ type: 'unified-explain-status', state: 'running-cli', agent: 'Claude CLI', startedAt: Date.now() - 65000,
+    key: JSON.stringify([null, null, []]) });
+  assert.match(container.querySelector('.unified-explain-bar').text, /Running Claude CLI… 1:0[56]/);
   byText(container.querySelector('.unified-explain-bar'), 'Cancel').dispatch('click');
   assert.equal(sent.at(-1).type, 'unified-explain-cancel');
   view.receive(explainResult(JSON.stringify([null, null, []]), { dropped: 2 }));
@@ -1566,6 +1572,17 @@ test('explain this level never runs on its own, asks via the caption button and 
   const summary = panel.find('section')[1];
   assert.match(summary.text, /The app is the entry point\..*Not established by the evidence:.*Nothing shows it works\./);
   assert.match(summary.text, /2 unsupported statements were removed\./);
+  view.receive(explainResult(JSON.stringify([null, null, []]), { via: 'agent', engine: 'Claude Code',
+    eli5: [{ text: 'One app is where people start.', refs: ['f1'], ai: true }] }));
+  const agentSummary = container.find('aside')[0].find('section')[1];
+  assert.equal(agentSummary.children[0].textContent, 'AI summary · Claude Code · from 2 facts');
+  const short = agentSummary.querySelector('.unified-explain-eli5');
+  assert.match(short.text, /^In short: One app is where people start\./);
+  assert.ok(agentSummary.text.indexOf('One app is where people start') < agentSummary.text.indexOf('The app is the entry point'));
+  view.receive({ type: 'unified-explain-status', state: 'timeout', agent: 'Codex', key: JSON.stringify([null, null, []]) });
+  assert.match(container.querySelector('.unified-explain-bar').text, /Codex did not answer in time/);
+  assert.equal(run().disabled, false);
+  view.receive(explainResult(JSON.stringify([null, null, []]), { dropped: 2 }));
   assert.match(summary.text, /Generated from the facts above; verify before acting\./);
   const refs = summary.querySelectorAll('.unified-explain-ref');
   assert.deepEqual(refs.map(ref => ref.textContent), ['1', '2', '1']);

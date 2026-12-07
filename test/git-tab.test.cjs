@@ -10,7 +10,7 @@ const { GIT_FOCUS_FILE, writeBranchArtifact } = require('../src/branch-summary.c
 const { overlayClasses } = require('../media/architecture-view.js');
 const { createCompareRepo, EXPECTED } = require('./fixtures/git-compare.cjs');
 
-function mount(t, root, onShowArchitecture) {
+function mount(t, root, onShowArchitecture, askAgent) {
   const messages = [];
   const commands = [];
   const sources = [];
@@ -53,7 +53,7 @@ function mount(t, root, onShowArchitecture) {
     }
   };
   const panel = { webview: { postMessage: message => messages.push(message) } };
-  const tab = createGitTab({ root, panel, vscode, onShowArchitecture });
+  const tab = createGitTab({ root, panel, vscode, onShowArchitecture, ...(askAgent && { askAgent }) });
   t.after(() => tab.dispose());
   return Object.assign(fake, tab);
 }
@@ -241,7 +241,7 @@ test('summary CLI uses the configured engine, gates launch on consent and sends 
   view.settings.claudeExecutable = executable;
   await view.receive({ type: 'git-compare', branch });
   const { base, head, summaryOptions } = view.messages.at(-1).data;
-  assert.deepEqual(summaryOptions, { cli: true, codex: false });
+  assert.deepEqual(summaryOptions, { cli: true, agent: null });
   const message = { type: 'git-summarise', base, head, includeCode: false };
   await view.receive(message);
   assert.equal(view.messages.at(-1).state, 'idle');
@@ -307,4 +307,33 @@ test('box overlay classes map the supported statuses without adding classes to u
   for (const change of [null, undefined, { status: 'unchanged' }, { status: 'unexpected' }]) {
     assert.deepEqual(overlayClasses(change), []);
   }
+});
+
+test('a connected agent summarises the branch first, named in the status, and the CLI is not run', async t => {
+  const { root } = await createCompareRepo(t);
+  const asked = [];
+  const askAgent = async options => {
+    asked.push(options);
+    options.onWaiting({ name: 'Claude Code' });
+    return { via: 'agent', agent: 'Claude Code', result: { sentences: [{ text: 'Adds tests.', refs: ['x'], ai: true }], dropped: 0 } };
+  };
+  const view = mount(t, root, undefined, askAgent);
+  view.settings.claudeExecutable = '/missing/claude';
+  await view.receive({ type: 'git-compare', branch: ref(EXPECTED.c.branch) });
+  const { base, head } = view.messages.at(-1).data;
+  await view.receive({ type: 'git-summarise', base, head, includeCode: false });
+  assert.equal(view.confirms.length, 0);
+  assert.match(asked[0].packet, /compare_branches/);
+  const states = view.messages.filter(message => message.type === 'git-summary-status');
+  assert.deepEqual(states.map(message => message.state), ['waiting', 'ready']);
+  assert.equal(states[0].agent, 'Claude Code');
+});
+
+test('asking the agent with none connected says how to connect', async t => {
+  const { root } = await createCompareRepo(t);
+  const view = mount(t, root, undefined, async () => ({ via: 'unavailable' }));
+  await view.receive({ type: 'git-compare', branch: ref(EXPECTED.c.branch) });
+  const { base, head } = view.messages.at(-1).data;
+  await view.receive({ type: 'git-summary-agent', base, head });
+  assert.match(view.messages.at(-1).message, /Connect Coding Agent/);
 });

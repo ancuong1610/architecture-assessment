@@ -8,7 +8,7 @@ const AGENT_TIMEOUT = 5 * 60 * 1000;
 
 // Places a request in the connected agent's chat, then waits for the result it posts through MCP.
 // Returns { via: 'unavailable' } when no agent can take it, so the caller can run the CLI instead.
-async function askAgent({ vscode, root, storageDirectory, packet, read, isCurrent = () => true, signal, onWaiting,
+async function askAgent({ vscode, root, storageDirectory, packet, read, prepare, isCurrent = () => true, signal, onWaiting,
   timeoutMs = AGENT_TIMEOUT, connected = agentConnected, attach = attachHarnessDraft, now = Date.now,
   sleep = (ms, options) => delay(ms, undefined, options) }) {
   const link = await connected(root);
@@ -16,6 +16,7 @@ async function askAgent({ vscode, root, storageDirectory, packet, read, isCurren
   const [target] = chatTargets(vscode, link.client);
   if (!target || !storageDirectory) return { via: 'unavailable' };
   signal?.throwIfAborted();
+  await prepare?.();
   const started = now();
   if (!await attach(vscode, packet, storageDirectory, { isCurrent, target })) return { via: 'unavailable' };
   onWaiting?.(target);

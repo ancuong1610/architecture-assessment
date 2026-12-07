@@ -201,7 +201,7 @@ test('Git compares branches, shows head and removed evidence, and preserves map 
   const file = { path: 'db.ts', status: 'A', add: 2, del: 0 };
   const data = {
     target, branch, base: 'a'.repeat(40), head: 'b'.repeat(40), mode: 'three-dot',
-    summaryOptions: { cli: true, codex: true },
+    summaryOptions: { cli: true, agent: 'Claude Code' },
     ghostNodes: [api], files: [file], commitsByBox: {},
     model: { ...system, nodes: system.nodes.filter(node => node !== api).concat(db),
       edges: [{ from: frontend.id, to: db.id, kind: 'db', label: 'Read' }] },
@@ -237,12 +237,12 @@ test('Git compares branches, shows head and removed evidence, and preserves map 
   assert.ok(card(db.id));
 
   const summaryStatus = (state, fields) => receive({ type: 'git-summary-status', base: data.base, head: data.head, state, ...fields });
-  btn('Send to Codex chat').click();
+  btn('Send to Claude Code chat').click();
   assert.equal(messages.at(-1).type, 'git-summary-agent');
-  summaryStatus('waiting');
-  assert.match(app.textContent, /Waiting for agent…/);
-  summaryStatus('timeout');
-  assert.match(app.textContent, /timed out after 5 minutes/);
+  summaryStatus('waiting', { agent: 'Claude Code' });
+  assert.match(app.textContent, /Waiting for Claude Code… send the request in its chat\./);
+  summaryStatus('timeout', { agent: 'Claude Code' });
+  assert.match(app.textContent, /Claude Code did not answer within 5 minutes/);
   btn('Summarise this branch').click();
   assert.deepEqual(messages.at(-1), { type: 'git-summarise', base: data.base, head: data.head, includeCode: false });
   summaryStatus('ready', { sentences: [{ text: 'Adds a database.', refs: [db.id, `${frontend.id}->${db.id}:db`], ai: true }] });
@@ -258,11 +258,11 @@ test('Git compares branches, shows head and removed evidence, and preserves map 
   btn('Architecture').click();
   receive({ type: 'git-focus-start', branch, target, mode: data.mode });
   assert.equal(btn('Git').attributes['aria-current'], 'page');
-  receive({ type: 'git-compare-result', data: { ...data, focusId: api.id, summaryOptions: { cli: false, codex: false } } });
+  receive({ type: 'git-compare-result', data: { ...data, focusId: api.id, summaryOptions: { cli: false, agent: null } } });
   assert.equal(card(api.id).attributes['aria-pressed'], 'true');
   assert.equal(btn('Summarise this branch').disabled, true);
-  assert.equal(btn('Send to Codex chat'), undefined);
-  assert.match(app.textContent, /Install or sign in to the Codex or Claude CLI to summarise\./);
+  assert.equal(btn('Send to Claude Code chat'), undefined);
+  assert.match(app.textContent, /Connect a coding agent, or install the Claude or Codex CLI, to summarise\./);
 });
 
 test('Git comparison attributes borrowed card descriptions in the details panel', async () => {

@@ -588,3 +588,6 @@
 .unified-journey-io { font: 11px/1.5 var(--mono); }
 .unified-journey-type { font: 12px/1.5 var(--mono); }
 .unified-journey-fields { margin: 4px 0 4px 8px; padding-left: 8px; border-inline-start: 1px solid var(--rule); }
+
+.unified-explain-eli5 { font-weight: 600; margin: 0 0 8px; }
+.unified-explain-elapsed { font-variant-numeric: tabular-nums; }

@@ -21,9 +21,11 @@ function harness({ connected = true, client = 'claude-code', attach = true, resu
   };
 }
 
-test('no connected agent means the caller uses the CLI, and nothing is attached', async () => {
+test('no connected agent means the caller uses the CLI, and nothing is attached or prepared', async () => {
   const { calls, options } = harness({ connected: false });
-  assert.deepEqual(await askAgent(options), { via: 'unavailable' });
+  let prepared = 0;
+  assert.deepEqual(await askAgent({ ...options, prepare: async () => { prepared++; } }), { via: 'unavailable' });
+  assert.equal(prepared, 0);
   assert.deepEqual(calls.attached, []);
 });
 
@@ -35,10 +37,11 @@ test('a connected agent without a chat extension is unavailable too', async () =
 test('the request goes to the connected agent and the posted result is returned', async () => {
   const { calls, options } = harness({ results: [undefined, undefined, { eli5: [] }] });
   const states = [];
-  const answer = await askAgent({ ...options, onWaiting: target => states.push(target.name) });
+  const answer = await askAgent({ ...options, prepare: async () => states.push('prepared'),
+    onWaiting: target => states.push(target.name) });
   assert.deepEqual(answer, { via: 'agent', agent: 'Claude Code', result: { eli5: [] } });
   assert.deepEqual(calls.attached, ['claude']);
-  assert.deepEqual(states, ['Claude Code']);
+  assert.deepEqual(states, ['prepared', 'Claude Code']);
   assert.equal(calls.reads, 3);
 });
 

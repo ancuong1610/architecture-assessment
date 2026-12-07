@@ -12,7 +12,9 @@ const { createBoxResolver } = require('./unified-boxes.cjs');
 const { readBaselineText } = require('./git-evidence.cjs');
 const { historyDocument, historyDocuments } = require('./history-view.cjs');
 const { selectEngine } = require('./engine-select.cjs');
-const { summariseWithEngine, requestAgentSummary, waitForAgentSummary, GIT_FOCUS_FILE, readBranchArtifact, SHA } = require('./branch-summary.cjs');
+const { summariseWithEngine, agentSummaryPacket, readAgentSummary, GIT_FOCUS_FILE, readBranchArtifact, SHA } = require('./branch-summary.cjs');
+const { askAgent: defaultAskAgent } = require('./agent-request.cjs');
+const { chatTargets } = require('./harness-bridge.cjs');
 
 // The unified map of the working tree, as the Architecture tab shows it. Undefined when it cannot be built.
 async function unifiedBoxResolver(root, model) {
@@ -152,7 +154,7 @@ function selectedFiles(result) {
   return { head, base };
 }
 
-function createGitTab({ root, panel, vscode, folderUri, storageDirectory, onShowArchitecture }) {
+function createGitTab({ root, panel, vscode, folderUri, storageDirectory, onShowArchitecture, askAgent = defaultAskAgent }) {
   let lastCompare;
   let active;
   let summaryRun;
@@ -163,7 +165,7 @@ function createGitTab({ root, panel, vscode, folderUri, storageDirectory, onShow
 
   async function summaryOptions() {
     const { engine, executable } = await selectEngine(vscode, folderUri);
-    return { engine, executable, codex: !!vscode.extensions?.getExtension('openai.chatgpt') };
+    return { engine, executable, agent: chatTargets(vscode)[0]?.name ?? null };
   }
 
   async function runSummary(message) {
@@ -179,20 +181,21 @@ function createGitTab({ root, panel, vscode, folderUri, storageDirectory, onShow
     };
     try {
       if (vscode.workspace.isTrusted === false) throw new Error('Trust this workspace before summarising branches.');
-      const { engine, executable, codex } = await summaryOptions();
+      const { engine, executable } = await summaryOptions();
       if (!isCurrent()) return;
-      if (message.type === 'git-summary-agent' || (!executable && codex)) {
-        if (!codex || !storageDirectory) throw new Error('The Codex extension is unavailable.');
-        const started = Date.now();
-        if (!await requestAgentSummary(compare, { vscode, storageDirectory, isCurrent })) {
-          if (isCurrent()) throw new Error('The request could not be attached to Codex chat.');
-          return;
-        }
-        status('waiting');
-        const result = await waitForAgentSummary(root, compare, { started, signal });
-        if (result) status('ready', result);
-        else status('timeout');
+      // The connected coding agent summarises first; the CLI runs only when no agent can take the request.
+      const started = Date.now();
+      const answer = await askAgent({ vscode, root, storageDirectory, packet: agentSummaryPacket(compare), isCurrent, signal,
+        read: () => readAgentSummary(root, compare, started),
+        onWaiting: target => status('waiting', { agent: target.name, startedAt: started }) });
+      if (!isCurrent()) return;
+      if (answer.via === 'agent') {
+        if (answer.result) status('ready', answer.result);
+        else status('timeout', { agent: answer.agent });
         return;
+      }
+      if (message.type === 'git-summary-agent') {
+        throw new Error('No coding agent is connected. Run "Architecture Assessment: Connect Coding Agent", then start a new agent session.');
       }
       if (!executable) throw new Error('Install or sign in to the Codex or Claude CLI to summarise.');
       const log = await localGit(root, ['log', '-50', '-z', '--encoding=UTF-8', '--no-color', '--no-notes',
@@ -204,7 +207,7 @@ function createGitTab({ root, panel, vscode, folderUri, storageDirectory, onShow
             `Includes code excerpts: ${includesCode ? 'Yes' : 'No'}`].join('\n');
           const answer = await vscode.window.showWarningMessage('Summarise this branch?', { modal: true, detail }, 'Summarise');
           if (answer !== 'Summarise' || !isCurrent()) return false;
-          status('running');
+          status('running', { agent: `${engine === 'codex' ? 'Codex' : 'Claude'} CLI`, startedAt: Date.now() });
           return true;
         }
       });
@@ -357,11 +360,11 @@ function createGitTab({ root, panel, vscode, folderUri, storageDirectory, onShow
       }
       if (signal.aborted) return;
       if (type === 'git-compare') {
-        const { executable, codex } = await summaryOptions();
+        const { executable, agent } = await summaryOptions();
         if (signal.aborted || active !== operation || disposed) return;
         lastCompare = { base: data.base, head: data.head, data,
           source: selectedFiles(data), changed: new Map(data.files.map(file => [file.path, file])) };
-        data.summaryOptions = { cli: !!executable, codex };
+        data.summaryOptions = { cli: !!executable, agent };
         data.architectureMapAvailable = !!onShowArchitecture;
         data.focusId = message.focus?.id;
       }

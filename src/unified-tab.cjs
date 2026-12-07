@@ -16,7 +16,8 @@ const { comparisonCommits, listBranches } = require('./branch-overview.cjs');
 const { readBaselineText } = require('./git-evidence.cjs');
 const { historyDocument, historyDocuments } = require('./history-view.cjs');
 const { selectEngine } = require('./engine-select.cjs');
-const { explainLevel } = require('./level-explain.cjs');
+const { explainLevel, levelFacts, levelKey, writeExplainRequest, readExplanation } = require('./level-explain.cjs');
+const { askAgent: defaultAskAgent } = require('./agent-request.cjs');
 const { buildDataJourneys } = require('./data-journey.cjs');
 const { sourceGraph } = require('./snapshot.cjs');
 
@@ -109,7 +110,8 @@ const EXPLAIN_IDS = 500;
 const engineNames = { claude: 'Claude', codex: 'Codex' };
 const digest = value => createHash('sha256').update(JSON.stringify(value) ?? '').digest('hex').slice(0, 16);
 
-function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOptions, initialComparison, globalState, workspaceState, runEngine }) {
+function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOptions, initialComparison, globalState, workspaceState, runEngine,
+  storageDirectory, askAgent = defaultAskAgent }) {
   let ready = false;
   let disposed = false;
   let revision = 0;
@@ -474,6 +476,37 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     return post({ type: 'unified-explain-status', state: 'error', message: reason });
   }
 
+  // The connected coding agent explains first: the facts on screen go to a request file, the agent reads them
+  // through MCP and posts its answer back. Undefined when no agent can take it, so the CLI runs instead.
+  async function explainWithAgent(options, fingerprint, signal, status) {
+    const { level, facts, boxes } = levelFacts(latest.message.model, options);
+    if (!facts.length) throw new Error('This level has no facts to explain.');
+    const requestKey = levelKey(fingerprint, options);
+    const startedAt = Date.now();
+    const packet = [
+      'Architecture Assessment: explain the map level I am looking at.',
+      'Use the Architecture Assessment MCP server ("architecture"). If its tools are unavailable, tell me to run ' +
+        '"Architecture Assessment: Connect Coding Agent".',
+      `Call get_level_facts with {"key":"${requestKey}"}.`,
+      `Then call post_explanation with the same key: eli5 first (1-2 plain sentences a newcomer understands), then up to 6 ` +
+        'sentences, up to 4 gaps and box role names. Every item cites fact IDs. Use only those facts.'
+    ].join('\n');
+    const answer = await askAgent({ vscode, root, storageDirectory, packet, signal,
+      prepare: () => writeExplainRequest(root, { key: requestKey, fingerprint, level, facts, boxes }),
+      isCurrent: () => !disposed && !signal.aborted,
+      read: async () => {
+        const posted = await readExplanation(root, requestKey);
+        return posted?.postedAt >= startedAt ? posted : undefined;
+      },
+      onWaiting: target => status('waiting-agent', { agent: target.name, startedAt })
+    });
+    if (answer.via === 'unavailable') return undefined;
+    if (!answer.result) return { timeout: answer.agent };
+    const { eli5, sentences, gaps, names, dropped } = answer.result;
+    return { reply: { via: 'agent', engine: answer.agent, level, eli5, sentences, gaps, names, dropped, fingerprint,
+      facts: facts.map(({ id, kind, text, refs, cite }) => ({ id, kind, text, refs, ...(cite && { cite }) })) } };
+  }
+
   async function explain(message) {
     if (explainRun) return;
     const view = latest;
@@ -509,6 +542,16 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     explainRun = controller;
     const status = (state, extra = {}) => { if (!disposed) return post({ type: 'unified-explain-status', state, key, ...extra }); };
     try {
+      const options = { scope, selected, expanded: open, docStructure: unified.docStructure, intent: unified.intent };
+      const viaAgent = await explainWithAgent(options, fingerprint, signal, status);
+      if (viaAgent?.timeout) return void await status('timeout', { agent: viaAgent.timeout });
+      if (viaAgent?.reply) {
+        const reply = { type: 'unified-explain', key, ...viaAgent.reply };
+        explainCache.set(cacheKey, reply);
+        if (explainCache.size > 20) explainCache.delete(explainCache.keys().next().value);
+        if (!disposed) await post(reply);
+        return void await status('idle');
+      }
       const { engine, executable } = await selectEngine(vscode, vscode.Uri.file(root));
       if (!executable) {
         throw new Error(`The ${engine} CLI was not found. Install it or set architectureAssessment.${engine}Executable.`);
@@ -521,12 +564,13 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
             `Sends ${facts} facts (names, counts, file paths, one-line document summaries). No source code.`,
           { modal: true }, 'Explain');
           if (answer !== 'Explain' || disposed || signal.aborted) return false;
-          await status('running');
+          await status('running-cli', { agent: `${engineNames[name] ?? name} CLI`, startedAt: Date.now() });
           return true;
         }
       });
       if (!result || signal.aborted) return void await status('idle');
-      const reply = { type: 'unified-explain', key, level: result.level, engine: result.engine, sentences: result.sentences,
+      const reply = { type: 'unified-explain', key, via: 'cli', level: result.level, engine: result.engine, eli5: result.eli5,
+        sentences: result.sentences,
         gaps: result.gaps, names: result.names, dropped: result.dropped, fingerprint,
         facts: result.facts.map(({ id: factId, kind, text, refs, cite }) => ({ id: factId, kind, text, refs, ...(cite && { cite }) })) };
       explainCache.set(cacheKey, reply);

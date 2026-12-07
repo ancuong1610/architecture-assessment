@@ -701,7 +701,8 @@ test('explain asks for consent with the fact count, runs the engine without sour
   assert.equal(explained[0].dropped, 2);
   assert.equal(explained[0].key, JSON.stringify([null, null, []]));
   assert.ok(explained[0].facts.length > 0 && explained[0].facts.every(fact => /^f\d+$/.test(fact.id)));
-  assert.deepEqual(messages.filter(message => message.type === 'unified-explain-status').map(message => message.state), ['running', 'idle']);
+  assert.deepEqual(messages.filter(message => message.type === 'unified-explain-status').map(message => message.state), ['running-cli', 'idle']);
+  assert.equal(messages.find(message => message.state === 'running-cli').agent, 'Claude CLI');
   await tab.receive(request);
   assert.equal(consents.length, 1, 'a cached level is not sent again');
   assert.equal(prompts.length, 1);
@@ -855,4 +856,83 @@ test('journeys are refused for a comparison and for an imported map', async t =>
   assert.equal(messages.at(-1).type, 'unified-journeys');
   assert.equal(messages.at(-1).error, refusal);
   assert.equal(messages.at(-1).dataJourneys, undefined);
+});
+
+const { readExplainRequest, levelKey } = require('../src/level-explain.cjs');
+
+test('with a connected agent, explain asks the agent, shows who is working and shows its ELI5', async t => {
+  const asked = [];
+  const askAgent = async options => {
+    asked.push(options);
+    await options.prepare();
+    options.onWaiting({ name: 'Claude Code' });
+    return { via: 'agent', agent: 'Claude Code', result: await options.read() ?? { eli5: [{ text: 'Plain.', refs: ['f1'], ai: true }],
+      sentences: [], gaps: [], names: [], dropped: 0 } };
+  };
+  const run = () => assert.fail('the CLI must not run when an agent answers');
+  const { tab, ready, write, messages, vscode, root } = await fixture(t, undefined, undefined, undefined,
+    { runEngine: run, askAgent, storageDirectory: '/storage' });
+  vscode.window.showWarningMessage = () => assert.fail('no consent dialog: the user sends the request from their own chat');
+  await write(analysisPath, analysis);
+  await ready();
+  const { analysisFingerprint, modelFingerprint } = messages.at(-1);
+  await tab.receive({ type: 'unified-explain', expanded: [], fingerprint: { analysisFingerprint, modelFingerprint } });
+  assert.equal(asked.length, 1);
+  const key = levelKey({ analysisFingerprint, modelFingerprint }, { expanded: [] });
+  assert.match(asked[0].packet, new RegExp(`get_level_facts.*${key}`, 's'));
+  assert.match(asked[0].packet, /post_explanation/);
+  const request = await readExplainRequest(root, key);
+  assert.ok(request.facts.length > 0);
+  const states = messages.filter(message => message.type === 'unified-explain-status');
+  assert.deepEqual(states.map(message => message.state), ['waiting-agent', 'idle']);
+  assert.equal(states[0].agent, 'Claude Code');
+  assert.equal(typeof states[0].startedAt, 'number');
+  const reply = messages.find(message => message.type === 'unified-explain');
+  assert.equal(reply.via, 'agent');
+  assert.deepEqual(reply.eli5.map(item => item.text), ['Plain.']);
+  assert.equal(reply.facts.length, request.facts.length);
+});
+
+test('without a connected agent, explain falls back to the CLI', async t => {
+  const prompts = [];
+  const run = async (engine, prompt) => { prompts.push(prompt); return { eli5: [], sentences: [], gaps: [], names: [] }; };
+  const { tab, ready, write, messages, vscode } = await fixture(t, undefined, undefined, undefined,
+    { runEngine: run, askAgent: async () => ({ via: 'unavailable' }), storageDirectory: '/storage' });
+  vscode.window.showWarningMessage = async () => 'Explain';
+  await write(analysisPath, analysis);
+  await ready();
+  const { analysisFingerprint, modelFingerprint } = messages.at(-1);
+  await tab.receive({ type: 'unified-explain', fingerprint: { analysisFingerprint, modelFingerprint } });
+  assert.equal(prompts.length, 1);
+  assert.equal(messages.find(message => message.type === 'unified-explain').via, 'cli');
+});
+
+test('an agent that does not answer in time reports a timeout, not an empty explanation', async t => {
+  const { tab, ready, write, messages } = await fixture(t, undefined, undefined, undefined,
+    { runEngine: () => assert.fail('no CLI'), askAgent: async () => ({ via: 'agent', agent: 'Codex', result: undefined }),
+      storageDirectory: '/storage' });
+  await write(analysisPath, analysis);
+  await ready();
+  const { analysisFingerprint, modelFingerprint } = messages.at(-1);
+  await tab.receive({ type: 'unified-explain', fingerprint: { analysisFingerprint, modelFingerprint } });
+  assert.equal(messages.some(message => message.type === 'unified-explain'), false);
+  assert.equal(messages.filter(message => message.type === 'unified-explain-status').at(-1).state, 'timeout');
+});
+
+test('cancelling while the agent works returns to idle and shows nothing', async t => {
+  const askAgent = options => new Promise((resolve, reject) => {
+    options.onWaiting({ name: 'Claude Code' });
+    options.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+  });
+  const { tab, ready, write, messages } = await fixture(t, undefined, undefined, undefined,
+    { runEngine: () => assert.fail('no CLI'), askAgent, storageDirectory: '/storage' });
+  await write(analysisPath, analysis);
+  await ready();
+  const { analysisFingerprint, modelFingerprint } = messages.at(-1);
+  const pending = tab.receive({ type: 'unified-explain', fingerprint: { analysisFingerprint, modelFingerprint } });
+  await delay(20);
+  await tab.receive({ type: 'unified-explain-cancel' });
+  await pending;
+  assert.equal(messages.some(message => message.type === 'unified-explain'), false);
+  assert.equal(messages.filter(message => message.type === 'unified-explain-status').at(-1).state, 'idle');
 });

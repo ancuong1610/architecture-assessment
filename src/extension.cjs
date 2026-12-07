@@ -627,6 +627,7 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
   gitFocusWatcher?.onDidChange(gitFocusChanged);
   const unifiedTab = unified ? createUnifiedTab({ vscode, root, post: message => panel.webview.postMessage(message),
     engineOptions, initialComparison, globalState: context.globalState, workspaceState: context.workspaceState,
+    storageDirectory: context.globalStorageUri?.fsPath,
     onTourSeen: () => Promise.allSettled([...unifiedTabs.keys()].map(tab => tab.notifyTourSeen())),
     onAnalyze: () => vscode.commands.executeCommand(ANALYZE_CODEBOARDING, folder) }) : undefined;
   if (unifiedTab) unifiedTabs.set(unifiedTab, { panel, root, isLocal: () => !importFile && unifiedTab.isLocal() });

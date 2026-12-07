@@ -1076,7 +1076,9 @@
       const comparing = !!model?.comparison;
       const current = explainState && (explainState.key === undefined || explainState.key === key) ? explainState : undefined;
       return {
-        state: current?.state ?? 'idle', message: current?.state === 'error' ? current.message : undefined,
+        state: current?.state ?? 'idle', agent: current?.agent, startedAt: current?.startedAt,
+        message: current?.state === 'error' ? current.message : current?.state === 'timeout' ?
+          `${current.agent ?? 'The agent'} did not answer in time. Try again, or use Explain without an agent connected to run the CLI.` : undefined,
         result: comparing ? undefined : result,
         stale: !!result && (result.fingerprint?.modelFingerprint !== focusBinding?.modelFingerprint ||
           result.fingerprint?.analysisFingerprint !== focusBinding?.analysisFingerprint),
@@ -1109,13 +1111,13 @@
     function renderExplainBar() {
       const view = explainView();
       explainBar.replaceChildren();
-      const busy = view.state === 'requested' || view.state === 'running';
+      const busy = explainBusy(view.state);
       const run = button('Explain this level', view.run, 'button unified-explain-run');
       run.classList.toggle('unified-tour-target', step === 5);
       run.disabled = busy || !!view.disabled;
       if (view.disabled) run.title = view.disabled;
       else if (busy) run.title = 'A summary is already in progress.';
-      else run.title = 'Ask Claude or Codex for a short summary of the facts at this level. Nothing is sent until you confirm.';
+      else run.title = 'Ask your coding agent (or the Claude or Codex CLI) for a short summary of the facts at this level. Nothing is sent until you confirm.';
       explainBar.append(run);
       appendExplainStatus(explainBar, view);
     }
@@ -1963,7 +1965,8 @@
       if (message.type === 'unified-compare-status') {
         compareStatus = message;
       } else if (message.type === 'unified-explain-status') {
-        explainState = message.state === 'idle' ? undefined : { state: message.state, key: message.key, message: message.message };
+        explainState = message.state === 'idle' ? undefined : { state: message.state, key: message.key, message: message.message,
+          agent: message.agent, startedAt: message.startedAt };
       } else if (message.type === 'unified-explain') {
         explainState = undefined;
         explainResults.delete(message.key);
@@ -2095,12 +2098,41 @@
     return notice;
   }
 
+  const explainBusy = state => ['requested', 'running', 'running-cli', 'waiting-agent'].includes(state);
+  const elapsed = startedAt => {
+    const seconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+    return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  };
+  // One timer refreshes every visible "… 0:12" while an AI request is running.
+  let elapsedTimer;
+  function tickElapsed() {
+    const clocks = document.querySelectorAll?.('.unified-explain-elapsed') ?? [];
+    for (const clock of clocks) clock.textContent = elapsed(Number(clock.dataset.startedAt));
+    elapsedTimer = clocks.length ? setTimeout(tickElapsed, 1000) : undefined;
+  }
+  function working(parent, label, startedAt) {
+    const status = element('span', 'unified-explain-status', label + '… ');
+    status.setAttribute('role', 'status');
+    if (Number.isFinite(startedAt)) {
+      const clock = element('span', 'unified-explain-elapsed', elapsed(startedAt));
+      clock.dataset.startedAt = String(startedAt);
+      status.append(clock);
+      elapsedTimer ??= setTimeout(tickElapsed, 1000);
+    }
+    parent.append(status);
+    return status;
+  }
+
   function appendExplainStatus(parent, view) {
     if (view.state === 'requested') parent.append(element('span', 'unified-explain-status', 'Waiting for your confirmation…'),
       button('Cancel', view.cancel));
-    else if (view.state === 'running') parent.append(element('span', 'unified-explain-status', 'Explaining from the listed facts…'),
-      button('Cancel', view.cancel));
-    else if (view.message) {
+    else if (view.state === 'waiting-agent') {
+      working(parent, `Waiting for ${view.agent ?? 'your coding agent'}`, view.startedAt);
+      parent.append(element('span', 'unified-panel-note', 'Send the request in its chat.'), button('Cancel', view.cancel));
+    } else if (view.state === 'running-cli' || view.state === 'running') {
+      working(parent, view.agent ? `Running ${view.agent}` : 'Explaining from the listed facts', view.startedAt);
+      parent.append(button('Cancel', view.cancel));
+    } else if (view.message) {
       const failure = element('span', 'unified-explain-status unified-explain-error', view.message);
       failure.setAttribute('role', 'alert');
       parent.append(failure);
@@ -2152,6 +2184,14 @@
     };
     if (explain.stale) block.append(element('p', 'unified-panel-note unified-explain-stale',
       'The map changed after this summary was written. Explain again to refresh it.'));
+    if (result.eli5?.length) {
+      const short = element('p', 'unified-explain-eli5', 'In short: ');
+      for (const item of result.eli5) {
+        short.append(element('span', '', item.text + ' '));
+        refs(short, item.refs);
+      }
+      block.append(short);
+    }
     if (!result.sentences.length) block.append(element('p', 'unified-panel-note', 'No supported statements were returned.'));
     for (const sentence of result.sentences) {
       const paragraph = element('p', 'unified-explain-sentence', sentence.text);
@@ -2855,7 +2895,7 @@
       }
       if (explain) {
         const actions = add(panel, 'div', 'unified-explain-bar');
-        const busy = explain.state === 'requested' || explain.state === 'running';
+        const busy = explainBusy(explain.state);
         const run = button(scoped ? 'Explain this level' : 'Explain this box', explain.run, 'button unified-explain-run');
         run.disabled = busy || !!explain.disabled;
         if (explain.disabled) run.title = explain.disabled;

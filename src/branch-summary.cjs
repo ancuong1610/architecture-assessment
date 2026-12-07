@@ -96,9 +96,9 @@ async function summariseWithEngine(compare, { engine, executable, signal, onCons
   return validateSummary(await run(engine, prompt, { executable, signal, schema: summarySchema }), compare);
 }
 
-async function requestAgentSummary(compare, { vscode, storageDirectory, isCurrent }) {
+function agentSummaryPacket(compare) {
   const { branch, other, target, mode, base, head } = compare;
-  const packet = [
+  return [
     'Architecture Assessment branch summary request', '',
     ...summaryInstructions,
     'Use the Architecture Assessment MCP server for this repository. If its tools are unavailable, tell the user to connect the server.',
@@ -107,7 +107,18 @@ async function requestAgentSummary(compare, { vscode, storageDirectory, isCurren
     'If either commit differs, stop and tell the user the comparison has changed.',
     `Call post_branch_summary with ${JSON.stringify({ branch, base })} and a sentences array of {text, refs}.`
   ].join('\n');
-  return attachHarnessDraft(vscode, packet, storageDirectory, { isCurrent });
+}
+
+async function requestAgentSummary(compare, { vscode, storageDirectory, isCurrent }) {
+  return attachHarnessDraft(vscode, agentSummaryPacket(compare), storageDirectory, { isCurrent });
+}
+
+// The summary an agent posted for exactly this comparison since `started`, validated; else undefined.
+async function readAgentSummary(root, compare, started, read = readBranchArtifact) {
+  const result = await read(root, SUMMARY_FILE);
+  if (result?.branch === compare.branch && result.base === compare.base && result.head === compare.head &&
+      result.comparedAt >= started && Array.isArray(result.sentences)) return validateSummary(result, compare);
+  return undefined;
 }
 
 async function writeBranchArtifact(root, relative, value) {
@@ -149,5 +160,6 @@ async function waitForAgentSummary(root, compare, { started, signal, read = read
   return undefined;
 }
 
-module.exports = { summaryInput, validateSummary, summariseWithEngine, requestAgentSummary, waitForAgentSummary, sentenceSchema,
+module.exports = { summaryInput, validateSummary, summariseWithEngine, requestAgentSummary, waitForAgentSummary, agentSummaryPacket,
+  readAgentSummary, sentenceSchema,
   GIT_FOCUS_FILE, SUMMARY_FILE, writeBranchArtifact, readBranchArtifact, SHA, flowKey };
