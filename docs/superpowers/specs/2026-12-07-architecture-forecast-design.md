@@ -112,7 +112,7 @@ scripts live in the thesis repo `evaluation/forecast/`, results in `evaluation/r
    edges). It matches path and module-name mentions in changed docs lines against box paths and names; a mention of an
    unknown path → `added` box. Still deterministic.
 5. **Leak boundary** is exactly the file-class filter: everything in test directories (helpers, fixtures, snapshots) is
-   test material and allowed; code files outside those classes are never read. Base = merge-base of the merge commit.
+   test material and allowed; code files outside those classes are never read. Base = the merge commit's first parent (so mainline changes made after the fork are neither input nor truth; changed from merge-base during implementation).
 6. **Arrows** match on (from, to); kind is reported, not scored.
 7. **Storage.** Forecasts are written to `.architecture-assessment/forecasts/<sha256(base, head, method)>.json` through
    the existing branch-artifact writer; baseline and LLM both stored; `get_forecast` reads only, never computes.
