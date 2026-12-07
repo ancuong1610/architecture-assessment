@@ -34,7 +34,7 @@ async function validateEngine(engine) {
       }
     } catch { /* Missing, inaccessible or invalid engine manifest. */ }
   }
-  throw failure('ENGINE_PATH', 'Set architectureAssessment.codeboardingEngine to the engine checkout, or run "Architecture Assessment: Set Up Analysis Engine".');
+  throw failure('ENGINE_PATH', 'Set architectureAssessment.codeboardingEngine to the engine checkout, or run "Alpha Architecture: Set Up Analysis Engine".');
 }
 
 // Lets the extension set the engine up on first use. Without a resolver a missing engine is a plain ENGINE_PATH error.

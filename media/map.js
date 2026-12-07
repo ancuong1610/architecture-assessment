@@ -335,7 +335,7 @@ function render() {
   const header = element('header', 'masthead')
   const title = element('div', 'masthead-title')
   const projectTitle = state.tab === 'overview' && snapshot?.overview?.title
-  title.append(element('h1', '', projectTitle || snapshot?.project || 'Architecture Assessment'))
+  title.append(element('h1', '', projectTitle || snapshot?.project || 'Alpha Architecture'))
   const meta = element('div', 'snapshot-meta')
   if (snapshot) {
     if (projectTitle && projectTitle !== snapshot.project) meta.append(element('span', '', snapshot.project))

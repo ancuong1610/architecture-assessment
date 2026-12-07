@@ -1,6 +1,6 @@
 {
   "name": "architecture-assessment",
-  "displayName": "Architecture Assessment",
+  "displayName": "Alpha Architecture",
   "description": "Explore repository architecture, Git changes, and evidence for acceptance decisions.",
   "version": "0.12.0",
   "publisher": "master-thesis",
@@ -33,7 +33,7 @@
   },
   "contributes": {
     "configuration": {
-      "title": "Architecture Assessment",
+      "title": "Alpha Architecture",
       "properties": {
         "architectureAssessment.githubRepositories": {
           "type": "array",
@@ -118,82 +118,82 @@
       {
         "command": "architectureAssessment.open",
         "title": "Open Map",
-        "category": "Architecture Assessment"
+        "category": "Alpha Architecture"
       },
       {
         "command": "architectureAssessment.openAssessment",
         "title": "Open Evidence and Requirements",
-        "category": "Architecture Assessment"
+        "category": "Alpha Architecture"
       },
       {
         "command": "architectureAssessment.openProjectGuide",
         "title": "Open Project Guide",
-        "category": "Architecture Assessment"
+        "category": "Alpha Architecture"
       },
       {
         "command": "architectureAssessment.openHistory",
         "title": "Open Architecture History",
-        "category": "Architecture Assessment"
+        "category": "Alpha Architecture"
       },
       {
         "command": "architectureAssessment.connectAgent",
         "title": "Connect Coding Agent",
-        "category": "Architecture Assessment"
+        "category": "Alpha Architecture"
       },
       {
         "command": "architectureAssessment.extractClaims",
         "title": "Extract Intent Claims from Docs",
-        "category": "Architecture Assessment"
+        "category": "Alpha Architecture"
       },
       {
         "command": "architectureAssessment.openPullRequests",
         "title": "Open Pull Request Dashboard",
-        "category": "Architecture Assessment"
+        "category": "Alpha Architecture"
       },
       {
         "command": "architectureAssessment.openReview",
         "title": "Open Change Review",
-        "category": "Architecture Assessment"
+        "category": "Alpha Architecture"
       },
       {
         "command": "architectureAssessment.generateCodeBoarding",
         "title": "Generate Map With CodeBoarding",
-        "category": "Architecture Assessment"
+        "category": "Alpha Architecture"
       },
       {
         "command": "architectureAssessment.analyzeCodeBoarding",
         "title": "Analyze with CodeBoarding engine",
-        "category": "Architecture Assessment"
+        "category": "Alpha Architecture"
       },
       {
         "command": "architectureAssessment.setUpEngine",
         "title": "Set Up Analysis Engine",
-        "category": "Architecture Assessment"
+        "category": "Alpha Architecture"
       },
       {
         "command": "architectureAssessment.resetEngine",
         "title": "Reset Analysis Engine",
-        "category": "Architecture Assessment"
+        "category": "Alpha Architecture"
       },
       {
         "command": "architectureAssessment.compare",
         "title": "Open Map Against Git Baseline",
-        "category": "Architecture Assessment"
+        "category": "Alpha Architecture"
       },
       {
         "command": "architectureAssessment.importCodeBoarding",
         "title": "Open CodeBoarding Analysis",
-        "category": "Architecture Assessment"
+        "category": "Alpha Architecture"
       },
       {
         "command": "architectureAssessment.renderCodeBoardingDocs",
         "title": "Render CodeBoarding Documentation",
-        "category": "Architecture Assessment"
+        "category": "Alpha Architecture"
       },
       {
         "command": "architectureAssessment.compareCodeBoardingExports",
         "title": "Compare CodeBoarding Exports",
-        "category": "Architecture Assessment"
+        "category": "Alpha Architecture"
       }
     ]
   },

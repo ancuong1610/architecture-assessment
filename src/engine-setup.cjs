@@ -206,7 +206,7 @@ function ensureEngine(vscode, context, options = {}) {
 
 async function resetEngine(vscode, context, { fsApi = fs } = {}) {
   const dir = managedEngineDirectory(context);
-  if (await vscode.window.showWarningMessage('Remove the analysis engine installed by Architecture Assessment? It can be set up again later.',
+  if (await vscode.window.showWarningMessage('Remove the analysis engine installed by Alpha Architecture? It can be set up again later.',
     { modal: true }, 'Remove') !== 'Remove') return false;
   await fsApi.rm(dir, { recursive: true, force: true });
   const config = vscode.workspace.getConfiguration('architectureAssessment');

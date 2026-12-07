@@ -1,8 +1,8 @@
-# Architecture Assessment
+# Alpha Architecture
 
 **See what your coding agent built, at the level you think in.**
 
-Architecture Assessment is a VS Code extension that turns a repository into a layered, evidence-backed architecture
+Alpha Architecture is a VS Code extension that turns a repository into a layered, evidence-backed architecture
 map. It shows the running system first, with the user, apps, services, data stores and external systems, and lets you
 drill down to components, files and code. Every arrow is backed by a `file:line` in the code. The map is shared with
 your coding agent, so you and the agent talk about the same boxes.
@@ -29,7 +29,7 @@ with AI labels.*
 ## Why
 
 Coding agents write code faster than people can read it. A file tree or an import graph does not tell you what changed
-in the *system*: which service now talks to which store, or what a new flow carries. Architecture Assessment rebuilds
+in the *system*: which service now talks to which store, or what a new flow carries. Alpha Architecture rebuilds
 that mental model on demand and keeps it honest:
 
 - **Code is the backbone.** Boxes and arrows come from static analysis. An AI model may *name and explain* them, but it

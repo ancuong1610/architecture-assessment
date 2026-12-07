@@ -79,7 +79,7 @@ function page(webview, extensionUri, startView, unified, engine = 'codex') {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${csp}; style-src ${csp} 'unsafe-inline'; img-src ${csp} data:">
-<title>Architecture Assessment</title>
+<title>Alpha Architecture</title>
 <link rel="stylesheet" href="${resource('media', 'map.css')}">
 <link rel="stylesheet" href="${resource('media', 'architecture.css')}">
 <link rel="stylesheet" href="${resource('media', 'git.css')}">
@@ -335,7 +335,7 @@ async function openExportComparison() {
   }
 
   const receiver = panel.webview.onDidReceiveMessage(message => bridge.receive(message).catch(error => {
-    if (!disposed) vscode.window.showErrorMessage('Architecture Assessment: ' + error.message);
+    if (!disposed) vscode.window.showErrorMessage('Alpha Architecture: ' + error.message);
   }));
   panel.onDidDispose(() => {
     disposed = true;
@@ -358,7 +358,7 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
   const unified = mode === 'map';
   if (mode === 'compare' && !rendererAssets) throw new Error('Comparison requires installed CodeBoarding 0.14.3.');
   const { engine: askEngine } = await selectEngine(vscode, folder.uri);
-  const title = { guide: 'Project Guide', assessment: 'Evidence and Requirements', review: 'Change Review' }[mode] ?? 'Architecture Assessment';
+  const title = { guide: 'Project Guide', assessment: 'Evidence and Requirements', review: 'Change Review' }[mode] ?? 'Alpha Architecture';
   const panel = vscode.window.createWebviewPanel('architectureAssessment', title,
     vscode.ViewColumn.Active, {
       enableScripts: true,
@@ -593,7 +593,7 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
             selection.ids = payload.nodes.map(node => node.id);
             if (!selection.ids.length) selectionOwners.delete(root);
             publishSelection(root, payload).catch(error => {
-              if (ready) vscode.window.showErrorMessage('Architecture Assessment: ' + error.message);
+              if (ready) vscode.window.showErrorMessage('Alpha Architecture: ' + error.message);
             });
           }
         }
@@ -619,7 +619,7 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
   watcher.onDidDelete(changed);
   const gitFocusWatcher = gitTab && vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, GIT_FOCUS_FILE));
   const gitFocusChanged = () => {
-    if (ready && gitFocusReady) gitTab.focus().catch(error => vscode.window.showErrorMessage('Architecture Assessment: ' + error.message));
+    if (ready && gitFocusReady) gitTab.focus().catch(error => vscode.window.showErrorMessage('Alpha Architecture: ' + error.message));
   };
   gitFocusWatcher?.onDidCreate(gitFocusChanged);
   gitFocusWatcher?.onDidChange(gitFocusChanged);
@@ -886,7 +886,7 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
           });
           if (subject === undefined) break;
           await vscode.env.clipboard.writeText([
-            'Investigate the current workspace and return an Architecture Assessment focus view.',
+            'Investigate the current workspace and return an Alpha Architecture focus view.',
             subject && 'Question: ' + subject,
             'Read the current graph with: node ' + cli + ' snapshot ' + project + comparison + source,
             'Use existing node IDs from the snapshot. Cite source files and lines in your summary and label any inference.',
@@ -901,7 +901,7 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
           if (typeof message?.type === 'string' && message.type.startsWith('git-')) await gitTab?.receive(message);
       }
     } catch (error) {
-      vscode.window.showErrorMessage('Architecture Assessment: ' + error.message);
+      vscode.window.showErrorMessage('Alpha Architecture: ' + error.message);
     }
   });
 
@@ -964,7 +964,7 @@ function startAgentLink(context) {
     .then(result => {
       if (!result?.failed?.length) return;
       // A silent reconnect that fails must not leave the agent pointing at a removed extension folder unnoticed.
-      vscode.window.showWarningMessage('Architecture Assessment could not reconnect your coding agent after an update: ' +
+      vscode.window.showWarningMessage('Alpha Architecture could not reconnect your coding agent after an update: ' +
         result.failed.map(item => item.message).join('; '), 'Connect Coding Agent')
         .then(choice => choice && connectCodingAgent(context)).catch(() => {});
     })
@@ -972,13 +972,13 @@ function startAgentLink(context) {
       ask: (message, ...actions) => vscode.window.showInformationMessage(message, ...actions),
       connect: () => connectCodingAgent(context)
     }))
-    .catch(error => console.error('Architecture Assessment: agent link', error));
+    .catch(error => console.error('Alpha Architecture: agent link', error));
 }
 
 function activateFull(context) {
   function register(name, mode) {
     return vscode.commands.registerCommand(name, () => openPanel(context, mode).catch(error =>
-      vscode.window.showErrorMessage('Architecture Assessment: ' + error.message)));
+      vscode.window.showErrorMessage('Alpha Architecture: ' + error.message)));
   }
   // One visible entry point: a new user should not need to know command names.
   const entry = vscode.window.createStatusBarItem?.(vscode.StatusBarAlignment?.Left, 100);
@@ -992,7 +992,7 @@ function activateFull(context) {
   let codeboardingOutput;
   function output() {
     if (!codeboardingOutput) {
-      codeboardingOutput = vscode.window.createOutputChannel('Architecture Assessment: CodeBoarding');
+      codeboardingOutput = vscode.window.createOutputChannel('Alpha Architecture: CodeBoarding');
       context.subscriptions.push(codeboardingOutput);
     }
     return codeboardingOutput;
@@ -1014,35 +1014,35 @@ function activateFull(context) {
     register('architectureAssessment.openAssessment', 'assessment'),
     register('architectureAssessment.openProjectGuide', 'guide'),
     vscode.commands.registerCommand('architectureAssessment.connectAgent', () => connectCodingAgent(context).catch(error =>
-      vscode.window.showErrorMessage('Architecture Assessment: ' + error.message))),
+      vscode.window.showErrorMessage('Alpha Architecture: ' + error.message))),
     vscode.commands.registerCommand('architectureAssessment.extractClaims', folder => extractWorkspaceClaims(folder).catch(error =>
-      vscode.window.showErrorMessage('Architecture Assessment: ' + error.message))),
+      vscode.window.showErrorMessage('Alpha Architecture: ' + error.message))),
     vscode.commands.registerCommand('architectureAssessment.openHistory', () => openHistory(context).catch(error =>
       vscode.window.showErrorMessage('Architecture History: ' + error.message))),
     vscode.commands.registerCommand('architectureAssessment.openPullRequests', () => openPullRequestDashboard(vscode, context).catch(error =>
-      vscode.window.showErrorMessage('Architecture Assessment: ' + error.message))),
+      vscode.window.showErrorMessage('Alpha Architecture: ' + error.message))),
     vscode.commands.registerCommand('architectureAssessment.openReview', ref => openPanel(context, 'review', undefined, ref).catch(error =>
-      vscode.window.showErrorMessage('Architecture Assessment: ' + error.message))),
+      vscode.window.showErrorMessage('Alpha Architecture: ' + error.message))),
     register('architectureAssessment.generateCodeBoarding', 'generated'),
     vscode.commands.registerCommand(ANALYZE_CODEBOARDING, folder => analyzeCodeBoarding(context, folder, output).catch(error =>
-      vscode.window.showErrorMessage('Architecture Assessment: ' + error.message))),
+      vscode.window.showErrorMessage('Alpha Architecture: ' + error.message))),
     register('architectureAssessment.compare', 'compare'),
     vscode.commands.registerCommand(SETUP_ENGINE, async () => {
       try {
         const engine = await engineFor(context);
         vscode.window.showInformationMessage(`The analysis engine is ready: ${engine}`);
       } catch (error) {
-        if (!engineHandled(error)) vscode.window.showErrorMessage('Architecture Assessment: ' + error.message);
+        if (!engineHandled(error)) vscode.window.showErrorMessage('Alpha Architecture: ' + error.message);
       }
     }),
     vscode.commands.registerCommand(RESET_ENGINE, () => resetEngine(vscode, context).then(removed => {
       if (removed) vscode.window.showInformationMessage('The analysis engine was removed.');
-    }).catch(error => vscode.window.showErrorMessage('Architecture Assessment: ' + error.message))),
+    }).catch(error => vscode.window.showErrorMessage('Alpha Architecture: ' + error.message))),
     register('architectureAssessment.importCodeBoarding', 'import'),
     vscode.commands.registerCommand('architectureAssessment.renderCodeBoardingDocs', () => renderDocumentation().catch(error =>
-      vscode.window.showErrorMessage('Architecture Assessment: ' + error.message))),
+      vscode.window.showErrorMessage('Alpha Architecture: ' + error.message))),
     vscode.commands.registerCommand('architectureAssessment.compareCodeBoardingExports', () => openExportComparison().catch(error =>
-      vscode.window.showErrorMessage('Architecture Assessment: ' + error.message)))
+      vscode.window.showErrorMessage('Alpha Architecture: ' + error.message)))
   );
 }
 

@@ -54,7 +54,7 @@ ${exportComparison ? `
 </style>
 </head>
 <body>
-<nav class="assessment-topbar" aria-label="Architecture Assessment">
+<nav class="assessment-topbar" aria-label="Alpha Architecture">
   ${exportComparison ? `
   <button type="button" id="assessment-reload">Reload exports</button>
   <span>Export comparison · Matches component IDs and directed endpoint pairs. Source and Git actions are unavailable.</span>

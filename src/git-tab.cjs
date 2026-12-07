@@ -195,7 +195,7 @@ function createGitTab({ root, panel, vscode, folderUri, storageDirectory, onShow
         return;
       }
       if (message.type === 'git-summary-agent') {
-        throw new Error('No coding agent is connected. Run "Architecture Assessment: Connect Coding Agent", then start a new agent session.');
+        throw new Error('No coding agent is connected. Run "Alpha Architecture: Connect Coding Agent", then start a new agent session.');
       }
       if (!executable) throw new Error('Install or sign in to the Codex or Claude CLI to summarise.');
       const log = await localGit(root, ['log', '-50', '-z', '--encoding=UTF-8', '--no-color', '--no-notes',

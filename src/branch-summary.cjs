@@ -96,9 +96,9 @@ async function summariseWithEngine(compare, { engine, executable, signal, onCons
 function agentSummaryPacket(compare) {
   const { branch, other, target, mode, base, head } = compare;
   return [
-    'Architecture Assessment branch summary request', '',
+    'Alpha Architecture branch summary request', '',
     ...summaryInstructions,
-    'Use the Architecture Assessment MCP server for this repository. If its tools are unavailable, tell the user to connect the server.',
+    'Use the Alpha Architecture MCP server for this repository. If its tools are unavailable, tell the user to connect the server.',
     `Call compare_branches with ${JSON.stringify({ target, branch, other, mode })}.`,
     `Use only the returned semantic comparison. Its base must be ${base} and its head must be ${head}.`,
     'If either commit differs, stop and tell the user the comparison has changed.',

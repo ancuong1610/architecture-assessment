@@ -484,9 +484,9 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     const requestKey = levelKey(fingerprint, options);
     const startedAt = Date.now();
     const packet = [
-      'Architecture Assessment: explain the map level I am looking at.',
-      'Use the Architecture Assessment MCP server ("architecture"). If its tools are unavailable, tell me to run ' +
-        '"Architecture Assessment: Connect Coding Agent".',
+      'Alpha Architecture: explain the map level I am looking at.',
+      'Use the Alpha Architecture MCP server ("architecture"). If its tools are unavailable, tell me to run ' +
+        '"Alpha Architecture: Connect Coding Agent".',
       `Call get_level_facts with {"key":"${requestKey}"}.`,
       `Then call post_explanation with the same key: eli5 first (1-2 plain sentences a newcomer understands), then up to 6 ` +
         'sentences, up to 4 gaps and box role names. Every item cites fact IDs. Use only those facts.'

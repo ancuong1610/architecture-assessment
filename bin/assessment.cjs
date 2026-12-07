@@ -203,7 +203,7 @@ async function main(args) {
       if (document.claims.some(claim => typeof claim?.id !== 'string')) throw new Error('Each claim needs a string id.');
       claims = document.claims;
     } catch (error) {
-      process.stderr.write('Architecture Assessment: Invalid claims file. ' + error.message + '\n');
+      process.stderr.write('Alpha Architecture: Invalid claims file. ' + error.message + '\n');
       process.exitCode = 2;
       return;
     }
@@ -255,6 +255,6 @@ async function main(args) {
 }
 
 main(process.argv.slice(2)).catch(error => {
-  process.stderr.write('Architecture Assessment: ' + error.message + '\n');
+  process.stderr.write('Alpha Architecture: ' + error.message + '\n');
   process.exitCode = 1;
 });

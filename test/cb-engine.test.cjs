@@ -286,7 +286,7 @@ test('the analyze command builds a missing runtime model, preserves existing byt
         return task({ report: update => progress.push(update.message) }, { onCancellationRequested: () => disposable });
       },
       createOutputChannel(name) {
-        assert.equal(name, 'Architecture Assessment: CodeBoarding');
+        assert.equal(name, 'Alpha Architecture: CodeBoarding');
         return { appendLine: line => logs.push(line), show: () => { shown = true; }, dispose() {} };
       }
     }
