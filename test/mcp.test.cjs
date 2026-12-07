@@ -834,8 +834,13 @@ test('MCP shows README-only changes and limits unanalysed file details', { timeo
 test('the server records a heartbeat with the agent name, refreshed by tool calls', async t => {
   const { root } = fixture(t);
   const server = client(t, root);
-  const file = path.join(root, '.architecture-assessment', 'agent.json');
   await server.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: '2' } });
+  // One file per server process, so a second agent session never overwrites the first one's heartbeat.
+  const dir = path.join(root, '.architecture-assessment', 'agents');
+  const names = fs.readdirSync(dir);
+  assert.equal(names.length, 1);
+  assert.match(names[0], /^\d+\.json$/);
+  const file = path.join(dir, names[0]);
   const first = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.equal(first.client, 'claude-code');
   assert.equal(Number.isInteger(first.pid), true);

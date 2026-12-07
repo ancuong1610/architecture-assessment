@@ -124,46 +124,62 @@ const os = require('node:os');
 const path = require('node:path');
 const { agentConnected } = require('../src/agent-link.cjs');
 
-async function heartbeat(t, value) {
+async function project(t, heartbeats = [], link) {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'agent-link-'));
   t.after(() => fsp.rm(dir, { recursive: true, force: true }));
-  if (value) {
-    await fsp.mkdir(path.join(dir, '.architecture-assessment'));
-    await fsp.writeFile(path.join(dir, '.architecture-assessment', 'agent.json'), JSON.stringify(value));
-  }
+  const agents = path.join(dir, '.architecture-assessment', 'agents');
+  await fsp.mkdir(agents, { recursive: true });
+  for (const beat of heartbeats) await fsp.writeFile(path.join(agents, `${beat.pid}.json`), JSON.stringify(beat));
+  if (link) await fsp.writeFile(path.join(dir, '.architecture-assessment', 'agent-link.json'), JSON.stringify(link));
   return dir;
 }
 
 const MINUTE = 60 * 1000;
 
-test('a live agent that called recently is connected', async t => {
-  const now = 100 * MINUTE;
-  const dir = await heartbeat(t, { pid: 42, client: 'claude-code', startedAt: now - 60 * MINUTE, lastCallAt: now - 2 * MINUTE });
-  assert.deepEqual(await agentConnected(dir, { now: () => now, alive: pid => pid === 42 }), { connected: true, client: 'claude-code' });
+test('a live agent session is connected', async t => {
+  const dir = await project(t, [{ pid: 42, client: 'claude-code', startedAt: 0, lastCallAt: null }]);
+  assert.deepEqual(await agentConnected(dir, { alive: pid => pid === 42 }), { connected: true, client: 'claude-code' });
 });
 
-test('a freshly started agent counts as connected before its first tool call', async t => {
-  const now = 100 * MINUTE;
-  const dir = await heartbeat(t, { pid: 42, client: 'codex', startedAt: now - MINUTE, lastCallAt: null });
-  assert.equal((await agentConnected(dir, { now: () => now, alive: () => true })).connected, true);
+test('a short second session that ended does not hide a live one', async t => {
+  const dir = await project(t, [
+    { pid: 42, client: 'claude-code', startedAt: 1 * MINUTE, lastCallAt: null },
+    { pid: 43, client: 'codex', startedAt: 5 * MINUTE, lastCallAt: 6 * MINUTE }]);
+  assert.deepEqual(await agentConnected(dir, { alive: pid => pid === 42 }), { connected: true, client: 'claude-code' });
+});
+
+test('an idle but live agent session stays connected', async t => {
+  const dir = await project(t, [{ pid: 42, client: 'claude-code', startedAt: 0, lastCallAt: null }]);
+  assert.equal((await agentConnected(dir, { alive: () => true })).connected, true);
 });
 
 test('a dead agent process is not connected', async t => {
-  const now = 100 * MINUTE;
-  const dir = await heartbeat(t, { pid: 42, client: 'claude-code', startedAt: now, lastCallAt: now });
-  assert.deepEqual(await agentConnected(dir, { now: () => now, alive: () => false }), { connected: false, client: null });
+  const dir = await project(t, [{ pid: 42, client: 'claude-code', startedAt: 0, lastCallAt: 0 }]);
+  assert.deepEqual(await agentConnected(dir, { alive: () => false }), { connected: false, client: null });
 });
 
-test('a heartbeat older than ten minutes is not connected', async t => {
-  const now = 100 * MINUTE;
-  const dir = await heartbeat(t, { pid: 42, client: 'claude-code', startedAt: now - 30 * MINUTE, lastCallAt: now - 11 * MINUTE });
-  assert.equal((await agentConnected(dir, { now: () => now, alive: () => true })).connected, false);
+test('a project connected with the command counts as connected before the agent starts its session', async t => {
+  const dir = await project(t, [], { agents: ['claude'] });
+  assert.deepEqual(await agentConnected(dir, { alive: () => false }), { connected: true, client: null });
+  const codexOnly = await project(t, [], { agents: ['codex'] });
+  assert.deepEqual(await agentConnected(codexOnly, { alive: () => false }), { connected: true, client: 'codex' });
 });
 
-test('no heartbeat file or a corrupt one is not connected', async t => {
-  const dir = await heartbeat(t);
+test('no heartbeat, a corrupt one, or no link is not connected', async t => {
+  const dir = await project(t);
   assert.equal((await agentConnected(dir, { alive: () => true })).connected, false);
-  await fsp.mkdir(path.join(dir, '.architecture-assessment'));
-  await fsp.writeFile(path.join(dir, '.architecture-assessment', 'agent.json'), '{nope');
+  await fsp.writeFile(path.join(dir, '.architecture-assessment', 'agents', '7.json'), '{nope');
   assert.equal((await agentConnected(dir, { alive: () => true })).connected, false);
+  const empty = await fsp.mkdtemp(path.join(os.tmpdir(), 'agent-link-'));
+  t.after(() => fsp.rm(empty, { recursive: true, force: true }));
+  assert.equal((await agentConnected(empty, { alive: () => true })).connected, false);
+});
+
+test('connecting records which agents were linked to this project', async t => {
+  const dir = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'agent-link-')));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  const { run } = recorder();
+  await connectAgents({ root: dir, cliPath, find: async name => name === 'claude' ? '/bin/claude' : undefined, run });
+  const link = JSON.parse(await fsp.readFile(path.join(dir, '.architecture-assessment', 'agent-link.json'), 'utf8'));
+  assert.deepEqual(link.agents, ['claude']);
 });

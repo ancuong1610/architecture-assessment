@@ -17,7 +17,7 @@ const { resolveTarget, assertKnownRef, compareRefs, comparisonCommits } = requir
 const { modelAt } = require('./model-at.cjs');
 const { claimStrength } = require('./model-diff.cjs');
 const { validateSummary, sentenceSchema, GIT_FOCUS_FILE, SUMMARY_FILE, writeBranchArtifact } = require('./branch-summary.cjs');
-const { HEARTBEAT_FILE } = require('./agent-link.cjs');
+const { heartbeatFile } = require('./agent-link.cjs');
 const { validateExplanation, readExplainRequest, explainInstructions, EXPLANATION_DIR } = require('./level-explain.cjs');
 
 const LIMIT = 200;
@@ -839,7 +839,7 @@ async function dispatch(root, session, line) {
 
 // Lets the extension see that a coding agent is connected. Best effort: a failed write never fails a request.
 async function beat(root, session) {
-  await writeBranchArtifact(root, HEARTBEAT_FILE, { pid: process.pid, client: session.client ?? null,
+  await writeBranchArtifact(root, heartbeatFile(process.pid), { pid: process.pid, client: session.client ?? null,
     startedAt: session.startedAt, lastCallAt: session.lastCallAt ?? null }).catch(() => {});
 }
 

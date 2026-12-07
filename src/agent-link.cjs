@@ -10,8 +10,9 @@ const STATE_KEY = 'agentLink.cliPath';
 const ENGINE_VARIABLE = 'ARCHITECTURE_ASSESSMENT_CODEBOARDING_ENGINE';
 const AGENTS = ['claude', 'codex'];
 const NAMES = { claude: 'Claude Code', codex: 'Codex' };
-const HEARTBEAT_FILE = '.architecture-assessment/agent.json';
-const FRESH = 10 * 60 * 1000;
+const HEARTBEAT_DIR = '.architecture-assessment/agents';
+const LINK_FILE = '.architecture-assessment/agent-link.json';
+const heartbeatFile = pid => `${HEARTBEAT_DIR}/${pid}.json`;
 
 function processAlive(pid) {
   try {
@@ -22,18 +23,28 @@ function processAlive(pid) {
   }
 }
 
-// Connected = the MCP server process is alive and started or answered within the last ten minutes.
-async function agentConnected(root, { now = Date.now, alive = processAlive } = {}) {
-  const none = { connected: false, client: null };
-  let beat;
+async function readJsonFile(file) {
   try {
-    beat = JSON.parse(await fs.readFile(path.join(root, HEARTBEAT_FILE), 'utf8'));
+    return JSON.parse(await fs.readFile(file, 'utf8'));
   } catch {
-    return none;
+    return undefined;
   }
-  if (!Number.isInteger(beat?.pid) || beat.pid <= 0 || !alive(beat.pid)) return none;
-  const recent = [beat.startedAt, beat.lastCallAt].some(time => Number.isFinite(time) && now() - time < FRESH);
-  return recent ? { connected: true, client: typeof beat.client === 'string' ? beat.client : null } : none;
+}
+
+// Connected = a live MCP server process for this project (one heartbeat file per process, newest first), or a
+// project linked with "Connect Coding Agent": Claude Code starts the server only with the first chat message.
+async function agentConnected(root, { alive = processAlive } = {}) {
+  const names = await fs.readdir(path.join(root, HEARTBEAT_DIR)).catch(() => []);
+  const beats = (await Promise.all(names.filter(name => /^\d+\.json$/.test(name))
+    .map(name => readJsonFile(path.join(root, HEARTBEAT_DIR, name)))))
+    .filter(beat => Number.isInteger(beat?.pid) && beat.pid > 0)
+    .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
+  const live = beats.find(beat => alive(beat.pid));
+  if (live) return { connected: true, client: typeof live.client === 'string' ? live.client : null };
+  const link = await readJsonFile(path.join(root, LINK_FILE));
+  const agents = Array.isArray(link?.agents) ? link.agents.filter(agent => AGENTS.includes(agent)) : [];
+  if (!agents.length) return { connected: false, client: null };
+  return { connected: true, client: agents.includes('claude') ? null : 'codex' };
 }
 
 // Inside VS Code the extension host runs on Electron; it behaves as Node only with this variable.
@@ -92,6 +103,11 @@ async function connectAgents({ root, cliPath, engineEnv, find = findTool, run = 
       failed.push({ agent, message: error.message, manual: manualCommand(agent, args, root) });
     }
   }
+  if (connected.length) {
+    const { writeBranchArtifact } = require('./branch-summary.cjs');
+    // Best effort: without this file the map still finds the agent once its session starts.
+    await writeBranchArtifact(root, LINK_FILE, { agents: connected, connectedAt: new Date().toISOString() }).catch(() => {});
+  }
   return { connected, failed };
 }
 
@@ -114,5 +130,5 @@ async function offerAgentLink(context, { ask, connect }) {
   if (answer === 'Connect') await connect();
 }
 
-module.exports = { agentConnected, HEARTBEAT_FILE, registrationCommands, connectAgents, ensureAgentLink, offerAgentLink, manualCommand, NAMES, STATE_KEY,
+module.exports = { agentConnected, heartbeatFile, HEARTBEAT_DIR, LINK_FILE, registrationCommands, connectAgents, ensureAgentLink, offerAgentLink, manualCommand, NAMES, STATE_KEY,
   SERVER };

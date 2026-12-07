@@ -56,8 +56,11 @@ MCP with no clicking, and the extension's AI text should come from that agent wh
 
 ## How "connected" is detected (builder's call, proposal)
 
-The `serve` process writes a heartbeat (`.architecture-assessment/agent.json`: pid, agent name, last call time) on start
-and on each tool call. Connected = heartbeat process alive. Falls back to CLI otherwise.
+Each `serve` process writes its own heartbeat (`.architecture-assessment/agents/<pid>.json`: pid, agent name, start and
+last call time) on start and on each tool call. Connected = any heartbeat process alive, or the project was linked with
+"Connect Coding Agent" (`.architecture-assessment/agent-link.json`), because Claude Code starts the server only with the
+first chat message. Falls back to CLI otherwise. (Changed after QA on 2026-12-07: one shared heartbeat file let a short
+second session hide the live one, and a 10-minute freshness window dropped idle sessions.)
 
 ## Done when
 
