@@ -82,7 +82,7 @@ test('validation keeps only items whose refs are all known facts and reports dro
   assert.equal(result.sentences[1].text.length, 300);
   assert.equal(result.gaps.length, 4);
   assert.equal(result.dropped, (raw.sentences.length - 6) + (raw.gaps.length - 4));
-  assert.deepEqual(validateExplanation(undefined, facts), { sentences: [], gaps: [], names: [], dropped: 0 });
+  assert.deepEqual(validateExplanation(undefined, facts), { eli5: [], sentences: [], gaps: [], names: [], dropped: 0 });
 });
 
 test('role names keep only known boxes, refs that cite that box, short plain labels that differ from the title', () => {
@@ -126,7 +126,7 @@ test('an approved explanation is filtered against the facts and the prompt carri
       assert.equal(engine, 'codex');
       assert.equal(options.executable, '/bin/codex');
       assert.equal(options.schema.additionalProperties, false);
-      assert.deepEqual(options.schema.required, ['sentences', 'gaps', 'names']);
+      assert.deepEqual(options.schema.required, ['eli5', 'sentences', 'gaps', 'names']);
       assert.equal(options.schema.properties.names.items.additionalProperties, false);
       return { sentences: [{ text: 'Grounded.', refs: ['f1'] }, { text: 'Invented.', refs: ['f999'] }],
         gaps: [{ text: 'No proof of passing.', refs: ['f1'] }],
@@ -197,4 +197,40 @@ test('facts say that a file was re-homed or lies outside its folder', () => {
   const stray = facts.find(fact => /outside its folder/.test(fact.text));
   assert.equal(stray.text, 'ORD includes res/x.py, which lies outside its folder.');
   assert.deepEqual(stray.cite, { file: 'res/x.py', line: 1 });
+});
+
+const fsp = require('node:fs/promises');
+const osm = require('node:os');
+const pathm = require('node:path');
+const { levelKey, writeExplainRequest, readExplainRequest, readExplanation, EXPLANATION_DIR } = require('../src/level-explain.cjs');
+
+test('the ELI5 keeps at most two plain sentences that cite known facts', () => {
+  const facts = [{ id: 'f1' }, { id: 'f2' }];
+  const result = validateExplanation({ eli5: [{ text: 'One app talks to one API.', refs: ['f1'] }, { text: 'bad', refs: ['f9'] },
+    { text: 'It stores data.', refs: ['f2'] }, { text: 'Third', refs: ['f1'] }] }, facts);
+  assert.deepEqual(result.eli5, [{ text: 'One app talks to one API.', refs: ['f1'], ai: true },
+    { text: 'It stores data.', refs: ['f2'], ai: true }]);
+  assert.equal(result.dropped, 2);
+});
+
+test('the request key depends on the map and the view, not on the order of open boxes', () => {
+  const fp = { analysisFingerprint: 'a'.repeat(64), modelFingerprint: null };
+  const key = levelKey(fp, { scope: 'cb:1', expanded: ['x', 'y'] });
+  assert.match(key, /^[a-f0-9]{64}$/);
+  assert.equal(levelKey(fp, { scope: 'cb:1', expanded: ['y', 'x'] }), key);
+  assert.notEqual(levelKey(fp, { scope: 'cb:2', expanded: ['x', 'y'] }), key);
+  assert.notEqual(levelKey({ ...fp, modelFingerprint: 'b'.repeat(64) }, { scope: 'cb:1', expanded: ['x', 'y'] }), key);
+});
+
+test('a written request reads back; a missing explanation reads as undefined', async t => {
+  const root = await fsp.realpath(await fsp.mkdtemp(pathm.join(osm.tmpdir(), 'explain-request-')));
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const fp = { analysisFingerprint: 'a'.repeat(64), modelFingerprint: null };
+  const key = levelKey(fp, {});
+  const request = { key, fingerprint: fp, level: { title: 'Level 0' }, facts: [{ id: 'f1', kind: 'shape', text: 'x', refs: [] }], boxes: [] };
+  await writeExplainRequest(root, request);
+  assert.deepEqual(await readExplainRequest(root, key), request);
+  assert.equal(await readExplanation(root, key), undefined);
+  assert.equal(await readExplainRequest(root, '../escape'), undefined);
+  assert.ok((await fsp.readdir(pathm.join(root, EXPLANATION_DIR))).includes(key + '.request.json'));
 });

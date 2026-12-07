@@ -2,6 +2,9 @@
 
 const { runEngine } = require('./extract.cjs');
 const { visibleGraph } = require('./unified-model.cjs');
+const crypto = require('node:crypto');
+const fs = require('node:fs/promises');
+const path = require('node:path');
 
 const outsideId = 'box:@cb-outside';
 const sharedId = 'box:@cb-shared';
@@ -11,6 +14,8 @@ const RELATION_LIMIT = 40;
 const TEXT_LIMIT = 280;
 const SENTENCE_LIMIT = 6;
 const GAP_LIMIT = 4;
+const ELI5_LIMIT = 2;
+const EXPLANATION_DIR = '.architecture-assessment/explanations';
 const LABEL_LIMIT = 40;
 const ITEM_LIMIT = 300;
 const flowNames = { runs: 'uses', http: 'HTTP', db: 'DB', llm: 'LLM', queue: 'queue', storage: 'storage' };
@@ -29,13 +34,15 @@ const explainNameSchema = {
   }
 };
 const explainSchema = {
-  type: 'object', additionalProperties: false, required: ['sentences', 'gaps', 'names'], properties: {
+  type: 'object', additionalProperties: false, required: ['eli5', 'sentences', 'gaps', 'names'], properties: {
+    eli5: { type: 'array', items: explainSentenceSchema },
     sentences: { type: 'array', items: explainSentenceSchema },
     gaps: { type: 'array', items: explainSentenceSchema },
     names: { type: 'array', items: explainNameSchema }
   }
 };
 const explainInstructions = [
+  'Start with eli5: 1 or 2 short sentences a newcomer understands without technical words, each citing fact IDs in refs.',
   'Explain this level of a software architecture map to a developer or project manager in at most 6 sentences.',
   'Cover what this level is for, its main parts and how they talk to each other, and where documented intent and analysed code disagree or proof (tests) is missing.',
   'Write at most 260 characters per sentence, one idea per sentence; longer sentences are cut.',
@@ -250,6 +257,7 @@ function validateExplanation(raw, facts, boxes) {
     }
     return { kept, dropped: proposed.length - kept.length };
   };
+  const eli5 = keep(raw?.eli5, ELI5_LIMIT);
   const sentences = keep(raw?.sentences, SENTENCE_LIMIT);
   const gaps = keep(raw?.gaps, GAP_LIMIT);
   const names = [];
@@ -267,11 +275,12 @@ function validateExplanation(raw, facts, boxes) {
     if (valid && names.length < BOX_LIMIT) names.push({ box: item.box, label, refs: [...new Set(item.refs)], ai: true });
     else droppedNames++;
   }
-  return { sentences: sentences.kept, gaps: gaps.kept, names, dropped: sentences.dropped + gaps.dropped + droppedNames };
+  return { eli5: eli5.kept, sentences: sentences.kept, gaps: gaps.kept, names,
+    dropped: eli5.dropped + sentences.dropped + gaps.dropped + droppedNames };
 }
 
 function explainPrompt({ level, facts, boxes }) {
-  return [...explainInstructions, 'Return JSON with sentences and gaps (each an array of {text, refs}) and names (an array of {box, label, refs}); refs are fact IDs.', '',
+  return [...explainInstructions, 'Return JSON with eli5, sentences and gaps (each an array of {text, refs}) and names (an array of {box, label, refs}); refs are fact IDs.', '',
     JSON.stringify({ level: { title: level.title, caption: level.caption },
       boxes: (boxes ?? []).map(({ id, title }) => ({ id, title })),
       facts: facts.map(({ id, kind, text }) => ({ id, kind, text })) })].join('\n');
@@ -288,4 +297,31 @@ async function explainLevel(unified, options, { engine, executable, signal, onCo
   return { level, facts, boxes, engine, ...result };
 }
 
-module.exports = { levelFacts, validateExplanation, explainLevel, explainPrompt, explainInstructions, explainSchema, FACT_LIMIT };
+// One key per map version and view, shared by the extension (which writes the request) and the MCP server.
+function levelKey({ analysisFingerprint, modelFingerprint }, { scope, selected, expanded = [] } = {}) {
+  const view = [analysisFingerprint ?? null, modelFingerprint ?? null, selected ?? null, selected ? null : scope ?? null,
+    selected ? [] : [...expanded].sort()];
+  return crypto.createHash('sha256').update(JSON.stringify(view)).digest('hex');
+}
+
+const KEY = /^[a-f0-9]{64}$/;
+
+async function readJsonFile(root, name) {
+  try {
+    return JSON.parse(await fs.readFile(path.join(root, EXPLANATION_DIR, name), 'utf8'));
+  } catch {
+    return undefined;
+  }
+}
+
+// The facts on screen, written by the extension so an agent explains exactly what the user sees.
+async function writeExplainRequest(root, request) {
+  if (!KEY.test(request?.key ?? '')) throw new Error('Invalid explanation key.');
+  const { writeBranchArtifact } = require('./branch-summary.cjs');
+  await writeBranchArtifact(root, path.posix.join(EXPLANATION_DIR, request.key + '.request.json'), request);
+}
+
+const readExplainRequest = (root, key) => KEY.test(key ?? '') ? readJsonFile(root, key + '.request.json') : undefined;
+const readExplanation = (root, key) => KEY.test(key ?? '') ? readJsonFile(root, key + '.json') : undefined;
+
+module.exports = { levelKey, writeExplainRequest, readExplainRequest, readExplanation, EXPLANATION_DIR, levelFacts, validateExplanation, explainLevel, explainPrompt, explainInstructions, explainSchema, FACT_LIMIT };

@@ -847,3 +847,54 @@ test('the server records a heartbeat with the agent name, refreshed by tool call
   assert.ok(second.lastCallAt >= first.startedAt);
   await server.close();
 });
+
+const { levelKey, writeExplainRequest, EXPLANATION_DIR } = require('../src/level-explain.cjs');
+
+async function explainRequest(server, root) {
+  const { analysisFingerprint, modelFingerprint } = await server.call('get_overview');
+  const fingerprint = { analysisFingerprint, modelFingerprint };
+  const key = levelKey(fingerprint, {});
+  await writeExplainRequest(root, { key, fingerprint, level: { title: 'Level 0', caption: 'Systems' },
+    facts: [{ id: 'f1', kind: 'shape', text: 'Five boxes.', refs: [] }, { id: 'f2', kind: 'proof', text: 'Two tests.', refs: [] }],
+    boxes: [] });
+  return key;
+}
+
+test('an agent reads the facts on screen and posts an explanation with an ELI5', async t => {
+  const { root } = await unifiedWorkspace(t);
+  const server = client(t, root);
+  const key = await explainRequest(server, root);
+  const facts = await server.call('get_level_facts', { key });
+  assert.deepEqual(facts.facts.map(fact => fact.id), ['f1', 'f2']);
+  assert.equal(facts.level.title, 'Level 0');
+  const posted = await server.call('post_explanation', { key,
+    eli5: [{ text: 'Five parts, two tests.', refs: ['f1', 'f2'] }],
+    sentences: [{ text: 'Five boxes.', refs: ['f1'] }, { text: 'Made up.', refs: ['f9'] }], gaps: [], names: [] });
+  assert.deepEqual({ kept: posted.kept, dropped: posted.dropped }, { kept: 2, dropped: 1 });
+  const saved = JSON.parse(fs.readFileSync(path.join(root, EXPLANATION_DIR, key + '.json'), 'utf8'));
+  assert.equal(saved.key, key);
+  assert.deepEqual(saved.eli5, [{ text: 'Five parts, two tests.', refs: ['f1', 'f2'], ai: true }]);
+  assert.equal(saved.sentences.length, 1);
+  await server.close();
+});
+
+test('posting an explanation needs the facts first, the same key, a current map and a grounded ELI5', async t => {
+  const { root, write } = await unifiedWorkspace(t);
+  const server = client(t, root);
+  const key = await explainRequest(server, root);
+  const early = await server.call('post_explanation', { key, eli5: [{ text: 'x', refs: ['f1'] }] }, true);
+  assert.equal(early.error, 'Call get_level_facts first.');
+  await server.call('get_level_facts', { key });
+  const other = await server.call('post_explanation', { key: 'b'.repeat(64), eli5: [{ text: 'x', refs: ['f1'] }] }, true);
+  assert.equal(other.error, 'Call get_level_facts first.');
+  const ungrounded = await server.call('post_explanation', { key, eli5: [{ text: 'x', refs: ['f9'] }] }, true);
+  assert.equal(ungrounded.error, 'Every ELI5 sentence must cite known fact IDs.');
+  const missing = await server.call('get_level_facts', { key: 'c'.repeat(64) }, true);
+  assert.match(missing.error, /No explanation request/);
+  const analysis = structuredClone(unifiedFixture.analysis);
+  analysis.description = 'Changed runtime';
+  write(analysisPath, JSON.stringify(analysis));
+  const stale = await server.call('post_explanation', { key, eli5: [{ text: 'x', refs: ['f1'] }] }, true);
+  assert.equal(stale.error, 'The map changed. Ask again from the map.');
+  await server.close();
+});

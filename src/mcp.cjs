@@ -1,5 +1,6 @@
 'use strict';
 
+const path = require('node:path');
 const readline = require('node:readline');
 const { snapshot, git, localFile, readJson, validateFocus, VIEW } = require('./snapshot.cjs');
 const { qualifiedName } = require('./intent.cjs');
@@ -17,6 +18,7 @@ const { modelAt } = require('./model-at.cjs');
 const { claimStrength } = require('./model-diff.cjs');
 const { validateSummary, sentenceSchema, GIT_FOCUS_FILE, SUMMARY_FILE, writeBranchArtifact } = require('./branch-summary.cjs');
 const { HEARTBEAT_FILE } = require('./agent-link.cjs');
+const { validateExplanation, readExplainRequest, explainInstructions, EXPLANATION_DIR } = require('./level-explain.cjs');
 
 const LIMIT = 200;
 const DETAIL_LIMIT = 12;
@@ -46,6 +48,11 @@ const bindingFingerprint = description => ({ ...string(description, 64), pattern
 function tool(description, properties, run, required = []) {
   return { description, inputSchema: { type: 'object', properties, required, additionalProperties: false }, run };
 }
+
+const explanationKey = { type: 'string', pattern: '^[a-f0-9]{64}$', description: 'The explanation request key from the chat request.' };
+const explanationItems = maxItems => ({ type: 'array', maxItems: maxItems * 3, items: { type: 'object', additionalProperties: false,
+  required: ['text', 'refs'], properties: { text: string('One plain sentence.', 600),
+    refs: { type: 'array', minItems: 1, maxItems: 12, items: string('Fact ID.', 40) } } } });
 
 const TOOLS = new Map(Object.entries({
   get_overview: tool('List architecture elements and their relations at a level, optionally inside a node. Includes the unified map overview when CodeBoarding analysis is available.',
@@ -79,7 +86,15 @@ const TOOLS = new Map(Object.entries({
       id: { ...nodeId, description: 'Limit changes to descendants of this box ID.' } }, compareBranches, ['branch']),
   post_branch_summary: tool('Publish up to five AI summary sentences citing box IDs or flow keys from the last compare_branches call in this session.',
     { branch: ref, base: string('Exact base commit returned by compare_branches.', 64),
-      sentences: { type: 'array', maxItems: LIMIT, items: sentenceSchema } }, postBranchSummary, ['branch', 'base', 'sentences'])
+      sentences: { type: 'array', maxItems: LIMIT, items: sentenceSchema } }, postBranchSummary, ['branch', 'base', 'sentences']),
+  get_level_facts: tool('Read the facts of the map level the user asked you to explain. The key comes from the request in your chat.',
+    { key: explanationKey }, getLevelFacts, ['key']),
+  post_explanation: tool('Publish your explanation of that level to the map: eli5 (1-2 plain sentences first), then sentences, gaps and box role names. Every item cites fact IDs from get_level_facts.',
+    { key: explanationKey, eli5: explanationItems(2), sentences: explanationItems(6), gaps: explanationItems(4),
+      names: { type: 'array', maxItems: 30, items: { type: 'object', additionalProperties: false, required: ['box', 'label', 'refs'],
+        properties: { box: string('Box ID from the boxes list.', 200), label: string('Role label, at most 40 characters.', 80),
+          refs: { type: 'array', minItems: 1, maxItems: 12, items: string('Fact ID.', 40) } } } } },
+    postExplanation, ['key', 'eli5'])
 }));
 
 class ToolError extends Error {
@@ -727,6 +742,35 @@ async function postBranchSummary(context, { branch, base, sentences }) {
   if (!summary.sentences.length && summary.dropped) throw new ToolError('Every summary sentence must cite known comparison refs.');
   await writeBranchArtifact(context.root, SUMMARY_FILE, { branch, base, head: last.result.head, comparedAt: last.comparedAt, ...summary });
   return { summary: SUMMARY_FILE, kept: summary.sentences.length, dropped: summary.dropped };
+}
+
+async function currentRequest(context, key) {
+  const request = await readExplainRequest(context.root, key);
+  if (!request) throw new ToolError('No explanation request for this key. Ask from the map first.');
+  const unified = await context.unified();
+  if (!unified || unified.analysisFingerprint !== request.fingerprint?.analysisFingerprint ||
+      unified.modelFingerprint !== request.fingerprint?.modelFingerprint) {
+    throw new ToolError('The map changed. Ask again from the map.');
+  }
+  return request;
+}
+
+async function getLevelFacts(context, { key }) {
+  const request = await currentRequest(context, key);
+  context.session.lastFacts = key;
+  return { key, level: request.level, boxes: request.boxes ?? [],
+    facts: (request.facts ?? []).map(({ id, kind, text }) => ({ id, kind, text })), instructions: explainInstructions };
+}
+
+async function postExplanation(context, { key, ...raw }) {
+  if (context.session.lastFacts !== key) throw new ToolError('Call get_level_facts first.');
+  const request = await currentRequest(context, key);
+  const result = validateExplanation(raw, request.facts, request.boxes);
+  if (!result.eli5.length) throw new ToolError('Every ELI5 sentence must cite known fact IDs.');
+  const file = path.posix.join(EXPLANATION_DIR, key + '.json');
+  await writeBranchArtifact(context.root, file, { key, fingerprint: request.fingerprint, postedAt: Date.now(), ...result });
+  const kept = result.eli5.length + result.sentences.length + result.gaps.length + result.names.length;
+  return { explanation: file, kept, dropped: result.dropped };
 }
 
 async function highlight(context, { nodes, note }) {
