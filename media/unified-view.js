@@ -114,7 +114,7 @@
     ['Arrows', 'Hover an arrow for its label. Select a box to number its arrows; References adds weaker links.'],
     ['Drill down', 'Click + or double-click a box to open it. Use ↗ to open it as root and the breadcrumb to go back.'],
     ['Inspector', 'The panel sums up a box as Intent, Code and Proof. Click an evidence line to open the source.'],
-    ['Explain this level', 'This asks Claude or Codex to summarise the facts at this level. Nothing is sent until you confirm, and gaps are listed.'],
+    ['Explain this level', 'This asks Claude or Codex to summarise the facts at this level. Nothing is sent until you confirm or send it in your agent\'s chat, and gaps are listed.'],
     ['Compare with a branch', 'Compare with… marks what changed against another branch. Swap or stop from the same toolbar.']
   ];
   const tourArrowStep = 2, tourDrillStep = 3;
@@ -1119,7 +1119,7 @@
       run.disabled = busy || !!view.disabled;
       if (view.disabled) run.title = view.disabled;
       else if (busy) run.title = 'A summary is already in progress.';
-      else run.title = 'Ask your coding agent (or the Claude or Codex CLI) for a short summary of the facts at this level. Nothing is sent until you confirm.';
+      else run.title = 'Ask your coding agent (or the Claude or Codex CLI) for a short summary of the facts at this level. Nothing is sent until you confirm, or send it in your agent\'s chat.';
       explainBar.append(run);
       appendExplainStatus(explainBar, view);
     }

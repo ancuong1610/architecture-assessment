@@ -18,7 +18,9 @@ async function askAgent({ vscode, root, storageDirectory, packet, read, prepare,
   signal?.throwIfAborted();
   await prepare?.();
   const started = now();
-  if (!await attach(vscode, packet, storageDirectory, { isCurrent, target })) return { via: 'unavailable' };
+  if (!await attach(vscode, packet, storageDirectory, { isCurrent, target })) {
+    return { via: 'unavailable', reason: 'attach', agent: target.name };
+  }
   onWaiting?.(target);
   while (now() - started < timeoutMs) {
     signal?.throwIfAborted();

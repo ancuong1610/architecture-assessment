@@ -1,17 +1,19 @@
 const { askCodexFocus } = require('./codex-focus.cjs');
-const { buildHarnessPacket, attachHarnessDraft } = require('./harness-bridge.cjs');
+const { buildHarnessPacket, attachHarnessDraft, chatTargets } = require('./harness-bridge.cjs');
 const { listCodexSessions } = require('./codex-sessions.cjs');
 
 async function draftArchitecture(vscode, graph, opts) {
   const { isCurrent, storageDirectory } = opts;
-  const question = await vscode.window.showInputBox({ title: 'Draft for the active Codex chat',
-    prompt: 'Review the brief in your chosen Codex chat before sending.',
+  const [target] = chatTargets(vscode);
+  const chat = target ? `${target.name} chat` : 'coding agent chat';
+  const question = await vscode.window.showInputBox({ title: `Draft for your ${chat}`,
+    prompt: `Review the brief in your ${chat} before sending.`,
     placeHolder: graph.history ? 'What should the coding agent explain on this revision?' : 'What should the coding agent explain on this map?',
     validateInput: value => !value.trim() || value.length > 1_000 ? 'Enter a question of 1 to 1,000 characters.' : undefined });
   if (!question?.trim() || !isCurrent()) return;
   const packet = buildHarnessPacket(graph, question.trim(), opts);
-  const attached = await attachHarnessDraft(vscode, packet, storageDirectory, { isCurrent });
-  const notice = attached ? 'Draft opened. Check for the brief in your selected Codex chat.' : 'The Codex draft could not be attached.';
+  const attached = target && await attachHarnessDraft(vscode, packet, storageDirectory, { isCurrent, target });
+  const notice = attached ? `Draft opened. Check for the brief in your ${chat}.` : `The draft could not be attached to your ${chat}.`;
   if (isCurrent() && await vscode.window.showInformationMessage(notice, 'Copy draft') === 'Copy draft' && isCurrent()) {
     await vscode.env.clipboard.writeText(packet);
   }

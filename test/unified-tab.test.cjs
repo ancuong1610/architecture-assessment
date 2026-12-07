@@ -976,3 +976,17 @@ test('an explanation file placed for the key is checked again before it is shown
   await tab.receive({ type: 'unified-explain', expanded: [], fingerprint });
   assert.equal(reads[1], undefined);
 });
+
+test('when the request cannot be placed in the agent chat, the user is told before the CLI runs', async t => {
+  const notes = [];
+  const run = async () => ({ eli5: [], sentences: [], gaps: [], names: [] });
+  const { tab, ready, write, messages, vscode } = await fixture(t, undefined, undefined, undefined,
+    { runEngine: run, askAgent: async () => ({ via: 'unavailable', reason: 'attach', agent: 'Claude Code' }), storageDirectory: '/storage' });
+  vscode.window.showInformationMessage = async message => { notes.push(message); };
+  vscode.window.showWarningMessage = async () => 'Explain';
+  await write(analysisPath, analysis);
+  await ready();
+  const { analysisFingerprint, modelFingerprint } = messages.at(-1);
+  await tab.receive({ type: 'unified-explain', fingerprint: { analysisFingerprint, modelFingerprint } });
+  assert.match(notes.join(' '), /could not be placed in the Claude Code chat/);
+});

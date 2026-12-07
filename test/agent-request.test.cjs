@@ -58,7 +58,10 @@ test('cancel while waiting stops at once and ignores a late result', async () =>
   assert.equal(calls.reads, 1);
 });
 
-test('an attachment that fails is reported as unavailable so the caller can fall back', async () => {
+test('a request that cannot be placed in the chat says so, so the caller can tell the user before using the CLI', async () => {
   const { options } = harness({ attach: false });
-  assert.deepEqual(await askAgent(options), { via: 'unavailable' });
+  const answer = await askAgent(options);
+  assert.equal(answer.via, 'unavailable');
+  assert.equal(answer.reason, 'attach');
+  assert.equal(answer.agent, 'Claude Code');
 });

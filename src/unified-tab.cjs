@@ -478,8 +478,8 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
 
   // The connected coding agent explains first: the facts on screen go to a request file, the agent reads them
   // through MCP and posts its answer back. Undefined when no agent can take it, so the CLI runs instead.
-  async function explainWithAgent(options, fingerprint, signal, status) {
-    const { level, facts, boxes } = levelFacts(latest.message.model, options);
+  async function explainWithAgent(model, options, fingerprint, signal, status) {
+    const { level, facts, boxes } = levelFacts(model, options);
     if (!facts.length) throw new Error('This level has no facts to explain.');
     const requestKey = levelKey(fingerprint, options);
     const startedAt = Date.now();
@@ -506,7 +506,12 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
       },
       onWaiting: target => status('waiting-agent', { agent: target.name, startedAt })
     });
-    if (answer.via === 'unavailable') return undefined;
+    if (answer.via === 'unavailable') {
+      if (answer.reason === 'attach' && !signal.aborted) {
+        vscode.window.showInformationMessage(`The request could not be placed in the ${answer.agent} chat, so the CLI is used instead.`);
+      }
+      return undefined;
+    }
     if (!answer.result) return { timeout: answer.agent };
     const { eli5, sentences, gaps, names, dropped } = answer.result;
     return { reply: { via: 'agent', engine: answer.agent, level, eli5, sentences, gaps, names, dropped, fingerprint,
@@ -549,7 +554,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     const status = (state, extra = {}) => { if (!disposed) return post({ type: 'unified-explain-status', state, key, ...extra }); };
     try {
       const options = { scope, selected, expanded: open, docStructure: unified.docStructure, intent: unified.intent };
-      const viaAgent = message.cli === true ? undefined : await explainWithAgent(options, fingerprint, signal, status);
+      const viaAgent = message.cli === true ? undefined : await explainWithAgent(unified.model, options, fingerprint, signal, status);
       if (viaAgent?.timeout) return void await status('timeout', { agent: viaAgent.timeout });
       if (viaAgent?.reply) {
         const reply = { type: 'unified-explain', key, ...viaAgent.reply };
