@@ -118,3 +118,52 @@ test('a project that is already connected is not offered', async () => {
   await offerAgentLink(context, { ask: async () => { asked++; }, connect: async () => {} });
   assert.equal(asked, 0);
 });
+
+const fsp = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const { agentConnected } = require('../src/agent-link.cjs');
+
+async function heartbeat(t, value) {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'agent-link-'));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  if (value) {
+    await fsp.mkdir(path.join(dir, '.architecture-assessment'));
+    await fsp.writeFile(path.join(dir, '.architecture-assessment', 'agent.json'), JSON.stringify(value));
+  }
+  return dir;
+}
+
+const MINUTE = 60 * 1000;
+
+test('a live agent that called recently is connected', async t => {
+  const now = 100 * MINUTE;
+  const dir = await heartbeat(t, { pid: 42, client: 'claude-code', startedAt: now - 60 * MINUTE, lastCallAt: now - 2 * MINUTE });
+  assert.deepEqual(await agentConnected(dir, { now: () => now, alive: pid => pid === 42 }), { connected: true, client: 'claude-code' });
+});
+
+test('a freshly started agent counts as connected before its first tool call', async t => {
+  const now = 100 * MINUTE;
+  const dir = await heartbeat(t, { pid: 42, client: 'codex', startedAt: now - MINUTE, lastCallAt: null });
+  assert.equal((await agentConnected(dir, { now: () => now, alive: () => true })).connected, true);
+});
+
+test('a dead agent process is not connected', async t => {
+  const now = 100 * MINUTE;
+  const dir = await heartbeat(t, { pid: 42, client: 'claude-code', startedAt: now, lastCallAt: now });
+  assert.deepEqual(await agentConnected(dir, { now: () => now, alive: () => false }), { connected: false, client: null });
+});
+
+test('a heartbeat older than ten minutes is not connected', async t => {
+  const now = 100 * MINUTE;
+  const dir = await heartbeat(t, { pid: 42, client: 'claude-code', startedAt: now - 30 * MINUTE, lastCallAt: now - 11 * MINUTE });
+  assert.equal((await agentConnected(dir, { now: () => now, alive: () => true })).connected, false);
+});
+
+test('no heartbeat file or a corrupt one is not connected', async t => {
+  const dir = await heartbeat(t);
+  assert.equal((await agentConnected(dir, { alive: () => true })).connected, false);
+  await fsp.mkdir(path.join(dir, '.architecture-assessment'));
+  await fsp.writeFile(path.join(dir, '.architecture-assessment', 'agent.json'), '{nope');
+  assert.equal((await agentConnected(dir, { alive: () => true })).connected, false);
+});

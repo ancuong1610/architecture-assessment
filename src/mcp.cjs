@@ -16,6 +16,7 @@ const { resolveTarget, assertKnownRef, compareRefs, comparisonCommits } = requir
 const { modelAt } = require('./model-at.cjs');
 const { claimStrength } = require('./model-diff.cjs');
 const { validateSummary, sentenceSchema, GIT_FOCUS_FILE, SUMMARY_FILE, writeBranchArtifact } = require('./branch-summary.cjs');
+const { HEARTBEAT_FILE } = require('./agent-link.cjs');
 
 const LIMIT = 200;
 const DETAIL_LIMIT = 12;
@@ -775,6 +776,8 @@ async function dispatch(root, session, line) {
   if (id !== null && typeof id !== 'string' && !Number.isFinite(id)) return rpcError(null, -32600, 'Invalid Request');
   let result;
   if (method === 'initialize') {
+    session.client = typeof params?.clientInfo?.name === 'string' ? params.clientInfo.name.slice(0, 80) : null;
+    await beat(root, session);
     result = { protocolVersion: '2025-06-18', capabilities: { tools: {} },
       serverInfo: { name: 'architecture-assessment', version: require('../package.json').version } };
   } else if (method === 'tools/list') {
@@ -782,14 +785,22 @@ async function dispatch(root, session, line) {
   } else if (method === 'tools/call') {
     if (!object(params) || typeof params.name !== 'string') return rpcError(id, -32602, 'Invalid params');
     result = await callTool(root, session, params);
+    session.lastCallAt = Date.now();
+    await beat(root, session);
   } else {
     return rpcError(id, -32601, 'Method not found');
   }
   return { jsonrpc: '2.0', id, result };
 }
 
+// Lets the extension see that a coding agent is connected. Best effort: a failed write never fails a request.
+async function beat(root, session) {
+  await writeBranchArtifact(root, HEARTBEAT_FILE, { pid: process.pid, client: session.client ?? null,
+    startedAt: session.startedAt, lastCallAt: session.lastCallAt ?? null }).catch(() => {});
+}
+
 async function serve(root, input = process.stdin, output = process.stdout) {
-  const session = {};
+  const session = { startedAt: Date.now() };
   const reader = readline.createInterface({ input, crlfDelay: Infinity });
   for await (const line of reader) {
     const response = await dispatch(root, session, line);

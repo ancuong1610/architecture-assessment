@@ -830,3 +830,20 @@ test('MCP shows README-only changes and limits unanalysed file details', { timeo
   assert.deepEqual(compare.unmappedGroups, diff.summary.unmappedGroups);
   await server.close();
 });
+
+test('the server records a heartbeat with the agent name, refreshed by tool calls', async t => {
+  const { root } = fixture(t);
+  const server = client(t, root);
+  const file = path.join(root, '.architecture-assessment', 'agent.json');
+  await server.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: '2' } });
+  const first = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(first.client, 'claude-code');
+  assert.equal(Number.isInteger(first.pid), true);
+  assert.notEqual(first.pid, process.pid);
+  assert.equal(first.lastCallAt, null);
+  await server.call('get_overview');
+  const second = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(second.startedAt, first.startedAt);
+  assert.ok(second.lastCallAt >= first.startedAt);
+  await server.close();
+});

@@ -1,6 +1,8 @@
 'use strict';
 
 const { execFile } = require('node:child_process');
+const fs = require('node:fs/promises');
+const path = require('node:path');
 const { findTool } = require('./engine-select.cjs');
 
 const SERVER = 'architecture';
@@ -8,6 +10,31 @@ const STATE_KEY = 'agentLink.cliPath';
 const ENGINE_VARIABLE = 'ARCHITECTURE_ASSESSMENT_CODEBOARDING_ENGINE';
 const AGENTS = ['claude', 'codex'];
 const NAMES = { claude: 'Claude Code', codex: 'Codex' };
+const HEARTBEAT_FILE = '.architecture-assessment/agent.json';
+const FRESH = 10 * 60 * 1000;
+
+function processAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+}
+
+// Connected = the MCP server process is alive and started or answered within the last ten minutes.
+async function agentConnected(root, { now = Date.now, alive = processAlive } = {}) {
+  const none = { connected: false, client: null };
+  let beat;
+  try {
+    beat = JSON.parse(await fs.readFile(path.join(root, HEARTBEAT_FILE), 'utf8'));
+  } catch {
+    return none;
+  }
+  if (!Number.isInteger(beat?.pid) || beat.pid <= 0 || !alive(beat.pid)) return none;
+  const recent = [beat.startedAt, beat.lastCallAt].some(time => Number.isFinite(time) && now() - time < FRESH);
+  return recent ? { connected: true, client: typeof beat.client === 'string' ? beat.client : null } : none;
+}
 
 // Inside VS Code the extension host runs on Electron; it behaves as Node only with this variable.
 const electronEnv = () => process.versions.electron ? ['ELECTRON_RUN_AS_NODE=1'] : [];
@@ -87,5 +114,5 @@ async function offerAgentLink(context, { ask, connect }) {
   if (answer === 'Connect') await connect();
 }
 
-module.exports = { registrationCommands, connectAgents, ensureAgentLink, offerAgentLink, manualCommand, NAMES, STATE_KEY,
+module.exports = { agentConnected, HEARTBEAT_FILE, registrationCommands, connectAgents, ensureAgentLink, offerAgentLink, manualCommand, NAMES, STATE_KEY,
   SERVER };
