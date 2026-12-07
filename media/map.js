@@ -5,8 +5,7 @@ const vscode = acquireVsCodeApi()
 const app = document.querySelector('#app')
 const remembered = vscode.getState() || {}
 const startView = app?.dataset.startView
-const engineName = app?.dataset.engine === 'claude' ? 'Claude' : 'Codex'
-const tabs = [['overview', 'Project'], ['architecture', 'Architecture'], ['git', 'Git'], ['agent', 'Ask ' + engineName]]
+const tabs = [['overview', 'Project'], ['architecture', 'Architecture'], ['git', 'Git']]
 const availableViews = new Set(tabs.map(([id]) => id))
 if (['assessment', 'review'].includes(startView)) availableViews.add(startView)
 const state = {
@@ -439,9 +438,6 @@ function render() {
     case 'assessment':
       renderAssessment()
       break
-    case 'agent':
-      renderAgent()
-      break
   }
 }
 
@@ -454,19 +450,6 @@ function publishUnifiedSelection(ids) {
   if (state.snapshot?.intent) {
     send('map-selection', { fingerprint: state.snapshot.fingerprint, ids: runtimeSelection(ids) })
   }
-}
-
-function renderAgent() {
-  const actions = element('div', 'actions')
-  const box = architecture.selection()
-  actions.append(button('Enter a question', () => send('ask-codex'), 'button primary'),
-    ...(engineName === 'Codex' ? [button('Continue Codex chat', () => send('continue-codex'))] : []),
-    button('Draft for coding agent', () => send('draft-in-harness', {
-      nodeIds: unifiedView?.hasModel() ? runtimeSelection(unifiedView.selection())
-        : box ? [box] : state.selectedIds.size ? [...state.selectedIds] : [state.scope].filter(Boolean)
-    })),
-    ...(engineName === 'Codex' ? [button('Codex sidebar', () => send('open-codex-sidebar'))] : []))
-  app.append(panelHeading('Ask ' + engineName, `Ask a question about the current architecture. ${engineName} returns an explanation alongside a focused map.`, actions))
 }
 
 function renderProject() {

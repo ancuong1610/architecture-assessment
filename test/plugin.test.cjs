@@ -190,3 +190,11 @@ test('a stalled analyzer exits silently within 20 seconds and logs the timeout',
   assert.ok(performance.now() - start < 20000);
   assert.match(fs.readFileSync(state('hook.log'), 'utf8'), /UserPromptSubmit: Hook timed out\./);
 });
+
+test('the extension no longer offers an Ask command; Connect Coding Agent replaces it', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+  const commands = manifest.contributes.commands.map(entry => entry.command);
+  assert.equal(commands.includes('architectureAssessment.askCodex'), false);
+  assert.ok(commands.includes('architectureAssessment.connectAgent'));
+  assert.doesNotMatch(JSON.stringify(manifest.contributes), /Ask Codex/);
+});

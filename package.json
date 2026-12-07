@@ -50,7 +50,7 @@
           "type": "string",
           "default": "codex",
           "scope": "machine",
-          "description": "Command or absolute executable path for the Codex CLI used by Ask Codex and intent claim extraction."
+          "description": "Command or absolute executable path for the Codex CLI used for AI summaries and intent claim extraction."
         },
         "architectureAssessment.claimsEngine": {
           "type": "string",
@@ -138,11 +138,6 @@
       {
         "command": "architectureAssessment.connectAgent",
         "title": "Connect Coding Agent",
-        "category": "Architecture Assessment"
-      },
-      {
-        "command": "architectureAssessment.askCodex",
-        "title": "Ask About the Architecture",
         "category": "Architecture Assessment"
       },
       {

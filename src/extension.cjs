@@ -20,7 +20,7 @@ const { progressMessage, runCodeBoarding, setEngineResolver, validateEngine } = 
 const { ensureEngine, managedEngineDirectory, resetEngine } = require('./engine-setup.cjs');
 const agentLink = require('./agent-link.cjs');
 const { GIT_FOCUS_FILE } = require('./branch-summary.cjs');
-const { askArchitecture, draftArchitecture, openCodexSidebar } = require('./codex-view.cjs');
+const { askArchitecture } = require('./codex-view.cjs');
 const { selectEngine } = require('./engine-select.cjs');
 const { buildSystemModel } = require('./architect.cjs');
 const { MODEL_PATH } = require('./system-model.cjs');
@@ -358,8 +358,7 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
   const unified = mode === 'map';
   if (mode === 'compare' && !rendererAssets) throw new Error('Comparison requires installed CodeBoarding 0.14.3.');
   const { engine: askEngine } = await selectEngine(vscode, folder.uri);
-  const askName = askEngine === 'claude' ? 'Claude' : 'Codex';
-  const title = { guide: 'Project Guide', assessment: 'Evidence and Requirements', review: 'Change Review', agent: 'Ask ' + askName }[mode] ?? 'Architecture Assessment';
+  const title = { guide: 'Project Guide', assessment: 'Evidence and Requirements', review: 'Change Review' }[mode] ?? 'Architecture Assessment';
   const panel = vscode.window.createWebviewPanel('architectureAssessment', title,
     vscode.ViewColumn.Active, {
       enableScripts: true,
@@ -392,7 +391,6 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
     openGuide: () => openPanel(context, 'guide', folder),
     openPullRequests: () => openPullRequestDashboard(vscode, context),
     openHistory: () => openHistory(context, folder),
-    openAgent: () => openPanel(context, 'agent', folder),
     openReview: () => openPanel(context, 'review', folder, base) });
   const gitTab = bridge ? undefined : createGitTab({ root, panel, vscode, folderUri: folder.uri,
     storageDirectory: context.globalStorageUri.fsPath, onShowArchitecture: showBranchArchitecture });
@@ -833,37 +831,11 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
         case 'open-history':
           await openHistory(context, folder);
           break;
-        case 'open-codex-sidebar':
-          await openCodexSidebar(vscode);
-          break;
-        case 'draft-in-harness': {
-          if (!current || active || officialRun || harnessDraftOpen) break;
-          if (analysisDocument) throw new Error('Import the saved CodeBoarding export before drafting for the coding agent.');
-          const selected = current;
-          const fileNodes = new Map(selected.nodes.filter(node => node.kind === 'file').map(node => [node.file, node.id]));
-          const nodeIds = (Array.isArray(message.nodeIds) ? message.nodeIds : []).flatMap(id => {
-            const box = selected.system?.nodes.find(node => node.id === id);
-            return box ? [...new Set(box.code.map(file => fileNodes.get(file)).filter(Boolean))].slice(0, 12) : [id];
-          });
-          harnessDraftOpen = true;
-          try {
-            await draftArchitecture(vscode, selected, { root, base, importFile,
-              cliPath: path.join(context.extensionPath, 'bin', 'assessment.cjs'), storageDirectory: context.globalStorageUri.fsPath,
-              nodeIds, isCurrent: () => ready && !active && current === selected });
-          } finally {
-            harnessDraftOpen = false;
-          }
-          break;
-        }
-        case 'ask-codex':
-        case 'continue-codex':
         case 'explain': {
-          // With a unified map on screen the answer is grounded in that map, not in the older snapshot graph.
-          const grounded = message.type === 'explain' ? undefined : unifiedTab?.askContext();
-          if ((!current && !grounded) || active || officialRun || agentRun || systemRun) break;
+          if (!current || active || officialRun || agentRun || systemRun) break;
           const graph = current;
-          const box = message.type === 'explain' && graph?.system?.nodes.find(node => node.id === message.id);
-          if (message.type === 'explain' && !box) break;
+          const box = graph?.system?.nodes.find(node => node.id === message.id);
+          if (!box) break;
           let api = vscode;
           if (box) {
             const file = box.code?.[0];
@@ -874,20 +846,11 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
             } };
           }
           const choice = await selectEngine(vscode, folder.uri);
-          if (choice.engine === 'claude' && message.type === 'continue-codex') break;
           const controller = new AbortController();
           agentRun = controller;
           try {
-            const focus = await askArchitecture(api, graph, controller, undefined, undefined, message.type === 'continue-codex' ? root : undefined,
-              choice, grounded);
-            if (focus && !controller.signal.aborted && grounded) {
-              const latest = unifiedTab?.askContext();
-              if (latest?.analysisFingerprint === focus.analysisFingerprint && latest.modelFingerprint === focus.modelFingerprint) {
-                await panel.webview.postMessage({ type: 'agent-focus', focus });
-              } else {
-                vscode.window.showInformationMessage('The map changed during the run. Ask again to use the latest map.');
-              }
-            } else if (focus && !controller.signal.aborted && !active && graph.fingerprint === current?.fingerprint) {
+            const focus = await askArchitecture(api, graph, controller, undefined, undefined, undefined, choice);
+            if (focus && !controller.signal.aborted && !active && graph.fingerprint === current?.fingerprint) {
               current = { ...current, focus };
               await panel.webview.postMessage({ type: 'agent-focus', focus });
             } else if (focus && !controller.signal.aborted) {
@@ -961,7 +924,7 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
     systemRun?.abort();
     worker?.terminate();
   });
-  const startView = { guide: 'overview', assessment: 'assessment', review: 'review', agent: 'agent' }[mode] ?? 'architecture';
+  const startView = { guide: 'overview', assessment: 'assessment', review: 'review' }[mode] ?? 'architecture';
   panel.webview.html = rendererAssets ? boardingPage(panel.webview, rendererAssets, vscode) :
     page(panel.webview, context.extensionUri, startView, unified, askEngine);
   if (mode === 'compare' && !base) await compare();
@@ -1043,7 +1006,6 @@ function activateFull(context) {
     register('architectureAssessment.open', 'map'),
     register('architectureAssessment.openAssessment', 'assessment'),
     register('architectureAssessment.openProjectGuide', 'guide'),
-    register('architectureAssessment.askCodex', 'agent'),
     vscode.commands.registerCommand('architectureAssessment.connectAgent', () => connectCodingAgent(context).catch(error =>
       vscode.window.showErrorMessage('Architecture Assessment: ' + error.message))),
     vscode.commands.registerCommand('architectureAssessment.extractClaims', folder => extractWorkspaceClaims(folder).catch(error =>

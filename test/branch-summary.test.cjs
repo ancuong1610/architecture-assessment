@@ -5,7 +5,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const test = require('node:test');
 const { localGit } = require('../src/architecture-history.cjs');
-const { summaryInput, validateSummary, summariseWithEngine, waitForAgentSummary } = require('../src/branch-summary.cjs');
+const { summaryInput, validateSummary, summariseWithEngine, readAgentSummary } = require('../src/branch-summary.cjs');
 const { createCompareRepo, EXPECTED } = require('./fixtures/git-compare.cjs');
 
 const id = 'box:api';
@@ -89,18 +89,13 @@ test('opted-in code is limited to selected committed file hunks and 6 KiB', asyn
   assert.ok(Buffer.byteLength(input.code) > 6000 && Buffer.byteLength(input.code) <= 6144);
 });
 
-test('agent polling expires at five minutes and ignores artifacts from an earlier comparison', async () => {
+test('an agent summary counts only for this comparison and only when posted after the request', async () => {
   const started = 1000;
-  let time = started;
-  let polls = 0;
-  const timings = { started, now: () => time, sleep: async ms => { time += ms; } };
-  const old = { branch: compare.branch, base: compare.base, head: compare.head, comparedAt: started - 1,
-    sentences: [{ text: 'Old summary.', refs: [id] }] };
-  const timeout = await waitForAgentSummary('/fixture', compare, { ...timings, read: async () => { polls++; return old; } });
-  assert.equal(timeout, undefined);
-  assert.equal(time - started, 5 * 60 * 1000);
-  assert.equal(polls, 300);
-  time = started;
-  const ready = await waitForAgentSummary('/fixture', compare, { ...timings, read: async () => ({ ...old, comparedAt: time }) });
-  assert.equal(ready.sentences[0].ai, true);
+  const posted = { branch: compare.branch, base: compare.base, head: compare.head, comparedAt: started,
+    sentences: [{ text: 'New summary.', refs: [id] }] };
+  const read = value => async () => value;
+  assert.equal(await readAgentSummary('/fixture', compare, started, read({ ...posted, comparedAt: started - 1 })), undefined);
+  assert.equal(await readAgentSummary('/fixture', compare, started, read({ ...posted, head: 'f'.repeat(40) })), undefined);
+  assert.equal(await readAgentSummary('/fixture', compare, started, read(undefined)), undefined);
+  assert.equal((await readAgentSummary('/fixture', compare, started, read(posted))).sentences[0].ai, true);
 });

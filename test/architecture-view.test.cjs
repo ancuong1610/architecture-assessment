@@ -164,10 +164,10 @@ test('legacy focus, Last turn and imported snapshots can replace the visible uni
   assert.ok(btn('Use local map'));
 });
 
-test('tabs are Project, Architecture, Git, Ask Codex and History link and omit retired perspectives', async () => {
+test('tabs are Project, Architecture, Git and History link; the Ask tab is gone (the coding agent uses MCP)', async () => {
   const { app, btn, byClass, messages } = await mount({ intent: {}, review: {}, focus: { nodes: [frontend.id] } },
     { remembered: { tab: 'focus' } });
-  assert.deepEqual(byClass('tab').map(tab => tab.textContent), ['Project', 'Architecture', 'Git', 'Ask Codex']);
+  assert.deepEqual(byClass('tab').map(tab => tab.textContent), ['Project', 'Architecture', 'Git']);
   assert.equal(btn('Architecture').attributes['aria-current'], 'page');
   btn('Architecture history').click();
   assert.equal(messages.at(-1).type, 'open-history');
@@ -455,13 +455,13 @@ test('double-click drills into children and Back, Forward, breadcrumb and keyboa
   assert.deepEqual(messages.at(-1), { type: 'open-code', path: main.code[0] });
 });
 
-test('Back and Forward preserve a three-level drill across Project and Ask Codex tabs', async () => {
+test('Back and Forward preserve a three-level drill across Project and Git tabs', async () => {
   const { btn, card, doubleClick, snapshot } = await mount();
   for (const node of [frontend, apps, customer]) doubleClick(node.id);
   assert.ok(card(main.id));
   btn('Project').click();
   snapshot({});
-  btn('Ask Codex').click();
+  btn('Git').click();
   btn('Architecture').click();
   assert.ok(card(main.id));
   btn('Back').click();

@@ -64,8 +64,7 @@ ${exportComparison ? `
   <button type="button" id="assessment-guide">Project guide and evidence</button>
   <button type="button" id="assessment-review">Review changes</button>
   <button type="button" id="assessment-prs">Pull requests</button>
-  <button type="button" id="assessment-history">Architecture history</button>
-  <button type="button" id="assessment-agent">Ask Codex</button>`}
+  <button type="button" id="assessment-history">Architecture history</button>`}
 </nav>
 <div id="root"></div>
 <script nonce="${nonce}">
@@ -107,7 +106,7 @@ document.getElementById('assessment-guide').addEventListener('click', () => wind
 document.getElementById('assessment-review').addEventListener('click', () => window.vscode.postMessage({type:'open-review'}));
 document.getElementById('assessment-prs').addEventListener('click', () => window.vscode.postMessage({type:'open-pull-requests'}));
 document.getElementById('assessment-history').addEventListener('click', () => window.vscode.postMessage({type:'open-history'}));
-document.getElementById('assessment-agent').addEventListener('click', () => window.vscode.postMessage({type:'open-agent'}));`}
+`}
 </script>
 </body>
 </html>`;
@@ -185,9 +184,6 @@ function renderBridge(panel, vscode, actions) {
         break;
       case 'open-history':
         await actions.openHistory?.();
-        break;
-      case 'open-agent':
-        await actions.openAgent?.();
         break;
       case 'run-analysis':
       case 'refresh-analysis':

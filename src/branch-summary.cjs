@@ -2,10 +2,8 @@
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { setTimeout: delay } = require('node:timers/promises');
 const { localGit } = require('./architecture-history.cjs');
 const { runEngine } = require('./extract.cjs');
-const { attachHarnessDraft } = require('./harness-bridge.cjs');
 const { claimStrength } = require('./model-diff.cjs');
 const { ensureAssessmentIgnored, assessmentTemporary } = require('./repository-hygiene.cjs');
 const { localFile, readJson } = require('./snapshot.cjs');
@@ -14,7 +12,6 @@ const SUMMARY_FILE = '.architecture-assessment/branch-summary.json';
 const GIT_FOCUS_FILE = '.architecture-assessment/git/focus.json';
 const ARTIFACT_LIMIT = 128 * 1024;
 const CODE_LIMIT = 6 * 1024;
-const AGENT_TIMEOUT = 5 * 60 * 1000;
 const SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const sentenceSchema = {
   type: 'object', additionalProperties: false, required: ['text', 'refs'], properties: {
@@ -109,10 +106,6 @@ function agentSummaryPacket(compare) {
   ].join('\n');
 }
 
-async function requestAgentSummary(compare, { vscode, storageDirectory, isCurrent }) {
-  return attachHarnessDraft(vscode, agentSummaryPacket(compare), storageDirectory, { isCurrent });
-}
-
 // The summary an agent posted for exactly this comparison since `started`, validated; else undefined.
 async function readAgentSummary(root, compare, started, read = readBranchArtifact) {
   const result = await read(root, SUMMARY_FILE);
@@ -146,20 +139,6 @@ async function readBranchArtifact(root, relative) {
   if (file) return readJson(file, ARTIFACT_LIMIT).catch(() => undefined);
 }
 
-async function waitForAgentSummary(root, compare, { started, signal, read = readBranchArtifact, now = Date.now, sleep = delay }) {
-  const deadline = started + AGENT_TIMEOUT;
-  while (now() < deadline) {
-    signal?.throwIfAborted();
-    const result = await read(root, SUMMARY_FILE);
-    signal?.throwIfAborted();
-    if (now() >= deadline) break;
-    if (result?.branch === compare.branch && result.base === compare.base && result.head === compare.head &&
-        result.comparedAt >= started && Array.isArray(result.sentences)) return validateSummary(result, compare);
-    await sleep(Math.min(1000, deadline - now()), undefined, { signal });
-  }
-  return undefined;
-}
-
-module.exports = { summaryInput, validateSummary, summariseWithEngine, requestAgentSummary, waitForAgentSummary, agentSummaryPacket,
+module.exports = { summaryInput, validateSummary, summariseWithEngine, agentSummaryPacket,
   readAgentSummary, sentenceSchema,
   GIT_FOCUS_FILE, SUMMARY_FILE, writeBranchArtifact, readBranchArtifact, SHA, flowKey };
