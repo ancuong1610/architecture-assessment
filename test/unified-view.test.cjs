@@ -2756,3 +2756,38 @@ test('the legend lists the box kinds and arrow kinds present in the view with th
   assert.equal(counts('arrows'), 'HTTP 2 · DB 1');
   assert.ok(!/LLM/.test(counts('arrows')), 'a kind that is not in the view is not listed');
 });
+
+// Proof under the claim: an opened fact sits right below the claim that cited it, not at the end of the section.
+test('an opened citation appears directly under the claim it belongs to, for the short answer, the statements and the gaps', async t => {
+  const web = webview({ t });
+  const app = { ...box('App'), source: 'runtime', kind: 'app' };
+  web.view.receive({ type: 'unified', model: modelFor([app]), analysisFingerprint: 'a', modelFingerprint: 'm' });
+  await web.settled();
+  const facts = [1, 2, 3].map(n => ({ id: 'f' + n, kind: 'box', text: 'Fact text ' + n, refs: ['App'],
+    cite: { file: `src/f${n}.js`, line: n } }));
+  web.view.receive(explainResult(JSON.stringify([null, null, []]), { facts,
+    eli5: [{ text: 'Short claim.', refs: ['f1'], ai: true }],
+    sentences: [{ text: 'First statement.', refs: ['f1'], ai: true }, { text: 'Second statement.', refs: ['f2'], ai: true }],
+    gaps: [{ text: 'A gap.', refs: ['f3'], ai: true }] }));
+  const block = web.container.querySelector('.unified-explain');
+  const after = el => el.parentElement.children[el.parentElement.children.indexOf(el) + 1];
+  const factOf = claim => [claim, after(claim)].find(el => el?.classList.contains('unified-explain-fact')) ??
+    claim.querySelector('.unified-explain-fact');
+  const [first, second] = block.querySelectorAll('.unified-explain-sentence');
+  second.querySelector('.unified-explain-ref').dispatch('click');
+  assert.match(after(second).text, /Fact 2 · Fact text 2/);
+  assert.ok(after(second).classList.contains('unified-explain-fact'));
+  assert.equal(factOf(first).hidden, true, 'a claim whose citation is closed shows no fact');
+  assert.ok(byText(after(second), 'src/f2.js:2'), 'the source of the fact sits with the fact');
+  // Opening another claim closes the first one and opens its own fact under it.
+  const short = block.querySelector('.unified-explain-eli5');
+  short.querySelector('.unified-explain-ref').dispatch('click');
+  assert.match(after(short).text, /Fact 1 · Fact text 1/);
+  assert.equal(after(second).hidden, true);
+  const gap = block.querySelector('.unified-doc-claim');
+  gap.querySelector('.unified-explain-ref').dispatch('click');
+  assert.match(gap.querySelector('.unified-explain-fact').text, /Fact 3 · Fact text 3/);
+  assert.equal(after(short).hidden, true);
+  // Nothing is collected at the bottom of the block any more.
+  assert.equal(block.children.filter(el => el.classList.contains('unified-explain-fact') && !el.hidden).length, 0);
+});

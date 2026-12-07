@@ -2212,10 +2212,16 @@
     block.append(element('h3', 'unified-panel-heading', `AI summary · ${result.engine} · from ${result.facts.length} facts`));
     parent.append(block);
     const facts = new Map(result.facts.map(fact => [fact.id, fact]));
-    const detail = element('div', 'unified-explain-fact');
-    detail.hidden = true;
-    const showFact = fact => {
-      detail.hidden = false;
+    // Every claim owns the place where its opened fact shows, directly under it; one is open at a time.
+    const details = [];
+    const factFor = () => {
+      const detail = element('div', 'unified-explain-fact');
+      detail.hidden = true;
+      details.push(detail);
+      return detail;
+    };
+    const showFact = (fact, detail) => {
+      for (const other of details) other.hidden = other !== detail;
       detail.replaceChildren(element('p', 'unified-panel-note', `Fact ${fact.id.replace(/^f/, '')} · ${fact.text}`));
       if (fact.cite) {
         const { file, line } = fact.cite;
@@ -2225,12 +2231,12 @@
       explain.focusFact(fact);
     };
     const citationLimit = 3;
-    const refs = (parent, ids) => {
+    const refs = (parent, ids, detail) => {
       const cited = ids.filter(id => facts.has(id));
       const addRef = id => {
         const fact = facts.get(id);
         const ref = element('sup', 'unified-explain-sup');
-        const link = button(id.replace(/^f/, ''), () => showFact(fact), 'unified-panel-link unified-explain-ref');
+        const link = button(id.replace(/^f/, ''), () => showFact(fact, detail), 'unified-panel-link unified-explain-ref');
         link.setAttribute('aria-label', `Evidence ${id.replace(/^f/, '')}: ${fact.text}`);
         link.title = fact.text;
         ref.append(link);
@@ -2252,29 +2258,32 @@
       'The map changed after this summary was written. Explain again to refresh it.'));
     if (result.eli5?.length) {
       const short = element('p', 'unified-explain-eli5', 'In short: ');
+      const shortFact = factFor();
       for (const item of result.eli5) {
         short.append(element('span', '', item.text + ' '));
-        refs(short, item.refs);
+        refs(short, item.refs, shortFact);
       }
-      block.append(short);
+      block.append(short, shortFact);
     }
     if (!result.sentences.length) block.append(element('p', 'unified-panel-note', 'No supported statements were returned.'));
     for (const sentence of result.sentences) {
       const paragraph = element('p', 'unified-explain-sentence', sentence.text);
-      refs(paragraph, sentence.refs);
-      block.append(paragraph);
+      const detail = factFor();
+      refs(paragraph, sentence.refs, detail);
+      block.append(paragraph, detail);
     }
     if (result.gaps.length) {
       block.append(element('h4', 'unified-doc-heading', 'Not established by the evidence:'));
       const list = element('ul', 'unified-doc-list');
       for (const gap of result.gaps) {
         const item = element('li', 'unified-doc-claim', gap.text);
-        refs(item, gap.refs);
+        const detail = factFor();
+        refs(item, gap.refs, detail);
+        item.append(detail);
         list.append(item);
       }
       block.append(list);
     }
-    block.append(detail);
     if (result.dropped > 0) block.append(element('p', 'unified-panel-note',
       `${result.dropped} unsupported ${result.dropped === 1 ? 'statement was' : 'statements were'} removed.`));
     block.append(element('p', 'unified-panel-note', 'Generated from the facts above; verify before acting.'));
