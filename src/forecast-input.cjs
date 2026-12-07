@@ -56,18 +56,21 @@ function parseImports(file, content) {
   return [...new Set(seen.sort((a, b) => a[0] - b[0]).map(([, name]) => name))];
 }
 
-async function resolveRef(root, ref) {
+async function resolveRef(root, ref, signal) {
   if (typeof ref !== 'string' || !ref || ref.startsWith('-')) throw new Error(`Invalid git ref: ${String(ref)}`);
-  return (await localGit(root, ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`])).trim();
+  return (await localGit(root, ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`], { signal })).trim();
 }
 
 const tooLarge = error => error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || /maxBuffer/i.test(error?.message ?? '');
 
 // fileBuffer bounds the output of each per-file git call; a file beyond it is skipped, not fatal.
-async function forecastInput(root, { base: baseRef, head: headRef, fileBuffer = MAX_BUFFER }) {
-  const [base, head] = await Promise.all([resolveRef(root, baseRef), resolveRef(root, headRef)]);
-  const limit = { maxBuffer: fileBuffer };
-  const listing = await localGit(root, ['diff', '--name-status', '-z', '--no-renames', '--no-ext-diff', base, head, '--'], { maxBuffer: MAX_BUFFER });
+// Paths are relative to root, which may be a subfolder of the repository (--relative, and ./ for git show).
+async function forecastInput(root, { base: baseRef, head: headRef, fileBuffer = MAX_BUFFER, signal }) {
+  signal?.throwIfAborted();
+  const [base, head] = await Promise.all([resolveRef(root, baseRef, signal), resolveRef(root, headRef, signal)]);
+  const limit = { maxBuffer: fileBuffer, signal };
+  const listing = await localGit(root, ['diff', '--name-status', '-z', '--no-renames', '--no-ext-diff', '--relative', base, head, '--'],
+    { maxBuffer: MAX_BUFFER, signal });
   const changes = changedFilesFromNameStatus(listing).filter(file => ['doc', 'test'].includes(fileClass(file.path)));
   const docs = [];
   const tests = [];
@@ -75,12 +78,12 @@ async function forecastInput(root, { base: baseRef, head: headRef, fileBuffer = 
   for (const file of changes.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)) {
     const deleted = file.status === 'D';
     try {
-      const patch = deleted ? '' : await localGit(root, ['diff', '-U0', ...DIFF_FLAGS, base, head, '--', file.path], limit);
+      const patch = deleted ? '' : await localGit(root, ['diff', '-U0', ...DIFF_FLAGS, '--relative', base, head, '--', file.path], limit);
       const all = addedLines(patch);
       const entry = { path: file.path, status: file.status, added: all.slice(0, MAX_ADDED), ...(all.length > MAX_ADDED ? { truncated: true } : {}) };
       if (fileClass(file.path) === 'doc') docs.push(entry);
       else {
-        const content = deleted || !SHOWABLE.test(file.path) ? '' : await localGit(root, ['show', `${head}:${file.path}`], limit);
+        const content = deleted || !SHOWABLE.test(file.path) ? '' : await localGit(root, ['show', `${head}:./${file.path}`], limit);
         tests.push({ ...entry, imports: parseImports(file.path, content) });
       }
     } catch (error) {

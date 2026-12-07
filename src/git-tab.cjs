@@ -16,6 +16,7 @@ const { summariseWithEngine, readAgentSummary, GIT_FOCUS_FILE, readBranchArtifac
 const { readGraph } = require('./git-graph.cjs');
 const { runEngine } = require('./extract.cjs');
 const { runForecast } = require('./forecast.cjs');
+const { fileClass } = require('./forecast-input.cjs');
 const { forecastSchema } = require('./forecast-llm.cjs');
 
 // The unified map of the working tree, as the Architecture tab shows it. Undefined when it cannot be built.
@@ -276,6 +277,13 @@ function createGitTab({ root, panel, vscode, folderUri, onShowArchitecture }) {
     summaryRun = undefined;
   }
 
+  // The comparison lists at most FILE_LIMIT files; forecast evidence may cite a docs or test file past that limit.
+  async function changedDocOrTest(selected, file) {
+    if (typeof file !== 'string' || !['doc', 'test'].includes(fileClass(file))) return false;
+    const listed = await localGit(root, ['diff', '--name-only', '--no-renames', '--relative', selected.base, selected.head, '--', file]); // localGit passes --literal-pathspecs
+    return listed.split('\n').includes(file);
+  }
+
   async function openComparison(message) {
     const selected = lastCompare;
     if (message.type === 'git-open-diff') {
@@ -311,7 +319,9 @@ function createGitTab({ root, panel, vscode, folderUri, onShowArchitecture }) {
       throw new Error('Open evidence from the latest Git comparison.');
     }
     // Forecast evidence is a docs or test file the comparison changed, read at the head commit.
-    const known = message.type === 'git-open-file' ? side === 'head' && selected.changed.has(message.path) : selected.source[side].has(message.path);
+    const known = message.type === 'git-open-file'
+      ? side === 'head' && (selected.changed.has(message.path) || await changedDocOrTest(selected, message.path))
+      : selected.source[side].has(message.path);
     if (!known) throw new Error('Select evidence from the latest Git comparison.');
     const text = await readBaselineText(root, selected[side], message.path, { exactLocal: true });
     if (text === null) throw new Error('The committed source is unavailable as text.');

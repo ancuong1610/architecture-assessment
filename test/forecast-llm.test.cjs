@@ -88,3 +88,19 @@ test('the prompt caps its material at about 60,000 characters and says so', () =
   assert.match(prompt, /truncated/i);
   assert.equal(prompt, forecastPrompt(big, model, baselineForecast(big, model)));
 });
+
+test('forecastSchema is strict (every property required, no extra properties) so Codex --output-schema accepts it', () => {
+  const { forecastSchema } = require('../src/forecast-llm.cjs');
+  const objects = [];
+  const walk = node => {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'object' && !objects.includes(node)) objects.push(node);
+    for (const value of Object.values(node)) walk(value);
+  };
+  walk(forecastSchema);
+  assert.equal(objects.length, 4);
+  for (const object of objects) {
+    assert.equal(object.additionalProperties, false);
+    assert.deepEqual([...object.required].sort(), Object.keys(object.properties).sort());
+  }
+});

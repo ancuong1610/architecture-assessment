@@ -134,3 +134,26 @@ test('oversized files are skipped with a reason and added lines are capped at 40
   assert.equal(big.skipped[0].path, 'docs/long.md');
   assert.match(big.skipped[0].reason, /too large|buffer/i);
 });
+
+test('forecastInput in a subfolder of the repository reads that folder only, with paths relative to it', async t => {
+  const { root, write, commit } = await repo(t);
+  await write('app/docs/a.md', 'one\n');
+  await write('other/docs/b.md', 'one\n');
+  const base = await commit('base');
+  await write('app/docs/a.md', 'one\nthe billing service\n');
+  await write('other/docs/b.md', 'one\nnot this one\n');
+  await write('app/tests/x.test.js', "import a from '../src/a';\n");
+  const head = await commit('head');
+  const input = await forecastInput(path.join(root, 'app'), { base, head });
+  assert.deepEqual(input.docs.map(file => [file.path, file.added.map(item => item.text)]), [['docs/a.md', ['the billing service']]]);
+  assert.deepEqual(input.tests.map(file => [file.path, file.imports]), [['tests/x.test.js', ['../src/a']]]);
+});
+
+test('forecastInput stops on an aborted signal', async t => {
+  const { root, write, commit } = await repo(t);
+  await write('docs/a.md', 'one\n');
+  const base = await commit('base');
+  await write('docs/a.md', 'two\n');
+  const head = await commit('head');
+  await assert.rejects(forecastInput(root, { base, head, signal: AbortSignal.abort() }), { name: 'AbortError' });
+});

@@ -68,3 +68,16 @@ test('latestForecast returns the newest record of a branch and flags it stale on
   assert.equal(moved.stale, true);
   assert.equal(await latestForecast(root, { branch: 'refs/heads/other', head: commits.c }), undefined);
 });
+
+test('the forecast prompt never takes box descriptions from the checked-out map, which may describe the branch', async t => {
+  const { root, commits } = await createCompareRepo(t);
+  const { modelAt } = require('../src/model-at.cjs');
+  const base = await modelAt(root, commits.main, { describeFromWorkspace: false });
+  const workspace = { ...base, meta: base.meta ?? {}, nodes: base.nodes.map(node => ({ ...node, title: 'LEAKED_TITLE', role: 'LEAKED_ROLE' })) };
+  await fs.mkdir(path.join(root, '.architecture-assessment'), { recursive: true });
+  await fs.writeFile(path.join(root, '.architecture-assessment', 'model.json'), JSON.stringify(workspace));
+  let prompt = '';
+  await runForecast(root, { base: commits.main, head: commits.c, method: 'llm', run: async text => { prompt = text; return { text: '{"boxes":[],"arrows":[]}' }; } });
+  assert.ok(prompt.length > 0);
+  assert.doesNotMatch(prompt, /LEAKED_/);
+});

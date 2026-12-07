@@ -19,9 +19,10 @@ const fileFor = (base, head, method, branch) => `${FOLDER}/${forecastKey(base, h
 // Forecasts a branch from its docs and tests (never its code) and stores the checked result.
 async function runForecast(root, { base, head, method, run, branch, signal }) {
   if (!METHODS.includes(method)) throw new Error('Choose the baseline or llm forecast method.');
-  const input = await forecastInput(root, { base, head });
+  const input = await forecastInput(root, { base, head, signal });
   signal?.throwIfAborted();
-  const model = await modelAt(root, input.base);
+  // Base descriptions only: the checked-out map may already describe the branch.
+  const model = await modelAt(root, input.base, { describeFromWorkspace: false, signal });
   signal?.throwIfAborted();
   let raw;
   let tokens;

@@ -94,3 +94,20 @@ test('an ancestor the forecast already names is not duplicated, and a dropped ch
   const none = check({ boxes: [{ id: 'box:api', status: 'changed', evidence: [] }] });
   assert.deepEqual(none.boxes, []);
 });
+
+test('nullable optional fields from a strict schema are read as absent', () => {
+  const result = check({ boxes: [{ id: null, newName: 'Billing', level: null, status: 'added', evidence, reason: 'r' }], arrows: [] });
+  assert.deepEqual(result.boxes.map(box => [box.newName, box.level]), [['Billing', 1]]);
+  assert.deepEqual(reasons(result), []);
+});
+
+test('kept evidence is capped per element and dropped elements are stored small, so the artifact stays under its limit', () => {
+  const many = Array.from({ length: 300 }, (_, index) => ({ line: index + 1, text: 'x' }));
+  const big = { ...input, tests: [{ ...input.tests[0], added: many }] };
+  const sites = many.map(({ line }) => ({ file: 'tests/a.test.js', line }));
+  const result = checkForecast({ boxes: [{ id: 'box:api', status: 'changed', evidence: sites, reason: 'r' },
+    { id: 'box:nope', status: 'changed', evidence: sites, reason: 'y'.repeat(5000) }], arrows: [] }, { model, input: big });
+  assert.equal(result.boxes.find(box => box.id === 'box:api').evidence.length, 20);
+  assert.equal(result.dropped.length, 1);
+  assert.ok(JSON.stringify(result.dropped).length < 2000, 'a dropped element keeps a few sites and a short reason');
+});

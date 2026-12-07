@@ -6,16 +6,19 @@ const { baselineForecast } = require('./forecast-baseline.cjs');
 const PATH_LIMIT = 12;
 const SECTION_CHARS = 30000;
 
-const evidence = { type: 'array', items: { type: 'object', required: ['file', 'line'],
+// Strict: every property required and no others, as Codex --output-schema demands; optional box fields are nullable.
+const evidence = { type: 'array', items: { type: 'object', additionalProperties: false, required: ['file', 'line'],
   properties: { file: { type: 'string' }, line: { type: 'integer' } } } };
 const forecastSchema = {
-  type: 'object', required: ['boxes', 'arrows'], properties: {
-    boxes: { type: 'array', items: { type: 'object', required: ['status', 'evidence', 'reason'], properties: {
-      id: { type: 'string' }, newName: { type: 'string' }, level: { enum: [0, 1] },
-      status: { enum: ['added', 'removed', 'changed'] }, evidence, reason: { type: 'string' } } } },
-    arrows: { type: 'array', items: { type: 'object', required: ['from', 'to', 'kind', 'status', 'evidence', 'reason'], properties: {
-      from: { type: 'string' }, to: { type: 'string' }, kind: { type: 'string' }, status: { enum: ['added', 'removed'] },
-      evidence, reason: { type: 'string' } } } }
+  type: 'object', additionalProperties: false, required: ['boxes', 'arrows'], properties: {
+    boxes: { type: 'array', items: { type: 'object', additionalProperties: false,
+      required: ['id', 'newName', 'level', 'status', 'evidence', 'reason'], properties: {
+        id: { type: ['string', 'null'] }, newName: { type: ['string', 'null'] }, level: { enum: [0, 1, null] },
+        status: { enum: ['added', 'removed', 'changed'] }, evidence, reason: { type: 'string' } } } },
+    arrows: { type: 'array', items: { type: 'object', additionalProperties: false,
+      required: ['from', 'to', 'kind', 'status', 'evidence', 'reason'], properties: {
+        from: { type: 'string' }, to: { type: 'string' }, kind: { type: 'string' }, status: { enum: ['added', 'removed'] },
+        evidence, reason: { type: 'string' } } } }
   }
 };
 

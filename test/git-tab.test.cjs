@@ -550,3 +550,24 @@ test('git-open-file opens a docs or test file of the comparison at the head comm
   assert.equal(view.sources.length, 1);
   assert.ok(Array.isArray(view.messages.find(message => message.type === 'git-compare-result').data.baseEdges));
 });
+
+test('git-open-file opens forecast evidence past the 500-file display limit of the comparison', async t => {
+  const { root } = await createCompareRepo(t);
+  const git = args => localGit(root, ['-c', 'commit.gpgsign=false', '-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args]);
+  await git(['checkout', '-q', '-b', 'many', 'main']);
+  await fs.mkdir(path.join(root, 'docs'), { recursive: true });
+  for (let i = 0; i < 501; i++) await fs.writeFile(path.join(root, 'docs', `a${String(i).padStart(3, '0')}.md`), `doc ${i}\n`);
+  await fs.writeFile(path.join(root, 'docs', 'zz-plan.md'), 'one\nthe billing service\n');
+  await git(['add', '-A']);
+  await git(['commit', '-q', '-m', 'many docs']);
+  await git(['checkout', '-q', 'main']);
+  const view = mount(t, root);
+  await view.receive({ type: 'git-compare', branch: ref('many') });
+  const { head } = view.messages.at(-1).data;
+  await view.receive({ type: 'git-open-file', path: 'docs/zz-plan.md', line: 2, commit: head });
+  assert.equal(view.messages.at(-1).type === 'git-error' ? view.messages.at(-1).message : 'ok', 'ok');
+  assert.equal(view.sources.length, 1);
+  assert.match(view.sources[0].doc.content, /billing service/);
+  await view.receive({ type: 'git-open-file', path: 'backend/src/cct/api/app.py', commit: head });
+  assert.equal(view.messages.at(-1).type, 'git-error', 'code files stay closed');
+});
