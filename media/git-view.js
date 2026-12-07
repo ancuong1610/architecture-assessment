@@ -1,95 +1,125 @@
-/* global element, button, createArchitectureView, state */
+/* global element, button, state, gitPanes, gitGraph */
 'use strict'
 
+// The Git tab: the branch graph on top, and below it the architecture of two picked branches side by side.
+// All data comes from src/git-tab.cjs: the graph (git-graph-result) and one comparison (git-compare-result).
 function createGitView({ send, redraw }) {
-  let overview
+  let graph
+  let left
+  let right
+  let slot = 'right'
   let requested
   let comparison
-  let map
-  let filter = 'All'
-  let sort = { column: 0, direction: 1 }
-  let picked = []
   let pending
   let error
-  let compareView = 'Map'
-  let selectedFileGroup
-  let boxTitles
-  let changes
+  let scope = null
+  let selected
+  let nodes = new Map()
+  let parents = new Map()
+  let changes = new Map()
+  let graphScroll
   let includeCode = false
   let summary
 
   const short = sha => sha.slice(0, 7)
-  const refLabel = ref => overview?.branches.find(row => row.ref === ref)?.label
+  const refLabel = ref => graph?.branches.find(row => row.ref === ref)?.label
     || ref?.replace(/^refs\/(?:heads|remotes)\//, '')
-  const titleOf = id => boxTitles?.get(id) ?? overview?.boxTitles[id] ?? id
+  const titleOf = id => nodes.get(id)?.title ?? id
   const plural = (n, singular, plural = singular + 's') => `${n} ${n === 1 ? singular : plural}`
+  const same = (a, b) => a !== undefined && a === b
 
   function request(type, fields) {
-    if (pending) return
+    if (pending && type !== 'git-compare') return
     pending = type
     error = undefined
     send(type, fields)
     redraw()
   }
 
-  function compare(branch, other, mode = 'three-dot', target) {
-    requested = { branch, other, mode, target }
-    comparison = map = undefined
-    summary = undefined
+  function compare() {
+    if (!left || !right || left === right) return
+    if (requested?.branch === left && requested.other === right && (comparison || pending === 'git-compare')) return
+    requested = { branch: left, other: right, mode: 'three-dot' }
+    comparison = selected = summary = undefined
+    scope = null
     includeCode = false
     request('git-compare', requested)
   }
 
-  function back() {
-    if (summaryBusy()) send('git-summary-cancel')
-    requested = comparison = map = boxTitles = changes = undefined
-    summary = undefined
-    includeCode = false
-    compareView = 'Map'
-    error = undefined
-    redraw()
+  // A pick fills the open slot, then the other slot is next. Two different branches start the comparison.
+  function pick(ref) {
+    if (!ref) return
+    const other = slot === 'left' ? 'right' : 'left'
+    if (slot === 'left') left = ref
+    else right = ref
+    if (same(slot === 'left' ? right : left, ref)) {
+      if (slot === 'left') right = undefined
+      else left = undefined
+    }
+    slot = other
+    if (left && right && left !== right) compare()
+    else redraw()
+  }
+
+  function swap() {
+    if (!left || !right) return
+    ;[left, right] = [right, left]
+    compare()
+  }
+
+  function sidesOf(data) {
+    return data.other ? [data.branch, data.other] : [data.target, data.branch]
   }
 
   function receive(message) {
     switch (message.type) {
-      case 'git-focus-start':
+      case 'git-focus-start': {
         state.tab = 'git'
         state.query = ''
         requested = { branch: message.branch, other: message.other, mode: message.mode, target: message.target }
-        comparison = map = summary = error = undefined
-        compareView = 'Map'
+        ;[left, right] = message.other ? [message.branch, message.other] : [message.target, message.branch]
+        comparison = summary = error = selected = undefined
+        scope = null
         includeCode = false
         pending = 'git-compare'
         redraw()
         return
+      }
       case 'git-summary-status':
         if (comparison && comparison.base === message.base && comparison.head === message.head && summaryBusy()) {
           summary = message
           redraw()
         }
         return
-      case 'git-overview-result':
-        overview = message.data
-        picked = picked.map(ref => overview.branches.some(row => row.ref === ref) ? ref : undefined)
-        break
-      case 'git-compare-result': {
-        comparison = message.data
-        changes = new Map(comparison.diff.boxes.map(box => [box.id, box]))
-        boxTitles = new Map([...comparison.ghostNodes, ...comparison.model.nodes].map(node => [node.id, node.title]))
-        selectedFileGroup = undefined
-        map = createArchitectureView({
-          send: (type, { path, line, side } = {}) => {
-            if (type === 'open-code') send(type, { path, line, side, commit: comparison.head })
-          },
-          redraw, renderBoxDetails, renderFlowDetails
-        })
-        const overlay = { ...comparison.overlay, ghostNodes: comparison.ghostNodes.filter(node =>
-          changes.get(node.id)?.status === 'removed') }
-        map.setOverlay(overlay)
-        map.setSnapshot({ project: comparison.head, system: comparison.model }, new Map(), new Map())
+      case 'git-graph-result': {
+        graph = message.data
+        const known = ref => graph.branches.some(row => row.ref === ref)
+        if (!known(left)) left = undefined
+        if (!known(right)) right = undefined
+        if (!left && known(graph.defaultRef)) left = graph.defaultRef
+        const current = graph.branches.find(row => row.current)?.ref
+        // First visit: the default branch against the one that is checked out.
+        if (!right && current && current !== left) right = current
+        slot = !right ? 'right' : !left ? 'left' : slot
         pending = undefined
-        if (comparison.focusId && map.reveal(comparison.focusId)) redraw()
-        else if (!map.openScope(comparison.diff.summary.openAt)) redraw()
+        if (left && right && left !== right && !comparison && !requested) compare()
+        else redraw()
+        return
+      }
+      case 'git-compare-result': {
+        const [base, head] = sidesOf(message.data)
+        // A result for an older pick is ignored.
+        if (requested && (requested.branch !== message.data.branch || requested.other !== message.data.other)) return
+        comparison = message.data
+        ;[left, right] = [base, head]
+        changes = new Map(comparison.diff.boxes.map(box => [box.id, box]))
+        nodes = new Map([...comparison.baseNodes ?? [], ...comparison.ghostNodes, ...comparison.model.nodes].map(node => [node.id, node]))
+        parents = new Map([...nodes.values()].flatMap(node => (node.children ?? []).map(id => [id, node.id])))
+        scope = null
+        selected = undefined
+        pending = undefined
+        if (comparison.focusId && showBox(comparison.focusId)) return
+        redraw()
         return
       }
       case 'git-error':
@@ -103,14 +133,24 @@ function createGitView({ send, redraw }) {
         if (pending !== 'git-show-architecture') return
         break
       case 'git-cancelled':
-        if (requested && !comparison) error = 'Comparison cancelled.'
-        else if (message.operation === 'git-overview') error = 'Branch refresh cancelled.'
+        if (message.operation === 'git-compare' && !comparison) error = 'Comparison cancelled.'
+        else if (message.operation === 'git-graph') error = 'Branch refresh cancelled.'
         else if (message.operation === 'git-show-architecture') error = 'Architecture comparison cancelled.'
         break
       default: return
     }
     pending = undefined
     redraw()
+  }
+
+  // Bring one box into the panes: show the level it lives on and mark it.
+  function showBox(id) {
+    const node = nodes.get(id)
+    if (!node) return false
+    scope = node.level > 0 ? parents.get(id) ?? null : null
+    selected = id
+    redraw()
+    return true
   }
 
   function summaryBusy() {
@@ -168,11 +208,7 @@ function createGitView({ send, redraw }) {
         const flow = flows.get(ref)
         const title = flow ? `${titleOf(flow.from)} → ${titleOf(flow.to)} (${flow.kind})` : titleOf(ref)
         const chip = button(title, () => {
-          const ids = flow ? [flow.from, flow.to] : [ref]
-          if (ids.some(id => map.reveal(id))) {
-            compareView = 'Map'
-            redraw()
-          }
+          showBox(flow ? flow.from : ref)
         }, 'button git-chip')
         chip.title = ref
         chips.append(chip)
@@ -184,201 +220,6 @@ function createGitView({ send, redraw }) {
       'AI-written. References are checked against the diff; the wording is not verified.'))
   }
 
-  function relativeDate(value) {
-    const seconds = Math.round((Date.parse(value) - Date.now()) / 1000)
-    if (!Number.isFinite(seconds)) return '—'
-    const units = [['year', 31536000], ['month', 2592000], ['day', 86400], ['hour', 3600], ['minute', 60]]
-    const [unit, size] = units.find(([, size]) => Math.abs(seconds) >= size) || ['second', 1]
-    return new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' }).format(Math.round(seconds / size), unit)
-  }
-
-  function conflictText({ state, files = [] }) {
-    return state === 'conflict' ? `conflict · ${plural(files.length, 'file')}` : state
-  }
-
-  const columns = [
-    ['Branch', row => row.label],
-    ['Author(s)', row => row.authors.join(', ')],
-    ['Last commit', row => Date.parse(row.lastCommit) || 0],
-    ['Ahead/Behind', row => row.aheadBehind.ahead],
-    ['Files', row => row.files.length],
-    ['Boxes touched', row => row.boxes.length],
-    ['Overlap', row => row.overlaps.length],
-    ['Conflict', row => conflictText(row.conflict)],
-    ['PR', row => row.pr?.number || 0]
-  ]
-
-  function pressed(label, active, action) {
-    const control = button(label, action)
-    control.setAttribute('aria-pressed', String(active))
-    return control
-  }
-
-  function renderBranches(view) {
-    const toolbar = element('div', 'git-toolbar')
-    const filters = element('div', 'git-actions')
-    filters.setAttribute('role', 'group')
-    filters.setAttribute('aria-label', 'Filter branches')
-    const area = element('div', 'git-branch-list')
-    const compareSelected = button('Compare selected', () => compare(picked[0], picked[1]))
-    const canCompare = () => picked[0] && picked[1] && picked[0] !== picked[1]
-    const updateCompare = () => { compareSelected.disabled = !!pending || !canCompare() }
-    for (const label of ['All', 'Mine', 'Others', 'Stale']) {
-      const control = pressed(label, label === filter, event => {
-        filter = label
-        for (const sibling of filters.children) sibling.setAttribute('aria-pressed', String(sibling === event.currentTarget))
-        renderTable()
-      })
-      if (label === 'Stale') control.title = 'Last commit more than 14 days ago'
-      filters.append(control)
-    }
-    const refresh = button('Refresh', () => request('git-overview'))
-    const fetch = button('Fetch', () => request('git-fetch'))
-    refresh.disabled = fetch.disabled = !!pending
-    const actions = element('div', 'git-actions')
-    actions.append(refresh, fetch, compareSelected)
-    toolbar.append(filters, actions)
-    view.append(toolbar)
-    if (overview) view.append(element('p', 'muted git-target', 'Target · ' + refLabel(overview.target.ref)))
-    view.append(area)
-    renderTable()
-
-    function renderTable(focusColumn) {
-      updateCompare()
-      if (!overview) return
-      const branches = overview.branches.filter(row =>
-        filter === 'All' || (filter === 'Stale' && row.stale) || (filter === 'Mine' && row.mine) || (filter === 'Others' && !row.mine))
-      if (!branches.length) {
-        area.replaceChildren(element('p', 'empty', overview.branches.length
-          ? 'No branches match this filter.' : 'No branches to compare with the target.'))
-        return
-      }
-      const [, valueOf] = columns[sort.column]
-      branches.sort((a, b) => {
-        const first = valueOf(a), second = valueOf(b)
-        const order = typeof first === 'number' ? first - second : first.localeCompare(second)
-        const tie = sort.column === 3 ? a.aheadBehind.behind - b.aheadBehind.behind : 0
-        return (order || tie) * sort.direction || a.label.localeCompare(b.label)
-      })
-      const table = element('table', 'git-table')
-      table.setAttribute('aria-label', 'Git branches')
-      const head = element('thead')
-      const header = element('tr')
-      for (const [index, [label]] of columns.entries()) {
-        const cell = element('th')
-        cell.scope = 'col'
-        const control = button(label, () => {
-          sort = { column: index, direction: sort.column === index ? -sort.direction : 1 }
-          renderTable(index)
-        }, 'git-sort')
-        if (sort.column === index) {
-          cell.setAttribute('aria-sort', sort.direction === 1 ? 'ascending' : 'descending')
-          const mark = element('span', '', sort.direction === 1 ? ' ↑' : ' ↓')
-          mark.setAttribute('aria-hidden', 'true')
-          control.append(mark)
-        }
-        const mapView = overview?.boxView === 'map'
-        if (label === 'Overlap') control.title = mapView ? 'Heuristic based on shared boxes of the Architecture map' : 'Heuristic based on shared Level 1 boxes (package view)'
-        if (label === 'Boxes touched') control.title = mapView
-          ? 'Boxes of the Architecture map. Tests and documents are counted in the Files tooltip, not drawn as boxes.'
-          : 'Boxes of the package model (package view): no Architecture map was available.'
-        cell.append(control)
-        header.append(cell)
-      }
-      head.append(header)
-      const body = element('tbody')
-      const checks = []
-      for (const branch of branches) {
-        const row = element('tr')
-        row.addEventListener('click', event => {
-          if (!pending && !event.target.closest('button, input, label, a')) compare(branch.ref)
-        })
-        const cell = (value, title) => {
-          const field = element('td', '', value)
-          if (title) field.title = title
-          row.append(field)
-          return field
-        }
-        const name = button(branch.label, () => compare(branch.ref), 'git-branch')
-        name.title = branch.ref
-        name.disabled = !!pending
-        const choices = element('div', 'git-branch-choices')
-        for (const [index, label] of ['Base', 'Head'].entries()) {
-          const picker = element('label')
-          const input = element('input')
-          input.type = 'checkbox'
-          input.checked = picked[index] === branch.ref
-          input.disabled = !!pending
-          input.setAttribute('aria-label', `${label} branch, ${branch.label}`)
-          input.addEventListener('change', () => {
-            picked[index] = input.checked ? branch.ref : undefined
-            if (picked[1 - index] === picked[index]) picked[1 - index] = undefined
-            for (const check of checks) check.input.checked = picked[check.index] === check.ref
-            updateCompare()
-          })
-          checks.push({ input, index, ref: branch.ref })
-          picker.append(input, element('span', '', label))
-          choices.append(picker)
-        }
-        cell().append(name, choices)
-        cell(branch.authors.join(', ') || '—')
-        cell(relativeDate(branch.lastCommit), branch.lastCommit)
-        cell(`+${branch.aheadBehind.ahead} / −${branch.aheadBehind.behind}`)
-        const evidence = branch.evidenceFiles
-        cell(branch.files.length, evidence ? `${plural(evidence.tests, 'test file')}, ${plural(evidence.docs, 'document')} (not boxes)` : undefined)
-        const boxes = cell()
-        for (const id of branch.boxes) {
-          const chip = element('span', 'git-chip', titleOf(id))
-          chip.title = titleOf(id)
-          boxes.append(chip)
-        }
-        if (branch.outsideMap) {
-          const chip = element('span', 'git-chip git-outside-map-chip', `outside map (${branch.outsideMap})`)
-          chip.title = `${plural(branch.outsideMap, 'changed file')} outside the map`
-          if (overview?.boxView === 'map') chip.textContent = `Not on the map (${branch.outsideMap})`
-          boxes.append(chip)
-        }
-        if (!branch.boxes.length && !branch.outsideMap) boxes.textContent = '—'
-        const overlap = branch.overlaps.map(({ branch, boxes }) => `${refLabel(branch)} · ${boxes.map(titleOf).join(', ')}`)
-        cell(branch.overlaps.length || '—', [overview?.boxView === 'map' ? 'Heuristic based on shared boxes of the Architecture map' : 'Heuristic based on shared Level 1 boxes (package view)', ...overlap].join('\n'))
-        cell(conflictText(branch.conflict), branch.conflict.files?.join('\n'))
-        if (/^https?:\/\//i.test(branch.pr?.url || '')) {
-          const link = element('a', '', '#' + branch.pr.number)
-          link.href = branch.pr.url
-          link.target = '_blank'
-          link.rel = 'noopener noreferrer'
-          cell().append(link)
-        } else cell('—')
-        body.append(row)
-      }
-      table.append(head, body)
-      area.replaceChildren(table)
-      if (focusColumn !== undefined) header.children[focusColumn].firstElementChild.focus()
-    }
-  }
-
-  function renderLegend(view) {
-    const legend = element('ul', 'git-legend')
-    legend.setAttribute('aria-label', 'Map legend')
-    for (const [status, symbol, label] of [
-      ['added', '+', 'Added box'],
-      ['removed', '−', 'Removed box'],
-      ['moved', '↦', 'Moved box'],
-      ['changed', '▌', 'Changed files'],
-      ['affected', '┄', 'Depends on changed code. Breakage is unverified.'],
-      ['unanalysed', '▨', 'Changed, not analysed'],
-      ['flow-added', '━━▶', 'New flow'],
-      ['flow-removed', '┄▶', 'Flow removed'],
-      ['flow-relabelled', '━▶', 'Flow relabelled']
-    ]) {
-      const item = element('li', 'git-legend-item')
-      const mark = element('span', 'git-legend-mark chg-' + status, symbol)
-      mark.setAttribute('aria-hidden', 'true')
-      item.append(mark, element('span', '', label))
-      legend.append(item)
-    }
-    view.append(legend)
-  }
 
   function fileRow(file) {
     const item = element('li', 'git-file-row')
@@ -453,40 +294,18 @@ function createGitView({ send, redraw }) {
     }))
   }
 
-  function renderFlowDetails(panel, edge) {
-    panel.replaceChildren(element('h3', '', edge.detail || edge.label || edge.kind),
-      element('p', 'muted', `${titleOf(edge.from)} → ${titleOf(edge.to)}`))
-    const evidence = edge.overlayEvidence
-    if (evidence) detailList(panel, 'Base evidence', evidence.base.map(site => source(site, 'base')))
-    detailList(panel, evidence ? 'Head evidence' : 'Evidence',
-      (evidence?.head || edge.evidence || []).map(site => source(site, 'head')))
-  }
-
-  function renderRemovedFlows(view) {
-    const regrouped = new Set(comparison.ghostNodes.filter(node => !changes.has(node.id)).map(node => node.id))
-    const flows = comparison.overlay.flows.filter(flow => flow.status === 'removed' &&
-      (regrouped.has(flow.from) || regrouped.has(flow.to)))
-    if (!flows.length) return
-    const details = element('details', 'git-summary')
-    details.append(element('summary', '', `${plural(flows.length, 'removed flow')} from regrouped boxes`))
-    for (const flow of flows) {
-      const flowDetails = element('section')
-      renderFlowDetails(flowDetails, { ...flow, overlayEvidence: flow.evidence })
-      details.append(flowDetails)
-    }
-    view.append(details)
-  }
-
+  // Changed files, each listed once under the deepest box that owns it. A box name brings that box into the panes.
   function renderFiles(view) {
+    const details = element('details', 'git-files')
+    details.append(element('summary', '', `Changed files (${comparison.files.length}${comparison.diff.summary.truncated ? '+' : ''})`))
+    view.append(details)
     if (!comparison.files.length) {
-      view.append(element('p', 'empty', 'No files changed between these revisions.'))
+      details.append(element('p', 'empty', 'No files changed between these revisions.'))
       return
     }
     const groups = new Map()
-    const model = new Map([...comparison.ghostNodes, ...comparison.model.nodes].map(node => [node.id, node]))
     const owners = new Map()
-    // List each path once under its deepest structural owner.
-    const rank = box => box.level - (model.get(box.id)?.kind === 'file' ? 100 : 0)
+    const rank = box => box.level - (nodes.get(box.id)?.kind === 'file' ? 100 : 0)
     for (const box of changes.values()) {
       for (const file of box.files) {
         const previous = owners.get(file.path)
@@ -502,109 +321,222 @@ function createGitView({ send, redraw }) {
       if (!groups.has(group)) groups.set(group, [])
       groups.get(group).push(file)
     }
-    const layout = element('div', 'architecture-layout git-files')
-    const list = element('div')
-    const panel = element('aside', 'inspector architecture-details')
-    panel.setAttribute('aria-label', 'Comparison details')
     for (const [id, files] of groups) {
       const section = element('section', 'git-file-group')
       const heading = element('h3')
-      if (typeof id === 'string') {
-        heading.append(button(titleOf(id), () => {
-          selectedFileGroup = id
-          renderBoxDetails(panel, model.get(id))
-        }, 'git-branch'))
-      } else heading.textContent = id === outsideMap ? 'Outside the map' : 'Changed files'
+      if (typeof id === 'string') heading.append(button(titleOf(id), () => showBox(id), 'git-branch'))
+      else heading.textContent = id === outsideMap ? 'Outside the map' : 'Changed files'
       const rows = element('ul', 'git-file-list')
       rows.append(...files.map(fileRow))
       section.append(heading, rows)
-      list.append(section)
+      details.append(section)
     }
-    renderBoxDetails(panel, model.get(selectedFileGroup))
-    layout.append(list, panel)
-    view.append(layout)
   }
 
-  function renderComparison(view) {
-    const { branch, other, mode, target: requestedTarget } = requested
-    const bar = element('div', 'git-toolbar')
-    const backButton = button('Back to branches', back)
-    backButton.disabled = !!pending
-    bar.append(backButton)
-    view.append(bar)
-    if (!comparison) {
-      if (error) bar.append(button('Retry comparison', () => compare(branch, other, mode, requestedTarget)))
-      return
-    }
+  const STATUS_WORDS = { added: 'added', removed: 'removed', changed: 'changed', moved: 'moved',
+    affected: 'depends on a changed box', unanalysed: 'changed, not analysed' }
 
-    const { summary } = comparison.diff
-    if (comparison.architectureMapAvailable) {
+  function renderCard(row, side) {
+    const present = side === 'left' ? row.onBase : row.onHead
+    if (!present) {
+      const gap = element('div', 'git-card git-card-empty', side === 'left' ? 'Not on the left' : 'Not on the right')
+      gap.setAttribute('aria-hidden', 'true')
+      return gap
+    }
+    const cell = element('div', `git-card chg-${row.status}`)
+    cell.dataset.kind = ['app', 'service', 'store', 'external', 'actor'].includes(row.kind) ? row.kind : 'other'
+    const label = STATUS_WORDS[row.status]
+    const open = button('', () => { selected = selected === row.id ? undefined : row.id; redraw() }, 'git-card-main')
+    open.setAttribute('aria-pressed', String(selected === row.id))
+    open.setAttribute('aria-label', `${row.title}${label ? ', ' + label : ''}, ${side} side`)
+    open.dataset.node = row.id
+    open.append(element('span', 'git-card-title', row.title))
+    if (label) open.append(element('span', 'git-card-badge', label))
+    if (row.role) open.append(element('span', 'git-card-role', row.role))
+    if (row.text && label && !['added', 'removed'].includes(row.status)) open.append(element('span', 'git-card-status', row.text))
+    cell.append(open)
+    if (row.hasChildren) {
+      const inside = button('Inside ›', () => { scope = row.id; redraw() }, 'git-card-inside')
+      inside.title = `Show the boxes inside ${row.title}`
+      cell.append(inside)
+    }
+    return cell
+  }
+
+  function renderBreadcrumb(view) {
+    const trail = []
+    for (let at = scope; at; at = parents.get(at)) trail.unshift(at)
+    const bar = element('nav', 'git-breadcrumb')
+    bar.setAttribute('aria-label', 'Architecture level')
+    bar.append(trail.length ? button('Top level', () => { scope = null; redraw() }) : element('span', '', 'Top level'))
+    trail.forEach((id, index) => {
+      bar.append(element('span', 'muted', '›'))
+      bar.append(index === trail.length - 1 ? element('span', '', titleOf(id)) : button(titleOf(id), () => { scope = id; redraw() }))
+    })
+    view.append(bar)
+  }
+
+  function renderLegend(view) {
+    const legend = element('ul', 'git-legend')
+    legend.setAttribute('aria-label', 'Colour legend')
+    for (const [status, label] of [['added', 'Added'], ['removed', 'Removed'], ['changed', 'Changed'], ['moved', 'Moved'],
+      ['affected', 'Depends on changed code'], ['unanalysed', 'Changed, not analysed']]) {
+      const item = element('li', 'git-legend-item')
+      const mark = element('span', 'git-legend-mark chg-' + status)
+      mark.setAttribute('aria-hidden', 'true')
+      item.append(mark, element('span', '', label))
+      legend.append(item)
+    }
+    view.append(legend)
+  }
+
+  function arrowItem(arrow) {
+    const text = `${arrow.fromTitle} → ${arrow.toTitle}${arrow.kind ? ' · ' + arrow.kind : ''} · ${arrow.status === 'relabelled' ? 'changed' : arrow.status}`
+    const item = element('li', 'git-arrow chg-flow-' + arrow.status, text)
+    if (arrow.label) item.title = arrow.label
+    return item
+  }
+
+  // Both sides in one grid: row by row, so a box is in the same place on the left and on the right.
+  function renderPanes(view, rows, arrows) {
+    renderBreadcrumb(view)
+    renderLegend(view)
+    const grid = element('div', 'git-panes')
+    grid.setAttribute('role', 'group')
+    grid.setAttribute('aria-label', 'Architecture of the left and the right branch')
+    const [leftSide, rightSide] = [['Left', left, comparison.base], ['Right', right, comparison.head]]
+    for (const [side, ref, commit] of [leftSide, rightSide]) {
+      const head = element('h3', 'git-pane-title')
+      head.append(element('span', 'git-pane-side', side), element('span', 'git-pane-ref', refLabel(ref) ?? ''),
+        element('code', 'muted', short(commit)))
+      grid.append(head)
+    }
+    if (!rows.length) grid.append(element('p', 'empty git-panes-empty', 'There are no boxes at this level.'))
+    for (const row of rows) grid.append(renderCard(row, 'left'), renderCard(row, 'right'))
+    const mine = status => arrows.filter(arrow => status.includes(arrow.status))
+    for (const [side, list] of [['left', mine(['removed', 'relabelled'])], ['right', mine(['added', 'relabelled'])]]) {
+      const cell = element('div', 'git-arrows')
+      if (list.length) {
+        cell.append(element('h4', '', 'Arrows that changed'))
+        const items = element('ul')
+        items.append(...list.map(arrowItem))
+        cell.append(items)
+      }
+      grid.append(cell)
+    }
+    view.append(grid)
+    if (selected) {
+      const panel = element('aside', 'inspector architecture-details git-box-details')
+      panel.setAttribute('aria-label', 'Comparison details')
+      renderBoxDetails(panel, nodes.get(selected))
+      view.append(panel)
+    }
+  }
+
+  function renderPicker(view) {
+    const bar = element('div', 'git-toolbar')
+    const choose = (side, value, label) => {
+      const wrap = element('label', 'git-select')
+      const select = element('select')
+      select.setAttribute('aria-label', `${side} branch`)
+      const none = element('option', '', 'Pick a branch')
+      none.value = ''
+      select.append(none)
+      for (const row of graph?.branches ?? []) {
+        const option = element('option', '', row.label)
+        option.value = row.ref
+        option.selected = row.ref === value
+        select.append(option)
+      }
+      select.value = value ?? ''
+      select.addEventListener('change', () => {
+        slot = side === 'Left' ? 'left' : 'right'
+        pick(select.value)
+      })
+      wrap.append(element('span', 'git-select-label', label), select)
+      return wrap
+    }
+    const swapButton = button('⇄', swap)
+    swapButton.title = 'Swap left and right'
+    swapButton.setAttribute('aria-label', 'Swap left and right')
+    swapButton.disabled = !left || !right || !!pending
+    const refresh = button('Refresh', () => request('git-graph'))
+    const fetch = button('Fetch', () => request('git-fetch'))
+    refresh.disabled = fetch.disabled = !!pending
+    const picks = element('div', 'git-actions git-picker')
+    picks.append(choose('Left', left, 'Left (base)'), swapButton, choose('Right', right, 'Right (head)'))
+    const actions = element('div', 'git-actions')
+    if (comparison?.architectureMapAvailable) {
       const show = button('Show on the architecture map', () =>
         request('git-show-architecture', { base: comparison.base, head: comparison.head }))
       show.disabled = !!pending
-      bar.append(show)
+      actions.append(show)
     }
-    const { files, flows, boxes } = summary.counts
-    const [target, head] = other ? [refLabel(branch), refLabel(other)] : [refLabel(comparison.target), refLabel(branch)]
-    const header = element('h2', 'git-compare-heading', `[${target} ◂ ${head}]`)
-    const base = element('p', 'muted git-summary',
-      `base: ${comparison.mode === 'two-dot' ? '2-dot' : '3-dot'} ${short(comparison.base)} · ${plural(files, 'file')} · ${plural(flows.added, 'flow')} added · ${plural(boxes.added, 'box', 'boxes')} added`)
-    base.title = comparison.base
-    view.append(header, base)
-    renderSummary(view)
-    const unmappedCount = summary.unmappedCount ?? summary.unmapped?.length
-    if (unmappedCount) {
-      const banner = element('aside', 'git-outside-map')
-      banner.setAttribute('aria-label', 'Changes outside the map')
-      banner.append(element('strong', '', `${plural(unmappedCount, 'changed file')} ${unmappedCount === 1 ? 'is' : 'are'} outside the map`))
-      const groups = element('ul')
-      for (const group of summary.unmappedGroups || []) {
-        const folder = group.from ? `${group.from} → ${group.to}` : group.path
-        groups.append(element('li', '', `${folder} · ${plural(group.files, 'file')}`))
-      }
-      if (groups.children.length) banner.append(groups)
-      view.append(banner)
-    }
-    const tools = element('div', 'git-actions')
-    for (const [label, value] of [['2-dot', 'two-dot'], ['3-dot', 'three-dot']]) {
-      const toggle = pressed(label, comparison.mode === value, () => {
-        if (comparison.mode !== value) compare(branch, other, value, requestedTarget)
-      })
-      toggle.disabled = !!other
-      if (other) toggle.title = 'Branch-to-branch comparisons use their merge base'
-      tools.append(toggle)
-    }
-    const level = button('Show at Level 0', () => map.openScope(null))
-    const fit = button('Fit', () => map.fit())
-    level.disabled = fit.disabled = compareView !== 'Map'
-    tools.append(level, fit)
-    for (const label of ['Map', 'Files']) {
-      tools.append(pressed(label, compareView === label, () => {
-        if (compareView === label) return
-        compareView = label
-        redraw()
-      }))
-    }
-    view.append(tools)
-    if (summary.truncated) view.append(element('p', 'notice', `Showing changes for the first ${comparison.files.length} files.`))
+    actions.append(refresh, fetch)
+    bar.append(picks, actions)
+    view.append(bar)
+  }
 
-    if (compareView === 'Map') {
-      renderRemovedFlows(view)
-      renderLegend(view)
-      map.render(view)
-    } else renderFiles(view)
+  function renderGraph(view) {
+    if (!graph) return
+    const hint = left && right ? 'Click a branch in the graph to replace ' + (slot === 'left' ? 'Left' : 'Right') + '.'
+      : `Click a branch in the graph to set ${slot === 'left' ? 'Left' : 'Right'}.`
+    if (!graph.commits.length) {
+      view.append(element('p', 'empty', 'This repository has no commits to draw.'))
+      return
+    }
+    const drawn = gitGraph.renderGitGraph({ graph, left, right, element, button, scrollLeft: graphScroll,
+      onPick: ref => pick(ref), onScroll: value => { graphScroll = value } })
+    view.append(drawn.node)
+    const notes = element('p', 'muted git-graph-note')
+    const parts = [hint]
+    if (graph.truncated) parts.push(`Showing the last ${graph.limit} commits.`)
+    if (drawn.layout.hidden.length) parts.push(`${plural(drawn.layout.hidden.length, 'branch', 'branches')} with no commit in this window: pick from the lists.`)
+    notes.textContent = parts.join(' ')
+    view.append(notes)
+  }
+
+  function renderMeaning(view) {
+    const { summary: counts } = comparison.diff
+    const rows = gitPanes.paneRows({ baseNodes: comparison.baseNodes ?? [], nodes: comparison.model.nodes,
+      overlayBoxes: comparison.overlay.boxes, scope })
+    const arrows = gitPanes.changedArrows({ flows: comparison.overlay.flows, rows, baseNodes: comparison.baseNodes ?? [],
+      nodes: comparison.model.nodes })
+    const text = gitPanes.explainComparison({ left: refLabel(left), right: refLabel(right), ahead: comparison.ahead ?? 0,
+      behind: comparison.behind ?? 0, rows, arrows: arrows.length, files: counts.counts.files,
+      fork: comparison.fork === comparison.base ? undefined : short(comparison.base), scopeTitle: scope ? titleOf(scope) : undefined })
+    const meaning = element('p', 'git-meaning', text)
+    meaning.setAttribute('role', 'status')
+    view.append(meaning)
+    return { rows, arrows }
+  }
+
+  function renderOutsideMap(view) {
+    const { summary: counts } = comparison.diff
+    const unmappedCount = counts.unmappedCount ?? counts.unmapped?.length
+    if (!unmappedCount) return
+    const banner = element('aside', 'git-outside-map')
+    banner.setAttribute('aria-label', 'Changes outside the map')
+    banner.append(element('strong', '', `${plural(unmappedCount, 'changed file')} ${unmappedCount === 1 ? 'is' : 'are'} outside the map`))
+    const groups = element('ul')
+    for (const group of counts.unmappedGroups || []) {
+      const folder = group.from ? `${group.from} → ${group.to}` : group.path
+      groups.append(element('li', '', `${folder} · ${plural(group.files, 'file')}`))
+    }
+    if (groups.children.length) banner.append(groups)
+    view.append(banner)
   }
 
   function render(container) {
-    if (!overview && !pending && !error) {
-      pending = 'git-overview'
+    if (!graph && !pending && !error) {
+      pending = 'git-graph'
       send(pending)
     }
     const view = element('section', 'git-view')
     view.setAttribute('aria-label', 'Git branches and comparisons')
     container.append(view)
     if (pending) {
-      const label = { 'git-overview': 'Reading Git branches…', 'git-compare': 'Comparing Git branches…',
+      const label = { 'git-graph': 'Reading Git branches…', 'git-compare': 'Comparing Git branches…',
         'git-fetch': 'Fetching Git branches…', 'git-show-architecture': 'Preparing the architecture comparison…' }[pending]
       const status = element('p', 'notice', label)
       status.setAttribute('role', 'status')
@@ -614,11 +546,23 @@ function createGitView({ send, redraw }) {
       const notice = element('p', 'notice error', error)
       notice.setAttribute('role', 'alert')
       view.append(notice)
+      if (requested && !comparison && !pending) view.append(button('Retry comparison', compare))
     }
-    if (requested) renderComparison(view)
-    else renderBranches(view)
+    renderPicker(view)
+    renderGraph(view)
+    if (!comparison) {
+      if (graph && !pending && !(left && right)) {
+        view.append(element('p', 'empty', 'Pick two branches to compare their architecture side by side.'))
+      }
+      return
+    }
+    const { rows, arrows } = renderMeaning(view)
+    renderSummary(view)
+    renderOutsideMap(view)
+    if (comparison.diff.summary.truncated) view.append(element('p', 'notice', `Showing changes for the first ${comparison.files.length} files.`))
+    renderPanes(view, rows, arrows)
+    renderFiles(view)
   }
 
-  return { render, receive, key: event => { if (compareView === 'Map') map?.key(event) },
-    fit: () => { if (compareView === 'Map') map?.fit() } }
+  return { render, receive }
 }

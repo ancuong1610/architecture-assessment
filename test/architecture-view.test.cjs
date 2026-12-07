@@ -81,6 +81,7 @@ async function mount(fields = {}, { remembered = {}, startView = 'architecture',
   const byClass = name => all(app).filter(node => (node.className || node.attributes.class)?.split(' ').includes(name));
   const btn = name => all(app).find(node => node.tagName === 'button' && node.textContent === name);
   const card = id => byClass('architecture-card').find(node => node.dataset.node === id);
+  const select = label => all(app).find(node => node.tagName === 'select' && node.attributes['aria-label'] === label);
   const context = vm.createContext({
     acquireVsCodeApi: () => ({
       getState: () => remembered, setState() {}, postMessage: message => messages.push(JSON.parse(JSON.stringify(message)))
@@ -116,7 +117,7 @@ async function mount(fields = {}, { remembered = {}, startView = 'architecture',
       };
     } : undefined
   });
-  for (const name of ['architecture-view.js', 'git-view.js', 'map.js']) {
+  for (const name of ['architecture-view.js', 'git-panes.js', 'git-graph.js', 'git-view.js', 'map.js']) {
     const file = path.join(__dirname, '../media', name);
     vm.runInContext(await fs.readFile(file, 'utf8'), context, { filename: file });
   }
@@ -138,7 +139,7 @@ async function mount(fields = {}, { remembered = {}, startView = 'architecture',
     events.resize();
   };
   const receive = data => events.message({ data });
-  return { app, messages, byClass, btn, card, doubleClick, key, snapshot, resize, receive };
+  return { app, messages, byClass, btn, card, select, doubleClick, key, snapshot, resize, receive };
 }
 
 test('legacy focus, Last turn and imported snapshots can replace the visible unified map', async () => {
@@ -177,64 +178,145 @@ test('tabs are Project, Architecture, Git and History link; the Ask tab is gone 
   assert.doesNotMatch(app.textContent, /Change Review/);
 });
 
-test('Git compares branches, shows head and removed evidence, and preserves map scope between modes', async () => {
-  const { app, btn, card, byClass, messages, receive } = await mount();
-  const target = 'refs/heads/main', branch = 'refs/heads/feat/api';
-  btn('Git').click();
-  assert.equal(messages.at(-1).type, 'git-overview');
-  receive({ type: 'git-cancelled', operation: 'git-overview' });
-  assert.equal(messages.filter(message => message.type === 'git-overview').length, 1);
-  btn('Refresh').click();
-  receive({ type: 'git-overview-result', data: {
-    target: { ref: target }, boxTitles: { [frontend.id]: frontend.title },
-    branches: [{ ref: branch, label: 'feat/api', authors: ['Author'], lastCommit: null,
-      aheadBehind: { ahead: 1, behind: 0 }, files: ['db.ts'], boxes: [frontend.id],
-      overlaps: [], conflict: { state: 'clean' }, mine: true }]
-  } });
-  btn('Others').click();
-  assert.match(app.textContent, /No branches match/);
-  btn('Mine').click();
-  btn('feat/api').click();
-  assert.deepEqual(messages.at(-1), { type: 'git-compare', branch, mode: 'three-dot' });
+const compact = ({ id, title, role, kind, level, children }) => ({ id, title, role, kind, level, children });
+const commitAt = (sha, parents, time) => ({ sha, parents, time, author: 'Author', subject: 'Commit ' + sha });
+const graphData = {
+  defaultRef: 'refs/heads/main', limit: 200, truncated: false,
+  branches: [{ ref: 'refs/heads/main', label: 'main', head: 'm2', current: true },
+    { ref: 'refs/heads/feat/api', label: 'feat/api', head: 'f1', current: false },
+    { ref: 'refs/heads/zeta', label: 'zeta', head: 'z1', current: false }],
+  commits: [commitAt('m2', ['m1'], 30), commitAt('f1', ['m1'], 20), commitAt('m1', [], 10)]
+};
 
+function gitComparison() {
+  const target = 'refs/heads/main', branch = 'refs/heads/feat/api';
   const db = box('@runtime/db', 0, 'store', 'Database', { code: ['db.ts'] });
   const file = { path: 'db.ts', status: 'A', add: 2, del: 0 };
+  const diffBox = (item, status, files = []) => ({ id: item.id, level: item.level, status, files,
+    behaviours: { added: [], removed: [] }, facts: { added: [], removed: [] } });
   const data = {
-    target, branch, base: 'a'.repeat(40), head: 'b'.repeat(40), mode: 'three-dot',
-    summaryOptions: { cli: true, agent: 'Claude Code' },
-    ghostNodes: [api], files: [file], commitsByBox: {},
+    target, branch: target, other: branch, base: 'a'.repeat(40), head: 'b'.repeat(40), fork: 'c'.repeat(40), mode: 'three-dot',
+    ahead: 3, behind: 0, summaryOptions: { cli: true, agent: 'Claude Code' },
+    baseNodes: system.nodes.map(compact), ghostNodes: [api], files: [file], commitsByBox: {},
     model: { ...system, nodes: system.nodes.filter(node => node !== api).concat(db),
       edges: [{ from: frontend.id, to: db.id, kind: 'db', label: 'Read' }] },
-    overlay: { boxes: { [api.id]: { status: 'removed', text: 'Removed' }, [db.id]: { status: 'added', text: 'Added' } },
-      flows: [
-        { from: frontend.id, to: api.id, kind: 'http', label: 'Request', status: 'removed',
-          evidence: { base: [{ file: 'api/main.ts', line: 4 }], head: [] } },
-        { from: frontend.id, to: db.id, kind: 'db', label: 'Read', status: 'added',
-          evidence: { base: [], head: [{ file: 'db.ts', line: 2 }] } }
-      ] },
+    overlay: { boxes: { [frontend.id]: { status: 'changed', text: 'Changed: 1 file' }, [api.id]: { status: 'removed', text: 'Removed' },
+      [db.id]: { status: 'added', text: 'Added' } },
+    flows: [
+      { from: frontend.id, to: api.id, kind: 'http', label: 'Request', status: 'removed',
+        evidence: { base: [{ file: 'api/main.ts', line: 4 }], head: [] } },
+      { from: frontend.id, to: db.id, kind: 'db', label: 'Read', status: 'added',
+        evidence: { base: [], head: [{ file: 'db.ts', line: 2 }] } }
+    ] },
     diff: { summary: { openAt: apps.id, counts: { files: 1, flows: { added: 1 }, boxes: { added: 1 } } },
-      boxes: [{ id: api.id, level: 0, status: 'removed', files: [], behaviours: { added: [], removed: [] }, facts: { added: [], removed: [] } },
-        { id: db.id, level: 0, status: 'added', files: [file], behaviours: { added: [], removed: [] }, facts: { added: [], removed: [] } }] }
+      boxes: [diffBox(frontend, 'changed', [file]), diffBox(api, 'removed'), diffBox(db, 'added', [file])] }
   };
-  receive({ type: 'git-compare-result', data });
-  assert.ok(card(customer.id));
-  btn('Show at Level 0').click();
-  assert.match(card(api.id).className, /chg-removed/);
-  assert.match(card(db.id).className, /chg-added/);
-  assert.match(byClass('architecture-edge-label').map(label => label.textContent).join(' '), /Request \(removed\).*Read \(new\)/);
-  byClass('architecture-edge-control')[0].click();
-  btn('api/main.ts:4').click();
-  assert.deepEqual(messages.at(-1), { type: 'open-code', path: 'api/main.ts', line: 4, side: 'base', commit: data.head });
+  return { data, db, file, target, branch };
+}
 
-  btn('Back').click();
-  assert.ok(card(customer.id));
-  btn('Files').click();
+test('Git tab: the graph on top, branches by name, and two picks compare them side by side', async () => {
+  const { app, btn, byClass, messages, receive, select } = await mount();
+  btn('Git').click();
+  assert.equal(messages.at(-1).type, 'git-graph');
+  receive({ type: 'git-cancelled', operation: 'git-graph' });
+  assert.equal(messages.filter(message => message.type === 'git-graph').length, 1);
+  btn('Refresh').click();
+  assert.equal(messages.filter(message => message.type === 'git-graph').length, 2);
+  receive({ type: 'git-graph-result', data: graphData });
+  // Left starts at the default branch; the open slot is Right, and the pickers list branches by name.
+  assert.deepEqual(select('Left branch').children.map(option => option.textContent), ['Pick a branch', 'main', 'feat/api', 'zeta']);
+  assert.equal(select('Left branch').value, 'refs/heads/main');
+  assert.match(app.textContent, /Click a branch in the graph to set Right\./);
+  assert.deepEqual(byClass('git-lane-label').map(label => label.title), ['refs/heads/main', 'refs/heads/feat/api']);
+  assert.match(byClass('git-lane-label')[0].textContent, /Left/);
+  assert.match(app.textContent, /1 branch with no commit in this window/);
+  btn('Refresh').click();
+  receive({ type: 'git-graph-result', data: { ...graphData, truncated: true } });
+  assert.match(app.textContent, /Showing the last 200 commits\./);
+
+  // Commits are dots, oldest on the left; a branch tip is a button too.
+  assert.equal(byClass('git-dot').length, 3);
+  assert.equal(byClass('git-link').length, 2);
+  const tips = byClass('git-dot').filter(dot => dot.attributes.class.includes('is-tip'));
+  assert.deepEqual(tips.map(dot => dot.attributes['aria-label']), ['Pick feat/api', 'Pick main']);
+  tips[0].click();
+  assert.deepEqual(messages.at(-1), { type: 'git-compare', branch: 'refs/heads/main', other: 'refs/heads/feat/api', mode: 'three-dot' });
+  assert.match(app.textContent, /Comparing Git branches…/);
+  assert.match(byClass('git-lane-label')[1].textContent, /Right/);
+  // The same pair again does not ask twice. The same branch on both sides clears the other side instead of comparing it with itself.
+  byClass('git-lane-label')[0].click();
+  assert.equal(messages.filter(message => message.type === 'git-compare').length, 1);
+  byClass('git-lane-label')[0].click();
+  assert.equal(messages.filter(message => message.type === 'git-compare').length, 1);
+  assert.equal(select('Left branch').value, '');
+  assert.match(app.textContent, /Click a branch in the graph to set Left\./);
+});
+
+test('Git tab: boxes line up in two panes, added only on the right, removed only on the left, changed on both', async () => {
+  const { app, btn, byClass, messages, receive, card, select } = await mount();
+  const { data, db } = gitComparison();
+  btn('Git').click();
+  receive({ type: 'git-graph-result', data: graphData });
+  byClass('git-lane-label')[1].click();
+  receive({ type: 'git-compare-result', data });
+  const cells = byClass('git-card');
+  // One grid row per box: frontend, the added database right after it, then the removed API; every row has a left and a right cell.
+  assert.equal(cells.length, 6);
+  assert.deepEqual(cells.map(cell => cell.className.split(' ').find(name => name.startsWith('chg-') || name === 'git-card-empty')),
+    ['chg-changed', 'chg-changed', 'git-card-empty', 'chg-added', 'chg-removed', 'git-card-empty']);
+  assert.deepEqual(byClass('git-card-main').map(item => item.dataset.node), [frontend.id, frontend.id, db.id, api.id]);
+  assert.deepEqual(byClass('git-pane-ref').map(item => item.textContent), ['main', 'feat/api']);
+  assert.equal(byClass('git-meaning')[0].textContent,
+    'Left is main, right is feat/api (3 commits ahead). 1 box added, 1 removed, 1 changed; 2 arrows changed. Coloured boxes are where the change happens.');
+  assert.match(byClass('git-arrows')[0].textContent, /Frontend → API · http · removed/);
+  assert.match(byClass('git-arrows')[1].textContent, /Frontend → Database · db · added/);
+  assert.doesNotMatch(byClass('git-arrows')[0].textContent, /Database/);
+  assert.equal(byClass('architecture-card').length, 0, 'the old single map is gone');
+  assert.equal(btn('Back to branches'), undefined);
+  assert.equal(btn('Compare selected'), undefined);
+
+  // Swapping the sides compares the other way round.
+  btn('⇄').click();
+  assert.deepEqual(messages.at(-1), { type: 'git-compare', branch: 'refs/heads/feat/api', other: 'refs/heads/main', mode: 'three-dot' });
+  receive({ type: 'git-compare-result', data: { ...data, branch: 'refs/heads/feat/api', other: 'refs/heads/main' } });
+  assert.deepEqual(byClass('git-pane-ref').map(item => item.textContent), ['feat/api', 'main']);
+
+  // Selecting a box shows its details; "Inside ›" opens the level below.
+  byClass('git-card-main')[0].click();
+  assert.equal(byClass('git-card-main')[0].attributes['aria-pressed'], 'true');
+  assert.match(byClass('git-box-details')[0].textContent, /Frontend.*Changed: 1 file/s);
+  btn('Inside ›').click();
+  assert.match(byClass('git-breadcrumb')[0].textContent, /Top level.*Frontend/s);
+  assert.deepEqual(byClass('git-card-main').map(item => item.dataset.node), [apps.id, apps.id]);
+  assert.ok(card);
+  assert.match(app.textContent, /Nothing changed inside Frontend: /);
+  btn('Top level').click();
+  assert.equal(byClass('git-card-main').length, 4);
+});
+
+test('Git tab: a branch with no architectural change says so plainly', async () => {
+  const { btn, byClass, receive } = await mount();
+  const { data } = gitComparison();
+  btn('Git').click();
+  receive({ type: 'git-graph-result', data: graphData });
+  byClass('git-lane-label')[1].click();
+  receive({ type: 'git-compare-result', data: { ...data, baseNodes: system.nodes.map(compact), model: system, ghostNodes: [],
+    overlay: { boxes: {}, flows: [] }, ahead: 1, behind: 0,
+    diff: { boxes: [], summary: { openAt: null, counts: { files: 1, flows: {}, boxes: {} } } } } });
+  assert.equal(byClass('git-meaning')[0].textContent,
+    'Left is main, right is feat/api (1 commit ahead). Nothing changed in the architecture at this level: no box or arrow was added, removed or changed. 1 file differs.');
+});
+
+test('Git tab: AI summaries, file diffs and agent focus keep working under the panes', async () => {
+  const { app, btn, byClass, messages, receive, card } = await mount();
+  const { data, db, target, branch } = gitComparison();
+  assert.ok(card);
+  btn('Git').click();
+  receive({ type: 'git-graph-result', data: graphData });
+  byClass('git-lane-label')[1].click();
+  receive({ type: 'git-compare-result', data });
   btn('Open diff').click();
   assert.deepEqual(messages.at(-1), { type: 'git-open-diff', file: 'db.ts', base: data.base, head: data.head });
-  btn('Map').click();
-  assert.ok(card(customer.id));
-  btn('Forward').click();
-  assert.ok(card(db.id));
 
   const summaryStatus = (state, fields) => receive({ type: 'git-summary-status', base: data.base, head: data.head, state, ...fields });
   btn('Send to Claude Code chat').click();
@@ -247,72 +329,54 @@ test('Git compares branches, shows head and removed evidence, and preserves map 
   assert.deepEqual(messages.at(-1), { type: 'git-summarise', base: data.base, head: data.head, includeCode: false });
   summaryStatus('ready', { sentences: [{ text: 'Adds a database.', refs: [db.id, `${frontend.id}->${db.id}:db`], ai: true }] });
   assert.match(app.textContent, /✦ AIAdds a database/);
-  const summaryList = byClass('git-summary-sentences')[0];
-  const summarySiblings = all(app).find(node => node.children.includes(summaryList)).children;
-  const summaryNote = summarySiblings[summarySiblings.indexOf(summaryList) + 1];
-  assert.equal(summaryNote?.textContent, 'AI-written. References are checked against the diff; the wording is not verified.');
-  btn('Files').click();
+  // The meaning line comes first, then the summary controls, then the panes.
+  assert.ok(app.textContent.indexOf('Left is main') < app.textContent.indexOf('Summarise this branch'));
+  assert.ok(app.textContent.indexOf('Summarise this branch') < app.textContent.indexOf('Arrows that changed'));
   byClass('git-summary-refs')[0].firstElementChild.click();
-  assert.equal(card(db.id).attributes['aria-pressed'], 'true');
+  assert.equal(byClass('git-card-main').find(item => item.dataset.node === db.id).attributes['aria-pressed'], 'true');
 
   btn('Architecture').click();
-  receive({ type: 'git-focus-start', branch, target, mode: data.mode });
+  receive({ type: 'git-focus-start', branch: target, other: branch, target: undefined, mode: data.mode });
   assert.equal(btn('Git').attributes['aria-current'], 'page');
   receive({ type: 'git-compare-result', data: { ...data, focusId: api.id, summaryOptions: { cli: false, agent: null } } });
-  assert.equal(card(api.id).attributes['aria-pressed'], 'true');
+  assert.equal(byClass('git-card-main').find(item => item.dataset.node === api.id).attributes['aria-pressed'], 'true');
   assert.equal(btn('Summarise this branch').disabled, true);
   assert.equal(btn('Send to Claude Code chat'), undefined);
   assert.match(app.textContent, /Connect a coding agent, or install the Claude or Codex CLI, to summarise\./);
 });
 
 test('Git comparison attributes borrowed card descriptions in the details panel', async () => {
-  const { card, byClass, receive } = await mount();
-  const target = 'refs/heads/main', branch = 'refs/heads/feat/api', mode = 'three-dot';
+  const { btn, byClass, receive } = await mount();
+  const { data, target, branch } = gitComparison();
+  btn('Git').click();
+  receive({ type: 'git-focus-start', branch: target, other: branch, mode: 'three-dot' });
   const model = { ...system, nodes: [{ ...frontend, describedBy: 'current-map' }, ...system.nodes.slice(1)] };
-  receive({ type: 'git-focus-start', branch, target, mode });
-  receive({ type: 'git-compare-result', data: {
-    target, branch, mode, base: 'a'.repeat(40), head: 'b'.repeat(40),
-    model, files: [], ghostNodes: [], commitsByBox: {}, overlay: { boxes: {}, flows: [] },
-    diff: { boxes: [], summary: { openAt: null, counts: { files: 0, flows: {}, boxes: {} } } }
-  } });
+  receive({ type: 'git-compare-result', data: { ...data, model, ghostNodes: [], overlay: { boxes: {}, flows: [] }, files: [],
+    diff: { boxes: [], summary: { openAt: null, counts: { files: 0, flows: {}, boxes: {} } } } } });
   const note = 'description from the current map';
-  card(frontend.id).click();
-  assert.ok(byClass('architecture-details')[0].textContent.includes(note));
-  card(api.id).click();
-  assert.ok(!byClass('architecture-details')[0].textContent.includes(note));
+  byClass('git-card-main').find(item => item.dataset.node === frontend.id).click();
+  assert.ok(byClass('git-box-details')[0].textContent.includes(note));
+  byClass('git-card-main').find(item => item.dataset.node === api.id).click();
+  assert.ok(!byClass('git-box-details')[0].textContent.includes(note));
 });
 
-test('Git surfaces unmapped renames in overview, comparison header and Files mode', async () => {
+test('Git surfaces unmapped renames in the comparison header and the Changed files list', async () => {
   const { app, btn, byClass, receive } = await mount();
-  const target = 'refs/heads/main', branch = 'refs/heads/chore/rename-ui';
+  const target = 'refs/heads/main', branch = 'refs/heads/feat/api';
   const file = { path: 'frontend/packages/design-system/button.ts', from: 'frontend/packages/ui/button.ts', status: 'R', add: 0, del: 0 };
   const regrouped = { path: 'backend/regrouped.ts', status: 'D', add: 0, del: 4 };
-  const oldGroup = { ...api, id: 'box:backend/old-group', code: [regrouped.path, ...api.code] };
-  const removed = { status: 'removed', from: oldGroup.id, to: api.id, kind: 'imports', label: 'Imports',
-    evidence: { base: [{ file: regrouped.path, line: 1 }], head: [] } };
   btn('Git').click();
-  receive({ type: 'git-overview-result', data: {
-    target: { ref: target }, boxTitles: {},
-    branches: [{ ref: branch, label: 'chore/rename-ui', authors: [], lastCommit: null,
-      aheadBehind: { ahead: 1, behind: 0 }, files: [file.path], boxes: [], outsideMap: 1,
-      overlaps: [], conflict: { state: 'clean' }, mine: true }]
-  } });
-  assert.equal(byClass('git-outside-map-chip')[0].textContent, 'outside map (1)');
-  btn('chore/rename-ui').click();
+  receive({ type: 'git-graph-result', data: graphData });
+  byClass('git-lane-label')[1].click();
   receive({ type: 'git-compare-result', data: {
-    target, branch, base: 'a'.repeat(40), head: 'b'.repeat(40), mode: 'three-dot',
-    ghostNodes: [oldGroup], files: [file, regrouped], model: system, overlay: { boxes: {}, flows: [removed] },
+    target, branch: target, other: branch, base: 'a'.repeat(40), head: 'b'.repeat(40), mode: 'three-dot', ahead: 1, behind: 0,
+    baseNodes: system.nodes.map(compact), ghostNodes: [], files: [file, regrouped], model: system, overlay: { boxes: {}, flows: [] },
     diff: { boxes: [], summary: { openAt: null, unmapped: [file],
       unmappedGroups: [{ from: 'frontend/packages/ui', to: 'frontend/packages/design-system', files: 1 }],
       counts: { files: 2, flows: { added: 0 }, boxes: { added: 0 } } } }
   } });
   assert.match(byClass('git-outside-map')[0].textContent, /1 changed file is outside the map/);
   assert.match(byClass('git-outside-map')[0].textContent, /frontend\/packages\/ui → frontend\/packages\/design-system · 1 file/);
-  assert.ok(byClass('architecture-card').length);
-  assert.ok(byClass('architecture-card').every(card => card.dataset.node !== oldGroup.id));
-  assert.match(app.textContent, /1 removed flow from regrouped boxes/);
-  assert.ok(btn('backend/regrouped.ts:1'));
-  btn('Files').click();
   const [unmapped, omitted] = byClass('git-file-group');
   assert.match(unmapped.textContent, /Outside the map/);
   assert.match(omitted.textContent, /Changed files.*backend\/regrouped.ts/s);

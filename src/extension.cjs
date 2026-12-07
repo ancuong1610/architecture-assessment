@@ -90,6 +90,8 @@ ${unified ? `<link rel="stylesheet" href="${resource('media', 'unified.css')}">`
 <script src="${resource('node_modules', 'cytoscape', 'dist', 'cytoscape.min.js')}"></script>
 <script src="${resource('media', 'markdown.js')}"></script>
 <script src="${resource('media', 'architecture-view.js')}"></script>
+<script src="${resource('media', 'git-panes.js')}"></script>
+<script src="${resource('media', 'git-graph.js')}"></script>
 <script src="${resource('media', 'git-view.js')}"></script>
 ${unified ? `<script src="${resource('node_modules', 'elkjs', 'lib', 'elk.bundled.js')}"></script>
 <script src="${resource('src', 'unified-model.cjs')}"></script>

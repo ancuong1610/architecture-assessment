@@ -70,7 +70,7 @@
     const where = scopeTitle ? `Inside ${scopeTitle}: ` : ''
     if (!parts.length && !arrows) {
       const differ = files ? ` ${plural(files, 'file')} differ${files === 1 ? 's' : ''}.` : ''
-      return `${sides} Nothing changed in the architecture at this level: no box or arrow was added, removed or changed.${differ}`
+      return `${sides} Nothing changed ${scopeTitle ? 'inside ' + scopeTitle : 'in the architecture at this level'}: no box or arrow was added, removed or changed.${differ}`
     }
     const summary = [parts.join(', '), arrows ? `${plural(arrows, 'arrow')} changed` : ''].filter(Boolean).join('; ')
     return `${sides} ${where}${summary}. Coloured boxes are where the change happens.`

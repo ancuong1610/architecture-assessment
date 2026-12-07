@@ -1305,12 +1305,10 @@ window.addEventListener('message', ({ data }) => {
 window.addEventListener('keydown', event => {
   if (state.tab === 'architecture' && state.snapshot?.system &&
       (showLegacyArchitecture || !unifiedView?.hasModel())) architecture.key(event)
-  if (state.tab === 'git') gitView.key(event)
 })
 window.addEventListener('resize', () => {
   if (state.tab === 'architecture' && state.snapshot?.system &&
       (showLegacyArchitecture || !unifiedView?.hasModel())) architecture.fit()
-  if (state.tab === 'git') gitView.fit()
 })
 
 render()
