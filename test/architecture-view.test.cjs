@@ -478,11 +478,11 @@ test('Git tab: the summary runs the CLI with a clock and Cancel; there is no sen
   btn('Open diff').click();
   assert.deepEqual(messages.at(-1), { type: 'git-open-diff', file: 'db.ts', base: data.base, head: data.head });
 
-  const summaryStatus = (state, fields) => receive({ type: 'git-summary-status', base: data.base, head: data.head, state, ...fields });
+  const summaryStatus = (state, fields) => receive({ type: 'git-summary-status', base: data.base, head: data.head, runId: messages.findLast(item => item.type === 'git-summarise')?.runId, state, ...fields });
   assert.equal(btn('Send to Claude Code chat'), undefined);
   assert.equal(btn('Cancel'), undefined);
   btn('Summarise this branch').click();
-  assert.deepEqual(messages.at(-1), { type: 'git-summarise', base: data.base, head: data.head, includeCode: false });
+  assert.deepEqual(messages.at(-1), { type: 'git-summarise', base: data.base, head: data.head, includeCode: false, runId: messages.at(-1).runId });
   assert.match(app.textContent, /Preparing branch summary…/);
   assert.ok(btn('Cancel'));
   assert.equal(btn('Summarise this branch').disabled, true);
@@ -522,6 +522,42 @@ test('Git tab: the summary runs the CLI with a clock and Cancel; there is no sen
   assert.match(app.textContent, /Install or sign in to the Claude or Codex CLI to summarise\./);
 });
 
+test('Git tab: a cancelled summary run cannot come back: late status messages of an old run are ignored', async () => {
+  const { app, btn, byClass, messages, receive, settle, now } = await mount();
+  const { data } = gitComparison();
+  btn('Git').click();
+  receive({ type: 'git-graph-result', data: graphData });
+  byClass('git-lane-label')[1].click();
+  receive({ type: 'git-compare-result', data });
+  await settle();
+  const status = (runId, state, fields) => receive({ type: 'git-summary-status', base: data.base, head: data.head, runId, state, ...fields });
+  btn('Summarise this branch').click();
+  const first = messages.at(-1).runId;
+  assert.equal(typeof first, 'number');
+  btn('Cancel').click();
+  status(first, 'running', { agent: 'Claude CLI', startedAt: now() });
+  assert.doesNotMatch(app.textContent, /Running/);
+  assert.equal(btn('Cancel'), undefined, 'a late running message of a cancelled run does not revive it');
+  btn('Summarise this branch').click();
+  const second = messages.at(-1).runId;
+  assert.ok(second > first);
+  status(first, 'error', { message: 'Old run failed.' });
+  status(first, 'ready', { sentences: [{ text: 'Old summary.', refs: [], ai: true }] });
+  assert.doesNotMatch(app.textContent, /Old run failed|Old summary/);
+  assert.ok(btn('Cancel'), 'the new run is still the active one');
+  status(second, 'ready', { sentences: [{ text: 'New summary.', refs: [], ai: true }] });
+  assert.match(app.textContent, /New summary/);
+  // A posted summary only shows when no run is busy.
+  btn('Summarise this branch').click();
+  receive({ type: 'git-summary-status', base: data.base, head: data.head, posted: true, state: 'ready',
+    sentences: [{ text: 'Posted summary.', refs: [], ai: true }] });
+  assert.doesNotMatch(app.textContent, /Posted summary/);
+  btn('Cancel').click();
+  receive({ type: 'git-summary-status', base: data.base, head: data.head, posted: true, state: 'ready',
+    sentences: [{ text: 'Posted summary.', refs: [], ai: true }] });
+  assert.match(app.textContent, /Posted summary/);
+});
+
 test('Git tab: a summary the coding agent posted through MCP appears without any button', async () => {
   const { app, btn, byClass, receive, settle } = await mount();
   const { data, db: database } = gitComparison();
@@ -529,7 +565,7 @@ test('Git tab: a summary the coding agent posted through MCP appears without any
   receive({ type: 'git-graph-result', data: graphData });
   byClass('git-lane-label')[1].click();
   receive({ type: 'git-compare-result', data });
-  receive({ type: 'git-summary-status', base: data.base, head: data.head, state: 'ready',
+  receive({ type: 'git-summary-status', base: data.base, head: data.head, posted: true, state: 'ready',
     sentences: [{ text: 'Adds a database.', refs: [database.id], ai: true }] });
   await settle();
   assert.match(app.textContent, /✦ AIAdds a database/);

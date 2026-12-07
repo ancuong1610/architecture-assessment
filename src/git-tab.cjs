@@ -177,7 +177,7 @@ function createGitTab({ root, panel, vscode, folderUri, onShowArchitecture }) {
     const compare = selected.data;
     const isCurrent = () => !disposed && !signal.aborted && lastCompare === selected;
     const status = (state, extra = {}) => {
-      if (isCurrent()) post('git-summary-status', { state, base: compare.base, head: compare.head, ...extra });
+      if (isCurrent()) post('git-summary-status', { state, base: compare.base, head: compare.head, runId: message.runId, ...extra });
     };
     try {
       if (vscode.workspace.isTrusted === false) throw new Error('Trust this workspace before summarising branches.');
@@ -210,7 +210,7 @@ function createGitTab({ root, panel, vscode, folderUri, onShowArchitecture }) {
   async function showPostedSummary(selected) {
     const posted = await readAgentSummary(root, selected.data, 0).catch(() => undefined);
     if (posted?.sentences.length && !disposed && lastCompare === selected) {
-      post('git-summary-status', { state: 'ready', base: selected.base, head: selected.head, ...posted });
+      post('git-summary-status', { state: 'ready', base: selected.base, head: selected.head, ...posted, posted: true });
     }
   }
 

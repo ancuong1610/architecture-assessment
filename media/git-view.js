@@ -20,6 +20,8 @@ function createGitView({ send, redraw }) {
   let graphScroll
   let includeCode = false
   let summary
+  let activeRunId
+  let lastRunId = 0
   let clock
   let ticking = false
   const maps = gitMaps.createGitMaps({ element, button,
@@ -45,7 +47,7 @@ function createGitView({ send, redraw }) {
     if (!left || !right || left === right) return
     if (requested?.branch === left && requested.other === right && (comparison || pending === 'git-compare')) return
     requested = { branch: left, other: right, mode: 'tips' }
-    comparison = selected = summary = undefined
+    comparison = selected = summary = activeRunId = undefined
     scope = null
     includeCode = false
     request('git-compare', requested)
@@ -83,7 +85,7 @@ function createGitView({ send, redraw }) {
         state.query = ''
         requested = { branch: message.branch, other: message.other, mode: message.mode, target: message.target }
         ;[left, right] = message.other ? [message.branch, message.other] : [message.target, message.branch]
-        comparison = summary = error = selected = undefined
+        comparison = summary = error = selected = activeRunId = undefined
         scope = null
         includeCode = false
         pending = 'git-compare'
@@ -91,8 +93,11 @@ function createGitView({ send, redraw }) {
         return
       }
       case 'git-summary-status':
-        if (comparison && comparison.base === message.base && comparison.head === message.head) {
+        // Only the run the user is waiting for may answer; a summary posted through MCP shows only while no run is busy.
+        if (comparison && comparison.base === message.base && comparison.head === message.head
+          && (message.posted ? !summaryBusy() : activeRunId !== undefined && message.runId === activeRunId)) {
           summary = message
+          if (!summaryBusy() && !message.posted) activeRunId = undefined
           redraw()
         }
         return
@@ -164,13 +169,15 @@ function createGitView({ send, redraw }) {
 
   function beginSummary() {
     summary = { state: 'preparing' }
-    send('git-summarise', { base: comparison.base, head: comparison.head, includeCode })
+    activeRunId = ++lastRunId
+    send('git-summarise', { base: comparison.base, head: comparison.head, includeCode, runId: activeRunId })
     redraw()
   }
 
   function cancelSummary() {
     send('git-summary-cancel')
     summary = undefined
+    activeRunId = undefined
     redraw()
   }
 

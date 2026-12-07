@@ -285,7 +285,7 @@ test('summary CLI uses the configured engine, gates launch on consent and sends 
   assert.match(prompt, /test_advisor_handles_empty_question/);
   assert.match(prompt, /Add advisor and dashboard tests/);
   assert.doesNotMatch(prompt, /Git diff excerpts|diff --git|@@/);
-  assert.deepEqual(view.messages.at(-1), { type: 'git-summary-status', state: 'ready', base, head,
+  assert.deepEqual(view.messages.at(-1), { type: 'git-summary-status', state: 'ready', base, head, runId: undefined,
     sentences: [{ text: 'Adds advisor coverage.', refs: [id], ai: true }], dropped: 0 });
 });
 
@@ -388,8 +388,27 @@ test('a summary the coding agent posted through MCP for this comparison shows in
     sentences: [{ text: 'Adds tests.', refs: [id] }] });
   await view.receive({ type: 'git-compare', branch: ref(EXPECTED.c.branch) });
   const status = view.messages.at(-1);
-  assert.deepEqual([status.type, status.state, status.base, status.head], ['git-summary-status', 'ready', data.base, data.head]);
+  assert.deepEqual([status.type, status.state, status.base, status.head, status.posted], ['git-summary-status', 'ready', data.base, data.head, true]);
   assert.deepEqual(status.sentences, [{ text: 'Adds tests.', refs: [id], ai: true }]);
+});
+
+test('every summary status echoes the runId of its request; a posted summary has posted: true and no runId', async t => {
+  const { root } = await createCompareRepo(t);
+  const view = mount(t, root);
+  view.settings.claudeExecutable = process.execPath;
+  await view.receive({ type: 'git-compare', branch: ref(EXPECTED.c.branch) });
+  const { base, head } = view.messages.at(-1).data;
+  await view.receive({ type: 'git-summarise', base, head, includeCode: false, runId: 7 });
+  const statuses = view.messages.filter(message => message.type === 'git-summary-status');
+  assert.ok(statuses.length > 0);
+  for (const status of statuses) assert.equal(status.runId, 7);
+  const { data } = view.messages.find(message => message.type === 'git-compare-result');
+  const id = data.diff.boxes.find(box => box.status !== 'unchanged').id;
+  await writeBranchArtifact(root, SUMMARY_FILE, { branch: data.branch, base, head, comparedAt: Date.now(), sentences: [{ text: 'Adds tests.', refs: [id] }] });
+  await view.receive({ type: 'git-compare', branch: ref(EXPECTED.c.branch) });
+  const posted = view.messages.at(-1);
+  assert.equal(posted.posted, true);
+  assert.equal('runId' in posted, false);
 });
 
 test('the Git tab compares the two branch tips, so swapping left and right reverses the change', async t => {
