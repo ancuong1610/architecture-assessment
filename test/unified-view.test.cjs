@@ -2687,3 +2687,56 @@ test('reach counts every box once, follows cycles and never counts the box itsel
     relations: [relation('A', 'B', 'call'), relation('B', 'C', 'call'), relation('C', 'B', 'call'), relation('C', 'D', 'call')] });
   assert.match(section.text, /Reach: 2 upstream · 2 downstream/);
 });
+
+// Level breadcrumb: the drill-down path including boxes opened in place, each crumb a way back.
+const levelModel = () => modelFor([box('Backend service', ['Api', 'Db']), box('Api', ['Handler'], 'Backend service'),
+  box('Db', [], 'Backend service'), box('Handler', [], 'Api'), box('Other')], [],
+[flow('Backend service', 'Other'), flow('Api', 'Db')]);
+const crumbTexts = container => container.querySelector('.unified-breadcrumb').find('button').map(item => item.textContent);
+
+test('the level breadcrumb names every box opened in place and an earlier crumb collapses back to that level', async t => {
+  const web = webview({ t });
+  const { container } = web;
+  receiveModel(web.view, levelModel());
+  await web.settled();
+  assert.deepEqual(crumbTexts(container), ['Repository']);
+  byLabel(container, 'Expand Backend service').dispatch('click');
+  await web.settled();
+  assert.deepEqual(crumbTexts(container), ['Repository', 'Backend service']);
+  byLabel(container, 'Expand Api').dispatch('click');
+  await web.settled();
+  assert.deepEqual(crumbTexts(container), ['Repository', 'Backend service', 'Api']);
+  assert.match(container.querySelector('.unified-breadcrumb').text, /Repository › Backend service › Api/);
+  const last = container.querySelector('.unified-breadcrumb').find('button').at(-1);
+  assert.equal(last.getAttribute('aria-current'), 'location');
+  // Back to the Backend service level: Api closes, Backend service stays open.
+  byText(container.querySelector('.unified-breadcrumb'), 'Backend service').dispatch('click');
+  await web.settled();
+  assert.deepEqual(crumbTexts(container), ['Repository', 'Backend service']);
+  assert.ok(byLabel(container, 'Expand Api'));
+  assert.ok(byLabel(container, 'Collapse Backend service'));
+  byText(container.querySelector('.unified-breadcrumb'), 'Repository').dispatch('click');
+  await web.settled();
+  assert.deepEqual(crumbTexts(container), ['Repository']);
+  assert.ok(byLabel(container, 'Expand Backend service'));
+});
+
+test('the level breadcrumb keeps an opened scope in front of the boxes opened in place', async t => {
+  const web = webview({ t });
+  const { container } = web;
+  receiveModel(web.view, levelModel());
+  await web.settled();
+  byLabel(container, 'Expand Backend service').dispatch('click');
+  await web.settled();
+  byLabel(container, 'Open Backend service as root').dispatch('click');
+  await web.settled();
+  assert.deepEqual(crumbTexts(container), ['Repository', 'Backend service']);
+  byLabel(container, 'Expand Api').dispatch('click');
+  await web.settled();
+  assert.deepEqual(crumbTexts(container), ['Repository', 'Backend service', 'Api']);
+  // The scope crumb is the level of the scope itself: boxes opened inside it close, the scope stays.
+  byText(container.querySelector('.unified-breadcrumb'), 'Backend service').dispatch('click');
+  await web.settled();
+  assert.deepEqual(crumbTexts(container), ['Repository', 'Backend service']);
+  assert.ok(byLabel(container, 'Expand Api'));
+});

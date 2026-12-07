@@ -1124,22 +1124,57 @@
       appendExplainStatus(explainBar, view);
     }
 
+    // Collapse every box opened inside `id` (not `id` itself); a selection inside one moves up to the box that now shows it.
+    function collapseBelow(id) {
+      const inside = [...expanded].filter(other => other !== id && isWithin(other, id));
+      if (!inside.length) return;
+      const previous = [...picked];
+      for (const other of inside) expanded.delete(other);
+      const shown = selected => {
+        for (let node = nodes.get(selected); node && node.id !== id; node = nodes.get(node.parent)) {
+          if (node.parent === id) return node.id;
+        }
+        return selected;
+      };
+      const moved = previous.map(shown);
+      picked.clear();
+      for (const selected of moved) picked.add(selected);
+      activeEdge = hoveredEdge = undefined;
+      focusBox = id;
+      refresh();
+      if (moved.some((selected, index) => selected !== previous[index])) onSelection([...picked]);
+    }
+
     function renderBreadcrumb() {
-      crumbs.replaceChildren(button('Repository', () => openScope(), 'unified-crumb'));
       const path = [];
       for (let node = nodes.get(scope); node; node = nodes.get(node.parent)) path.unshift(node);
-      const titles = boxTitles([...graph.nodes, ...path], nodes);
-      for (const node of path) {
-        crumbs.append(element('span', 'unified-crumb-divider', '/'), button(titles.get(node.id), () => openScope(node.id), 'unified-crumb'));
-      }
+      // The boxes opened in place continue the path: the open chain that holds the selection, else the first one.
+      const open = graph.nodes.filter(node => node.expanded && node.id !== scope &&
+        !graph.nodes.some(other => other.expanded && other.id !== node.id && isWithin(other.id, node.id)));
+      const lead = open.find(node => [...picked].some(id => isWithin(id, node.id))) ?? open[0];
+      const chain = [];
+      for (let node = lead; node && node.id !== scope; node = nodes.get(node.parent)) chain.unshift(node);
+      const titles = boxTitles([...graph.nodes, ...path, ...chain], nodes);
+      const everything = [...path, ...chain];
+      // A crumb opens its level: a scope crumb opens that scope, and any crumb closes the boxes opened inside it.
+      const back = (node, index) => () => {
+        const isScope = index < path.length;
+        if (isScope && node.id !== scope) openScope(node.id);
+        else collapseBelow(node.id);
+      };
+      crumbs.replaceChildren(button('Repository', () => {
+        if (scope) openScope();
+        else collapseAll();
+      }, 'unified-crumb'));
+      everything.forEach((node, index) => {
+        crumbs.append(element('span', 'unified-crumb-divider', '›'), button(titles.get(node.id), back(node, index), 'unified-crumb'));
+      });
       crumbs.lastElementChild.setAttribute('aria-current', 'location');
       const current = path.at(-1);
       caption.textContent = current ? (current.id === outside ? `${outsideCaption} · ` : '') +
         `Inside ${titles.get(current.id)} · ${areaCount(current.children.length)} from static analysis; ` +
         'arrows are calls, renders or references between them.' : rootCaption;
       // Expanded frames show deeper levels in place; name them so the caption never describes only the scope's level.
-      const open = graph.nodes.filter(node => node.expanded &&
-        !graph.nodes.some(other => other.expanded && other.id !== node.id && isWithin(other.id, node.id)));
       if (open.length) {
         const trail = id => {
           const names = [];
