@@ -451,6 +451,9 @@ test('a tips comparison summarises the commits of both sides, not only the right
   const prompt = await fs.readFile(observed, 'utf8');
   assert.match(prompt, /Add advisor and dashboard tests/);
   assert.match(prompt, /Add booking route, customer call and Neo4j query/);
+  // Each subject says which side it is on: < left, > right.
+  const side = subject => prompt.match(new RegExp('([<>]) ' + subject))?.[1];
+  assert.deepEqual([side('Add advisor and dashboard tests'), side('Add booking route, customer call and Neo4j query')].sort(), ['<', '>']);
 });
 
 test('the Git tab compares the two branch tips, so swapping left and right reverses the change', async t => {
