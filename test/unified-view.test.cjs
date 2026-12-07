@@ -181,6 +181,8 @@ function webview({ t, tourSeen = true, rememberTour, map = false, layoutError, m
   vm.createContext(context);
   const markdown = require.resolve('../media/markdown.js');
   vm.runInContext(fs.readFileSync(markdown, 'utf8'), context, { filename: markdown });
+  const layout = require.resolve('../media/map-layout.js');
+  vm.runInContext(fs.readFileSync(layout, 'utf8'), context, { filename: layout });
   vm.runInContext(fs.readFileSync(filename, 'utf8'), context, { filename });
   let view;
   if (map) {
