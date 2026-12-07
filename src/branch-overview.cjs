@@ -52,18 +52,27 @@ async function resolveTarget(root) {
   return resolveRef(root, ref);
 }
 
+const NAME_ORDER = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
+
+// By name, not by recency: natural order ("b2" before "b10"), case-insensitive. The default and the checked-out branch lead.
+function sortBranches(branches, { defaultRef } = {}) {
+  const rank = branch => branch.ref === defaultRef ? 0 : branch.current ? 1 : 2;
+  return [...branches].sort((a, b) => rank(a) - rank(b) || NAME_ORDER.compare(a.label, b.label) || (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0));
+}
+
 async function listBranches(root) {
-  const [refs, upstreams] = await Promise.all([
-    knownBranches(root),
+  const [{ refs: all, defaultRef }, upstreams] = await Promise.all([
+    historyRefs(root),
     localGit(root, ['for-each-ref', '--format=%(refname)%00%(upstream)', 'refs/heads'])
   ]);
+  const refs = all.filter(({ ref }) => ref.startsWith('refs/') && !ref.endsWith('/HEAD'));
   const tracking = new Map(upstreams.split('\n').map(line => line.split('\0'))
     .filter(([, upstream]) => upstream?.startsWith(REMOTE)));
   const represented = new Set(refs.map(branch => tracking.get(branch.ref)).filter(Boolean));
-  return refs.filter(branch => !represented.has(branch.ref)).map(branch => {
+  return sortBranches(refs.filter(branch => !represented.has(branch.ref)).map(branch => {
     const remote = tracking.get(branch.ref);
     return remote ? { ...branch, remote } : branch;
-  });
+  }), { defaultRef });
 }
 
 async function gitSupportsMergeTree(root) {
@@ -414,4 +423,4 @@ async function compareRefs(root, options) {
   return { base, head, fork, mode, diff, commitsByBox };
 }
 
-module.exports = { resolveTarget, listBranches, assertKnownRef, branchOverview, compareRefs, comparisonCommits, mergeBase };
+module.exports = { resolveTarget, listBranches, sortBranches, assertKnownRef, branchOverview, compareRefs, comparisonCommits, mergeBase };

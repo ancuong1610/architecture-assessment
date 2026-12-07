@@ -275,3 +275,20 @@ test('a unified-map resolver replaces package boxes, counts evidence files and u
   assert.deepEqual(route.overlaps.map(entry => entry.boxes), [['cb:api']]);
   assert.ok(seen.length > 0);
 });
+
+test('branches are sorted by name: natural and case-insensitive, with the current and default branch first', async t => {
+  const { sortBranches } = require('../src/branch-overview.cjs');
+  const rows = ['feat/b10', 'Feat/a', 'feat/b2', 'main', 'zeta', 'dev'].map(label => ({ ref: ref(label), label }));
+  const names = list => list.map(branch => branch.label);
+  assert.deepEqual(names(sortBranches(rows, { defaultRef: ref('main') })), ['main', 'dev', 'Feat/a', 'feat/b2', 'feat/b10', 'zeta']);
+  assert.deepEqual(names(sortBranches(rows.map(row => ({ ...row, current: row.label === 'zeta' })), { defaultRef: ref('main') })),
+    ['main', 'zeta', 'dev', 'Feat/a', 'feat/b2', 'feat/b10']);
+  assert.deepEqual(names(rows), ['feat/b10', 'Feat/a', 'feat/b2', 'main', 'zeta', 'dev'], 'the input is not reordered');
+
+  const { root } = await createCompareRepo(t);
+  await localGit(root, ['branch', 'Alpha']);
+  await localGit(root, ['branch', 'feat/route2']);
+  await localGit(root, ['branch', 'feat/route10']);
+  assert.deepEqual(names(await listBranches(root)), ['main', 'Alpha', 'chore/move', 'feat/customer-ui', 'feat/route',
+    'feat/route2', 'feat/route10', 'test/only']);
+});
