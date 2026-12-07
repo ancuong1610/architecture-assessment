@@ -591,3 +591,93 @@
 
 .unified-explain-eli5 { font-weight: 600; margin: 0 0 8px; }
 .unified-explain-elapsed { font-variant-numeric: tabular-nums; }
+
+/* Unified map look: a calm slate palette of its own, independent of the VS Code theme (high-contrast themes keep
+   theirs). One accent per box kind and per arrow kind; thin borders; monospace labels and counts; flat fills only. */
+body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .unified-view {
+  color-scheme: dark;
+  --paper: #0f172a;
+  --surface: #0f172a;
+  --ink: #e2e8f0;
+  --quiet: #94a3b8;
+  --rule: #1e293b;
+  --node-border: #1e293b;
+  --edge: #64748b;
+  --speckle: transparent;
+  --accent: #38bdf8;
+  --focus: #38bdf8;
+  --button: #1e293b;
+  --on-accent: #e2e8f0;
+  --selected: #1e293b;
+  --on-selected: #e2e8f0;
+  --hover: #1e293b;
+  --mono: ui-monospace, "JetBrains Mono", Menlo, monospace;
+  --unified-bg: #020617;
+  --unified-card: #0f172a;
+  --unified-frame: #0b1222;
+  --unified-outside: #0f172a;
+  --unified-accent: #38bdf8;
+  --unified-border: #1e293b;
+  --unified-edge: #64748b;
+  --unified-edge-http: #60a5fa;
+  --unified-edge-db: #34d399;
+  --unified-edge-llm: #a78bfa;
+  --unified-edge-queue: #f59e0b;
+  --unified-edge-storage: #f59e0b;
+  --unified-edge-runs: #64748b;
+  --unified-kind-app: #38bdf8;
+  --unified-kind-service: #a78bfa;
+  --unified-kind-store: #34d399;
+  --unified-kind-external: #f59e0b;
+  --unified-kind-actor: #f472b6;
+  --unified-kind-other: #64748b;
+  --unified-added: #34d399;
+  --unified-modified: #fbbf24;
+  --unified-deleted: #f87171;
+  --added: #34d399;
+  --modified: #fbbf24;
+  --deleted: #f87171;
+  padding: 10px;
+  border-radius: 8px;
+  background: #020617;
+  color: #e2e8f0;
+}
+body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .unified-view :is(.unified-tools .button, .unified-context-actions .button) {
+  background: #0f172a;
+  color: #e2e8f0;
+  border-color: #1e293b;
+}
+body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .unified-view .unified-tools .button:enabled:hover,
+body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .unified-view .unified-context-actions .button:enabled:hover {
+  background: #1e293b;
+}
+body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .unified-view .unified-mode select {
+  color: #e2e8f0;
+  background: #0f172a;
+  border-color: #1e293b;
+}
+body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .unified-view button:enabled:hover { box-shadow: none; border-color: var(--unified-accent); }
+body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .unified-view :is(.unified-kind, .unified-count, .unified-count-badge,
+  .unified-doc-status, .unified-edge-number, .unified-edge-kind, .unified-legend-count, .unified-connection-kind, .unified-crumb-divider) {
+  font-family: ui-monospace, "JetBrains Mono", Menlo, monospace;
+}
+body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .unified-view .unified-tour { box-shadow: none; }
+body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .unified-view .unified-count-badge { background: #1e293b; color: #e2e8f0; }
+body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .unified-view .unified-workspace { border-color: #1e293b; background: #0f172a; }
+body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .unified-view .unified-board { background-image: none; }
+
+/* A thin left border and the badge carry the box kind. */
+.unified-card[data-kind] { --unified-kind: var(--unified-kind-other); padding-inline-start: 10px; border-inline-start: 3px solid var(--unified-kind); }
+.unified-card[data-kind="app"] { --unified-kind: var(--unified-kind-app); }
+.unified-card[data-kind="service"] { --unified-kind: var(--unified-kind-service); }
+.unified-card[data-kind="store"] { --unified-kind: var(--unified-kind-store); }
+.unified-card[data-kind="external"] { --unified-kind: var(--unified-kind-external); }
+.unified-card[data-kind="actor"] { --unified-kind: var(--unified-kind-actor); }
+.unified-card[data-kind="other"] { --unified-kind: var(--unified-kind-other); }
+.unified-card[data-kind] .unified-kind { border-color: var(--unified-kind); }
+.unified-card[data-kind]:not([data-kind="other"]) .unified-kind { color: var(--unified-kind); }
+
+.unified-legend-count { font: 11px/1.4 var(--mono); color: var(--ink); }
+.unified-connections .unified-panel-group { margin-block: 6px; }
+.unified-connection { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding-block: 2px; }
+.unified-connection-kind { font: 11px/1.4 var(--mono); color: var(--quiet); text-transform: uppercase; }

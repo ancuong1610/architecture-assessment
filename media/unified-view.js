@@ -33,6 +33,7 @@
     colocated: 'The test file sits in the same folder as this box\'s source files.',
     mirrored: 'The test file path mirrors a source path in this box, for example test/api/user.test.js and src/api/user.js.'
   };
+  const boxKinds = ['app', 'service', 'store', 'external', 'actor'];
   const flowKinds = { runs: 'uses', http: 'HTTP', db: 'DB', llm: 'LLM', queue: 'queue', storage: 'storage' };
   const titleFontSize = 13;
   const readableZoom = 11 / 14; // Keep the established viewport scale when a whole level cannot fit.
@@ -743,6 +744,8 @@
         'line-color': color('edge'), 'target-arrow-color': color('edge'), 'source-arrow-color': color('edge'),
         'target-arrow-shape': 'triangle',
         'arrow-scale': 0.9 } },
+      ...Object.keys(flowKinds).map(kind => ({ selector: `edge.unified-kind-${kind}`, style: {
+        'line-color': color('edge-' + kind), 'target-arrow-color': color('edge-' + kind), 'source-arrow-color': color('edge-' + kind) } })),
       { selector: 'edge.unified-bidirectional', style: { 'source-arrow-shape': 'triangle' } },
       { selector: 'edge.unified-hub', style: { opacity: 0.45 } },
       { selector: 'edge.unified-active', style: { width: 2.6, 'z-index': 1 } },
@@ -1490,6 +1493,7 @@
     function card(node, cardSize, measuring = false) {
       const entry = element('div', `unified-card${node.expanded ? ' unified-frame' : ''}${node.id === outside ? ' unified-outside' : ''}`);
       entry.dataset.node = node.id;
+      entry.dataset.kind = boxKinds.includes(node.kind) ? node.kind : 'other';
       const { kind, counts, badges, strip, lines, height, role } = cardSize;
       if (!measuring) entry.style.height = `${height}px`;
       const text = element('div', 'unified-card-copy');
@@ -1704,6 +1708,7 @@
           const line = cy.getElementById(edge.id);
           line.data('width', edgeWidth(edge));
           line.toggleClass('unified-bidirectional', edge.bidirectional);
+          for (const flowKind of Object.keys(flowKinds)) line.toggleClass('unified-kind-' + flowKind, edge.kind === flowKind);
           const kind = edgeKind(edge);
           for (const [name, label] of [...Object.entries(relationKinds), ['inferred', 'inferred']]) {
             line.toggleClass('unified-' + name, kind === label);

@@ -2791,3 +2791,60 @@ test('an opened citation appears directly under the claim it belongs to, for the
   // Nothing is collected at the bottom of the block any more.
   assert.equal(block.children.filter(el => el.classList.contains('unified-explain-fact') && !el.hidden).length, 0);
 });
+
+// Archify-like look: an own calm palette for the unified map, one accent per box kind and per arrow kind.
+const luminance = hex => {
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map(c => c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const contrast = (a, b) => {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+};
+const unifiedCss = () => fs.readFileSync(path.join(__dirname, '..', 'media', 'unified.css'), 'utf8');
+
+test('the unified map has its own slate palette, one accent per box kind, mono labels and no glow or gradient', () => {
+  const css = unifiedCss();
+  const look = 'body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .unified-view';
+  const rule = selector => {
+    const at = css.indexOf(selector + ' {');
+    assert.notEqual(at, -1, selector);
+    return css.slice(at, css.indexOf('}', at));
+  };
+  const root = rule(look);
+  for (const value of ['#020617', '#0f172a', '#1e293b', '#e2e8f0', '#94a3b8']) assert.ok(root.includes(value), value);
+  const accents = { app: '#38bdf8', service: '#a78bfa', store: '#34d399', external: '#f59e0b', actor: '#f472b6', other: '#64748b' };
+  for (const [kind, hex] of Object.entries(accents)) {
+    assert.ok(css.includes(`--unified-kind-${kind}: ${hex}`), kind);
+    assert.match(css, new RegExp(`\\.unified-card\\[data-kind="${kind}"\\]`));
+  }
+  const mono = css.slice(css.indexOf(`${look} :is(.unified-kind`));
+  assert.match(mono.slice(0, mono.indexOf('}')), /\.unified-count-badge[^}]*font-family: ui-monospace, "JetBrains Mono", Menlo, monospace/);
+  assert.doesNotMatch(css.slice(css.indexOf('/* Unified map look')), /gradient|text-shadow|drop-shadow|box-shadow:(?!\s*none)/);
+  // Text colours keep WCAG AA (4.5:1) on the panel and on the canvas.
+  for (const text of ['#e2e8f0', '#94a3b8', accents.app, accents.service, accents.store, accents.external, accents.actor]) {
+    assert.ok(contrast(text, '#0f172a') >= 4.5, `${text} on panel ${contrast(text, '#0f172a')}`);
+    assert.ok(contrast(text, '#020617') >= 4.5, `${text} on canvas`);
+  }
+  // Lines and borders only need 3:1 against the canvas.
+  assert.ok(contrast(accents.other, '#020617') >= 3);
+});
+
+test('cards carry their box kind for the accent, and arrows carry their kind for the line colour', async t => {
+  const web = webview({ t });
+  const nodes = [['Site', 'app'], ['Api', 'service'], ['Db', 'store'], ['Part', 'component']]
+    .map(([id, kind]) => ({ ...box(id), kind, source: 'runtime' }));
+  receiveModel(web.view, modelFor(nodes, [], [flow('Site', 'Api', undefined, 'http'), flow('Api', 'Db', undefined, 'db')]));
+  await web.settled();
+  assert.equal(currentCard(web.container, 'Site').dataset.kind, 'app');
+  assert.equal(currentCard(web.container, 'Db').dataset.kind, 'store');
+  assert.equal(currentCard(web.container, 'Part').dataset.kind, 'other', 'an analysis part is not one of the five running-system kinds');
+  assert.ok(web.cy.edges().some(edge => edge.hasClass('unified-kind-http')));
+  assert.ok(web.cy.edges().some(edge => edge.hasClass('unified-kind-db')));
+  const styles = graphStyle();
+  for (const kind of ['http', 'db', 'llm']) {
+    const entry = styles.find(item => item.selector === `edge.unified-kind-${kind}`);
+    assert.ok(entry && Object.hasOwn(entry.style, 'line-color'), kind);
+  }
+});
