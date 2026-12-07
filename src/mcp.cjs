@@ -845,12 +845,21 @@ async function beat(root, session) {
 
 async function serve(root, input = process.stdin, output = process.stdout) {
   const session = { startedAt: Date.now() };
+  // The heartbeat lives as long as this session: removed when the agent closes the connection or the process exits.
+  const heartbeat = path.join(root, heartbeatFile(process.pid));
+  const forget = () => { try { require('node:fs').rmSync(heartbeat, { force: true }); } catch {} };
+  process.once('exit', forget);
   const reader = readline.createInterface({ input, crlfDelay: Infinity });
-  for await (const line of reader) {
-    const response = await dispatch(root, session, line);
-    if (response) await new Promise((resolve, reject) => {
-      output.write(JSON.stringify(response) + '\n', error => error ? reject(error) : resolve());
-    });
+  try {
+    for await (const line of reader) {
+      const response = await dispatch(root, session, line);
+      if (response) await new Promise((resolve, reject) => {
+        output.write(JSON.stringify(response) + '\n', error => error ? reject(error) : resolve());
+      });
+    }
+  } finally {
+    process.removeListener('exit', forget);
+    forget();
   }
 }
 

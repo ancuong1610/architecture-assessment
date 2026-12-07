@@ -16,7 +16,7 @@ const { comparisonCommits, listBranches } = require('./branch-overview.cjs');
 const { readBaselineText } = require('./git-evidence.cjs');
 const { historyDocument, historyDocuments } = require('./history-view.cjs');
 const { selectEngine } = require('./engine-select.cjs');
-const { explainLevel, levelFacts, levelKey, writeExplainRequest, readExplanation } = require('./level-explain.cjs');
+const { explainLevel, levelFacts, levelKey, writeExplainRequest, readExplanation, validateExplanation } = require('./level-explain.cjs');
 const { askAgent: defaultAskAgent } = require('./agent-request.cjs');
 const { buildDataJourneys } = require('./data-journey.cjs');
 const { sourceGraph } = require('./snapshot.cjs');
@@ -494,9 +494,15 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     const answer = await askAgent({ vscode, root, storageDirectory, packet, signal,
       prepare: () => writeExplainRequest(root, { key: requestKey, fingerprint, level, facts, boxes }),
       isCurrent: () => !disposed && !signal.aborted,
+      // The file is checked again here: the server's check is not the only way a file can get there.
       read: async () => {
         const posted = await readExplanation(root, requestKey);
-        return posted?.postedAt >= startedAt ? posted : undefined;
+        if (posted?.key !== requestKey || !(posted.postedAt >= startedAt) || posted.postedAt > Date.now() + 60000 ||
+            posted.fingerprint?.analysisFingerprint !== fingerprint.analysisFingerprint ||
+            posted.fingerprint?.modelFingerprint !== fingerprint.modelFingerprint) return undefined;
+        const checked = validateExplanation(posted, facts, boxes);
+        if (!checked.eli5.length) return undefined;
+        return { ...checked, dropped: checked.dropped + (Number.isInteger(posted.dropped) ? posted.dropped : 0) };
       },
       onWaiting: target => status('waiting-agent', { agent: target.name, startedAt })
     });
@@ -543,7 +549,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     const status = (state, extra = {}) => { if (!disposed) return post({ type: 'unified-explain-status', state, key, ...extra }); };
     try {
       const options = { scope, selected, expanded: open, docStructure: unified.docStructure, intent: unified.intent };
-      const viaAgent = await explainWithAgent(options, fingerprint, signal, status);
+      const viaAgent = message.cli === true ? undefined : await explainWithAgent(options, fingerprint, signal, status);
       if (viaAgent?.timeout) return void await status('timeout', { agent: viaAgent.timeout });
       if (viaAgent?.reply) {
         const reply = { type: 'unified-explain', key, ...viaAgent.reply };

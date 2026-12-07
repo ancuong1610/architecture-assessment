@@ -851,6 +851,9 @@ test('the server records a heartbeat with the agent name, refreshed by tool call
   assert.equal(second.startedAt, first.startedAt);
   assert.ok(second.lastCallAt >= first.startedAt);
   await server.close();
+  // The session ended: its heartbeat goes with it.
+  for (let i = 0; i < 50 && fs.readdirSync(dir).length; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(fs.readdirSync(dir), []);
 });
 
 const { levelKey, writeExplainRequest, EXPLANATION_DIR } = require('../src/level-explain.cjs');

@@ -1582,6 +1582,11 @@ test('explain this level never runs on its own, asks via the caption button and 
   view.receive({ type: 'unified-explain-status', state: 'timeout', agent: 'Codex', key: JSON.stringify([null, null, []]) });
   assert.match(container.querySelector('.unified-explain-bar').text, /Codex did not answer in time/);
   assert.equal(run().disabled, false);
+  const viaCli = container.querySelector('.unified-explain-bar').find('button').find(item => item.textContent === 'Run with the CLI instead');
+  assert.ok(viaCli);
+  viaCli.dispatch('click');
+  assert.equal(sent.at(-1).type, 'unified-explain');
+  assert.equal(sent.at(-1).data.cli, true);
   view.receive(explainResult(JSON.stringify([null, null, []]), { dropped: 2 }));
   assert.match(summary.text, /Generated from the facts above; verify before acting\./);
   const refs = summary.querySelectorAll('.unified-explain-ref');

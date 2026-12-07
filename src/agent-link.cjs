@@ -34,12 +34,17 @@ async function readJsonFile(file) {
 // Connected = a live MCP server process for this project (one heartbeat file per process, newest first), or a
 // project linked with "Connect Coding Agent": Claude Code starts the server only with the first chat message.
 async function agentConnected(root, { alive = processAlive } = {}) {
-  const names = await fs.readdir(path.join(root, HEARTBEAT_DIR)).catch(() => []);
-  const beats = (await Promise.all(names.filter(name => /^\d+\.json$/.test(name))
-    .map(name => readJsonFile(path.join(root, HEARTBEAT_DIR, name)))))
-    .filter(beat => Number.isInteger(beat?.pid) && beat.pid > 0)
-    .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
-  const live = beats.find(beat => alive(beat.pid));
+  const dir = path.join(root, HEARTBEAT_DIR);
+  const names = (await fs.readdir(dir).catch(() => [])).filter(name => /^\d+\.json$/.test(name));
+  const beats = [];
+  for (const name of names) {
+    const beat = await readJsonFile(path.join(dir, name));
+    // A heartbeat left by an ended process is removed, so a reused process ID cannot revive it later.
+    if (Number.isInteger(beat?.pid) && beat.pid > 0 && name === `${beat.pid}.json` && alive(beat.pid)) beats.push(beat);
+    else await fs.rm(path.join(dir, name), { force: true }).catch(() => {});
+  }
+  beats.sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
+  const live = beats[0];
   if (live) return { connected: true, client: typeof live.client === 'string' ? live.client : null };
   const link = await readJsonFile(path.join(root, LINK_FILE));
   const agents = Array.isArray(link?.agents) ? link.agents.filter(agent => AGENTS.includes(agent)) : [];
@@ -66,35 +71,51 @@ function registrationCommands({ cliPath, root, engineEnv, agents, node = process
 }
 
 const removeArgs = agent => agent === 'claude' ? ['mcp', 'remove', '--scope', 'local', SERVER] : ['mcp', 'remove', SERVER];
+const getArgs = ['mcp', 'get', SERVER];
+const ours = listing => /bin[\\/]assessment\.cjs/.test(String(listing));
 
-const quote = value => /^[\w@%+=:,./-]+$/.test(value) ? value : `'${String(value).replace(/'/g, `'\\''`)}'`;
+const posixQuote = value => /^[\w@%+=:,./-]+$/.test(value) ? value : `'${String(value).replace(/'/g, `'\\''`)}'`;
+const windowsQuote = value => /^[\w@%+=:,./\\-]+$/.test(value) ? value : `"${String(value).replace(/"/g, '""')}"`;
 
-function manualCommand(agent, args, root) {
-  return `cd ${quote(root)} && ${agent} ${args.map(quote).join(' ')}`;
+function manualCommand(agent, args, root, platform = process.platform) {
+  return platform === 'win32'
+    ? `cd /d ${windowsQuote(root)} && ${agent} ${args.map(windowsQuote).join(' ')}`
+    : `cd ${posixQuote(root)} && ${agent} ${args.map(posixQuote).join(' ')}`;
 }
 
-function runFile(file, args, { cwd }) {
+// npm installs the agent CLIs on Windows as .cmd files, which Node runs only through the shell.
+function runFile(file, args, { cwd }, { platform = process.platform, exec = execFile } = {}) {
+  const batch = platform === 'win32' && /\.(cmd|bat)$/i.test(file);
+  const command = batch ? `"${file}"` : file;
+  const list = batch ? args.map(windowsQuote) : args;
   return new Promise((resolve, reject) => {
-    execFile(file, args, { cwd, timeout: 30000, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
+    exec(command, list, { cwd, timeout: 30000, maxBuffer: 1024 * 1024, ...(batch && { shell: true }) }, (error, stdout, stderr) => {
       if (error) reject(new Error(String(stderr || error.message).trim()));
       else resolve(stdout);
     });
   });
 }
 
-async function connectAgents({ root, cliPath, engineEnv, find = findTool, run = runFile }) {
+const linkSignature = ({ cliPath, engineEnv, node = process.execPath }) => JSON.stringify([node, cliPath, engineEnv ?? null]);
+
+async function connectAgents({ root, cliPath, engineEnv, node, only, find = findTool, run = runFile }) {
   const agents = [];
   for (const agent of AGENTS) {
+    if (only && !only.includes(agent)) continue;
     const file = await find(agent);
     if (file) agents.push({ agent, file });
   }
   const connected = [], failed = [];
-  for (const { agent, file, args } of registrationCommands({ cliPath, root, engineEnv, agents })) {
+  for (const { agent, file, args } of registrationCommands({ cliPath, root, engineEnv, agents, node })) {
     try {
       try {
         await run(file, args, { cwd: root });
       } catch (error) {
         if (!/already exists/i.test(error.message)) throw error;
+        // Replace only our own earlier registration, never someone else's server with the same name.
+        if (!ours(await run(file, getArgs, { cwd: root }).catch(() => ''))) {
+          throw new Error(`${NAMES[agent]} already has a different MCP server named "${SERVER}". Remove or rename it, then connect again.`);
+        }
         await run(file, removeArgs(agent), { cwd: root });
         await run(file, args, { cwd: root });
       }
@@ -111,12 +132,17 @@ async function connectAgents({ root, cliPath, engineEnv, find = findTool, run = 
   return { connected, failed };
 }
 
-// Re-registers only a project that was connected before and whose extension path has since changed.
-async function ensureAgentLink(context, { root, cliPath, engineEnv, find, run }) {
+// Re-registers a project that was connected before when the extension or VS Code itself moved, and only the agents
+// linked before: a CLI installed since then is not registered without asking.
+async function ensureAgentLink(context, { root, cliPath, engineEnv, node, find, run }) {
   const stored = context.workspaceState.get(STATE_KEY);
-  if (!stored || stored === cliPath) return;
-  const { connected } = await connectAgents({ root, cliPath, engineEnv, find, run });
-  if (connected.length) await context.workspaceState.update(STATE_KEY, cliPath);
+  const signature = linkSignature({ cliPath, engineEnv, node });
+  if (!stored || stored === signature) return { connected: [], failed: [] };
+  const link = await readJsonFile(path.join(root, LINK_FILE));
+  const only = Array.isArray(link?.agents) ? link.agents.filter(agent => AGENTS.includes(agent)) : undefined;
+  const result = await connectAgents({ root, cliPath, engineEnv, node, only, find, run });
+  if (result.connected.length) await context.workspaceState.update(STATE_KEY, signature);
+  return result;
 }
 
 const OFFERED_KEY = 'agentLink.offered';
@@ -130,5 +156,5 @@ async function offerAgentLink(context, { ask, connect }) {
   if (answer === 'Connect') await connect();
 }
 
-module.exports = { agentConnected, heartbeatFile, HEARTBEAT_DIR, LINK_FILE, registrationCommands, connectAgents, ensureAgentLink, offerAgentLink, manualCommand, NAMES, STATE_KEY,
+module.exports = { agentConnected, heartbeatFile, linkSignature, runFile, HEARTBEAT_DIR, LINK_FILE, registrationCommands, connectAgents, ensureAgentLink, offerAgentLink, manualCommand, NAMES, STATE_KEY,
   SERVER };

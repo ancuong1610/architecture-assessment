@@ -309,7 +309,7 @@ test('box overlay classes map the supported statuses without adding classes to u
   }
 });
 
-test('a connected agent summarises the branch first, named in the status, and the CLI is not run', async t => {
+test('sending the summary to the agent names it in the status, and the CLI is not run', async t => {
   const { root } = await createCompareRepo(t);
   const asked = [];
   const askAgent = async options => {
@@ -321,7 +321,7 @@ test('a connected agent summarises the branch first, named in the status, and th
   view.settings.claudeExecutable = '/missing/claude';
   await view.receive({ type: 'git-compare', branch: ref(EXPECTED.c.branch) });
   const { base, head } = view.messages.at(-1).data;
-  await view.receive({ type: 'git-summarise', base, head, includeCode: false });
+  await view.receive({ type: 'git-summary-agent', base, head });
   assert.equal(view.confirms.length, 0);
   assert.match(asked[0].packet, /compare_branches/);
   const states = view.messages.filter(message => message.type === 'git-summary-status');
@@ -336,4 +336,15 @@ test('asking the agent with none connected says how to connect', async t => {
   const { base, head } = view.messages.at(-1).data;
   await view.receive({ type: 'git-summary-agent', base, head });
   assert.match(view.messages.at(-1).message, /Connect Coding Agent/);
+});
+
+test('"Summarise this branch" runs the CLI and never waits for the agent', async t => {
+  const { root } = await createCompareRepo(t);
+  let asked = 0;
+  const view = mount(t, root, undefined, async () => { asked++; return { via: 'unavailable' }; });
+  view.settings.claudeExecutable = '/missing/claude';
+  await view.receive({ type: 'git-compare', branch: ref(EXPECTED.c.branch) });
+  const { base, head } = view.messages.at(-1).data;
+  await view.receive({ type: 'git-summarise', base, head, includeCode: false });
+  assert.equal(asked, 0);
 });

@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { registrationCommands, connectAgents, ensureAgentLink } = require('../src/agent-link.cjs');
+const { registrationCommands, connectAgents, ensureAgentLink, linkSignature, manualCommand, runFile } = require('../src/agent-link.cjs');
 
 const cliPath = '/ext/bin/assessment.cjs';
 const root = '/work/my repo';
@@ -51,12 +51,13 @@ test('an existing registration is replaced', async () => {
   let added = 0;
   const { calls, run } = recorder((file, args) => {
     if (args[1] === 'add' && added++ === 0) throw new Error('MCP server architecture already exists in local config');
+    if (args[1] === 'get') return `architecture:\n  Args: /old-version/bin/assessment.cjs serve ${root}\n`;
   });
   const find = async name => name === 'claude' ? '/bin/claude' : undefined;
   const result = await connectAgents({ root, cliPath, find, run });
   assert.deepEqual(result, { connected: ['claude'], failed: [] });
-  assert.deepEqual(calls.map(call => call.args.slice(0, 2)), [['mcp', 'add'], ['mcp', 'remove'], ['mcp', 'add']]);
-  assert.deepEqual(calls[1].args, ['mcp', 'remove', '--scope', 'local', 'architecture']);
+  assert.deepEqual(calls.map(call => call.args.slice(0, 2)), [['mcp', 'add'], ['mcp', 'get'], ['mcp', 'remove'], ['mcp', 'add']]);
+  assert.deepEqual(calls[2].args, ['mcp', 'remove', '--scope', 'local', 'architecture']);
 });
 
 function workspaceState(initial = {}) {
@@ -70,7 +71,7 @@ test('after an extension update the agent is reconnected to the new server path'
   await ensureAgentLink({ workspaceState: state }, { root, cliPath, run, find: async name => name === 'claude' ? '/bin/claude' : undefined });
   assert.equal(calls.length, 1);
   assert.equal(calls[0].args.at(-3), cliPath);
-  assert.equal(state.values.get('agentLink.cliPath'), cliPath);
+  assert.equal(state.values.get('agentLink.cliPath'), linkSignature({ cliPath }));
 });
 
 test('a project that was never connected is not connected silently', async () => {
@@ -81,7 +82,7 @@ test('a project that was never connected is not connected silently', async () =>
 });
 
 test('an up-to-date registration is left alone', async () => {
-  const state = workspaceState({ 'agentLink.cliPath': cliPath });
+  const state = workspaceState({ 'agentLink.cliPath': linkSignature({ cliPath }) });
   const { calls, run } = recorder();
   await ensureAgentLink({ workspaceState: state }, { root, cliPath, run, find: async () => '/bin/claude' });
   assert.equal(calls.length, 0);
@@ -182,4 +183,54 @@ test('connecting records which agents were linked to this project', async t => {
   await connectAgents({ root: dir, cliPath, find: async name => name === 'claude' ? '/bin/claude' : undefined, run });
   const link = JSON.parse(await fsp.readFile(path.join(dir, '.architecture-assessment', 'agent-link.json'), 'utf8'));
   assert.deepEqual(link.agents, ['claude']);
+});
+
+test('an "architecture" server that is not ours is never replaced', async t => {
+  const { calls, run } = recorder((file, args) => {
+    if (args[1] === 'add') throw new Error('MCP server architecture already exists in local config');
+    if (args[1] === 'get') return 'architecture:\n  Command: /usr/bin/python3\n  Args: my_own_server.py\n';
+  });
+  const result = await connectAgents({ root, cliPath, find: async name => name === 'claude' ? '/bin/claude' : undefined, run });
+  assert.deepEqual(result.connected, []);
+  assert.match(result.failed[0].message, /already has a different MCP server named "architecture"/);
+  assert.equal(calls.some(call => call.args[1] === 'remove'), false);
+});
+
+test('when VS Code itself moves, the agent is reconnected to the new runtime', async () => {
+  const state = workspaceState({ 'agentLink.cliPath': linkSignature({ cliPath, node: '/snap/code/101/code' }) });
+  const { calls, run } = recorder();
+  await ensureAgentLink({ workspaceState: state }, { root, cliPath, node: '/snap/code/102/code', run,
+    find: async name => name === 'claude' ? '/bin/claude' : undefined });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].args.at(-4), '/snap/code/102/code');
+});
+
+test('a reconnect registers only the agents linked before and reports a failure', async t => {
+  const dir = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'agent-link-')));
+  t.after(() => fsp.rm(dir, { recursive: true, force: true }));
+  await fsp.mkdir(path.join(dir, '.architecture-assessment'));
+  await fsp.writeFile(path.join(dir, '.architecture-assessment', 'agent-link.json'), JSON.stringify({ agents: ['claude'] }));
+  const state = workspaceState({ 'agentLink.cliPath': '/old-version/bin/assessment.cjs' });
+  const { calls, run } = recorder(() => { throw new Error('claude: command failed'); });
+  const result = await ensureAgentLink({ workspaceState: state }, { root: dir, cliPath, run, find: async name => '/bin/' + name });
+  assert.deepEqual(calls.map(call => call.file), ['/bin/claude']);
+  assert.equal(result.failed.length, 1);
+});
+
+test('stale heartbeats of ended processes are removed', async t => {
+  const dir = await project(t, [{ pid: 42, client: 'claude-code', startedAt: 0 }, { pid: 43, client: 'codex', startedAt: 1 }]);
+  await agentConnected(dir, { alive: pid => pid === 43 });
+  assert.deepEqual(await fsp.readdir(path.join(dir, '.architecture-assessment', 'agents')), ['43.json']);
+});
+
+test('on Windows a .cmd agent CLI runs through the shell with quoted paths, and the manual command uses Windows quoting', async () => {
+  const seen = [];
+  const exec = (file, args, options, done) => { seen.push({ file, args, options }); done(null, 'ok', ''); };
+  await runFile('C:\\Users\\me\\AppData\\Roaming\\npm\\claude.cmd', ['mcp', 'add', 'C:\\Program Files\\x.cjs'],
+    { cwd: 'C:\\work' }, { platform: 'win32', exec });
+  assert.equal(seen[0].options.shell, true);
+  assert.equal(seen[0].file, '"C:\\Users\\me\\AppData\\Roaming\\npm\\claude.cmd"');
+  assert.deepEqual(seen[0].args, ['mcp', 'add', '"C:\\Program Files\\x.cjs"']);
+  assert.equal(manualCommand('claude', ['mcp', 'add', 'C:\\Program Files\\x.cjs'], 'C:\\my repo', 'win32'),
+    'cd /d "C:\\my repo" && claude mcp add "C:\\Program Files\\x.cjs"');
 });

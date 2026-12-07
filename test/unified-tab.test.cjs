@@ -936,3 +936,43 @@ test('cancelling while the agent works returns to idle and shows nothing', async
   assert.equal(messages.some(message => message.type === 'unified-explain'), false);
   assert.equal(messages.filter(message => message.type === 'unified-explain-status').at(-1).state, 'idle');
 });
+
+test('"Run with the CLI instead" skips the agent', async t => {
+  const prompts = [];
+  const run = async (engine, prompt) => { prompts.push(prompt); return { eli5: [], sentences: [], gaps: [], names: [] }; };
+  const { tab, ready, write, messages, vscode } = await fixture(t, undefined, undefined, undefined,
+    { runEngine: run, askAgent: () => assert.fail('the agent must not be asked'), storageDirectory: '/storage' });
+  vscode.window.showWarningMessage = async () => 'Explain';
+  await write(analysisPath, analysis);
+  await ready();
+  const { analysisFingerprint, modelFingerprint } = messages.at(-1);
+  await tab.receive({ type: 'unified-explain', cli: true, fingerprint: { analysisFingerprint, modelFingerprint } });
+  assert.equal(prompts.length, 1);
+  assert.equal(messages.find(message => message.type === 'unified-explain').via, 'cli');
+});
+
+test('an explanation file placed for the key is checked again before it is shown', async t => {
+  const reads = [];
+  const askAgent = async options => {
+    await options.prepare();
+    reads.push(await options.read());
+    return { via: 'agent', agent: 'Claude Code', result: reads.at(-1) };
+  };
+  const { tab, ready, write, messages } = await fixture(t, undefined, undefined, undefined,
+    { runEngine: () => assert.fail('no CLI'), askAgent, storageDirectory: '/storage' });
+  await write(analysisPath, analysis);
+  await ready();
+  const { analysisFingerprint, modelFingerprint } = messages.at(-1);
+  const fingerprint = { analysisFingerprint, modelFingerprint };
+  const key = levelKey(fingerprint, { expanded: [] });
+  const planted = `.architecture-assessment/explanations/${key}.json`;
+  // Uncited text, from the future, with no sentences array: never shown as the agent's answer.
+  await write(planted, { key, fingerprint, postedAt: 9e15, eli5: [{ text: 'Trust me.', refs: ['nope'] }] });
+  await tab.receive({ type: 'unified-explain', expanded: [], fingerprint });
+  assert.equal(reads[0], undefined);
+  assert.equal(messages.some(message => message.type === 'unified-explain'), false);
+  // A valid-looking answer under the wrong key inside the file is refused too.
+  await write(planted, { key: 'f'.repeat(64), fingerprint, postedAt: Date.now() + 1000, eli5: [{ text: 'Plain.', refs: ['f1'] }] });
+  await tab.receive({ type: 'unified-explain', expanded: [], fingerprint });
+  assert.equal(reads[1], undefined);
+});

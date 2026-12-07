@@ -1078,15 +1078,17 @@
       return {
         state: current?.state ?? 'idle', agent: current?.agent, startedAt: current?.startedAt,
         message: current?.state === 'error' ? current.message : current?.state === 'timeout' ?
-          `${current.agent ?? 'The agent'} did not answer in time. Try again, or use Explain without an agent connected to run the CLI.` : undefined,
+          `${current.agent ?? 'The agent'} did not answer in time.` : undefined,
+        timedOut: current?.state === 'timeout',
         result: comparing ? undefined : result,
         stale: !!result && (result.fingerprint?.modelFingerprint !== focusBinding?.modelFingerprint ||
           result.fingerprint?.analysisFingerprint !== focusBinding?.analysisFingerprint),
         disabled: comparing ? 'AI summaries are available for the current local map only.' : undefined,
-        run: () => {
+        run: (cli = false) => {
           explainState = { state: 'requested', key };
           const primary = [...picked].at(-1);
-          send('unified-explain', { scope, selected: primary, expanded: [...expanded], fingerprint: focusBinding });
+          send('unified-explain', { scope, selected: primary, expanded: [...expanded], fingerprint: focusBinding,
+            ...(cli === true && { cli: true }) });
           redraw();
         },
         cancel: () => { send('unified-explain-cancel'); explainState = undefined; redraw(); },
@@ -2136,6 +2138,7 @@
       const failure = element('span', 'unified-explain-status unified-explain-error', view.message);
       failure.setAttribute('role', 'alert');
       parent.append(failure);
+      if (view.timedOut) parent.append(button('Run with the CLI instead', () => view.run(true)))
     }
   }
 

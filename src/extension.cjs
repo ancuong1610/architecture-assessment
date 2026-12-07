@@ -942,7 +942,7 @@ async function connectCodingAgent(context) {
     title: 'Connecting your coding agent to the architecture map…' },
   () => agentLink.connectAgents({ root, cliPath, engineEnv: engineHint(context, folder.uri) }));
   if (result.connected.length) {
-    await context.workspaceState.update(agentLink.STATE_KEY, cliPath);
+    await context.workspaceState.update(agentLink.STATE_KEY, agentLink.linkSignature({ cliPath, engineEnv: engineHint(context, folder.uri) }));
     const names = result.connected.map(agent => agentLink.NAMES[agent]).join(' and ');
     vscode.window.showInformationMessage(`Coding agent connected: ${names}. Start a new agent session to load the architecture tools.`);
   }
@@ -961,6 +961,13 @@ function startAgentLink(context) {
   const cliPath = SERVER_CLI;
   Promise.resolve().then(() => agentLink.ensureAgentLink(context, { root: folder.uri.fsPath, cliPath,
     engineEnv: engineHint(context, folder.uri) }))
+    .then(result => {
+      if (!result?.failed?.length) return;
+      // A silent reconnect that fails must not leave the agent pointing at a removed extension folder unnoticed.
+      vscode.window.showWarningMessage('Architecture Assessment could not reconnect your coding agent after an update: ' +
+        result.failed.map(item => item.message).join('; '), 'Connect Coding Agent')
+        .then(choice => choice && connectCodingAgent(context)).catch(() => {});
+    })
     .then(() => agentLink.offerAgentLink(context, {
       ask: (message, ...actions) => vscode.window.showInformationMessage(message, ...actions),
       connect: () => connectCodingAgent(context)

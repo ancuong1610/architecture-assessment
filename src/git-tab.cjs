@@ -183,9 +183,9 @@ function createGitTab({ root, panel, vscode, folderUri, storageDirectory, onShow
       if (vscode.workspace.isTrusted === false) throw new Error('Trust this workspace before summarising branches.');
       const { engine, executable } = await summaryOptions();
       if (!isCurrent()) return;
-      // The connected coding agent summarises first; the CLI runs only when no agent can take the request.
+      // "Send to <agent> chat" asks the agent; "Summarise this branch" with a CLI available runs the CLI directly.
       const started = Date.now();
-      const answer = await askAgent({ vscode, root, storageDirectory, packet: agentSummaryPacket(compare), isCurrent, signal,
+      const answer = message.type === 'git-summarise' ? { via: 'unavailable' } : await askAgent({ vscode, root, storageDirectory, packet: agentSummaryPacket(compare), isCurrent, signal,
         read: () => readAgentSummary(root, compare, started),
         onWaiting: target => status('waiting', { agent: target.name, startedAt: started }) });
       if (!isCurrent()) return;

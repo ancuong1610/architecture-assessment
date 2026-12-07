@@ -306,12 +306,10 @@ function levelKey({ analysisFingerprint, modelFingerprint }, { scope, selected, 
 
 const KEY = /^[a-f0-9]{64}$/;
 
-async function readJsonFile(root, name) {
-  try {
-    return JSON.parse(await fs.readFile(path.join(root, EXPLANATION_DIR, name), 'utf8'));
-  } catch {
-    return undefined;
-  }
+// Same guarded reader as other artifacts: no symlinks, size limit, inside the project only.
+function readJsonFile(root, name) {
+  const { readBranchArtifact } = require('./branch-summary.cjs');
+  return readBranchArtifact(root, path.posix.join(EXPLANATION_DIR, name));
 }
 
 // The facts on screen, written by the extension so an agent explains exactly what the user sees.

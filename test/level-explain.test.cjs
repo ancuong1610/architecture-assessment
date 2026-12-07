@@ -234,3 +234,13 @@ test('a written request reads back; a missing explanation reads as undefined', a
   assert.equal(await readExplainRequest(root, '../escape'), undefined);
   assert.ok((await fsp.readdir(pathm.join(root, EXPLANATION_DIR))).includes(key + '.request.json'));
 });
+
+test('an explanation file that is a symlink is not read', async t => {
+  const root = await fsp.realpath(await fsp.mkdtemp(pathm.join(osm.tmpdir(), 'explain-link-')));
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const key = levelKey({ analysisFingerprint: 'a'.repeat(64), modelFingerprint: null }, {});
+  await fsp.mkdir(pathm.join(root, EXPLANATION_DIR), { recursive: true });
+  await fsp.writeFile(pathm.join(root, 'elsewhere.json'), JSON.stringify({ key, eli5: [] }));
+  await fsp.symlink(pathm.join(root, 'elsewhere.json'), pathm.join(root, EXPLANATION_DIR, key + '.json'));
+  assert.equal(await readExplanation(root, key), undefined);
+});
