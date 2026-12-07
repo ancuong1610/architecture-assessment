@@ -6,6 +6,7 @@ const { ancestry, indexModel } = require('./model-diff.cjs');
 const EXTENSIONS = ['', '.js', '.cjs', '.mjs', '.jsx', '.ts', '.tsx', '.py'];
 const INDEXES = ['index.js', 'index.cjs', 'index.mjs', 'index.ts', 'index.tsx', '__init__.py'];
 const MENTION = /`([^`\n]+)`|(?<![\w/.:@-])((?:[\w.-]+\/)+[\w.-]*)(?![\w/:-])/g;
+const SOURCE = /\.(?:[cm]?js|jsx|tsx?|py|java|go|rs|rb|cs|c|cpp|h)$/;
 const PATHLIKE = /^[\w.@-]+(?:\/[\w.@-]*)*$/;
 
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
@@ -28,8 +29,11 @@ function lookup(model) {
   }
   const under = directory => [...files].filter(file => file.startsWith(directory + '/'));
 
+  const topLevel = new Set([...files].map(file => file.split('/')[0]));
   // A repo-relative path: { file }, { box } (inside an owned folder), { added } (a new top folder) or undefined.
-  function resolve(target, folder = false) {
+  // An unowned folder is a new box only if the reference was relative or starts at a folder the base model has;
+  // anything else is an external package or an unrelated name.
+  function resolve(target, { folder = false, relative = false } = {}) {
     if (!target || target.startsWith('..') || target.startsWith('/')) return undefined;
     const candidates = [...EXTENSIONS.map(ext => target + ext), ...INDEXES.map(name => posix.join(target, name))];
     const file = candidates.find(candidate => files.has(candidate));
@@ -38,7 +42,8 @@ function lookup(model) {
       const owned = under(directory);
       if (owned.length) return { box: majority(owned) };
     }
-    return folder || target.includes('/') ? { added: target.split('/')[0] } : undefined;
+    const top = target.split('/')[0];
+    return (folder || target.includes('/')) && (relative || topLevel.has(top)) ? { added: top } : undefined;
   }
   return { files, levelOf, resolve, edges: model.edges ?? [] };
 }
@@ -65,10 +70,8 @@ function baselineForecast(input, model) {
     map.set(key, entry);
   };
   function markChanged(file, site, reason) {
-    for (const level of [1, 0]) {
-      const node = levelOf(file, level);
-      if (node) note(changed, node.id, { id: node.id, level, status: 'changed' }, site, reason);
-    }
+    const node = levelOf(file, 1);
+    if (node) note(changed, node.id, { id: node.id, level: 1, status: 'changed' }, site, reason);
   }
   function markBox(boxId, file, site, reason) {
     markChanged(model.nodes.find(node => node.id === boxId)?.code[0] ?? file, site, reason);
@@ -78,9 +81,10 @@ function baselineForecast(input, model) {
     const own = files.has(test.path) ? levelOf(test.path, 1)?.id : undefined;
     const boxes = [];
     for (const specifier of test.imports ?? []) {
-      const target = specifier.startsWith('.') ? posix.join(posix.dirname(test.path), specifier) :
+      const relative = specifier.startsWith('.');
+      const target = relative ? posix.join(posix.dirname(test.path), specifier) :
         /\.py$/.test(test.path) ? pythonPath(specifier) : undefined;
-      const found = resolve(target && posix.normalize(target));
+      const found = resolve(target && posix.normalize(target), { relative });
       const site = evidenceFor(test, specifier);
       if (!found || !site) continue;
       if (found.added) {
@@ -106,10 +110,12 @@ function baselineForecast(input, model) {
         const token = (match[1] ?? match[2]).trim().replace(/^\.\//, '').replace(/\/+$/, '');
         if (!PATHLIKE.test(token) || token.includes('://')) continue;
         const slashed = (match[1] ?? match[2]).includes('/');
-        const found = slashed ? resolve(token, true) : undefined;
+        const isPath = SOURCE.test(token) || (slashed && token.split('/').some(part => /[A-Za-z]/.test(part)));
+        if (!isPath && (/^[\d-]+$/.test(token) || /^[A-Z][a-z]*$/.test(token))) continue;
+        const found = isPath && slashed ? resolve(token, { folder: true }) : undefined;
         if (found?.added) note(added, found.added, { newName: found.added, level: 1, status: 'added' }, site, `${doc.path} mentions ${token}/`);
         else if (found?.box) markBox(found.box, found.file, site, `${doc.path} mentions ${token}`);
-        else if (!slashed) {
+        else if (!slashed && !isPath) {
           const named = model.nodes.find(node => node.level === 1 && (node.id.slice(4) === token || node.id.endsWith('/' + token) || node.title === token));
           if (named) markBox(named.id, undefined, site, `${doc.path} mentions ${token}`);
         }

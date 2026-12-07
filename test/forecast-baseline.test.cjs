@@ -17,13 +17,12 @@ const testFile = (path, imports, extra = {}) => ({ path, status: 'A', added: imp
 const input = (tests, docs = []) => ({ base: 'b', head: 'h', docs, tests });
 const byKey = items => new Map(items.map(item => [item.id ?? item.newName, item]));
 
-test('a test importing a box marks the box and its root as changed', () => {
+test('a test importing a box marks the box as changed; the checker adds its root', () => {
   const raw = baselineForecast(input([testFile('tests/a.test.js', ["import a from '../api/a'"], { imports: ['../api/a'] })]), model);
   const boxes = byKey(raw.boxes);
-  assert.deepEqual([...boxes.keys()].sort(), ['box:.', 'box:api']);
+  assert.deepEqual([...boxes.keys()], ['box:api']);
   assert.equal(boxes.get('box:api').status, 'changed');
   assert.equal(boxes.get('box:api').level, 1);
-  assert.equal(boxes.get('box:.').level, 0);
   assert.deepEqual(boxes.get('box:api').evidence, [{ file: 'tests/a.test.js', line: 1 }]);
   assert.deepEqual(raw.arrows, []);
 });
@@ -63,10 +62,10 @@ test('a new file inside an owned folder marks the owner as changed, not added', 
 
 test('python imports and package imports', () => {
   const raw = baselineForecast(input([testFile('tests/test_x.py', ['from api.a import f', 'import numpy'], { imports: ['api.a', 'numpy'] })]), model);
-  assert.deepEqual(raw.boxes.map(box => box.id).sort(), ['box:.', 'box:api']);
+  assert.deepEqual(raw.boxes.map(box => box.id), ['box:api']);
 });
 
-test('doc lines mentioning a box path change it and an unknown path adds a box', () => {
+test('doc lines mentioning a box path change it and a path outside the base folders adds nothing', () => {
   const doc = { path: 'docs/a.md', status: 'M', added: [
     { line: 3, text: 'The `web/` client calls the API.' }, { line: 4, text: 'the `billing/` service' }, { line: 5, text: 'see http://example.com/a/b' }
   ] };
@@ -74,9 +73,39 @@ test('doc lines mentioning a box path change it and an unknown path adds a box',
   const boxes = byKey(raw.boxes);
   assert.equal(boxes.get('box:web').status, 'changed');
   assert.deepEqual(boxes.get('box:web').evidence, [{ file: 'docs/a.md', line: 3 }]);
-  assert.equal(boxes.get('billing').status, 'added');
-  assert.deepEqual(boxes.get('billing').evidence, [{ file: 'docs/a.md', line: 4 }]);
-  assert.equal(raw.boxes.length, 3); // root, web, billing; the URL is ignored
+  assert.equal(boxes.get('billing'), undefined);
+  assert.equal(raw.boxes.length, 1); // web; the URL is ignored
+});
+
+test('imports of external packages are not added boxes (CodeBoarding-708)', () => {
+  const imports = ['unittest', 'unittest.mock', 'concurrent.futures', 'numpy', 'org.springframework.samples'];
+  const raw = baselineForecast(input([testFile('tests/test_x.py', imports.map(name => `import ${name}`), { imports })]), model);
+  assert.deepEqual(raw.boxes, []);
+  const js = baselineForecast(input([testFile('tests/x.test.js', ["require('lodash')", "require('node:fs')"], { imports: ['lodash', 'node:fs'] })]), model);
+  assert.deepEqual(js.boxes, []);
+});
+
+test('a relative import of an unowned folder is still an added box', () => {
+  const raw = baselineForecast(input([testFile('tests/p.test.js', ["import a from '../payments/charge'"], { imports: ['../payments/charge'] })]), model);
+  assert.deepEqual(raw.boxes.map(box => box.newName), ['payments']);
+  const py = baselineForecast(input([testFile('tests/test_p.py', ['from ..payments import x'], { imports: ['..payments'] })]), model);
+  assert.ok(py.boxes.every(box => box.id || box.newName));
+});
+
+test('junk doc tokens are not paths (CodeBoarding-708)', () => {
+  const texts = [
+    'small flat folders 0/15; name and call thresholds', 'vs 63% for 15/7 (best cut 7-9)', 'Study: `grouping-review-2026-12-01/` in the workspace',
+    '"activity files" in `Activities/` tells', 'inside `converters/`, where', 'such as `Meetings/` meeting', "Umbraco's `Services/` beside `Models/` of 77",
+    '`Catalog/CatalogItem.cs` holds four records', 'chain of single folders (`org/springframework/samples/petclinic`) is unchanged'
+  ];
+  const doc = { path: 'docs/a.md', status: 'M', added: texts.map((text, index) => ({ line: index + 1, text })) };
+  assert.deepEqual(baselineForecast(input([], [doc]), model), { boxes: [], arrows: [] });
+});
+
+test('a bare capitalised word or number naming no path never marks a box, a real path still does', () => {
+  const named = { ...model, nodes: model.nodes.map(node => node.id === 'box:api' ? { ...node, title: 'Services' } : node) };
+  const doc = { path: 'docs/a.md', status: 'M', added: [{ line: 1, text: 'the `Services` layer, `2026-12-01`' }, { line: 2, text: 'see `web/b.js`' }] };
+  assert.deepEqual(baselineForecast(input([], [doc]), named).boxes.map(box => box.id), ['box:web']);
 });
 
 test('output is deterministic and passes the checker', () => {
@@ -86,7 +115,7 @@ test('output is deterministic and passes the checker', () => {
   assert.deepEqual(baselineForecast(input(tests, docs), model), first);
   const checked = checkForecast(first, { model, input: input(tests, docs) });
   assert.deepEqual(checked.dropped, []);
-  assert.equal(checked.boxes.length, first.boxes.length);
+  assert.equal(checked.boxes.length, first.boxes.length + 1); // plus the root of box:web
 });
 
 test('an empty input gives an empty forecast', () => {

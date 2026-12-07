@@ -28,7 +28,7 @@ test('a valid forecast is kept whole', () => {
     arrows: [{ from: 'box:web', to: 'billing', kind: 'call', status: 'added', evidence, reason: 'x' }]
   });
   assert.deepEqual(result.dropped, []);
-  assert.equal(result.boxes.length, 2);
+  assert.equal(result.boxes.length, 3); // the two boxes and the root of box:api
   assert.deepEqual(result.boxes[0], { id: 'box:api', level: 1, status: 'changed', evidence, reason: 'test imports it' });
   assert.deepEqual(result.boxes[1].newName, 'billing');
   assert.equal(result.boxes[1].level, 1);
@@ -76,4 +76,21 @@ test('an arrow to a dropped added box has an unknown end', () => {
 test('only valid evidence entries are kept on an element', () => {
   const result = check({ boxes: [{ id: 'box:api', status: 'changed', evidence: [...evidence, { file: 'src/a.js', line: 1 }] }] });
   assert.deepEqual(result.boxes[0].evidence, evidence);
+});
+
+test('a kept changed, added or removed level-1 box adds its level-0 ancestor as changed, once', () => {
+  const result = check({ boxes: [
+    { id: 'box:api', status: 'changed', evidence, reason: 'first' },
+    { id: 'box:web', status: 'removed', evidence: [{ file: 'docs/a.md', line: 4 }], reason: 'second' }
+  ] });
+  const roots = result.boxes.filter(box => box.id === 'box:root');
+  assert.deepEqual(roots, [{ id: 'box:root', level: 0, status: 'changed', evidence, reason: 'contains a changed box' }]);
+  assert.equal(result.boxes.length, 3);
+});
+
+test('an ancestor the forecast already names is not duplicated, and a dropped child adds none', () => {
+  const named = check({ boxes: [{ id: 'box:root', status: 'changed', evidence, reason: 'mine' }, { id: 'box:api', status: 'changed', evidence, reason: 'x' }] });
+  assert.deepEqual(named.boxes.map(box => [box.id, box.reason]), [['box:root', 'mine'], ['box:api', 'x']]);
+  const none = check({ boxes: [{ id: 'box:api', status: 'changed', evidence: [] }] });
+  assert.deepEqual(none.boxes, []);
 });

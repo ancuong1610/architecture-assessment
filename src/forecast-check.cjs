@@ -55,6 +55,14 @@ function checkForecast(raw, { model, input }) {
     if (!existing) names.set(out.newName, true);
   }
 
+  // A changed box changes the box that contains it; the same rule for every method.
+  for (const box of [...result.boxes]) {
+    if (!box.id || box.level !== 1) continue;
+    const parent = [...nodes.values()].find(node => node.level === 0 && node.children?.includes(box.id));
+    if (!parent || result.boxes.some(other => other.id === parent.id)) continue;
+    result.boxes.push({ id: parent.id, level: 0, status: 'changed', evidence: box.evidence.map(site => ({ ...site })), reason: 'contains a changed box' });
+  }
+
   for (const arrow of Array.isArray(arrows) ? arrows : []) {
     if (!arrow || typeof arrow !== 'object' || !isName(arrow.from) || !isName(arrow.to) || !isName(arrow.kind) ||
         !ARROW_STATUS.includes(arrow.status)) {
