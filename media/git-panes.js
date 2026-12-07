@@ -1,13 +1,13 @@
 'use strict'
 
-// Pure helpers for the Git tab's side-by-side panes. They read the comparison the extension already built:
+// Pure helpers for the Git tab's two maps. They read the comparison the extension already built:
 // the left side's boxes (baseNodes), the right side's map (nodes), and the diff statuses (overlay). No second diff.
 
 ;(function () {
   const plural = (n, singular, many = singular + 's') => `${n} ${n === 1 ? singular : many}`
   const STATUS_ORDER = ['added', 'removed', 'moved', 'changed', 'unanalysed']
 
-  // One row per box shown at this level (the top level, or the boxes inside `scope`). A row has a left and a right cell.
+  // One row per box shown at this level (the top level, or the boxes inside `scope`), with whether the left and the right side have it.
   // Order follows the left side; a box that only the right side has goes right after the box that precedes it there.
   function paneRows({ baseNodes, nodes, overlayBoxes = {}, scope = null }) {
     const base = new Map(baseNodes.map(node => [node.id, node]))
@@ -35,8 +35,10 @@
     })
   }
 
-  // Changed arrows, lifted to the boxes that are on show. Arrows that stay inside one box are not shown at this level.
-  function changedArrows({ flows, rows, baseNodes, nodes }) {
+  // The arrows of both sides in one list: the right side's arrows (unchanged, added, relabelled) plus the removed ones that only the
+  // diff knows. Each arrow is lifted to the boxes on show; arrows that stay inside one box are not drawn at this level.
+  // `base` and `head` are the arrow's look on that side (undefined: not on that side).
+  function mapEdges({ edges, flows, rows, baseNodes, nodes }) {
     const parent = new Map()
     for (const node of [...baseNodes, ...nodes]) for (const child of node.children ?? []) parent.set(child, node.id)
     const titles = new Map(rows.map(row => [row.id, row.title]))
@@ -44,24 +46,34 @@
       for (let at = id, steps = 0; at !== undefined && steps < 100; at = parent.get(at), steps++) if (titles.has(at)) return at
       return undefined
     }
-    const seen = new Set()
-    const arrows = []
-    for (const flow of flows) {
-      const from = owner(flow.from)
-      const to = owner(flow.to)
-      const key = JSON.stringify([from, to, flow.status])
-      if (from === undefined || to === undefined || from === to || seen.has(key)) continue
-      seen.add(key)
-      arrows.push({ from, to, fromTitle: titles.get(from), toTitle: titles.get(to), kind: flow.kind, label: flow.label, status: flow.status })
+    const key = edge => JSON.stringify([edge.from, edge.to, edge.kind])
+    const changes = new Map(flows.map(flow => [key(flow), flow.status]))
+    const raw = edges.map(edge => ({ ...edge, status: changes.get(key(edge)) ?? 'unchanged' }))
+    const seen = new Set(raw.map(key))
+    for (const flow of flows) if (!seen.has(key(flow))) raw.push(flow)
+    const groups = new Map()
+    for (const edge of raw) {
+      const [from, to] = [owner(edge.from), owner(edge.to)]
+      if (from === undefined || to === undefined || from === to) continue
+      const id = JSON.stringify([from, to, edge.kind])
+      if (!groups.has(id)) groups.set(id, { from, to, kind: edge.kind, label: edge.label, members: [] })
+      groups.get(id).members.push(edge.status)
     }
-    return arrows
+    return [...groups.values()].map(({ members, ...group }) => {
+      const side = (present, change) => !members.some(present) ? undefined
+        : members.filter(present).some(status => status === change) ? change
+          : members.filter(present).includes('relabelled') ? 'relabelled' : 'unchanged'
+      const base = side(status => status !== 'added', 'removed')
+      const head = side(status => status !== 'removed', 'added')
+      return { ...group, fromTitle: titles.get(group.from), toTitle: titles.get(group.to), base, head,
+        onBase: base !== undefined, onHead: head !== undefined,
+        changed: [base, head].some(status => status !== undefined && status !== 'unchanged') }
+    })
   }
 
   // The one deterministic sentence group above the panes: what is compared, and what the colours mean.
-  function explainComparison({ left, right, ahead, behind = 0, rows, arrows, files, fork, scopeTitle }) {
-    const sides = behind > 0
-      ? `Left is ${left} as it was where ${right} branched off${fork ? ` (${fork})` : ''}; ${left} has ${plural(behind, 'newer commit')} that right does not include. Right is ${right} (${plural(ahead, 'commit')} ahead).`
-      : `Left is ${left}, right is ${right} (${plural(ahead, 'commit')} ahead).`
+  function explainComparison({ left, right, ahead, behind = 0, rows, arrows, files, scopeTitle }) {
+    const sides = `Left is ${left}, right is ${right} (${plural(ahead, 'commit')} ahead, ${behind} behind).`
     const counts = Object.fromEntries(STATUS_ORDER.map(status => [status, rows.filter(row => row.status === status).length]))
     const parts = STATUS_ORDER.filter(status => counts[status]).map((status, index) => {
       const label = status === 'unanalysed' ? 'changed, not analysed' : status
@@ -76,7 +88,7 @@
     return `${sides} ${where}${summary}. Coloured boxes are where the change happens.`
   }
 
-  const api = { paneRows, changedArrows, explainComparison }
+  const api = { paneRows, mapEdges, explainComparison }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else globalThis.gitPanes = api
 })()

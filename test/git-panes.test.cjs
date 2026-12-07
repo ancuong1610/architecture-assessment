@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { paneRows, changedArrows, explainComparison } = require('../media/git-panes.js');
+const { paneRows, mapEdges, explainComparison } = require('../media/git-panes.js');
 
 const node = (id, title, level, children = []) => ({ id, title, role: title + ' role', kind: 'service', level, children });
 const baseNodes = [node('a', 'Frontend', 0, ['a1']), node('b', 'API', 0), node('c', 'Queue', 0), node('a1', 'Pages', 1)];
@@ -48,27 +48,59 @@ const flows = [
   { from: 'a1', to: 'a2', kind: 'imports', label: 'Imports', status: 'added' },
   { from: 'b', to: 'd', kind: 'db', label: 'Stores', status: 'relabelled' }
 ]
+// The right side's arrows: the unchanged ones, the added ones and the relabelled one. Removed arrows are only in the flows.
+const edges = [
+  { from: 'a', to: 'b', kind: 'ws', label: 'Streams' },
+  { from: 'a2', to: 'd', kind: 'db', label: 'Reads' },
+  { from: 'a1', to: 'a2', kind: 'imports', label: 'Imports' },
+  { from: 'b', to: 'd', kind: 'db', label: 'Stores' }
+]
+const summarise = list => list.map(edge => [edge.fromTitle, edge.toTitle, edge.kind, edge.base, edge.head])
 
-test('changed arrows are lifted to the boxes on show and dropped when they stay inside one box', () => {
+test('map arrows are the union of both sides, lifted to the boxes on show; arrows inside one box are not drawn', () => {
   const rows = paneRows({ baseNodes, nodes: headNodes, overlayBoxes });
-  const arrows = changedArrows({ flows, rows, baseNodes, nodes: headNodes });
-  assert.deepEqual(arrows.map(arrow => [arrow.fromTitle, arrow.toTitle, arrow.status]),
-    [['Frontend', 'API', 'removed'], ['Frontend', 'Database', 'added'], ['API', 'Database', 'relabelled']]);
+  const arrows = mapEdges({ edges, flows, rows, baseNodes, nodes: headNodes });
+  assert.deepEqual(summarise(arrows), [
+    ['Frontend', 'API', 'ws', 'unchanged', 'unchanged'],
+    ['Frontend', 'Database', 'db', undefined, 'added'],
+    ['API', 'Database', 'db', 'relabelled', 'relabelled'],
+    ['Frontend', 'API', 'http', 'removed', undefined]
+  ]);
+  // Added arrows exist on the right only, removed ones on the left only; the arrow between Widgets and Pages stays inside Frontend.
+  assert.deepEqual(arrows.map(arrow => [arrow.onBase, arrow.onHead, arrow.changed]),
+    [[true, true, false], [false, true, true], [true, true, true], [true, false, true]]);
+});
+
+test('an arrow that was not touched is drawn on both sides as unchanged', () => {
+  const rows = paneRows({ baseNodes: [node('x', 'X', 0), node('y', 'Y', 0)], nodes: [node('x', 'X', 0), node('y', 'Y', 0)], overlayBoxes: {} });
+  const arrows = mapEdges({ edges: [{ from: 'x', to: 'y', kind: 'http', label: 'Calls' }], flows: [], rows, baseNodes: [], nodes: [] });
+  assert.deepEqual(arrows.map(arrow => [arrow.base, arrow.head, arrow.changed]), [['unchanged', 'unchanged', false]]);
+});
+
+test('deeper arrows that lift to the same pair and kind become one arrow, changed if any of them changed', () => {
+  const nodes = [node('p', 'P', 0, ['p1', 'p2']), node('q', 'Q', 0, ['q1']), node('p1', 'P1', 1), node('p2', 'P2', 1), node('q1', 'Q1', 1)];
+  const rows = paneRows({ baseNodes: nodes, nodes, overlayBoxes: {} });
+  const arrows = mapEdges({ rows, baseNodes: nodes, nodes,
+    edges: [{ from: 'p1', to: 'q1', kind: 'http' }, { from: 'p2', to: 'q1', kind: 'http' }],
+    flows: [{ from: 'p2', to: 'q1', kind: 'http', status: 'added' }] });
+  assert.equal(arrows.length, 1);
+  assert.deepEqual([arrows[0].base, arrows[0].head, arrows[0].changed], ['unchanged', 'added', true]);
 });
 
 test('the meaning line names both sides, the commit distance, the counts and where to look', () => {
   const rows = paneRows({ baseNodes, nodes: headNodes, overlayBoxes });
-  const text = explainComparison({ left: 'main', right: 'feat/x', ahead: 12, behind: 0, rows, arrows: 4, files: 9 });
-  assert.equal(text, 'Left is main, right is feat/x (12 commits ahead). 1 box added, 1 removed, 1 changed; 4 arrows changed. Coloured boxes are where the change happens.');
+  const text = explainComparison({ left: 'main', right: 'feat/x', ahead: 12, behind: 3, rows, arrows: 4, files: 9 });
+  assert.equal(text, 'Left is main, right is feat/x (12 commits ahead, 3 behind). 1 box added, 1 removed, 1 changed; 4 arrows changed. Coloured boxes are where the change happens.');
 });
 
-test('the meaning line says when the left branch has moved on, and when nothing architectural changed', () => {
+test('the meaning line says when nothing architectural changed, and where it looked', () => {
   const unchanged = paneRows({ baseNodes: [node('x', 'X', 0)], nodes: [node('x', 'X', 0)], overlayBoxes: {} });
-  assert.equal(explainComparison({ left: 'main', right: 'feat/x', ahead: 1, behind: 3, rows: unchanged, arrows: 0, files: 2, fork: 'abc1234' }),
-    'Left is main as it was where feat/x branched off (abc1234); main has 3 newer commits that right does not include. Right is feat/x (1 commit ahead). Nothing changed in the architecture at this level: no box or arrow was added, removed or changed. 2 files differ.');
+  assert.equal(explainComparison({ left: 'main', right: 'feat/x', ahead: 1, behind: 3, rows: unchanged, arrows: 0, files: 2 }),
+    'Left is main, right is feat/x (1 commit ahead, 3 behind). Nothing changed in the architecture at this level: no box or arrow was added, removed or changed. 2 files differ.');
   assert.equal(explainComparison({ left: 'a', right: 'b', ahead: 0, behind: 0, rows: unchanged, arrows: 0, files: 0 }),
-    'Left is a, right is b (0 commits ahead). Nothing changed in the architecture at this level: no box or arrow was added, removed or changed.');
+    'Left is a, right is b (0 commits ahead, 0 behind). Nothing changed in the architecture at this level: no box or arrow was added, removed or changed.');
   const scoped = explainComparison({ left: 'a', right: 'b', ahead: 2, behind: 0, rows: paneRows({ baseNodes, nodes: headNodes, overlayBoxes, scope: 'a' }),
     arrows: 1, files: 3, scopeTitle: 'Frontend' });
-  assert.equal(scoped, 'Left is a, right is b (2 commits ahead). Inside Frontend: 1 box added; 1 arrow changed. Coloured boxes are where the change happens.');
+  assert.equal(scoped, 'Left is a, right is b (2 commits ahead, 0 behind). Inside Frontend: 1 box added; 1 arrow changed. Coloured boxes are where the change happens.');
+  assert.doesNotMatch(scoped, /branched off/);
 });

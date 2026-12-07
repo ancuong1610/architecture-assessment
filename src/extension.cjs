@@ -90,11 +90,13 @@ ${unified ? `<link rel="stylesheet" href="${resource('media', 'unified.css')}">`
 <script src="${resource('node_modules', 'cytoscape', 'dist', 'cytoscape.min.js')}"></script>
 <script src="${resource('media', 'markdown.js')}"></script>
 <script src="${resource('media', 'architecture-view.js')}"></script>
+<script src="${resource('node_modules', 'elkjs', 'lib', 'elk.bundled.js')}"></script>
+<script src="${resource('media', 'map-layout.js')}"></script>
 <script src="${resource('media', 'git-panes.js')}"></script>
 <script src="${resource('media', 'git-graph.js')}"></script>
+<script src="${resource('media', 'git-maps.js')}"></script>
 <script src="${resource('media', 'git-view.js')}"></script>
-${unified ? `<script src="${resource('node_modules', 'elkjs', 'lib', 'elk.bundled.js')}"></script>
-<script src="${resource('src', 'unified-model.cjs')}"></script>
+${unified ? `<script src="${resource('src', 'unified-model.cjs')}"></script>
 <script src="${resource('media', 'unified-view.js')}"></script>` : ''}
 <script src="${resource('media', 'map.js')}"></script>
 </body>
@@ -368,8 +370,8 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
       localResourceRoots: rendererAssets ? [rendererAssets] : [
         vscode.Uri.joinPath(context.extensionUri, 'media'),
         vscode.Uri.joinPath(context.extensionUri, 'node_modules', 'cytoscape', 'dist'),
-        ...(unified ? [vscode.Uri.joinPath(context.extensionUri, 'node_modules', 'elkjs', 'lib'),
-          vscode.Uri.joinPath(context.extensionUri, 'src')] : [])
+        vscode.Uri.joinPath(context.extensionUri, 'node_modules', 'elkjs', 'lib'),
+        ...(unified ? [vscode.Uri.joinPath(context.extensionUri, 'src')] : [])
       ]
     });
 
@@ -395,7 +397,7 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
     openHistory: () => openHistory(context, folder),
     openReview: () => openPanel(context, 'review', folder, base) });
   const gitTab = bridge ? undefined : createGitTab({ root, panel, vscode, folderUri: folder.uri,
-    storageDirectory: context.globalStorageUri.fsPath, onShowArchitecture: showBranchArchitecture });
+    onShowArchitecture: showBranchArchitecture });
 
   function engineOptions() {
     const config = vscode.workspace.getConfiguration('architectureAssessment', folder.uri);
