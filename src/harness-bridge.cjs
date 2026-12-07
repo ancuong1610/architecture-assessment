@@ -2,8 +2,17 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { localPath } = require('./snapshot.cjs');
 
-const CODEX_EXTENSION = 'openai.chatgpt';
-const ADD_TO_CODEX = 'chatgpt.addToThread';
+const TARGETS = [
+  { id: 'claude', name: 'Claude Code', extension: 'anthropic.claude-code', command: 'claude-vscode.addToChat' },
+  { id: 'codex', name: 'Codex', extension: 'openai.chatgpt', command: 'chatgpt.addToThread' }
+];
+
+// Installed chat extensions; the one whose MCP client is connected comes first, else Claude Code.
+function chatTargets(vscode, client) {
+  const installed = TARGETS.filter(target => vscode.extensions?.getExtension(target.extension));
+  const preferred = /codex/i.test(client ?? '') ? 'codex' : 'claude';
+  return installed.sort((a, b) => (b.id === preferred) - (a.id === preferred));
+}
 const MAX_DRAFT_BYTES = 32 * 1024;
 const MAX_QUESTION = 1_000;
 const SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -93,8 +102,8 @@ function buildHarnessPacket(graph, question, { cliPath, root, base, importFile, 
   return packet;
 }
 
-async function attachHarnessDraft(vscode, packet, storageDirectory, { isCurrent = () => true } = {}) {
-  if (!vscode.extensions.getExtension(CODEX_EXTENSION) || !isCurrent()) return false;
+async function attachHarnessDraft(vscode, packet, storageDirectory, { isCurrent = () => true, target = chatTargets(vscode)[0] } = {}) {
+  if (!target || !vscode.extensions.getExtension(target.extension) || !isCurrent()) return false;
   if (typeof packet !== 'string' || !packet.trim() || Buffer.byteLength(packet) > MAX_DRAFT_BYTES) {
     throw new Error('The architecture handoff is empty or exceeds its size limit.');
   }
@@ -112,13 +121,13 @@ async function attachHarnessDraft(vscode, packet, storageDirectory, { isCurrent 
     await vscode.window.showTextDocument(document, { preview: true, selection });
     const editor = vscode.window.activeTextEditor;
     if (!isCurrent() || editor?.document !== document || document.isDirty || !editor.selection.isEqual(selection)) return false;
-    await vscode.commands.executeCommand(ADD_TO_CODEX);
+    await vscode.commands.executeCommand(target.command);
     attached = true;
     return true;
   } finally {
-    // The Codex composer holds a path reference and may read it when the user sends the draft.
+    // The agent's composer holds a path reference and may read it when the user sends the draft.
     if (!attached) await fs.rm(directory, { recursive: true, force: true }).catch(() => {});
   }
 }
 
-module.exports = { buildHarnessPacket, attachHarnessDraft };
+module.exports = { buildHarnessPacket, attachHarnessDraft, chatTargets };

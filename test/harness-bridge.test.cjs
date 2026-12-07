@@ -3,7 +3,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { attachHarnessDraft, buildHarnessPacket } = require('../src/harness-bridge.cjs');
+const { attachHarnessDraft, buildHarnessPacket, chatTargets } = require('../src/harness-bridge.cjs');
 
 const revision = 'a'.repeat(40);
 const base = 'b'.repeat(40);
@@ -44,10 +44,10 @@ test('pins a working graph to its resolved baseline and CodeBoarding export', ()
   assert.throws(() => buildHarnessPacket(graph, 'Inspect routing', { ...options, nodeIds: ['unknown'] }), /current architecture view/);
 });
 
-function editorDouble({ installed = true, otherEditor = false, onOpen } = {}) {
+function editorDouble({ installed = true, otherEditor = false, onOpen, extensions = ['openai.chatgpt'] } = {}) {
   const actions = [];
   const vscode = {
-    extensions: { getExtension(id) { return installed && id === 'openai.chatgpt'; } },
+    extensions: { getExtension(id) { return installed && extensions.includes(id); } },
     Uri: { file: fsPath => ({ fsPath, scheme: 'file' }) },
     Range: class {
       constructor(start, end) { Object.assign(this, { start, end }); }
@@ -102,4 +102,22 @@ test('does not attach an unrelated editor or a graph that changed during the han
   assert.equal(await attachHarnessDraft(other.vscode, packet, root), false);
   assert.deepEqual(other.actions.map(([type]) => type), ['open', 'select']);
   assert.deepEqual(await fs.readdir(path.join(root, 'harness-drafts')), []);
+});
+
+test('with only Claude Code installed, the request goes to the Claude Code chat', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'harness-bridge-test-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const { vscode, actions } = editorDouble({ extensions: ['anthropic.claude-code'] });
+  assert.equal(await attachHarnessDraft(vscode, 'Explain this level.', root), true);
+  assert.deepEqual(actions.at(-1), ['claude-vscode.addToChat']);
+});
+
+test('chat targets list installed agents, Claude Code first unless the connected agent is Codex', () => {
+  const both = editorDouble({ extensions: ['anthropic.claude-code', 'openai.chatgpt'] }).vscode;
+  assert.deepEqual(chatTargets(both).map(target => target.id), ['claude', 'codex']);
+  assert.deepEqual(chatTargets(both, 'codex-mcp-client').map(target => target.id), ['codex', 'claude']);
+  assert.deepEqual(chatTargets(both, 'claude-code').map(target => target.id), ['claude', 'codex']);
+  assert.deepEqual(chatTargets(editorDouble({ extensions: [] }).vscode), []);
+  assert.deepEqual(chatTargets(both)[0], { id: 'claude', name: 'Claude Code', extension: 'anthropic.claude-code',
+    command: 'claude-vscode.addToChat' });
 });
