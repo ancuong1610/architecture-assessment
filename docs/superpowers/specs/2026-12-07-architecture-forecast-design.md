@@ -121,9 +121,10 @@ scripts live in the thesis repo `evaluation/forecast/`, results in `evaluation/r
 
 ## Owner decisions (2026-12-07)
 
-- **Evaluation engine:** the LLM forecaster in the evaluation runs on `agy --model claude-sonnet-5-5-medium` (Antigravity
-  quota, not Claude Code's). A control subset of about 10 cases also runs on the product engine (Claude CLI) to show the
-  two agree; the thesis names both engines. The extension itself keeps the normal engine selection.
+- **Evaluation engine:** the LLM forecaster in the evaluation runs on `agy --model gemini-4-neon-medium` (Antigravity
+  Gemini quota). Changed during the run: the first choice, `claude-sonnet-5-5-medium` via agy, exhausted Antigravity's
+  Claude quota after ~30 calls; its successful runs (~10 cases) are kept as a cross-model control. Claude models via agy
+  are used only when the owner asks. The extension itself keeps the normal engine selection.
 - **Yield fallback:** if fewer than 30 cases have a non-empty true delta, first widen the dataset (older CodeBoarding PRs
   beyond the last 300; the other local A3SE repos `AI_SWE/a3se-ui`, `AI_SWE/a3se-sl010`), then report the real n as a pilot.
 - **Code review:** every implementation step's review and the final branch review run on Antigravity Gemini Neon Medium
