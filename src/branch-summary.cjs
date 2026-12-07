@@ -93,19 +93,6 @@ async function summariseWithEngine(compare, { engine, executable, signal, onCons
   return validateSummary(await run(engine, prompt, { executable, signal, schema: summarySchema }), compare);
 }
 
-function agentSummaryPacket(compare) {
-  const { branch, other, target, mode, base, head } = compare;
-  return [
-    'Alpha Architecture branch summary request', '',
-    ...summaryInstructions,
-    'Use the Alpha Architecture MCP server for this repository. If its tools are unavailable, tell the user to connect the server.',
-    `Call compare_branches with ${JSON.stringify({ target, branch, other, mode })}.`,
-    `Use only the returned semantic comparison. Its base must be ${base} and its head must be ${head}.`,
-    'If either commit differs, stop and tell the user the comparison has changed.',
-    `Call post_branch_summary with ${JSON.stringify({ branch, base })} and a sentences array of {text, refs}.`
-  ].join('\n');
-}
-
 // The summary an agent posted for exactly this comparison since `started`, validated; else undefined.
 async function readAgentSummary(root, compare, started, read = readBranchArtifact) {
   const result = await read(root, SUMMARY_FILE);
@@ -139,6 +126,6 @@ async function readBranchArtifact(root, relative) {
   if (file) return readJson(file, ARTIFACT_LIMIT).catch(() => undefined);
 }
 
-module.exports = { summaryInput, validateSummary, summariseWithEngine, agentSummaryPacket,
+module.exports = { summaryInput, validateSummary, summariseWithEngine,
   readAgentSummary, sentenceSchema,
   GIT_FOCUS_FILE, SUMMARY_FILE, writeBranchArtifact, readBranchArtifact, SHA, flowKey };

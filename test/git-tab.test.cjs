@@ -6,11 +6,11 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { createGitTab } = require('../src/git-tab.cjs');
 const { historyDocuments } = require('../src/history-view.cjs');
 const { localGit } = require('../src/architecture-history.cjs');
-const { GIT_FOCUS_FILE, writeBranchArtifact } = require('../src/branch-summary.cjs');
+const { GIT_FOCUS_FILE, SUMMARY_FILE, writeBranchArtifact } = require('../src/branch-summary.cjs');
 const { overlayClasses } = require('../media/architecture-view.js');
 const { createCompareRepo, EXPECTED } = require('./fixtures/git-compare.cjs');
 
-function mount(t, root, onShowArchitecture, askAgent) {
+function mount(t, root, onShowArchitecture) {
   const messages = [];
   const commands = [];
   const sources = [];
@@ -53,7 +53,7 @@ function mount(t, root, onShowArchitecture, askAgent) {
     }
   };
   const panel = { webview: { postMessage: message => messages.push(message) } };
-  const tab = createGitTab({ root, panel, vscode, onShowArchitecture, ...(askAgent && { askAgent }) });
+  const tab = createGitTab({ root, panel, vscode, onShowArchitecture });
   t.after(() => tab.dispose());
   return Object.assign(fake, tab);
 }
@@ -273,7 +273,7 @@ test('summary CLI uses the configured engine, gates launch on consent and sends 
   view.settings.claudeExecutable = executable;
   await view.receive({ type: 'git-compare', branch });
   const { base, head, summaryOptions } = view.messages.at(-1).data;
-  assert.deepEqual(summaryOptions, { cli: true, agent: null });
+  assert.deepEqual(summaryOptions, { cli: true });
   const message = { type: 'git-summarise', base, head, includeCode: false };
   await view.receive(message);
   assert.equal(view.messages.at(-1).state, 'idle');
@@ -341,42 +341,69 @@ test('box overlay classes map the supported statuses without adding classes to u
   }
 });
 
-test('sending the summary to the agent names it in the status, and the CLI is not run', async t => {
+test('"Summarise this branch" runs the CLI; a missing CLI says so', async t => {
   const { root } = await createCompareRepo(t);
-  const asked = [];
-  const askAgent = async options => {
-    asked.push(options);
-    options.onWaiting({ name: 'Claude Code' });
-    return { via: 'agent', agent: 'Claude Code', result: { sentences: [{ text: 'Adds tests.', refs: ['x'], ai: true }], dropped: 0 } };
-  };
-  const view = mount(t, root, undefined, askAgent);
+  const view = mount(t, root);
   view.settings.claudeExecutable = '/missing/claude';
+  view.settings.codexExecutable = '/missing/codex';
   await view.receive({ type: 'git-compare', branch: ref(EXPECTED.c.branch) });
-  const { base, head } = view.messages.at(-1).data;
-  await view.receive({ type: 'git-summary-agent', base, head });
-  assert.equal(view.confirms.length, 0);
-  assert.match(asked[0].packet, /compare_branches/);
-  const states = view.messages.filter(message => message.type === 'git-summary-status');
-  assert.deepEqual(states.map(message => message.state), ['waiting', 'ready']);
-  assert.equal(states[0].agent, 'Claude Code');
-});
-
-test('asking the agent with none connected says how to connect', async t => {
-  const { root } = await createCompareRepo(t);
-  const view = mount(t, root, undefined, async () => ({ via: 'unavailable' }));
-  await view.receive({ type: 'git-compare', branch: ref(EXPECTED.c.branch) });
-  const { base, head } = view.messages.at(-1).data;
-  await view.receive({ type: 'git-summary-agent', base, head });
-  assert.match(view.messages.at(-1).message, /Connect Coding Agent/);
-});
-
-test('"Summarise this branch" runs the CLI and never waits for the agent', async t => {
-  const { root } = await createCompareRepo(t);
-  let asked = 0;
-  const view = mount(t, root, undefined, async () => { asked++; return { via: 'unavailable' }; });
-  view.settings.claudeExecutable = '/missing/claude';
-  await view.receive({ type: 'git-compare', branch: ref(EXPECTED.c.branch) });
+  assert.deepEqual(view.messages.at(-1).data.summaryOptions, { cli: false });
   const { base, head } = view.messages.at(-1).data;
   await view.receive({ type: 'git-summarise', base, head, includeCode: false });
-  assert.equal(asked, 0);
+  assert.equal(view.messages.at(-1).state, 'error');
+  assert.match(view.messages.at(-1).message, /Install or sign in to the Codex or Claude CLI/);
+  await view.receive({ type: 'git-summary-agent', base, head });
+  assert.equal(view.messages.at(-1).type, 'git-error', 'the agent request no longer exists');
+});
+
+test('git-summary-cancel stops a summary that waits for the consent dialog, and nothing runs afterwards', async t => {
+  const { root } = await createCompareRepo(t);
+  const view = mount(t, root);
+  view.settings.claudeExecutable = process.execPath;
+  await view.receive({ type: 'git-compare', branch: ref(EXPECTED.c.branch) });
+  const { base, head } = view.messages.at(-1).data;
+  assert.deepEqual(view.messages.at(-1).data.summaryOptions, { cli: true });
+  let answer;
+  view.approve = new Promise(resolve => { answer = resolve; });
+  const running = view.receive({ type: 'git-summarise', base, head, includeCode: false });
+  while (!view.confirms.length) await delay(5);
+  await view.receive({ type: 'git-summary-cancel' });
+  answer('Summarise');
+  await running;
+  assert.deepEqual(view.messages.filter(message => message.type === 'git-summary-status'), []);
+  // A new request can start right away; the cancelled one does not block it.
+  view.approve = undefined;
+  await view.receive({ type: 'git-summarise', base, head, includeCode: false });
+  assert.equal(view.confirms.length, 2);
+});
+
+test('a summary the coding agent posted through MCP for this comparison shows in the tab', async t => {
+  const { root } = await createCompareRepo(t);
+  const view = mount(t, root);
+  await view.receive({ type: 'git-compare', branch: ref(EXPECTED.c.branch) });
+  const { data } = view.messages.at(-1);
+  assert.equal(view.messages.filter(message => message.type === 'git-summary-status').length, 0);
+  const id = data.diff.boxes.find(box => box.status !== 'unchanged').id;
+  await writeBranchArtifact(root, SUMMARY_FILE, { branch: data.branch, base: data.base, head: data.head, comparedAt: Date.now(),
+    sentences: [{ text: 'Adds tests.', refs: [id] }] });
+  await view.receive({ type: 'git-compare', branch: ref(EXPECTED.c.branch) });
+  const status = view.messages.at(-1);
+  assert.deepEqual([status.type, status.state, status.base, status.head], ['git-summary-status', 'ready', data.base, data.head]);
+  assert.deepEqual(status.sentences, [{ text: 'Adds tests.', refs: [id], ai: true }]);
+});
+
+test('the Git tab compares the two branch tips, so swapping left and right reverses the change', async t => {
+  const { root, commits } = await createCompareRepo(t);
+  const view = mount(t, root);
+  await view.receive({ type: 'git-compare', branch: ref('main'), other: branchA, mode: 'tips' });
+  const forward = view.messages.at(-1).data;
+  await view.receive({ type: 'git-compare', branch: branchA, other: ref('main'), mode: 'tips' });
+  const backward = view.messages.at(-1).data;
+  assert.deepEqual([forward.base, forward.head, forward.mode], [commits.main, commits.a, 'tips']);
+  assert.deepEqual([backward.base, backward.head, backward.mode], [commits.a, commits.main, 'tips']);
+  assert.deepEqual([forward.ahead, forward.behind], [1, 0]);
+  assert.deepEqual([backward.ahead, backward.behind], [0, 1]);
+  const flow = data => data.overlay.flows.find(item => item.kind === 'db');
+  assert.deepEqual([flow(forward).status, flow(backward).status], ['added', 'removed']);
+  assert.equal(forward.ghostNodes.length, 0);
 });
