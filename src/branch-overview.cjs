@@ -388,17 +388,18 @@ function addTestBehaviours(boxes, before, after, files) {
 }
 
 async function comparisonCommits(root, { target, branch, mode = 'three-dot', other } = {}) {
-  if (mode !== 'three-dot' && mode !== 'two-dot') throw new Error('Select a supported Git comparison mode.');
+  if (!['three-dot', 'two-dot', 'tips'].includes(mode)) throw new Error('Select a supported Git comparison mode.');
+  if (mode === 'tips' && other === undefined) throw new Error('Comparing branch tips needs two branches.');
   const [selected, paired, baseline] = await Promise.all([
     resolveKnownRef(root, branch),
     other === undefined ? null : resolveKnownRef(root, other),
     target !== undefined ? resolveKnownRef(root, target) : other === undefined ? resolveTarget(root) : null
   ]);
   const head = paired?.commit ?? selected.commit;
-  // Branch-to-branch comparisons always start at the common ancestor.
-  const comparisonMode = paired ? 'three-dot' : mode;
+  // Branch-to-branch comparisons start at the common ancestor, unless the caller asks for the two tips themselves.
+  const comparisonMode = paired ? (mode === 'tips' ? 'tips' : 'three-dot') : mode;
   const fork = paired ? selected.commit : baseline.commit;
-  const base = comparisonMode === 'two-dot' ? fork : await mergeBase(root, fork, head);
+  const base = comparisonMode === 'two-dot' || comparisonMode === 'tips' ? fork : await mergeBase(root, fork, head);
   if (!base) throw new Error('The selected Git branches have no available merge base.');
   return { base, head, fork, mode: comparisonMode };
 }

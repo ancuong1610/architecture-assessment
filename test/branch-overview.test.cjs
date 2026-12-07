@@ -163,6 +163,25 @@ test('compareRefs builds a semantic diff and box history from the selected commi
   assert.deepEqual(paired.commitsByBox[moved.id], [{ sha: commits.d, subject: 'Move backend integrations folder' }]);
 });
 
+test('tip-to-tip comparison diffs the two branch tips directly, so swapping the sides reverses the change', async t => {
+  const { root, commits } = await createCompareRepo(t);
+  const forward = await compareRefs(root, { branch: main, other: route, mode: 'tips' });
+  const backward = await compareRefs(root, { branch: route, other: main, mode: 'tips' });
+  assert.deepEqual([forward.mode, forward.base, forward.head, forward.fork], ['tips', commits.main, commits.a, commits.main]);
+  assert.deepEqual([backward.mode, backward.base, backward.head, backward.fork], ['tips', commits.a, commits.main, commits.a]);
+  const flow = ({ from, to, kind }) => flows => flows.find(item => item.from === 'box:@runtime/' + from && item.to === 'box:@runtime/' + to && item.kind === kind);
+  for (const added of EXPECTED.a.addedFlows) {
+    assert.equal(flow(added)(forward.diff.flows).status, 'added');
+    assert.equal(flow(added)(backward.diff.flows).status, 'removed');
+  }
+  // A branch that is behind its fork point shows main's newer files as removed, which the merge base would hide.
+  const tip = await commitFile(root, `${customer}/app/main-only.ts`, 'export const onMain = true;\n', 'Add file on main');
+  const direct = await compareRefs(root, { branch: main, other: route, mode: 'tips' });
+  assert.equal(direct.base, tip);
+  assert.ok(direct.diff.boxes.some(box => box.files.some(file => file.path.endsWith('main-only.ts') && file.status === 'D')));
+  await assert.rejects(compareRefs(root, { target: main, branch: route, mode: 'tips' }), /two branches/);
+});
+
 test('box commit attribution includes files beyond its display cap', async t => {
   const { root } = await createCompareRepo(t);
   const branch = ref('feat/many-files');
