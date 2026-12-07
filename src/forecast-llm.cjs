@@ -4,6 +4,7 @@ const { performance } = require('node:perf_hooks');
 const { baselineForecast } = require('./forecast-baseline.cjs');
 
 const PATH_LIMIT = 12;
+const SECTION_CHARS = 30000;
 
 const evidence = { type: 'array', items: { type: 'object', required: ['file', 'line'],
   properties: { file: { type: 'string' }, line: { type: 'integer' } } } };
@@ -18,7 +19,22 @@ const forecastSchema = {
   }
 };
 
-const lineList = files => files.flatMap(file => (file.added ?? []).map(({ line, text }) => `${file.path}:${line}: ${text}`));
+// Deterministic cut: lines in file order until the section budget is spent; the cut is announced in the prompt.
+function lineList(files) {
+  const out = [];
+  let used = 0;
+  let cut = 0;
+  for (const file of files) {
+    for (const { line, text } of file.added ?? []) {
+      const entry = `${file.path}:${line}: ${text}`;
+      if (cut || used + entry.length + 1 > SECTION_CHARS) { cut++; continue; }
+      used += entry.length + 1;
+      out.push(entry);
+    }
+  }
+  if (cut) out.push(`[truncated: ${cut} further added lines omitted to fit the prompt budget]`);
+  return out;
+}
 
 function forecastPrompt(input, model, baseline) {
   const nodes = model.nodes.filter(node => node.level <= 1);
@@ -69,18 +85,15 @@ function balancedObjects(text) {
   return found;
 }
 
+const usable = value => value && (Array.isArray(value.boxes) || Array.isArray(value.arrows));
+
 function parseForecast(text) {
   if (typeof text !== 'string') return null;
-  const whole = tryParse(text.trim());
-  if (whole) return whole;
-  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(text);
-  const fromFence = fenced && tryParse(fenced[1].trim());
-  if (fromFence) return fromFence;
-  for (const candidate of balancedObjects(text)) {
-    const value = tryParse(candidate);
-    if (value) return value;
-  }
-  return null;
+  const candidates = [text.trim()];
+  for (const block of text.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)) candidates.push(block[1].trim());
+  candidates.push(...balancedObjects(text));
+  const parsed = candidates.map(tryParse).filter(Boolean);
+  return parsed.find(usable) ?? parsed[0] ?? null;
 }
 
 async function llmForecast(input, model, { run, runs = 1 } = {}) {

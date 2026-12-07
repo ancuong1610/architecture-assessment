@@ -70,3 +70,21 @@ test('llmForecast runs the engine the requested number of times and keeps tokens
   assert.deepEqual(results.map(result => [result.ok, result.tokens]), [[true, 42], [true, 42], [true, 42]]);
   assert.deepEqual(results[0].raw, good);
 });
+
+test('parseForecast prefers an object with boxes or arrows over earlier fenced or prose objects', () => {
+  const text = JSON.stringify(good);
+  const fenced = '```json\n{"example": 1}\n```\nand then\n```json\n' + text + '\n```';
+  assert.deepEqual(parseForecast(fenced), good);
+  assert.deepEqual(parseForecast('first {"note": "x"} then ' + text), good);
+  assert.deepEqual(parseForecast('{"only": "plain"} nothing else'), { only: 'plain' });
+});
+
+test('the prompt caps its material at about 60,000 characters and says so', () => {
+  const lines = Array.from({ length: 400 }, (_, i) => ({ line: i + 1, text: 'x'.repeat(200) + i }));
+  const big = { base: 'b', head: 'h', docs: Array.from({ length: 6 }, (_, i) => ({ path: `docs/${i}.md`, status: 'A', added: lines })),
+    tests: [{ path: 'tests/a.test.js', status: 'A', added: [{ line: 1, text: 'KEEP_THIS_TEST_LINE' }], imports: [] }] };
+  const prompt = forecastPrompt(big, model, baselineForecast(big, model));
+  assert.ok(prompt.length < 75000, String(prompt.length));
+  assert.match(prompt, /truncated/i);
+  assert.equal(prompt, forecastPrompt(big, model, baselineForecast(big, model)));
+});

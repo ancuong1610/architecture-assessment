@@ -18,6 +18,7 @@ function trueDelta(diff, baseModel, headModel) {
   return { boxes, arrows, levels };
 }
 
+const SAME_LEVEL_BONUS = 0.1;
 const normalise = text => String(text).toLowerCase().replace(/[^a-z0-9]/g, '');
 const folderOf = name => String(name).trim().replace(/^\.\//, '').replace(/\/+$/, '');
 
@@ -43,8 +44,9 @@ function matchBoxes(forecast, truth) {
       if (box.id === real.id) pairs.push({ f, t, score: 3 });
     } else if (real.status === 'added') {
       const share = overlap(box.newName, real.files);
-      if (share >= 0.5) pairs.push({ f, t, score: 1 + share });
-      else if (nameMatches(box.newName, real.id)) pairs.push({ f, t, score: 1 });
+      const sameLevel = (box.level ?? 1) === real.level ? SAME_LEVEL_BONUS : 0;
+      if (share >= 0.5) pairs.push({ f, t, score: 1 + share + sameLevel });
+      else if (nameMatches(box.newName, real.id)) pairs.push({ f, t, score: 1 + sameLevel });
     }
   }));
   pairs.sort((a, b) => b.score - a.score || a.f - b.f || a.t - b.t);

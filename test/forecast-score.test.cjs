@@ -99,3 +99,12 @@ test('empty against empty is perfect, one empty side scores zero', () => {
   assert.deepEqual([alarm.boxes.precision, alarm.boxes.recall, alarm.boxes.f1], [0, 0, 0]);
   assert.equal(alarm.byLevel[1].boxes.fp, 1);
 });
+
+test('an added box prefers a same-level true box over a cross-level one at equal overlap', () => {
+  const files = ['pay/a.js', 'pay/b.js'];
+  const real = [{ id: 'box:pay0', level: 0, status: 'added', files }, { id: 'box:pay1', level: 1, status: 'added', files }];
+  const score = scoreForecast({ boxes: [{ newName: 'pay', level: 1, status: 'added' }], arrows: [] }, truthOf(real));
+  assert.deepEqual([score.byLevel[1].boxes.tp, score.byLevel[0].boxes.tp, score.byLevel[0].boxes.fn], [1, 0, 1]);
+  const cross = scoreForecast({ boxes: [{ newName: 'pay', level: 0, status: 'added' }], arrows: [] }, truthOf([real[1]]));
+  assert.equal(cross.boxes.tp, 1, 'cross-level matches stay allowed');
+});
