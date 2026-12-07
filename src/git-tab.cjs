@@ -15,6 +15,7 @@ const { selectEngine } = require('./engine-select.cjs');
 const { summariseWithEngine, agentSummaryPacket, readAgentSummary, GIT_FOCUS_FILE, readBranchArtifact, SHA } = require('./branch-summary.cjs');
 const { askAgent: defaultAskAgent } = require('./agent-request.cjs');
 const { chatTargets } = require('./harness-bridge.cjs');
+const { readGraph } = require('./git-graph.cjs');
 
 // The unified map of the working tree, as the Architecture tab shows it. Undefined when it cannot be built.
 async function unifiedBoxResolver(root, model) {
@@ -82,9 +83,13 @@ async function compare(root, message, signal) {
   if (focus && (result.base !== focus.base || result.head !== focus.head || !result.diff.boxes.some(box => box.id === focus.id))) {
     throw new Error('The Git comparison has changed. Ask the agent to compare the current branches again.');
   }
-  const [before, model, files] = await Promise.all([
-    modelAt(root, result.base), modelAt(root, result.head), comparisonFiles(root, result, signal)
+  const [before, model, files, counts] = await Promise.all([
+    modelAt(root, result.base), modelAt(root, result.head), comparisonFiles(root, result, signal),
+    localGit(root, ['rev-list', '--left-right', '--count', `${result.fork}...${result.head}`], { signal })
   ]);
+  // The left side's boxes, kept small: the side-by-side panes need titles and the tree, not code lists.
+  const baseNodes = before.nodes.map(({ id, title, role, kind, level, children }) => ({ id, title, role, kind, level, children }));
+  const [behind, ahead] = counts.trim().split(/\s+/).map(Number);
   signal.throwIfAborted();
   const headIds = new Set(model.nodes.map(node => node.id));
   const parents = new Map(before.nodes.flatMap(node => node.children.map(id => [id, node.id])));
@@ -94,7 +99,7 @@ async function compare(root, message, signal) {
     return [box.id, { status: mark === 'hatched' ? 'unanalysed' : box.status, text, kinds: box.kinds, testsOnly: box.testsOnly }];
   }));
   const productionMap = { ...model, edges: model.edges.filter(edge => !testOnlyEdge(edge)) };
-  return { ...result, target, branch, other, model: productionMap, files, ghostNodes, overlay: { boxes, flows: result.diff.flows } };
+  return { ...result, target, branch, other, ahead, behind, baseNodes, model: productionMap, files, ghostNodes, overlay: { boxes, flows: result.diff.flows } };
 }
 
 async function runRead(root, message, signal) {
@@ -315,8 +320,9 @@ function createGitTab({ root, panel, vscode, folderUri, storageDirectory, onShow
       return;
     }
     const title = { 'git-overview': 'Reading Git branches', 'git-compare': 'Comparing Git branches',
-      'git-fetch': 'Fetching Git branches', 'git-show-architecture': 'Comparing Git on the architecture map' }[type];
-    if (!title || !['git-overview', 'git-compare', 'git-fetch', 'git-show-architecture'].includes(type)) {
+      'git-fetch': 'Fetching Git branches', 'git-graph': 'Reading Git history',
+      'git-show-architecture': 'Comparing Git on the architecture map' }[type];
+    if (!title) {
       error(type, new Error('Unsupported Git action.'));
       return;
     }
@@ -341,13 +347,18 @@ function createGitTab({ root, panel, vscode, folderUri, storageDirectory, onShow
         }
       }
       signal.throwIfAborted();
-      const data = await vscode.window.withProgress({ title, location: vscode.ProgressLocation.Notification, cancellable: true },
+      const readsGraph = type === 'git-graph' || type === 'git-fetch';
+      // Reading the graph is one cheap `git log`: no notification for it, unless a fetch comes first.
+      const withProgress = type === 'git-graph' ? (_options, task) => task({}, { isCancellationRequested: false,
+        onCancellationRequested: () => ({ dispose() {} }) }) : (...args) => vscode.window.withProgress(...args);
+      const data = await withProgress({ title, location: vscode.ProgressLocation.Notification, cancellable: true },
         async (progress, token) => {
           const registration = token.onCancellationRequested(() => controller.abort());
           try {
             if (token.isCancellationRequested) controller.abort();
             if (type === 'git-fetch') await fetch(signal);
             if (type === 'git-show-architecture') return await showArchitecture(message, signal, progress);
+            if (readsGraph) return await readGraph(root, { signal });
             return await runRead(root, message, signal);
           } finally {
             registration.dispose();
@@ -368,7 +379,7 @@ function createGitTab({ root, panel, vscode, folderUri, storageDirectory, onShow
         data.architectureMapAvailable = !!onShowArchitecture;
         data.focusId = message.focus?.id;
       }
-      post(type === 'git-compare' ? 'git-compare-result' : 'git-overview-result', { data });
+      post(type === 'git-compare' ? 'git-compare-result' : readsGraph ? 'git-graph-result' : 'git-overview-result', { data });
     } catch (failure) {
       if (active !== operation) return;
       if (signal.aborted) post('git-cancelled', { operation: type });

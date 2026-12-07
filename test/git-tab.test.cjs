@@ -164,8 +164,40 @@ test('Fetch opens a modal and starts only after confirmation', async t => {
   await view.receive({ type: 'git-fetch' });
   assert.equal(view.progress[0].cancellable, true);
   assert.match(await localGit(root, ['show-ref', '--verify', trackingRef]), /refs\/remotes\/origin\/main/);
-  assert.equal(view.messages.at(-1).type, 'git-overview-result', view.messages.at(-1).message);
+  assert.equal(view.messages.at(-1).type, 'git-graph-result', view.messages.at(-1).message);
   assert.ok(view.messages.at(-1).data.branches.some(row => row.ref === branchA));
+  assert.ok(view.messages.at(-1).data.branches.some(row => row.ref === trackingRef), 'the fetched branch is drawn');
+});
+
+test('the Git graph is read on request, without a progress notification', async t => {
+  const { root, commits } = await createCompareRepo(t);
+  const view = mount(t, root);
+  await view.receive({ type: 'git-graph' });
+  const { type, data } = view.messages.at(-1);
+  assert.equal(type, 'git-graph-result');
+  assert.equal(view.progress.length, 0);
+  assert.equal(data.branches[0].label, 'main');
+  assert.equal(data.commits.length, 5);
+  assert.ok(data.commits.some(commit => commit.sha === commits.a));
+});
+
+test('a comparison carries what the side-by-side panes need: base boxes and the commit counts', async t => {
+  const { root, commits } = await createCompareRepo(t);
+  const view = mount(t, root);
+  await view.receive({ type: 'git-compare', branch: ref('main'), other: branchA });
+  const { data } = view.messages.at(-1);
+  assert.equal(data.base, commits.main);
+  assert.equal(data.head, commits.a);
+  assert.equal(data.fork, commits.main);
+  assert.deepEqual([data.ahead, data.behind], [1, 0]);
+  assert.ok(data.baseNodes.length > 0);
+  for (const node of data.baseNodes) {
+    assert.deepEqual(Object.keys(node).sort(), ['children', 'id', 'kind', 'level', 'role', 'title']);
+  }
+  assert.ok(data.baseNodes.some(node => node.level === 0));
+  // Branch a forks off main, which has moved on: main's own newer commits count as "behind".
+  await view.receive({ type: 'git-compare', branch: branchB, other: branchA });
+  assert.deepEqual([view.messages.at(-1).data.ahead, view.messages.at(-1).data.behind], [1, 1]);
 });
 
 test('comparison includes commit-local test names alongside the tests-only claim', async t => {
