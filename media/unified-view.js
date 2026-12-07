@@ -2871,6 +2871,51 @@
       }
       return;
     }
+    // Fan-in and fan-out of a box over the arrows of the current view, with the transitive reach each way.
+    function connections(node) {
+      const hops = [];
+      for (const edge of graph.edges ?? []) {
+        for (const direction of edge.directions ?? [edge]) {
+          if (direction.from === direction.to) continue;
+          const kinds = new Set((direction.relations ?? [direction]).map(relation => isRuntimeEdge(relation) ?
+            kindName(relation.kind) : { calls: 'call', renders: 'render', references: 'reference' }[edgeKind(relation)] ?? edgeKind(relation)));
+          hops.push({ from: direction.from, to: direction.to, kinds: [...kinds] });
+        }
+      }
+      const reach = side => {
+        const [near, far] = side === 'up' ? ['to', 'from'] : ['from', 'to'];
+        const seen = new Set([node.id]);
+        for (const queue = [node.id]; queue.length;) {
+          const current = queue.pop();
+          for (const hop of hops) if (hop[near] === current && !seen.has(hop[far])) { seen.add(hop[far]); queue.push(hop[far]); }
+        }
+        return seen.size - 1;
+      };
+      const part = add(panel, 'section', 'unified-panel-section unified-connections');
+      heading(part, 'Connections');
+      const lists = [['Called by', 'to', 'from'], ['Calls', 'from', 'to']].map(([title, near, far]) => {
+        const rows = new Map();
+        for (const hop of hops) if (hop[near] === node.id) {
+          rows.set(hop[far], [...new Set([...(rows.get(hop[far]) ?? []), ...hop.kinds])]);
+        }
+        return [title, rows];
+      });
+      if (!lists.some(([, rows]) => rows.size)) {
+        note(part, 'No recorded calls in or out at this level.');
+        return;
+      }
+      const titles = boxTitles([...visible, ...lists.flatMap(([, rows]) => [...rows.keys()].map(id => nodes.get(id)).filter(Boolean))], nodes);
+      for (const [title, rows] of lists) {
+        const list = group(part, `${title} (${rows.size})`);
+        if (!rows.size) note(list, 'None');
+        for (const [id, kinds] of rows) {
+          const row = add(list, 'div', 'unified-connection');
+          row.append(button(titles.get(id) ?? id, () => select(id), 'unified-panel-link'));
+          add(row, 'span', 'unified-connection-kind', kinds.join(' · '));
+        }
+      }
+      note(part, `Reach: ${reach('up')} upstream · ${reach('down')} downstream`);
+    }
     // The body of a box: heading, explain bar, the Intent / Code / Proof summary and the three sections.
     // `scoped` is true for the overview of a box the user opened as root (nothing selected inside it).
     function boxBody(node, scoped) {
@@ -2907,6 +2952,7 @@
         appendExplainStatus(actions, explain);
       }
       const summary = add(panel, 'div', 'unified-panel-summary');
+      if (!scoped) connections(node);
       const intentSection = section('Intent · documents');
       const structure = docStructure?.byBox[node.id];
       if (!(structure?.catalog || structure?.readme || structure?.steps?.length || structure?.mentions?.length ||

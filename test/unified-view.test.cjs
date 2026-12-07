@@ -546,7 +546,7 @@ test('inspects Intent, Code and Proof in order and opens HTTP and primary and se
     testFiles: { reportCount: 1, reports: [{ file: 'coverage.xml' }] } }, nodes, selected: node.id,
   graph: { edges }, openCode: (...args) => opened.push(args) });
   assert.deepEqual(panel.find('section').map(section => section.children[0].textContent),
-    ['Intent · documents', 'Code · source of truth', 'Proof · tests']);
+    ['Connections', 'Intent · documents', 'Code · source of truth', 'Proof · tests']);
   assert.match(panel.text, /No document describes this box\./);
   assert.ok(byText(panel, 'Extract Intent Claims from Docs'));
   assert.match(panel.text, /Outgoing.*View · renders · 1 site.*Incoming.*Runtime flows.*Incoming.*Client · HTTP · 3 sites · GET \/orders/);
@@ -1750,13 +1750,14 @@ test('a box opens with its strongest group per section; every other group folds 
   assert.ok(panel.find('h4').some(item => item.textContent === 'Documented as'));
   assert.deepEqual(panel.find('h4').filter(item => item.textContent === 'Most-called files').length, 1);
   assert.match(panel.text, /Show 2 more/);
-  assert.ok(wordCount(panel) <= 140, `${wordCount(panel)} words`);
+  // 140 words for the sections plus the 8 of an empty Connections passport.
+  assert.ok(wordCount(panel) <= 148, `${wordCount(panel)} words`);
   // A summary row opens the folds of the section it points to.
-  const folded = panel.querySelectorAll('.unified-panel-section')[2].querySelectorAll('.unified-panel-fold');
+  const folded = panel.querySelectorAll('.unified-panel-section')[3].querySelectorAll('.unified-panel-fold');
   assert.ok(folded.length && folded.every(item => !item.open));
   panel.querySelectorAll('.unified-summary-row')[2].dispatch('click');
   assert.ok(folded.every(item => item.open === true));
-  assert.equal(panel.querySelectorAll('.unified-panel-section')[1].querySelectorAll('.unified-panel-fold').some(item => item.open), false);
+  assert.equal(panel.querySelectorAll('.unified-panel-section')[2].querySelectorAll('.unified-panel-fold').some(item => item.open), false);
 });
 
 test('the repository overview is a few lines with its details folded and stays short', () => {
@@ -1775,7 +1776,8 @@ test('the repository overview is a few lines with its details folded and stays s
   for (const title of ['Largest components · 8', 'Coverage details', 'Step status · 1', 'Not attached · 5', 'Test file details · 1']) {
     assert.ok(folds.includes(title), title);
   }
-  assert.ok(wordCount(panel) <= 140, `${wordCount(panel)} words`);
+  // 140 words for the sections plus the 8 of an empty Connections passport.
+  assert.ok(wordCount(panel) <= 148, `${wordCount(panel)} words`);
   assert.ok(panel.text.includes('Component 0'), 'folded content is still there');
 });
 
@@ -2641,4 +2643,47 @@ test('endpoints a frontend calls are listed first in the Data journeys fold', as
   web.view.receive({ type: 'unified-journeys', fingerprint: journeyFingerprint, dataJourneys: data });
   const fold = web.container.querySelectorAll('.unified-panel-fold').find(item => item.children[0].textContent === 'Data journeys · 5');
   assert.equal(fold.querySelectorAll('.unified-journey-open')[0].textContent, 'GET /orders/{order_id}');
+});
+
+// Connections passport: fan-in / fan-out of the selected box, from the arrows of the current view.
+function passportPanel(selected, { nodes, relations = [], flows = [] }) {
+  const model = modelFor(nodes, relations, flows);
+  const graph = mapGraph(model, { selected, selectedIds: [selected], mode: 'all' }, UnifiedModel.visibleGraph);
+  const picks = [];
+  const panel = inspector({ model, nodes: new Map(nodes.map(node => [node.id, node])), graph, selected,
+    select: id => picks.push(id) });
+  const section = panel.find('section').find(el => el.children[0]?.textContent === 'Connections');
+  return { panel, section, picks };
+}
+
+test('the Connections passport lists who calls a box and what it calls, with the arrow kind and the reach', () => {
+  const nodes = ['Web', 'Edge', 'Worker', 'Api', 'Db', 'Llm', 'Audit'].map(id => box(id));
+  const { section, picks } = passportPanel('Api', { nodes,
+    relations: [relation('Worker', 'Api', 'call'), relation('Edge', 'Web', 'call'), relation('Db', 'Audit', 'call')],
+    flows: [flow('Web', 'Api', undefined, 'http'), flow('Api', 'Db', undefined, 'db'), flow('Api', 'Llm', undefined, 'llm')] });
+  assert.ok(section, 'the box panel has a Connections section');
+  const lists = section.querySelectorAll('.unified-panel-group');
+  assert.deepEqual(lists.map(el => el.children[0].textContent), ['Called by (2)', 'Calls (2)']);
+  const row = (list, id) => list.querySelectorAll('.unified-connection').find(item => item.find('button')[0].textContent === id);
+  assert.match(row(lists[0], 'Web').text, /HTTP/);
+  assert.match(row(lists[0], 'Worker').text, /call/);
+  assert.match(row(lists[1], 'Db').text, /DB/);
+  assert.match(row(lists[1], 'Llm').text, /LLM/);
+  assert.equal(row(lists[0], 'Db'), undefined);
+  assert.match(section.text, /Reach: 3 upstream · 3 downstream/);
+  row(lists[1], 'Llm').find('button')[0].dispatch('click');
+  assert.deepEqual(picks, ['Llm']);
+});
+
+test('a box with no arrows in the current view says so in the Connections passport', () => {
+  const { section } = passportPanel('Lonely', { nodes: [box('Lonely'), box('Other')] });
+  assert.match(section.text, /No recorded calls in or out at this level\./);
+  assert.doesNotMatch(section.text, /Reach:/);
+});
+
+test('reach counts every box once, follows cycles and never counts the box itself', () => {
+  const nodes = ['A', 'B', 'C', 'D'].map(id => box(id));
+  const { section } = passportPanel('B', { nodes,
+    relations: [relation('A', 'B', 'call'), relation('B', 'C', 'call'), relation('C', 'B', 'call'), relation('C', 'D', 'call')] });
+  assert.match(section.text, /Reach: 2 upstream · 2 downstream/);
 });
