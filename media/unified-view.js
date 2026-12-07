@@ -328,6 +328,23 @@
     return counts;
   }
 
+  // The box kinds and arrow kinds in a view with how many of each, in a fixed order, for the legend.
+  function legendCounts(view) {
+    const tally = (items, order) => {
+      const counts = new Map();
+      for (const item of items) counts.set(item, (counts.get(item) ?? 0) + 1);
+      const rank = key => order.includes(key) ? order.indexOf(key) : order.length;
+      return [...counts].sort((a, b) => rank(a[0]) - rank(b[0]) || a[0].localeCompare(b[0]))
+        .map(([key, count]) => `${key.toUpperCase()} ${count}`).join(' · ');
+    };
+    const arrow = edge => isRuntimeEdge(edge) ? kindName(edge.kind) :
+      ({ calls: 'call', renders: 'render', references: 'reference' }[edgeKind(edge)] ?? edgeKind(edge));
+    return {
+      boxes: tally(view.nodes.map(node => node.kind || 'other'), ['app', 'service', 'store', 'external', 'actor']),
+      arrows: tally(view.edges.map(arrow), ['HTTP', 'DB', 'LLM', 'queue', 'storage', 'uses', 'call', 'render', 'reference', 'inferred'])
+    };
+  }
+
   function selectionDirection(from, to, selected, isWithin) {
     if (from === selected) return 'outgoing';
     if (to === selected) return 'incoming';
@@ -927,6 +944,14 @@
     workspace.append(board, panel);
     const changeRow = element('div', 'unified-legend-row');
     changeRow.append(element('span', 'unified-legend-label', 'Changes'), changeKey);
+    // Counts for the boxes and arrows shown right now; refresh() fills them in.
+    const viewCounts = { boxes: element('span', 'unified-legend-count'), arrows: element('span', 'unified-legend-count') };
+    for (const [name, key] of Object.entries(viewCounts)) key.setAttribute('data-for', name);
+    for (const [name, key] of [['Boxes here', viewCounts.boxes], ['Arrows here', viewCounts.arrows]]) {
+      const row = element('div', 'unified-legend-row');
+      row.append(element('span', 'unified-legend-label', name), key);
+      legendBody.append(row);
+    }
     for (const [name, key] of [['Arrows', edgeKey], ['Marks', markKey]]) {
       const row = element('div', 'unified-legend-row');
       row.append(element('span', 'unified-legend-label', name), key);
@@ -1755,6 +1780,9 @@
       referenceCount.hidden = !weaker;
       referenceCount.textContent = weaker ? String(weaker) : '';
       visibleTitles = boxTitles(graph.nodes, nodes);
+      const shownKinds = legendCounts(graph);
+      viewCounts.boxes.textContent = shownKinds.boxes || 'None';
+      viewCounts.arrows.textContent = shownKinds.arrows || 'None';
       if (step >= 0) updateTourCopy();
       if (!graph.edges.some(edge => edge.id === activeEdge)) activeEdge = undefined;
       if (!graph.edges.some(edge => edge.id === hoveredEdge)) hoveredEdge = undefined;

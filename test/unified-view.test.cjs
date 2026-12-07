@@ -2740,3 +2740,19 @@ test('the level breadcrumb keeps an opened scope in front of the boxes opened in
   assert.deepEqual(crumbTexts(container), ['Repository', 'Backend service']);
   assert.ok(byLabel(container, 'Expand Api'));
 });
+
+// Legend with counts: the kinds actually present in the current view, each with how many.
+test('the legend lists the box kinds and arrow kinds present in the view with their counts', async t => {
+  const web = webview({ t });
+  const { container } = web;
+  const kinds = [['Site', 'app'], ['Mobile', 'app'], ['Api', 'service'], ['Db', 'store']];
+  const nodes = kinds.map(([id, kind]) => ({ ...box(id), kind, source: 'runtime' }));
+  receiveModel(web.view, modelFor(nodes, [], [flow('Site', 'Api', undefined, 'http'), flow('Mobile', 'Api', undefined, 'http'),
+    flow('Api', 'Db', undefined, 'db')]));
+  await web.settled();
+  const counts = name => container.querySelector('.unified-legend-body').querySelectorAll('.unified-legend-count')
+    .find(item => item.getAttribute('data-for') === name)?.text.replace(/\s+/g, ' ').trim();
+  assert.equal(counts('boxes'), 'APP 2 · SERVICE 1 · STORE 1');
+  assert.equal(counts('arrows'), 'HTTP 2 · DB 1');
+  assert.ok(!/LLM/.test(counts('arrows')), 'a kind that is not in the view is not listed');
+});
