@@ -18,6 +18,7 @@ const { createUnifiedTab } = require('./unified-tab.cjs');
 const { branchComparison } = require('./unified-compare.cjs');
 const { progressMessage, runCodeBoarding, setEngineResolver, validateEngine } = require('./cb-engine.cjs');
 const { ensureEngine, managedEngineDirectory, resetEngine } = require('./engine-setup.cjs');
+const agentLink = require('./agent-link.cjs');
 const { GIT_FOCUS_FILE } = require('./branch-summary.cjs');
 const { askArchitecture, draftArchitecture, openCodexSidebar } = require('./codex-view.cjs');
 const { selectEngine } = require('./engine-select.cjs');
@@ -965,6 +966,41 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
   if (mode === 'compare' && !base) await compare();
 }
 
+// One action gives the user's coding agent the architecture MCP server for this project.
+async function connectCodingAgent(context) {
+  const folder = vscode.workspace.workspaceFolders?.[0];
+  if (!folder) throw new Error('Open a folder first.');
+  const root = folder.uri.fsPath;
+  const cliPath = path.join(context.extensionPath, 'bin', 'assessment.cjs');
+  const result = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
+    title: 'Connecting your coding agent to the architecture map…' },
+  () => agentLink.connectAgents({ root, cliPath, engineEnv: engineHint(context, folder.uri) }));
+  if (result.connected.length) {
+    await context.workspaceState.update(agentLink.STATE_KEY, cliPath);
+    const names = result.connected.map(agent => agentLink.NAMES[agent]).join(' and ');
+    vscode.window.showInformationMessage(`Coding agent connected: ${names}. Start a new agent session to load the architecture tools.`);
+  }
+  for (const { agent, message, manual } of result.failed) {
+    const choice = await vscode.window.showErrorMessage(`Could not connect ${agentLink.NAMES[agent]}: ${message}`, 'Copy command');
+    if (choice === 'Copy command') await vscode.env.clipboard.writeText(manual);
+  }
+  if (!result.connected.length && !result.failed.length) {
+    vscode.window.showWarningMessage('No coding agent CLI was found. Install Claude Code or Codex, then run "Connect Coding Agent".');
+  }
+}
+
+function startAgentLink(context) {
+  const folder = vscode.workspace.workspaceFolders?.[0];
+  if (!folder) return;
+  const cliPath = path.join(context.extensionPath, 'bin', 'assessment.cjs');
+  agentLink.ensureAgentLink(context, { root: folder.uri.fsPath, cliPath, engineEnv: engineHint(context, folder.uri) })
+    .then(() => agentLink.offerAgentLink(context, {
+      ask: (message, ...actions) => vscode.window.showInformationMessage(message, ...actions),
+      connect: () => connectCodingAgent(context)
+    }))
+    .catch(error => console.error('Architecture Assessment: agent link', error));
+}
+
 function activateFull(context) {
   function register(name, mode) {
     return vscode.commands.registerCommand(name, () => openPanel(context, mode).catch(error =>
@@ -990,6 +1026,7 @@ function activateFull(context) {
   engineOutput = output;
   // Branch comparisons reach the engine deep inside cb-engine. The resolver sets it up there, on first need.
   setEngineResolver(({ signal }) => engineFor(context, signal));
+  startAgentLink(context);
   context.subscriptions.push(
     { dispose() { setEngineResolver(undefined); } },
     { dispose() { for (const controller of codeboardingRuns.values()) controller.abort(); } },
@@ -1003,6 +1040,8 @@ function activateFull(context) {
     register('architectureAssessment.openAssessment', 'assessment'),
     register('architectureAssessment.openProjectGuide', 'guide'),
     register('architectureAssessment.askCodex', 'agent'),
+    vscode.commands.registerCommand('architectureAssessment.connectAgent', () => connectCodingAgent(context).catch(error =>
+      vscode.window.showErrorMessage('Architecture Assessment: ' + error.message))),
     vscode.commands.registerCommand('architectureAssessment.extractClaims', folder => extractWorkspaceClaims(folder).catch(error =>
       vscode.window.showErrorMessage('Architecture Assessment: ' + error.message))),
     vscode.commands.registerCommand('architectureAssessment.openHistory', () => openHistory(context).catch(error =>
