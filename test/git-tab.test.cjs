@@ -411,6 +411,28 @@ test('every summary status echoes the runId of its request; a posted summary has
   assert.equal('runId' in posted, false);
 });
 
+test('a posted summary does not overwrite a CLI summary the user started meanwhile', async t => {
+  const { root } = await createCompareRepo(t);
+  const view = mount(t, root);
+  view.settings.claudeExecutable = process.execPath;
+  await view.receive({ type: 'git-compare', branch: ref(EXPECTED.c.branch) });
+  const { data } = view.messages.at(-1);
+  const id = data.diff.boxes.find(box => box.status !== 'unchanged').id;
+  await writeBranchArtifact(root, SUMMARY_FILE, { branch: data.branch, base: data.base, head: data.head, comparedAt: Date.now(),
+    sentences: [{ text: 'Adds tests.', refs: [id] }] });
+  view.messages.length = 0;
+  view.approve = new Promise(() => {});
+  // The posted summary is still being read when the comparison appears; the user starts the CLI right then.
+  const push = view.messages.push.bind(view.messages);
+  view.messages.push = message => {
+    const length = push(message);
+    if (message.type === 'git-compare-result') void view.receive({ type: 'git-summarise', base: data.base, head: data.head, includeCode: false, runId: 3 });
+    return length;
+  };
+  await view.receive({ type: 'git-compare', branch: ref(EXPECTED.c.branch) });
+  assert.deepEqual(view.messages.filter(message => message.posted), []);
+});
+
 test('a tips comparison summarises the commits of both sides, not only the right one', async t => {
   const { root } = await createCompareRepo(t);
   const view = mount(t, root);

@@ -211,7 +211,7 @@ function createGitTab({ root, panel, vscode, folderUri, onShowArchitecture }) {
   // A summary the coding agent already posted through the MCP server for exactly this comparison shows in the tab.
   async function showPostedSummary(selected) {
     const posted = await readAgentSummary(root, selected.data, 0).catch(() => undefined);
-    if (posted?.sentences.length && !disposed && lastCompare === selected) {
+    if (posted?.sentences?.length && !disposed && lastCompare === selected && !summaryRun) {
       post('git-summary-status', { state: 'ready', base: selected.base, head: selected.head, ...posted, posted: true });
     }
   }
