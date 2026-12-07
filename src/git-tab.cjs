@@ -12,9 +12,8 @@ const { createBoxResolver } = require('./unified-boxes.cjs');
 const { readBaselineText } = require('./git-evidence.cjs');
 const { historyDocument, historyDocuments } = require('./history-view.cjs');
 const { selectEngine } = require('./engine-select.cjs');
-const { summariseWithEngine, agentSummaryPacket, readAgentSummary, GIT_FOCUS_FILE, readBranchArtifact, SHA } = require('./branch-summary.cjs');
-const { askAgent: defaultAskAgent } = require('./agent-request.cjs');
-const { chatTargets } = require('./harness-bridge.cjs');
+const { summariseWithEngine, readAgentSummary, GIT_FOCUS_FILE, readBranchArtifact, SHA } = require('./branch-summary.cjs');
+const { readGraph } = require('./git-graph.cjs');
 
 // The unified map of the working tree, as the Architecture tab shows it. Undefined when it cannot be built.
 async function unifiedBoxResolver(root, model) {
@@ -82,9 +81,13 @@ async function compare(root, message, signal) {
   if (focus && (result.base !== focus.base || result.head !== focus.head || !result.diff.boxes.some(box => box.id === focus.id))) {
     throw new Error('The Git comparison has changed. Ask the agent to compare the current branches again.');
   }
-  const [before, model, files] = await Promise.all([
-    modelAt(root, result.base), modelAt(root, result.head), comparisonFiles(root, result, signal)
+  const [before, model, files, counts] = await Promise.all([
+    modelAt(root, result.base), modelAt(root, result.head), comparisonFiles(root, result, signal),
+    localGit(root, ['rev-list', '--left-right', '--count', `${result.fork}...${result.head}`], { signal })
   ]);
+  // The left side's boxes, kept small: the side-by-side panes need titles and the tree, not code lists.
+  const baseNodes = before.nodes.map(({ id, title, role, kind, level, children }) => ({ id, title, role, kind, level, children }));
+  const [behind, ahead] = counts.trim().split(/\s+/).map(Number);
   signal.throwIfAborted();
   const headIds = new Set(model.nodes.map(node => node.id));
   const parents = new Map(before.nodes.flatMap(node => node.children.map(id => [id, node.id])));
@@ -94,7 +97,7 @@ async function compare(root, message, signal) {
     return [box.id, { status: mark === 'hatched' ? 'unanalysed' : box.status, text, kinds: box.kinds, testsOnly: box.testsOnly }];
   }));
   const productionMap = { ...model, edges: model.edges.filter(edge => !testOnlyEdge(edge)) };
-  return { ...result, target, branch, other, model: productionMap, files, ghostNodes, overlay: { boxes, flows: result.diff.flows } };
+  return { ...result, target, branch, other, ahead, behind, baseNodes, model: productionMap, files, ghostNodes, overlay: { boxes, flows: result.diff.flows } };
 }
 
 async function runRead(root, message, signal) {
@@ -154,7 +157,7 @@ function selectedFiles(result) {
   return { head, base };
 }
 
-function createGitTab({ root, panel, vscode, folderUri, storageDirectory, onShowArchitecture, askAgent = defaultAskAgent }) {
+function createGitTab({ root, panel, vscode, folderUri, onShowArchitecture }) {
   let lastCompare;
   let active;
   let summaryRun;
@@ -163,10 +166,7 @@ function createGitTab({ root, panel, vscode, folderUri, storageDirectory, onShow
   const post = (type, fields) => { if (!disposed) void panel.webview.postMessage({ type, ...fields }); };
   const error = (operation, failure) => post('git-error', { operation, message: failure.message });
 
-  async function summaryOptions() {
-    const { engine, executable } = await selectEngine(vscode, folderUri);
-    return { engine, executable, agent: chatTargets(vscode)[0]?.name ?? null };
-  }
+  const summaryOptions = () => selectEngine(vscode, folderUri);
 
   async function runSummary(message) {
     const selected = lastCompare;
@@ -177,29 +177,18 @@ function createGitTab({ root, panel, vscode, folderUri, storageDirectory, onShow
     const compare = selected.data;
     const isCurrent = () => !disposed && !signal.aborted && lastCompare === selected;
     const status = (state, extra = {}) => {
-      if (isCurrent()) post('git-summary-status', { state, base: compare.base, head: compare.head, ...extra });
+      if (isCurrent()) post('git-summary-status', { state, base: compare.base, head: compare.head, runId: message.runId, ...extra });
     };
     try {
       if (vscode.workspace.isTrusted === false) throw new Error('Trust this workspace before summarising branches.');
       const { engine, executable } = await summaryOptions();
       if (!isCurrent()) return;
-      // "Send to <agent> chat" asks the agent; "Summarise this branch" with a CLI available runs the CLI directly.
-      const started = Date.now();
-      const answer = message.type === 'git-summarise' ? { via: 'unavailable' } : await askAgent({ vscode, root, storageDirectory, packet: agentSummaryPacket(compare), isCurrent, signal,
-        read: () => readAgentSummary(root, compare, started),
-        onWaiting: target => status('waiting', { agent: target.name, startedAt: started }) });
-      if (!isCurrent()) return;
-      if (answer.via === 'agent') {
-        if (answer.result) status('ready', answer.result);
-        else status('timeout', { agent: answer.agent });
-        return;
-      }
-      if (message.type === 'git-summary-agent') {
-        throw new Error('No coding agent is connected. Run "Alpha Architecture: Connect Coding Agent", then start a new agent session.');
-      }
       if (!executable) throw new Error('Install or sign in to the Codex or Claude CLI to summarise.');
       const log = await localGit(root, ['log', '-50', '-z', '--encoding=UTF-8', '--no-color', '--no-notes',
-        '--no-show-signature', '--no-decorate', '--format=%s', `${compare.base}..${compare.head}`, '--'], { signal });
+        '--no-show-signature', '--no-decorate',
+        // Tips compare the two branches as they are: the left side's own commits count too, marked < (left) or > (right).
+        ...(compare.mode === 'tips' ? ['--left-right', '--format=%m %s'] : ['--format=%s']),
+        `${compare.base}${compare.mode === 'tips' ? '...' : '..'}${compare.head}`, '--'], { signal });
       const result = await summariseWithEngine(compare, { engine, executable, root, signal, commits: log.split('\0').filter(Boolean),
         includeCode: message.includeCode === true,
         onConsent: async ({ engine, bytes, includesCode }) => {
@@ -217,6 +206,14 @@ function createGitTab({ root, panel, vscode, folderUri, storageDirectory, onShow
       status('error', { message: failure.message });
     } finally {
       if (summaryRun === controller) summaryRun = undefined;
+    }
+  }
+
+  // A summary the coding agent already posted through the MCP server for exactly this comparison shows in the tab.
+  async function showPostedSummary(selected) {
+    const posted = await readAgentSummary(root, selected.data, 0).catch(() => undefined);
+    if (posted?.sentences?.length && !disposed && lastCompare === selected && !summaryRun) {
+      post('git-summary-status', { state: 'ready', base: selected.base, head: selected.head, ...posted, posted: true });
     }
   }
 
@@ -300,14 +297,15 @@ function createGitTab({ root, panel, vscode, folderUri, storageDirectory, onShow
     if (!base) throw new Error('The selected Git branches have no available merge base.');
     signal.throwIfAborted();
     const ref = (data.other ?? data.branch).replace(/^refs\/(?:heads|remotes)\//, '');
-    await onShowArchitecture({ base, head: data.head, baseLabel: 'Merge base · ' + base.slice(0, 7),
+    const baseName = data.mode === 'tips' ? data.branch.replace(/^refs\/(?:heads|remotes)\//, '') : 'Merge base';
+    await onShowArchitecture({ base, head: data.head, baseLabel: baseName + ' · ' + base.slice(0, 7),
       headLabel: ref + ' · ' + data.head.slice(0, 7) }, { signal, onProgress: message => progress.report({ message }) });
   }
 
   async function receive(message) {
     if (disposed) return;
     const type = message?.type;
-    if (type === 'git-summarise' || type === 'git-summary-agent') return runSummary(message);
+    if (type === 'git-summarise') return runSummary(message);
     if (type === 'git-summary-cancel') return stopSummary();
     if (type === 'git-open-diff' || type === 'open-code') {
       try { await openComparison(message); }
@@ -315,8 +313,9 @@ function createGitTab({ root, panel, vscode, folderUri, storageDirectory, onShow
       return;
     }
     const title = { 'git-overview': 'Reading Git branches', 'git-compare': 'Comparing Git branches',
-      'git-fetch': 'Fetching Git branches', 'git-show-architecture': 'Comparing Git on the architecture map' }[type];
-    if (!title || !['git-overview', 'git-compare', 'git-fetch', 'git-show-architecture'].includes(type)) {
+      'git-fetch': 'Fetching Git branches', 'git-graph': 'Reading Git history',
+      'git-show-architecture': 'Comparing Git on the architecture map' }[type];
+    if (!title) {
       error(type, new Error('Unsupported Git action.'));
       return;
     }
@@ -341,13 +340,18 @@ function createGitTab({ root, panel, vscode, folderUri, storageDirectory, onShow
         }
       }
       signal.throwIfAborted();
-      const data = await vscode.window.withProgress({ title, location: vscode.ProgressLocation.Notification, cancellable: true },
+      const readsGraph = type === 'git-graph' || type === 'git-fetch';
+      // Reading the graph is one cheap `git log`: no notification for it, unless a fetch comes first.
+      const withProgress = type === 'git-graph' ? (_options, task) => task({}, { isCancellationRequested: false,
+        onCancellationRequested: () => ({ dispose() {} }) }) : (...args) => vscode.window.withProgress(...args);
+      const data = await withProgress({ title, location: vscode.ProgressLocation.Notification, cancellable: true },
         async (progress, token) => {
           const registration = token.onCancellationRequested(() => controller.abort());
           try {
             if (token.isCancellationRequested) controller.abort();
             if (type === 'git-fetch') await fetch(signal);
             if (type === 'git-show-architecture') return await showArchitecture(message, signal, progress);
+            if (readsGraph) return await readGraph(root, { signal });
             return await runRead(root, message, signal);
           } finally {
             registration.dispose();
@@ -360,15 +364,16 @@ function createGitTab({ root, panel, vscode, folderUri, storageDirectory, onShow
       }
       if (signal.aborted) return;
       if (type === 'git-compare') {
-        const { executable, agent } = await summaryOptions();
+        const { executable } = await summaryOptions();
         if (signal.aborted || active !== operation || disposed) return;
         lastCompare = { base: data.base, head: data.head, data,
           source: selectedFiles(data), changed: new Map(data.files.map(file => [file.path, file])) };
-        data.summaryOptions = { cli: !!executable, agent };
+        data.summaryOptions = { cli: !!executable };
         data.architectureMapAvailable = !!onShowArchitecture;
         data.focusId = message.focus?.id;
       }
-      post(type === 'git-compare' ? 'git-compare-result' : 'git-overview-result', { data });
+      post(type === 'git-compare' ? 'git-compare-result' : readsGraph ? 'git-graph-result' : 'git-overview-result', { data });
+      if (type === 'git-compare') await showPostedSummary(lastCompare);
     } catch (failure) {
       if (active !== operation) return;
       if (signal.aborted) post('git-cancelled', { operation: type });

@@ -163,6 +163,25 @@ test('compareRefs builds a semantic diff and box history from the selected commi
   assert.deepEqual(paired.commitsByBox[moved.id], [{ sha: commits.d, subject: 'Move backend integrations folder' }]);
 });
 
+test('tip-to-tip comparison diffs the two branch tips directly, so swapping the sides reverses the change', async t => {
+  const { root, commits } = await createCompareRepo(t);
+  const forward = await compareRefs(root, { branch: main, other: route, mode: 'tips' });
+  const backward = await compareRefs(root, { branch: route, other: main, mode: 'tips' });
+  assert.deepEqual([forward.mode, forward.base, forward.head, forward.fork], ['tips', commits.main, commits.a, commits.main]);
+  assert.deepEqual([backward.mode, backward.base, backward.head, backward.fork], ['tips', commits.a, commits.main, commits.a]);
+  const flow = ({ from, to, kind }) => flows => flows.find(item => item.from === 'box:@runtime/' + from && item.to === 'box:@runtime/' + to && item.kind === kind);
+  for (const added of EXPECTED.a.addedFlows) {
+    assert.equal(flow(added)(forward.diff.flows).status, 'added');
+    assert.equal(flow(added)(backward.diff.flows).status, 'removed');
+  }
+  // A branch that is behind its fork point shows main's newer files as removed, which the merge base would hide.
+  const tip = await commitFile(root, `${customer}/app/main-only.ts`, 'export const onMain = true;\n', 'Add file on main');
+  const direct = await compareRefs(root, { branch: main, other: route, mode: 'tips' });
+  assert.equal(direct.base, tip);
+  assert.ok(direct.diff.boxes.some(box => box.files.some(file => file.path.endsWith('main-only.ts') && file.status === 'D')));
+  await assert.rejects(compareRefs(root, { target: main, branch: route, mode: 'tips' }), /two branches/);
+});
+
 test('box commit attribution includes files beyond its display cap', async t => {
   const { root } = await createCompareRepo(t);
   const branch = ref('feat/many-files');
@@ -274,4 +293,21 @@ test('a unified-map resolver replaces package boxes, counts evidence files and u
   assert.deepEqual(overview.mapTitles, { 'cb:api': 'Backend service › Api' });
   assert.deepEqual(route.overlaps.map(entry => entry.boxes), [['cb:api']]);
   assert.ok(seen.length > 0);
+});
+
+test('branches are sorted by name: natural and case-insensitive, with the current and default branch first', async t => {
+  const { sortBranches } = require('../src/branch-overview.cjs');
+  const rows = ['feat/b10', 'Feat/a', 'feat/b2', 'main', 'zeta', 'dev'].map(label => ({ ref: ref(label), label }));
+  const names = list => list.map(branch => branch.label);
+  assert.deepEqual(names(sortBranches(rows, { defaultRef: ref('main') })), ['main', 'dev', 'Feat/a', 'feat/b2', 'feat/b10', 'zeta']);
+  assert.deepEqual(names(sortBranches(rows.map(row => ({ ...row, current: row.label === 'zeta' })), { defaultRef: ref('main') })),
+    ['main', 'zeta', 'dev', 'Feat/a', 'feat/b2', 'feat/b10']);
+  assert.deepEqual(names(rows), ['feat/b10', 'Feat/a', 'feat/b2', 'main', 'zeta', 'dev'], 'the input is not reordered');
+
+  const { root } = await createCompareRepo(t);
+  await localGit(root, ['branch', 'Alpha']);
+  await localGit(root, ['branch', 'feat/route2']);
+  await localGit(root, ['branch', 'feat/route10']);
+  assert.deepEqual(names(await listBranches(root)), ['main', 'Alpha', 'chore/move', 'feat/customer-ui', 'feat/route',
+    'feat/route2', 'feat/route10', 'test/only']);
 });
