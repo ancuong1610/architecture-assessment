@@ -13,8 +13,8 @@ const { writeBranchArtifact, readBranchArtifact } = require('./branch-summary.cj
 const FOLDER = '.architecture-assessment/forecasts';
 const METHODS = ['baseline', 'llm'];
 
-const forecastKey = (base, head, method) => crypto.createHash('sha256').update(JSON.stringify([base, head, method])).digest('hex');
-const fileFor = (base, head, method) => `${FOLDER}/${forecastKey(base, head, method)}.json`;
+const forecastKey = (base, head, method, branch) => crypto.createHash('sha256').update(JSON.stringify([base, head, method, branch ?? null])).digest('hex');
+const fileFor = (base, head, method, branch) => `${FOLDER}/${forecastKey(base, head, method, branch)}.json`;
 
 // Forecasts a branch from its docs and tests (never its code) and stores the checked result.
 async function runForecast(root, { base, head, method, run, branch, signal }) {
@@ -39,11 +39,11 @@ async function runForecast(root, { base, head, method, run, branch, signal }) {
     forecast: { boxes, arrows }, dropped, ...(tokens === undefined ? {} : { tokens }),
     ...(input.skipped ? { skipped: input.skipped } : {}), ...(input.reason ? { reason: input.reason } : {}) };
   signal?.throwIfAborted();
-  await writeBranchArtifact(root, fileFor(input.base, input.head, method), record);
+  await writeBranchArtifact(root, fileFor(input.base, input.head, method, branch), record);
   return record;
 }
 
-const readForecast = (root, { base, head, method }) => readBranchArtifact(root, fileFor(base, head, method));
+const readForecast = (root, { base, head, method, branch }) => readBranchArtifact(root, fileFor(base, head, method, branch));
 
 // The newest stored forecast of a branch; stale when the branch head is no longer the head it was made for.
 async function latestForecast(root, { branch, head }) {

@@ -924,3 +924,26 @@ test('Git tab: the Forecast view shows the base map plus the forecast, with evid
   assert.ok(!cardsOf(byClass('git-map')[1]).some(item => item.className.split(' ').includes('forecast')));
   assert.equal(cardsOf(byClass('git-map')[1]).find(item => item.firstElementChild.dataset.node === db.id) !== undefined, true);
 });
+
+test('Git tab: turning Forecast on from inside a box only the right branch has shows the base map, not an empty one', async () => {
+  const { btn, byClass, receive, settle, messages } = await mount();
+  const { data, db } = gitComparison();
+  const table = box('db/tables', 1, 'folder', 'Tables', { code: ['db.ts'] });
+  db.children = [table.id];
+  const withInside = { ...data, model: { ...data.model, nodes: [...data.model.nodes.filter(node => node.id !== db.id), db, table] } };
+  btn('Git').click();
+  receive({ type: 'git-graph-result', data: graphData });
+  byClass('git-lane-label')[1].click();
+  receive({ type: 'git-compare-result', data: withInside });
+  await settle();
+  byClass('git-card-inside').find(item => item.attributes['aria-label'] === 'Inside Database').click();
+  await settle();
+  assert.match(byClass('git-breadcrumb')[0].textContent, /Top level.*Database/s);
+  btn('Forecast').click();
+  const asked = messages.findLast(item => item.type === 'git-forecast');
+  receive({ type: 'git-forecast-status', base: data.base, head: data.head, method: 'baseline', runId: asked.runId, state: 'ready',
+    forecast: { boxes: [{ id: frontend.id, level: 0, status: 'changed', evidence: [{ file: 'docs/plan.md', line: 7 }], reason: 'x' }], arrows: [] }, dropped: [] });
+  await settle();
+  assert.doesNotMatch(byClass('git-breadcrumb')[0].textContent, /Database/);
+  assert.ok(byClass('git-card-main').some(item => item.dataset.node === frontend.id), 'the forecast map shows the base boxes');
+});

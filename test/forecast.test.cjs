@@ -15,6 +15,17 @@ test('forecastKey is a stable sha256 of base, head and method', () => {
   assert.notEqual(key, forecastKey('b'.repeat(40), 'a'.repeat(40), 'baseline'));
 });
 
+test('forecastKey includes the branch, so two branches at the same base and head keep their own forecasts', async t => {
+  const a = 'a'.repeat(40), b = 'b'.repeat(40);
+  assert.notEqual(forecastKey(a, b, 'baseline', 'refs/heads/one'), forecastKey(a, b, 'baseline', 'refs/heads/two'));
+  const { root, commits } = await createCompareRepo(t);
+  const [one, two] = ['refs/heads/one', 'refs/heads/two'];
+  await runForecast(root, { base: commits.main, head: commits.c, method: 'baseline', branch: one });
+  await runForecast(root, { base: commits.main, head: commits.c, method: 'baseline', branch: two });
+  assert.equal((await latestForecast(root, { branch: one, head: commits.c })).record.branch, one);
+  assert.equal((await latestForecast(root, { branch: two, head: commits.c })).record.branch, two);
+});
+
 test('a baseline forecast is stored under .architecture-assessment/forecasts and round-trips', async t => {
   const { root, commits } = await createCompareRepo(t);
   const record = await runForecast(root, { base: commits.main, head: commits.c, method: 'baseline', branch: 'refs/heads/' + EXPECTED.c.branch });
@@ -23,9 +34,9 @@ test('a baseline forecast is stored under .architecture-assessment/forecasts and
   assert.equal(record.head, commits.c);
   assert.ok(record.forecast.boxes.length > 0, 'the test files map to boxes');
   assert.ok(Array.isArray(record.dropped));
-  const file = path.join(root, '.architecture-assessment', 'forecasts', forecastKey(commits.main, commits.c, 'baseline') + '.json');
+  const file = path.join(root, '.architecture-assessment', 'forecasts', forecastKey(commits.main, commits.c, 'baseline', 'refs/heads/' + EXPECTED.c.branch) + '.json');
   assert.equal(JSON.parse(await fs.readFile(file, 'utf8')).head, commits.c);
-  assert.deepEqual(await readForecast(root, { base: commits.main, head: commits.c, method: 'baseline' }), record);
+  assert.deepEqual(await readForecast(root, { base: commits.main, head: commits.c, method: 'baseline', branch: 'refs/heads/' + EXPECTED.c.branch }), record);
   assert.equal(await readForecast(root, { base: commits.main, head: commits.c, method: 'llm' }), undefined);
 });
 

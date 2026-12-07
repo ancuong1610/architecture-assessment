@@ -227,6 +227,8 @@ function createGitView({ send, redraw }) {
     if (!comparison || pending) return
     forecastOn = !forecastOn
     selected = undefined
+    // The forecast map is the base map: a box only the right branch has is not on it.
+    if (forecastOn && scope && !(comparison.baseNodes ?? []).some(node => node.id === scope)) scope = null
     if (!forecastOn) {
       if (forecastBusy()) send('git-forecast-cancel')
       forecastRun = activeForecastId = undefined
