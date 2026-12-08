@@ -24,6 +24,7 @@ test('Open Map handles model builds, selection, file updates, the latest turn an
   const consent = [];
   const question = [];
   let approval;
+  let noEngine = false;
   let informationAction;
   let panelReveals = 0;
   const events = new EventEmitter();
@@ -87,6 +88,8 @@ test('Open Map handles model builds, selection, file updates, the latest turn an
   Module._load = function (id, ...args) {
     if (id === 'vscode') return vscode;
     const exports = load.call(this, id, ...args);
+    if (id === './engine-select.cjs') return { ...exports, selectEngine: async (...rest) =>
+      noEngine ? { engine: 'claude', executable: undefined } : exports.selectEngine(...rest) };
     if (id !== './cb-engine.cjs') return exports;
     return { ...exports, validateEngine: async () => 'engine', runCodeBoarding: async () => {
       await fs.mkdir(path.join(root, '.codeboarding'), { recursive: true });
@@ -136,6 +139,14 @@ test('Open Map handles model builds, selection, file updates, the latest turn an
   assert.equal(snapshot.lastTurn.index, 1);
   assert.equal(snapshot.system, null);
   assert.equal(snapshot.systemStale, 0);
+  noEngine = true;
+  const tree = once(events, 'project-tree');
+  await receive({ type: 'project-tree-request', fingerprint: snapshot.fingerprint });
+  const [posted] = await tree;
+  noEngine = false;
+  assert.equal(posted.fingerprint, snapshot.fingerprint);
+  assert.equal(posted.status.state, 'no-engine');
+  assert.ok(posted.rows.some(row => row.path === 'main.js') === false && Array.isArray(posted.rows) && posted.rootFiles.names.includes('main.js'));
   assert.equal(snapshot.intent.documentsChanged, undefined);
   const node = snapshot.nodes.find(item => item.file === 'main.js' && item.label === 'start');
   const removed = snapshot.nodes.find(item => item.file === 'main.js' && item.label === 'retired');

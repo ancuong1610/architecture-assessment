@@ -1,0 +1,118 @@
+'use strict';
+
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const projectTree = require('./project-tree.cjs');
+const systemModel = require('./system-model.cjs');
+
+const COMMIT_LENGTH = 7;
+
+// The snapshot's file-level edges, split into HTTP route sites and plain dependencies.
+function snapshotEdges(snapshot) {
+  const files = new Map((snapshot?.nodes ?? []).map(node => [node.id, node.file]));
+  const httpEdges = [];
+  const edges = [];
+  for (const edge of snapshot?.edges ?? []) {
+    const sourceFile = files.get(edge.source);
+    const targetFile = files.get(edge.target);
+    if (edge.kind === 'http') {
+      if (edge.method && edge.route && targetFile) httpEdges.push({ method: edge.method, route: edge.route, handlerFile: targetFile });
+    } else if (sourceFile && targetFile) edges.push({ sourceFile, targetFile });
+  }
+  return { httpEdges, edges };
+}
+
+// A folder the webview may reveal: a relative path to a real directory that stays inside the workspace.
+async function revealablePath(root, value) {
+  if (typeof value !== 'string' || !value || value.includes('\0') || path.isAbsolute(value) || value.split(/[\\/]/).includes('..')) return;
+  try {
+    const base = await fs.realpath(root);
+    const real = await fs.realpath(path.resolve(base, value));
+    const relative = path.relative(base, real);
+    if (relative && !relative.startsWith('..') && !path.isAbsolute(relative) && (await fs.stat(real)).isDirectory()) return path.join(base, relative);
+  } catch {
+    // A missing or unreadable path is simply not revealable.
+  }
+}
+
+function createProjectTreeHost({ root, post, snapshot, engine, run, loadModel = systemModel.loadModel, listFiles = projectTree.listWorkspaceFiles, revealFolder }) {
+  let record;
+
+  const publish = (entry, state, extra = {}) => {
+    const { undescribed = 0, message, commit, ...rest } = extra;
+    entry.last = { type: 'project-tree', fingerprint: entry.fingerprint, rows: entry.tree.rows, rootFiles: entry.tree.rootFiles,
+      dotFolders: entry.tree.dotFolders, sentences: entry.sentences, ...rest,
+      status: { state, ...(commit && { commit }), ...(message && { message }), undescribed } };
+    entry.state = state;
+    post(entry.last);
+  };
+
+  async function prepare(entry, current) {
+    const { httpEdges, edges } = snapshotEdges(current);
+    const files = await listFiles(root);
+    const model = await loadModel(root).catch(() => null);
+    const tree = projectTree.annotateTree(projectTree.buildFolderTree(files), { model, httpEdges });
+    entry.tree = tree;
+    entry.facts = await projectTree.folderFacts(root, tree.rows, { files, edges });
+    entry.glance = await projectTree.glanceFacts(root, tree.rows, model);
+    entry.sentences = projectTree.placeholderSentences(tree.rows, entry.facts);
+  }
+
+  const isCurrent = entry => record === entry && snapshot()?.fingerprint === entry.fingerprint && !entry.controller.signal.aborted;
+
+  async function request(rewrite) {
+    const current = snapshot();
+    const fingerprint = current?.fingerprint;
+    if (typeof fingerprint !== 'string') return;
+    if (record?.fingerprint === fingerprint && ['preparing', 'running', 'done'].includes(record.state) && !(rewrite && record.state === 'done')) {
+      if (record.last) post(record.last);
+      return;
+    }
+    record?.controller.abort();
+    const entry = { fingerprint, controller: new AbortController(), state: 'preparing', tree: { rows: [], rootFiles: { names: [], count: 0 }, dotFolders: null }, sentences: {} };
+    record = entry;
+    const rawCommit = current.changes?.commit ?? current.revision;
+    const commit = typeof rawCommit === 'string' && rawCommit ? rawCommit : undefined;
+    try {
+      await prepare(entry, current);
+      if (!isCurrent(entry)) return;
+      const { engine: name, executable } = await engine();
+      if (!isCurrent(entry)) return;
+      if (!executable) return publish(entry, 'no-engine');
+      publish(entry, 'running');
+      const result = await projectTree.explainProjectTree(root, { rows: entry.tree.rows, facts: entry.facts, glanceFacts: entry.glance, commit,
+        engine: name, executable, signal: entry.controller.signal, rewrite, ...(run && { run }) });
+      if (!isCurrent(entry)) return;
+      entry.sentences = result.sentences;
+      publish(entry, 'done', { undescribed: result.undescribed, commit: commit?.slice(0, COMMIT_LENGTH), ...(result.glance && { glance: result.glance }) });
+    } catch (error) {
+      if (!isCurrent(entry)) return;
+      publish(entry, 'failed', { message: error?.message ?? String(error) });
+    }
+  }
+
+  async function receive(message) {
+    switch (message?.type) {
+      case 'project-tree-request':
+        return request(false);
+      case 'project-tree-rewrite':
+        return request(true);
+      case 'project-tree-stop':
+        if (record && ['preparing', 'running'].includes(record.state)) {
+          const entry = record;
+          entry.controller.abort();
+          publish(entry, 'stopped');
+        }
+        return;
+      case 'project-tree-open': {
+        const folder = await revealablePath(root, message.path);
+        if (folder) await revealFolder(folder);
+        return;
+      }
+    }
+  }
+
+  return { receive, dispose() { record?.controller.abort(); record = undefined; } };
+}
+
+module.exports = { createProjectTreeHost };

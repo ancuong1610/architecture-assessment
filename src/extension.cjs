@@ -22,6 +22,7 @@ const agentLink = require('./agent-link.cjs');
 const { GIT_FOCUS_FILE } = require('./branch-summary.cjs');
 const { askArchitecture } = require('./codex-view.cjs');
 const { selectEngine } = require('./engine-select.cjs');
+const { createProjectTreeHost } = require('./project-tree-host.cjs');
 const { buildSystemModel } = require('./architect.cjs');
 const { MODEL_PATH } = require('./system-model.cjs');
 
@@ -632,6 +633,9 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
     storageDirectory: context.globalStorageUri?.fsPath,
     onTourSeen: () => Promise.allSettled([...unifiedTabs.keys()].map(tab => tab.notifyTourSeen())),
     onAnalyze: () => vscode.commands.executeCommand(ANALYZE_CODEBOARDING, folder) }) : undefined;
+  const projectTree = createProjectTreeHost({ root, post: message => panel.webview.postMessage(message), snapshot: () => current,
+    engine: async () => selectEngine(vscode, folder.uri),
+    revealFolder: absolute => vscode.commands.executeCommand('revealInExplorer', vscode.Uri.file(absolute)) });
   if (unifiedTab) unifiedTabs.set(unifiedTab, { panel, root, isLocal: () => !importFile && unifiedTab.isLocal() });
   const saves = vscode.workspace.onDidSaveTextDocument(document => {
     if (document.uri.scheme !== 'file') return;
@@ -749,6 +753,12 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
         case 'unified-journeys':
         case 'unified-view-state':
           await unifiedTab?.receive(message);
+          break;
+        case 'project-tree-request':
+        case 'project-tree-rewrite':
+        case 'project-tree-stop':
+        case 'project-tree-open':
+          await projectTree.receive(message);
           break;
         case 'refresh':
           refresh(true);
@@ -912,6 +922,7 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
   panel.onDidDispose(() => {
     gitTab?.dispose();
     unifiedTab?.dispose();
+    projectTree.dispose();
     unifiedTabs.delete(unifiedTab);
     ready = false;
     if (selectionOwners.get(root)?.panel === panel) selectionOwners.delete(root);
