@@ -110,6 +110,16 @@ function createGitView({ send, redraw }) {
         }
         return
       case 'git-forecast-status':
+        // A stored forecast of this comparison is kept for when Forecast is turned on; it never replaces a fresh one.
+        if (message.stored) {
+          if (comparison && comparison.base === message.base && comparison.head === message.head
+            && message.state === 'ready' && !forecasts[message.method]) {
+            forecasts[message.method] = message
+            if (forecastOn && !shownMethod) shownMethod = message.method
+            redraw()
+          }
+          return
+        }
         // Only the run the user is waiting for may answer, exactly like the summary.
         if (forecastOn && comparison && comparison.base === message.base && comparison.head === message.head
           && activeForecastId !== undefined && message.runId === activeForecastId) {
@@ -233,8 +243,10 @@ function createGitView({ send, redraw }) {
       if (forecastBusy()) send('git-forecast-cancel')
       forecastRun = activeForecastId = undefined
       redraw()
-    } else if (forecasts.baseline) redraw()
-    else startForecast('baseline')
+    } else if (forecasts.llm || forecasts.baseline) {
+      shownMethod = shownMethod ?? (forecasts.llm ? 'llm' : 'baseline')
+      redraw()
+    } else startForecast('baseline')
   }
 
   const elapsed = startedAt => {
@@ -397,8 +409,12 @@ function createGitView({ send, redraw }) {
     actions.append(llm)
     if (forecastBusy()) actions.append(button('Cancel', cancelForecast))
     for (const method of ['baseline', 'llm']) {
-      if (forecasts.baseline && forecasts.llm && shownMethod !== method) {
-        actions.append(button('Show ' + METHOD_NAMES[method], () => { shownMethod = method; selected = undefined; redraw() }))
+      // A stored Claude CLI forecast can show without a baseline yet; showing the baseline then runs it.
+      if (shownMethod && shownMethod !== method && (forecasts[method] || (method === 'baseline' && !forecastBusy()))) {
+        actions.append(button('Show ' + METHOD_NAMES[method], () => {
+          selected = undefined
+          if (forecasts[method]) { shownMethod = method; redraw() } else startForecast(method)
+        }))
       }
     }
     view.append(actions)
@@ -408,7 +424,8 @@ function createGitView({ send, redraw }) {
       preparing: 'Preparing forecast…', running: `Running ${forecastRun?.agent ?? 'Claude CLI'}…`, error: forecastRun?.message
     }[forecastRun?.state] ?? (shown ? `Showing the ${METHOD_NAMES[shown.method]}: ${plural(shown.forecast.boxes.length, 'box', 'boxes')}, `
       + `${plural(shown.forecast.arrows.length, 'arrow')}${shown.dropped?.length ? `; ${shown.dropped.length} dropped by the checker` : ''}.`
-      + `${shown.reason ? ' ' + shown.reason[0].toUpperCase() + shown.reason.slice(1) + '.' : ''}` : undefined)
+      + `${shown.reason ? ' ' + shown.reason[0].toUpperCase() + shown.reason.slice(1) + '.' : ''}`
+      + `${shown.stored ? ' Saved from an earlier run.' : ''}` : undefined)
     if (text) {
       const notice = element('p', 'muted git-forecast-status', text)
       notice.setAttribute('role', forecastRun?.state === 'error' ? 'alert' : 'status')
