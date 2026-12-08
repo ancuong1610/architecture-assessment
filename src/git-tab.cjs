@@ -15,7 +15,7 @@ const { selectEngine } = require('./engine-select.cjs');
 const { summariseWithEngine, readAgentSummary, GIT_FOCUS_FILE, readBranchArtifact, SHA } = require('./branch-summary.cjs');
 const { readGraph } = require('./git-graph.cjs');
 const { runEngine } = require('./extract.cjs');
-const { runForecast } = require('./forecast.cjs');
+const { runForecast, readForecast } = require('./forecast.cjs');
 const { fileClass } = require('./forecast-input.cjs');
 const { forecastSchema } = require('./forecast-llm.cjs');
 
@@ -272,6 +272,18 @@ function createGitTab({ root, panel, vscode, folderUri, onShowArchitecture }) {
     }
   }
 
+  // Forecasts stored for exactly this branch, base and head show again without a new run (a moved head has none).
+  async function showStoredForecasts(selected) {
+    const { base, head } = selected.data;
+    const branch = selected.data.other ?? selected.data.branch;
+    for (const method of ['baseline', 'llm']) {
+      const record = await readForecast(root, { base, head, method, branch }).catch(() => undefined);
+      if (!record?.forecast || disposed || lastCompare !== selected || forecastRun) continue;
+      post('git-forecast-status', { state: 'ready', stored: true, base, head, method, forecast: record.forecast,
+        dropped: record.dropped ?? [], createdAt: record.createdAt, ...(record.reason ? { reason: record.reason } : {}) });
+    }
+  }
+
   function stopSummary() {
     summaryRun?.abort();
     summaryRun = undefined;
@@ -442,7 +454,7 @@ function createGitTab({ root, panel, vscode, folderUri, onShowArchitecture }) {
         data.focusId = message.focus?.id;
       }
       post(type === 'git-compare' ? 'git-compare-result' : readsGraph ? 'git-graph-result' : 'git-overview-result', { data });
-      if (type === 'git-compare') await showPostedSummary(lastCompare);
+      if (type === 'git-compare') await Promise.all([showPostedSummary(lastCompare), showStoredForecasts(lastCompare)]);
     } catch (failure) {
       if (active !== operation) return;
       if (signal.aborted) post('git-cancelled', { operation: type });

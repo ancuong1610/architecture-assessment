@@ -571,3 +571,17 @@ test('git-open-file opens forecast evidence past the 500-file display limit of t
   await view.receive({ type: 'git-open-file', path: 'backend/src/cct/api/app.py', commit: head });
   assert.equal(view.messages.at(-1).type, 'git-error', 'code files stay closed');
 });
+
+test('opening a comparison again posts the forecasts stored for exactly that branch, base and head', async t => {
+  const { root, view, base, head } = await forecastView(t);
+  await view.receive({ type: 'git-forecast', base, head, method: 'baseline', runId: 1 });
+  const again = mount(t, root);
+  await again.receive({ type: 'git-compare', branch: ref(EXPECTED.c.branch) });
+  const stored = again.messages.filter(message => message.type === 'git-forecast-status');
+  assert.deepEqual(stored.map(item => [item.state, item.method, item.stored, item.base, item.head]), [['ready', 'baseline', true, base, head]]);
+  assert.ok(stored[0].forecast.boxes.length > 0);
+  assert.equal(typeof stored[0].createdAt, 'string');
+  const other = mount(t, root);
+  await other.receive({ type: 'git-compare', branch: branchA });
+  assert.equal(other.messages.filter(message => message.type === 'git-forecast-status').length, 0, 'another branch has none');
+});

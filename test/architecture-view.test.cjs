@@ -947,3 +947,27 @@ test('Git tab: turning Forecast on from inside a box only the right branch has s
   assert.doesNotMatch(byClass('git-breadcrumb')[0].textContent, /Database/);
   assert.ok(byClass('git-card-main').some(item => item.dataset.node === frontend.id), 'the forecast map shows the base boxes');
 });
+
+test('Git tab: a stored forecast shows when Forecast is turned on, without a new run; the Claude CLI one first', async () => {
+  const { app, btn, byClass, messages, receive, settle } = await mount();
+  const { data } = gitComparison();
+  btn('Git').click();
+  receive({ type: 'git-graph-result', data: graphData });
+  byClass('git-lane-label')[1].click();
+  receive({ type: 'git-compare-result', data });
+  await settle();
+  const llm = { forecast: { boxes: [{ newName: 'Stripe API', level: 0, status: 'added', evidence: [{ file: 'docs/plan.md', line: 4 }], reason: 'calls Stripe' }], arrows: [] }, dropped: [] };
+  receive({ type: 'git-forecast-status', base: data.base, head: data.head, method: 'llm', state: 'ready', stored: true, createdAt: '2026-12-08T00:00:00.000Z', ...llm });
+  receive({ type: 'git-forecast-status', base: 'other', head: data.head, method: 'baseline', state: 'ready', stored: true, ...llm });
+  await settle();
+  assert.equal(byClass('git-map').length && byClass('git-map')[1].textContent.includes('Stripe API'), false, 'nothing shows before Forecast is on');
+  const sent = messages.length;
+  btn('Forecast').click();
+  await settle();
+  assert.equal(messages.slice(sent).filter(item => item.type === 'git-forecast').length, 0, 'no new run');
+  assert.match(app.textContent, /Showing the Claude CLI forecast: 1 box, 0 arrows\. Saved from an earlier run\./);
+  assert.ok(byClass('git-map')[1].textContent.includes('Stripe API'));
+  btn('Show rules baseline').click();
+  const asked = messages.findLast(item => item.type === 'git-forecast');
+  assert.equal(asked.method, 'baseline', 'without a stored baseline, showing it runs it');
+});
