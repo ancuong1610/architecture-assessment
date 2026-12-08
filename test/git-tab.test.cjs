@@ -471,3 +471,103 @@ test('the Git tab compares the two branch tips, so swapping left and right rever
   assert.deepEqual([flow(forward).status, flow(backward).status], ['added', 'removed']);
   assert.equal(forward.ghostNodes.length, 0);
 });
+
+async function forecastView(t) {
+  const { root } = await createCompareRepo(t);
+  const view = mount(t, root);
+  const executable = path.join(root, 'fake-claude');
+  await fs.writeFile(executable, `#!${process.execPath}\n` +
+    `const schema = JSON.parse(process.argv[process.argv.indexOf('--json-schema') + 1]);\n` +
+    `if (!schema.properties.boxes) process.exit(2);\n` +
+    `require('node:fs').readFileSync(0);\n` +
+    `console.log(JSON.stringify({structured_output: {boxes: [], arrows: []}}));\n`, { mode: 0o700 });
+  view.settings.claimsEngine = 'claude';
+  view.settings.claudeExecutable = executable;
+  await view.receive({ type: 'git-compare', branch: ref(EXPECTED.c.branch) });
+  const { base, head } = view.messages.at(-1).data;
+  const statuses = () => view.messages.filter(message => message.type === 'git-forecast-status');
+  return { root, view, base, head, statuses };
+}
+
+test('a baseline forecast runs without consent, echoes its runId and is stored', async t => {
+  const { root, view, base, head, statuses } = await forecastView(t);
+  await view.receive({ type: 'git-forecast', base, head, method: 'baseline', runId: 4 });
+  assert.deepEqual(statuses().map(status => status.state), ['preparing', 'ready']);
+  for (const status of statuses()) assert.deepEqual([status.runId, status.base, status.head, status.method], [4, base, head, 'baseline']);
+  const ready = statuses().at(-1);
+  assert.ok(ready.forecast.boxes.length > 0);
+  assert.ok(Array.isArray(ready.dropped));
+  assert.equal(view.confirms.length, 0);
+  const stored = await fs.readdir(path.join(root, '.architecture-assessment', 'forecasts'));
+  assert.equal(stored.length, 1);
+});
+
+test('a forecast for another comparison is ignored', async t => {
+  const { view, base, statuses } = await forecastView(t);
+  await view.receive({ type: 'git-forecast', base, head: base, method: 'baseline', runId: 1 });
+  assert.deepEqual(statuses(), []);
+});
+
+test('the llm forecast waits for consent, then shows running with a clock and the result', async t => {
+  const { view, base, head, statuses } = await forecastView(t);
+  await view.receive({ type: 'git-forecast', base, head, method: 'llm', runId: 2 });
+  assert.equal(statuses().at(-1).state, 'idle', 'declining the dialog runs nothing');
+  assert.match(view.confirms[0].options.detail, /Engine: claude\nRequest size: [\d,]+ bytes\nIncludes code excerpts: No/);
+  view.approve = 'Forecast';
+  await view.receive({ type: 'git-forecast', base, head, method: 'llm', runId: 3 });
+  const states = statuses().filter(status => status.runId === 3);
+  assert.deepEqual(states.map(status => status.state), ['preparing', 'running', 'ready']);
+  assert.equal(typeof states[1].startedAt, 'number');
+  assert.deepEqual(states[2].forecast, { boxes: [], arrows: [] });
+});
+
+test('git-forecast-cancel stops a forecast that waits for consent and nothing is posted afterwards', async t => {
+  const { view, base, head, statuses } = await forecastView(t);
+  let answer;
+  view.approve = new Promise(resolve => { answer = resolve; });
+  const running = view.receive({ type: 'git-forecast', base, head, method: 'llm', runId: 5 });
+  while (!view.confirms.length) await delay(5);
+  const before = statuses().length;
+  await view.receive({ type: 'git-forecast-cancel' });
+  answer('Forecast');
+  await running;
+  assert.equal(statuses().length, before);
+});
+
+test('git-open-file opens a docs or test file of the comparison at the head commit, and nothing else', async t => {
+  const { view, base, head } = await forecastView(t);
+  const file = 'backend/tests/test_api.py';
+  await view.receive({ type: 'git-open-file', path: file, line: 2, commit: head });
+  assert.equal(view.sources.length, 1);
+  assert.match(view.sources[0].doc.content, /test_advisor_handles_empty_question/);
+  assert.equal(view.sources[0].options.selection.start.line, 1);
+  const before = view.messages.length;
+  for (const bad of [{ path: 'backend/src/cct/core/x.py', commit: head }, { path: file, commit: base }]) {
+    await view.receive({ type: 'git-open-file', ...bad });
+    assert.equal(view.messages.at(-1).type, 'git-error');
+  }
+  assert.equal(view.messages.length, before + 2);
+  assert.equal(view.sources.length, 1);
+  assert.ok(Array.isArray(view.messages.find(message => message.type === 'git-compare-result').data.baseEdges));
+});
+
+test('git-open-file opens forecast evidence past the 500-file display limit of the comparison', async t => {
+  const { root } = await createCompareRepo(t);
+  const git = args => localGit(root, ['-c', 'commit.gpgsign=false', '-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args]);
+  await git(['checkout', '-q', '-b', 'many', 'main']);
+  await fs.mkdir(path.join(root, 'docs'), { recursive: true });
+  for (let i = 0; i < 501; i++) await fs.writeFile(path.join(root, 'docs', `a${String(i).padStart(3, '0')}.md`), `doc ${i}\n`);
+  await fs.writeFile(path.join(root, 'docs', 'zz-plan.md'), 'one\nthe billing service\n');
+  await git(['add', '-A']);
+  await git(['commit', '-q', '-m', 'many docs']);
+  await git(['checkout', '-q', 'main']);
+  const view = mount(t, root);
+  await view.receive({ type: 'git-compare', branch: ref('many') });
+  const { head } = view.messages.at(-1).data;
+  await view.receive({ type: 'git-open-file', path: 'docs/zz-plan.md', line: 2, commit: head });
+  assert.equal(view.messages.at(-1).type === 'git-error' ? view.messages.at(-1).message : 'ok', 'ok');
+  assert.equal(view.sources.length, 1);
+  assert.match(view.sources[0].doc.content, /billing service/);
+  await view.receive({ type: 'git-open-file', path: 'backend/src/cct/api/app.py', commit: head });
+  assert.equal(view.messages.at(-1).type, 'git-error', 'code files stay closed');
+});

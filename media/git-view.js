@@ -23,7 +23,13 @@ function createGitView({ send, redraw }) {
   let activeRunId
   let lastRunId = 0
   let clock
+  let forecastClock
   let ticking = false
+  let forecastOn = false
+  let forecasts = {}
+  let forecastRun
+  let activeForecastId
+  let shownMethod
   const maps = gitMaps.createGitMaps({ element, button,
     onSelect: id => { selected = selected === id ? undefined : id; redraw() },
     onInside: id => { scope = id; redraw() } })
@@ -48,6 +54,7 @@ function createGitView({ send, redraw }) {
     if (requested?.branch === left && requested.other === right && (comparison || pending === 'git-compare')) return
     requested = { branch: left, other: right, mode: 'tips' }
     comparison = selected = summary = activeRunId = undefined
+    resetForecast()
     scope = null
     includeCode = false
     request('git-compare', requested)
@@ -86,6 +93,7 @@ function createGitView({ send, redraw }) {
         requested = { branch: message.branch, other: message.other, mode: message.mode, target: message.target }
         ;[left, right] = message.other ? [message.branch, message.other] : [message.target, message.branch]
         comparison = summary = error = selected = activeRunId = undefined
+        resetForecast()
         scope = null
         includeCode = false
         pending = 'git-compare'
@@ -98,6 +106,19 @@ function createGitView({ send, redraw }) {
           && (message.posted ? !summaryBusy() : activeRunId !== undefined && message.runId === activeRunId)) {
           summary = message
           if (!summaryBusy() && !message.posted) activeRunId = undefined
+          redraw()
+        }
+        return
+      case 'git-forecast-status':
+        // Only the run the user is waiting for may answer, exactly like the summary.
+        if (forecastOn && comparison && comparison.base === message.base && comparison.head === message.head
+          && activeForecastId !== undefined && message.runId === activeForecastId) {
+          if (message.state === 'ready') {
+            forecasts[message.method] = message
+            shownMethod = message.method
+            forecastRun = activeForecastId = undefined
+          } else if (message.state === 'idle') forecastRun = activeForecastId = undefined
+          else forecastRun = message
           redraw()
         }
         return
@@ -181,6 +202,41 @@ function createGitView({ send, redraw }) {
     redraw()
   }
 
+  function resetForecast() {
+    forecastOn = false
+    forecasts = {}
+    forecastRun = activeForecastId = shownMethod = undefined
+  }
+
+  const forecastBusy = () => ['preparing', 'running'].includes(forecastRun?.state)
+
+  function startForecast(method) {
+    forecastRun = { state: 'preparing', method }
+    activeForecastId = ++lastRunId
+    send('git-forecast', { base: comparison.base, head: comparison.head, method, runId: activeForecastId })
+    redraw()
+  }
+
+  function cancelForecast() {
+    send('git-forecast-cancel')
+    forecastRun = activeForecastId = undefined
+    redraw()
+  }
+
+  function toggleForecast() {
+    if (!comparison || pending) return
+    forecastOn = !forecastOn
+    selected = undefined
+    // The forecast map is the base map: a box only the right branch has is not on it.
+    if (forecastOn && scope && !(comparison.baseNodes ?? []).some(node => node.id === scope)) scope = null
+    if (!forecastOn) {
+      if (forecastBusy()) send('git-forecast-cancel')
+      forecastRun = activeForecastId = undefined
+      redraw()
+    } else if (forecasts.baseline) redraw()
+    else startForecast('baseline')
+  }
+
   const elapsed = startedAt => {
     const seconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000))
     return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
@@ -189,8 +245,9 @@ function createGitView({ send, redraw }) {
   // One timer chain keeps the visible clock current while a summary runs.
   function tick() {
     ticking = false
-    if (!clock || !summaryBusy()) return
-    clock.node.textContent = ' ' + elapsed(clock.startedAt)
+    const live = [[clock, summaryBusy()], [forecastClock, forecastBusy()]].filter(([item, busy]) => item && busy).map(([item]) => item)
+    for (const item of live) item.node.textContent = ' ' + elapsed(item.startedAt)
+    if (!live.length) return
     ticking = true
     setTimeout(tick, 1000)
   }
@@ -327,6 +384,74 @@ function createGitView({ send, redraw }) {
     }))
   }
 
+  const METHOD_NAMES = { baseline: 'rules baseline', llm: 'Claude CLI forecast' }
+
+  const evidenceLink = site => button(`${site.file}:${site.line}`,
+    () => send('git-open-file', { path: site.file, line: site.line, commit: comparison.head }), 'source')
+
+  function renderForecastBar(view) {
+    const { cli } = comparison.summaryOptions ?? {}
+    const actions = element('div', 'git-actions git-forecast-actions')
+    const llm = button('Forecast with Claude CLI', () => startForecast('llm'))
+    llm.disabled = forecastBusy() || !cli
+    actions.append(llm)
+    if (forecastBusy()) actions.append(button('Cancel', cancelForecast))
+    for (const method of ['baseline', 'llm']) {
+      if (forecasts.baseline && forecasts.llm && shownMethod !== method) {
+        actions.append(button('Show ' + METHOD_NAMES[method], () => { shownMethod = method; selected = undefined; redraw() }))
+      }
+    }
+    view.append(actions)
+    forecastClock = undefined
+    const shown = forecasts[shownMethod]
+    const text = {
+      preparing: 'Preparing forecast…', running: `Running ${forecastRun?.agent ?? 'Claude CLI'}…`, error: forecastRun?.message
+    }[forecastRun?.state] ?? (shown ? `Showing the ${METHOD_NAMES[shown.method]}: ${plural(shown.forecast.boxes.length, 'box', 'boxes')}, `
+      + `${plural(shown.forecast.arrows.length, 'arrow')}${shown.dropped?.length ? `; ${shown.dropped.length} dropped by the checker` : ''}.`
+      + `${shown.reason ? ' ' + shown.reason[0].toUpperCase() + shown.reason.slice(1) + '.' : ''}` : undefined)
+    if (text) {
+      const notice = element('p', 'muted git-forecast-status', text)
+      notice.setAttribute('role', forecastRun?.state === 'error' ? 'alert' : 'status')
+      if (forecastRun?.state === 'running' && Number.isFinite(forecastRun.startedAt)) {
+        forecastClock = { node: element('span', 'git-summary-elapsed', ' ' + elapsed(forecastRun.startedAt)), startedAt: forecastRun.startedAt }
+        notice.append(forecastClock.node)
+        if (!ticking) {
+          ticking = true
+          setTimeout(tick, 1000)
+        }
+      }
+      view.append(notice)
+    }
+  }
+
+  function renderForecastDetails(panel, id) {
+    const forecast = forecasts[shownMethod]?.forecast
+    const item = forecast?.boxes.find(box => (box.id ?? 'forecast:' + box.newName) === id)
+    panel.replaceChildren(element('h3', '', item?.newName ?? titleOf(id)))
+    if (!item) {
+      panel.append(element('p', 'muted', 'The forecast says nothing about this box.'))
+      return
+    }
+    panel.append(element('small', 'muted', 'forecast, not fact'), element('p', '', `Forecast: ${item.status}. ${item.reason ?? ''}`.trim()))
+    detailList(panel, 'Evidence', (item.evidence ?? []).map(evidenceLink))
+  }
+
+  function renderForecastArrows(view) {
+    const arrows = forecasts[shownMethod]?.forecast.arrows ?? []
+    if (!arrows.length) return
+    const details = element('details', 'git-arrow-list git-forecast-arrows')
+    details.append(element('summary', '', `Forecast arrows (${arrows.length})`))
+    const list = element('ul')
+    for (const arrow of arrows) {
+      const item = element('li', 'git-arrow chg-flow-' + arrow.status)
+      item.append(element('span', '', `${titleOf(arrow.from)} → ${titleOf(arrow.to)}${arrow.kind ? ' · ' + arrow.kind : ''} · ${arrow.status} (forecast) `),
+        ...(arrow.evidence ?? []).map(evidenceLink))
+      list.append(item)
+    }
+    details.append(list)
+    view.append(details)
+  }
+
   // Changed files, each listed once under the deepest box that owns it. A box name brings that box into the panes.
   function renderFiles(view) {
     const details = element('details', 'git-files')
@@ -383,7 +508,8 @@ function createGitView({ send, redraw }) {
     const legend = element('ul', 'git-legend')
     legend.setAttribute('aria-label', 'Colour legend')
     for (const [status, label] of [['added', 'Added'], ['removed', 'Removed'], ['changed', 'Changed'], ['moved', 'Moved'],
-      ['affected', 'Depends on changed code'], ['unanalysed', 'Changed, not analysed']]) {
+      ['affected', 'Depends on changed code'], ['unanalysed', 'Changed, not analysed'],
+      ...(forecastOn ? [['forecast', 'Forecast (dashed)']] : [])]) {
       const item = element('li', 'git-legend-item')
       const mark = element('span', 'git-legend-mark chg-' + status)
       mark.setAttribute('aria-hidden', 'true')
@@ -421,12 +547,14 @@ function createGitView({ send, redraw }) {
     view.append(maps.node)
     maps.update({ rows, arrows, selected,
       sides: [{ side: 'Left', ref: refLabel(left), commit: short(comparison.base) },
-        { side: 'Right', ref: refLabel(right), commit: short(comparison.head) }] })
+        { side: forecastOn ? 'Forecast ·' : 'Right', ref: refLabel(right), commit: short(comparison.head) }] })
     renderArrowList(view, arrows)
+    if (forecastOn) renderForecastArrows(view)
     if (selected) {
       const panel = element('aside', 'inspector architecture-details git-box-details')
       panel.setAttribute('aria-label', 'Comparison details')
-      renderBoxDetails(panel, nodes.get(selected))
+      if (forecastOn) renderForecastDetails(panel, selected)
+      else renderBoxDetails(panel, nodes.get(selected))
       view.append(panel)
     }
   }
@@ -457,7 +585,7 @@ function createGitView({ send, redraw }) {
     const swapButton = button('⇄', swap)
     swapButton.title = 'Swap left and right'
     swapButton.setAttribute('aria-label', 'Swap left and right')
-    swapButton.disabled = !left || !right || !!pending
+    swapButton.disabled = !left || !right || !!pending || forecastOn
     const refresh = button('Refresh', () => request('git-graph'))
     const fetch = button('Fetch', () => request('git-fetch'))
     refresh.disabled = fetch.disabled = !!pending
@@ -469,6 +597,14 @@ function createGitView({ send, redraw }) {
         request('git-show-architecture', { base: comparison.base, head: comparison.head }))
       show.disabled = !!pending
       actions.append(show)
+    }
+    if (right) {
+      const forecastSwitch = button('Forecast', toggleForecast)
+      forecastSwitch.setAttribute('role', 'switch')
+      forecastSwitch.setAttribute('aria-checked', String(forecastOn))
+      forecastSwitch.title = 'Show a forecast of the right branch from its docs and tests'
+      forecastSwitch.disabled = !comparison || !!pending
+      actions.append(forecastSwitch)
     }
     actions.append(refresh, fetch)
     bar.append(picks, actions)
@@ -496,6 +632,14 @@ function createGitView({ send, redraw }) {
 
   function renderMeaning(view) {
     const { summary: counts } = comparison.diff
+    if (forecastOn) {
+      const shown = gitPanes.forecastRows({ baseNodes: comparison.baseNodes ?? [], baseEdges: comparison.baseEdges ?? [],
+        forecast: forecasts[shownMethod]?.forecast, scope })
+      const meaning = element('p', 'git-meaning', `Forecast from docs and tests of ${refLabel(right)}; no code read.`)
+      meaning.setAttribute('role', 'status')
+      view.append(meaning)
+      return shown
+    }
     const rows = gitPanes.paneRows({ baseNodes: comparison.baseNodes ?? [], nodes: comparison.model.nodes,
       overlayBoxes: comparison.overlay.boxes, scope })
     const arrows = gitPanes.mapEdges({ edges: comparison.model.edges, flows: comparison.overlay.flows, rows,
@@ -555,6 +699,7 @@ function createGitView({ send, redraw }) {
       return
     }
     const { rows, arrows } = renderMeaning(view)
+    if (forecastOn) renderForecastBar(view)
     renderSummary(view)
     renderOutsideMap(view)
     if (comparison.diff.summary.truncated) view.append(element('p', 'notice', `Showing changes for the first ${comparison.files.length} files.`))

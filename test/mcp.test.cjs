@@ -503,7 +503,7 @@ test('serve exchanges MCP messages with a real client and advertises available t
   const { result: list } = await server.request('tools/list');
   assert.deepEqual(list.tools.map(tool => tool.name), [
     'get_overview', 'get_component', 'get_element', 'get_dependencies', 'get_changes', 'get_intent', 'get_view_state', 'focus_view', 'highlight',
-    'compare_branches', 'post_branch_summary', 'get_level_facts', 'post_explanation'
+    'compare_branches', 'post_branch_summary', 'get_forecast', 'get_level_facts', 'post_explanation'
   ]);
   assert.ok(list.tools.every(tool => tool.description && tool.inputSchema.type === 'object'));
 
@@ -905,4 +905,34 @@ test('posting an explanation needs the facts first, the same key, a current map 
   const stale = await server.call('post_explanation', { key, eli5: [{ text: 'x', refs: ['f1'] }] }, true);
   assert.equal(stale.error, 'The map changed. Ask again from the map.');
   await server.close();
+});
+
+test('get_forecast only reads: stored forecast, stale after a new commit, and a message when none exists', { timeout: 30000 }, async t => {
+  const { root, commits } = await createCompareRepo(t);
+  const { runForecast } = require('../src/forecast.cjs');
+  const server = client(t, root);
+  const branch = 'refs/heads/' + EXPECTED.c.branch;
+  const none = await server.call('get_forecast', { branch });
+  assert.match(none.message, /no forecast yet/i);
+  assert.equal(none.forecast, undefined);
+  assert.match((await server.call('get_forecast', {}, true)).error, /branch|compare/i);
+  await server.call('compare_branches', { branch });
+  assert.match((await server.call('get_forecast')).message, /no forecast yet/i);
+  assert.equal(fs.existsSync(path.join(root, '.architecture-assessment', 'forecasts')), false, 'the tool never computes');
+
+  await runForecast(root, { base: commits.main, head: commits.c, method: 'baseline', branch });
+  const fresh = await server.call('get_forecast');
+  assert.equal(fresh.stale, false);
+  assert.equal(fresh.method, 'baseline');
+  assert.equal(fresh.head, commits.c);
+  assert.ok(fresh.forecast.boxes.length > 0);
+
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args], { cwd: root, stdio: 'pipe' });
+  git('switch', '-q', EXPECTED.c.branch);
+  fs.writeFileSync(path.join(root, 'notes.md'), 'more\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'Move the branch on');
+  const moved = await server.call('get_forecast', { branch });
+  assert.equal(moved.stale, true);
+  assert.equal(moved.head, commits.c);
 });

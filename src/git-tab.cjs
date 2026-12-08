@@ -14,6 +14,10 @@ const { historyDocument, historyDocuments } = require('./history-view.cjs');
 const { selectEngine } = require('./engine-select.cjs');
 const { summariseWithEngine, readAgentSummary, GIT_FOCUS_FILE, readBranchArtifact, SHA } = require('./branch-summary.cjs');
 const { readGraph } = require('./git-graph.cjs');
+const { runEngine } = require('./extract.cjs');
+const { runForecast } = require('./forecast.cjs');
+const { fileClass } = require('./forecast-input.cjs');
+const { forecastSchema } = require('./forecast-llm.cjs');
 
 // The unified map of the working tree, as the Architecture tab shows it. Undefined when it cannot be built.
 async function unifiedBoxResolver(root, model) {
@@ -97,7 +101,8 @@ async function compare(root, message, signal) {
     return [box.id, { status: mark === 'hatched' ? 'unanalysed' : box.status, text, kinds: box.kinds, testsOnly: box.testsOnly }];
   }));
   const productionMap = { ...model, edges: model.edges.filter(edge => !testOnlyEdge(edge)) };
-  return { ...result, target, branch, other, ahead, behind, baseNodes, model: productionMap, files, ghostNodes, overlay: { boxes, flows: result.diff.flows } };
+  const baseEdges = (before.edges ?? []).filter(edge => !testOnlyEdge(edge)).map(({ from, to, kind, label }) => ({ from, to, kind, label }));
+  return { ...result, target, branch, other, ahead, behind, baseNodes, baseEdges, model: productionMap, files, ghostNodes, overlay: { boxes, flows: result.diff.flows } };
 }
 
 async function runRead(root, message, signal) {
@@ -161,6 +166,7 @@ function createGitTab({ root, panel, vscode, folderUri, onShowArchitecture }) {
   let lastCompare;
   let active;
   let summaryRun;
+  let forecastRun;
   let seenFocus;
   let disposed = false;
   const post = (type, fields) => { if (!disposed) void panel.webview.postMessage({ type, ...fields }); };
@@ -209,6 +215,55 @@ function createGitTab({ root, panel, vscode, folderUri, onShowArchitecture }) {
     }
   }
 
+  // The product LLM engine is the one the summary uses; the consent modal, clock and Cancel follow the same pattern.
+  async function runForecastMessage(message) {
+    const selected = lastCompare;
+    const method = message.method;
+    if (forecastRun || !selected || selected.base !== message.base || selected.head !== message.head ||
+        !['baseline', 'llm'].includes(method)) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    forecastRun = controller;
+    const compare = selected.data;
+    const isCurrent = () => !disposed && !signal.aborted && lastCompare === selected;
+    const status = (state, extra = {}) => {
+      if (isCurrent()) post('git-forecast-status', { state, base: compare.base, head: compare.head, method, runId: message.runId, ...extra });
+    };
+    let declined = false;
+    try {
+      status('preparing');
+      let run;
+      if (method === 'llm') {
+        if (vscode.workspace.isTrusted === false) throw new Error('Trust this workspace before forecasting branches.');
+        const { engine, executable } = await summaryOptions();
+        if (!isCurrent()) return;
+        if (!executable) throw new Error('Install or sign in to the Codex or Claude CLI to forecast.');
+        run = async prompt => {
+          const detail = [`Engine: ${engine}`, `Request size: ${Buffer.byteLength(prompt).toLocaleString()} bytes`,
+            'Includes code excerpts: No'].join('\n');
+          const answer = await vscode.window.showWarningMessage('Forecast this branch from its docs and tests?', { modal: true, detail }, 'Forecast');
+          if (answer !== 'Forecast' || !isCurrent()) { declined = true; throw new Error('Forecast declined.'); }
+          status('running', { agent: `${engine === 'codex' ? 'Codex' : 'Claude'} CLI`, startedAt: Date.now() });
+          return { text: JSON.stringify(await runEngine(engine, prompt, { executable, signal, schema: forecastSchema })) };
+        };
+      }
+      const branch = (compare.other ?? compare.branch);
+      const record = await runForecast(root, { base: compare.base, head: compare.head, method, run, branch, signal });
+      status('ready', { forecast: record.forecast, dropped: record.dropped, createdAt: record.createdAt,
+        ...(record.reason ? { reason: record.reason } : {}) });
+    } catch (failure) {
+      if (declined) status('idle');
+      else status('error', { message: failure.message });
+    } finally {
+      if (forecastRun === controller) forecastRun = undefined;
+    }
+  }
+
+  function stopForecast() {
+    forecastRun?.abort();
+    forecastRun = undefined;
+  }
+
   // A summary the coding agent already posted through the MCP server for exactly this comparison shows in the tab.
   async function showPostedSummary(selected) {
     const posted = await readAgentSummary(root, selected.data, 0).catch(() => undefined);
@@ -220,6 +275,13 @@ function createGitTab({ root, panel, vscode, folderUri, onShowArchitecture }) {
   function stopSummary() {
     summaryRun?.abort();
     summaryRun = undefined;
+  }
+
+  // The comparison lists at most FILE_LIMIT files; forecast evidence may cite a docs or test file past that limit.
+  async function changedDocOrTest(selected, file) {
+    if (typeof file !== 'string' || !['doc', 'test'].includes(fileClass(file))) return false;
+    const listed = await localGit(root, ['diff', '--name-only', '--no-renames', '--relative', selected.base, selected.head, '--', file]); // localGit passes --literal-pathspecs
+    return listed.split('\n').includes(file);
   }
 
   async function openComparison(message) {
@@ -256,7 +318,11 @@ function createGitTab({ root, panel, vscode, folderUri, onShowArchitecture }) {
     if (!selected || message.commit !== selected.head || !['head', 'base'].includes(side)) {
       throw new Error('Open evidence from the latest Git comparison.');
     }
-    if (!selected.source[side].has(message.path)) throw new Error('Select evidence from the latest Git comparison.');
+    // Forecast evidence is a docs or test file the comparison changed, read at the head commit.
+    const known = message.type === 'git-open-file'
+      ? side === 'head' && (selected.changed.has(message.path) || await changedDocOrTest(selected, message.path))
+      : selected.source[side].has(message.path);
+    if (!known) throw new Error('Select evidence from the latest Git comparison.');
     const text = await readBaselineText(root, selected[side], message.path, { exactLocal: true });
     if (text === null) throw new Error('The committed source is unavailable as text.');
     if (disposed || lastCompare !== selected) return;
@@ -307,7 +373,9 @@ function createGitTab({ root, panel, vscode, folderUri, onShowArchitecture }) {
     const type = message?.type;
     if (type === 'git-summarise') return runSummary(message);
     if (type === 'git-summary-cancel') return stopSummary();
-    if (type === 'git-open-diff' || type === 'open-code') {
+    if (type === 'git-forecast') return runForecastMessage(message);
+    if (type === 'git-forecast-cancel') return stopForecast();
+    if (type === 'git-open-diff' || type === 'open-code' || type === 'git-open-file') {
       try { await openComparison(message); }
       catch (failure) { error(type, failure); }
       return;
@@ -326,6 +394,7 @@ function createGitTab({ root, panel, vscode, folderUri, onShowArchitecture }) {
     active = operation;
     if (type === 'git-compare') {
       stopSummary();
+      stopForecast();
       lastCompare = undefined;
     }
     const { signal } = controller;
@@ -402,7 +471,7 @@ function createGitTab({ root, panel, vscode, folderUri, onShowArchitecture }) {
     await receive({ type: 'git-compare', branch, other, target, mode, focus: { base, head, id } });
   }
 
-  return { receive, focus, dispose() { disposed = true; active?.controller.abort(); stopSummary(); } };
+  return { receive, focus, dispose() { disposed = true; active?.controller.abort(); stopSummary(); stopForecast(); } };
 }
 
 if (!isMainThread && workerData?.gitTab) runWorker();

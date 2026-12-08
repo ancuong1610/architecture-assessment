@@ -88,7 +88,37 @@
     return `${sides} ${where}${summary}. Coloured boxes are where the change happens.`
   }
 
-  const api = { paneRows, mapEdges, explainComparison }
+  // The right pane of the Forecast view: the base map, the boxes the forecast changes or removes marked in place, and the boxes it adds
+  // (id "forecast:<name>", right side only). New boxes show at the top level; a new level-1 box also shows inside any level-0 box.
+  // Same row and arrow shape as paneRows and mapEdges, plus `forecast: true` on everything the forecast says.
+  function forecastRows({ baseNodes, baseEdges = [], forecast, scope = null }) {
+    const boxes = forecast?.boxes ?? []
+    const overlayBoxes = Object.fromEntries(boxes.filter(box => box.id !== undefined)
+      .map(box => [box.id, { status: box.status, text: box.reason || '' }]))
+    const rows = paneRows({ baseNodes, nodes: baseNodes, overlayBoxes, scope }).map(row => {
+      const marked = overlayBoxes[row.id]
+      if (!marked) return row
+      return { ...row, forecast: true, onHead: row.status !== 'removed', text: marked.text }
+    })
+    const level = scope === null ? undefined : baseNodes.find(node => node.id === scope)?.level
+    const added = new Map()
+    for (const box of boxes) {
+      if (box.status !== 'added' || box.newName === undefined || added.has(box.newName)) continue
+      if (scope === null || (box.level === 1 && level === 0)) {
+        added.set(box.newName, { id: 'forecast:' + box.newName, title: box.newName, role: '', kind: undefined, status: 'added',
+          text: box.reason || '', onBase: false, onHead: true, hasChildren: false, forecast: true })
+      }
+    }
+    rows.push(...added.values())
+    const endId = end => added.has(end) ? 'forecast:' + end : end
+    const flows = (forecast?.arrows ?? []).map(arrow => ({ from: endId(arrow.from), to: endId(arrow.to), kind: arrow.kind,
+      status: arrow.status }))
+    const arrows = mapEdges({ edges: baseEdges, flows, rows, baseNodes, nodes: baseNodes })
+      .map(arrow => ({ ...arrow, forecast: arrow.changed }))
+    return { rows, arrows }
+  }
+
+  const api = { paneRows, mapEdges, explainComparison, forecastRows }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else globalThis.gitPanes = api
 })()

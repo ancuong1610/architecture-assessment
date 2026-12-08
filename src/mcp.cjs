@@ -17,6 +17,8 @@ const { resolveTarget, assertKnownRef, compareRefs, comparisonCommits } = requir
 const { modelAt } = require('./model-at.cjs');
 const { claimStrength } = require('./model-diff.cjs');
 const { validateSummary, sentenceSchema, GIT_FOCUS_FILE, SUMMARY_FILE, writeBranchArtifact } = require('./branch-summary.cjs');
+const { latestForecast } = require('./forecast.cjs');
+const { localGit } = require('./architecture-history.cjs');
 const { heartbeatFile } = require('./agent-link.cjs');
 const { validateExplanation, readExplainRequest, explainInstructions, EXPLANATION_DIR } = require('./level-explain.cjs');
 
@@ -87,6 +89,8 @@ const TOOLS = new Map(Object.entries({
   post_branch_summary: tool('Publish up to five AI summary sentences citing box IDs or flow keys from the last compare_branches call in this session.',
     { branch: ref, base: string('Exact base commit returned by compare_branches.', 64),
       sentences: { type: 'array', maxItems: LIMIT, items: sentenceSchema } }, postBranchSummary, ['branch', 'base', 'sentences']),
+  get_forecast: tool('Read the latest stored architecture forecast of a branch (made from its docs and tests, no code read). Read-only: it never computes one. stale is true when the branch head moved since the forecast was made. Defaults to the branch of the last compare_branches call.',
+    { branch: ref }, getForecast),
   get_level_facts: tool('Read the facts of the map level the user asked you to explain. The key comes from the request in your chat.',
     { key: explanationKey }, getLevelFacts, ['key']),
   post_explanation: tool('Publish your explanation of that level to the map: eli5 (1-2 plain sentences first), then sentences, gaps and box role names. Every item cites fact IDs from get_level_facts.',
@@ -742,6 +746,20 @@ async function postBranchSummary(context, { branch, base, sentences }) {
   if (!summary.sentences.length && summary.dropped) throw new ToolError('Every summary sentence must cite known comparison refs.');
   await writeBranchArtifact(context.root, SUMMARY_FILE, { branch, base, head: last.result.head, comparedAt: last.comparedAt, ...summary });
   return { summary: SUMMARY_FILE, kept: summary.sentences.length, dropped: summary.dropped };
+}
+
+async function getForecast(context, { branch }) {
+  const { root } = context;
+  const last = context.session.lastCompare;
+  const name = branch ?? last?.refs.other ?? last?.refs.branch;
+  if (name === undefined) throw new ToolError('Pass a branch or run compare_branches first.');
+  await assertKnownRef(root, name);
+  const head = (await localGit(root, ['rev-parse', '--verify', '--end-of-options', name + '^{commit}'])).trim();
+  const found = await latestForecast(root, { branch: name, head });
+  if (!found) return { branch: name, head, message: 'No forecast yet for this branch. The user can start one from the Forecast switch in the Git tab.' };
+  const { record, stale } = found;
+  return { branch: name, base: record.base, head: record.head, currentHead: head, stale, method: record.method,
+    createdAt: record.createdAt, forecast: record.forecast, dropped: record.dropped.length };
 }
 
 async function currentRequest(context, key) {

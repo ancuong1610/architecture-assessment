@@ -228,6 +228,10 @@ body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .git-view .butt
 .git-card.chg-changed .git-card-badge, .git-card.chg-unanalysed .git-card-badge { color: var(--git-changed); }
 .git-card.chg-moved .git-card-badge { color: var(--git-moved); }
 .git-card.chg-affected .git-card-badge { color: var(--git-affected); }
+.git-card.forecast { border-style: dashed; }
+.git-card.forecast .git-card-badge { font-style: italic; }
+.git-legend-mark.chg-forecast { border-style: dashed; }
+.git-forecast-status { margin-block: 4px; }
 .git-arrow-list { margin-block: 8px; }
 .git-arrow-list summary { cursor: pointer; }
 .git-arrow-list ul { margin: 6px 0 0; padding: 0; list-style: none; display: grid; gap: 2px; }
