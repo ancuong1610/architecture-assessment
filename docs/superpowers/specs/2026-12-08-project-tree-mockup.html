@@ -1,0 +1,101 @@
+<style>
+  .aa{--bg:#020617;--line:#1e293b;--ink:#fff;--muted:#94a3b8;--dim:#64748b;--fe:#22d3ee;--be:#34d399;--db:#a78bfa;--warn:#fb7185;
+      background:var(--bg);color:var(--ink);font:12px/1.55 ui-monospace,"JetBrains Mono",Menlo,monospace;border-radius:12px;border:1px solid var(--line);padding:14px}
+  .aa .lab{font-size:10px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+  .sp{display:grid;grid-template-columns:1fr 1.9fr;gap:14px;align-items:start}
+  .raw{height:520px;overflow:hidden;position:relative;color:#cbd5e1;font-size:11.5px;line-height:1.7}
+  .raw::after{content:"";position:absolute;left:0;right:0;bottom:0;height:90px;background:linear-gradient(transparent,var(--bg))}
+  .raw .f{color:var(--muted)}
+  .t .row{display:grid;grid-template-columns:190px 1fr auto auto;gap:12px;align-items:center;padding:5px 8px;border-radius:6px;cursor:pointer}
+  .t .row:hover{background:rgba(30,41,59,.65)}
+  .t .row:hover .go{visibility:visible}
+  .t .name{white-space:nowrap;font-weight:600}
+  .t .tw{display:inline-block;width:14px;color:var(--dim)}
+  .t .mean{color:#cbd5e1}
+  .t .cnt{color:var(--dim);font-size:11px;white-space:nowrap}
+  .t .go{visibility:hidden;color:var(--fe);font-size:11px;white-space:nowrap}
+  .t .kids{margin-left:22px;border-left:1px solid var(--line);padding-left:6px}
+  .t .kids[hidden]{display:none}
+  .t .dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:7px;vertical-align:1px}
+  .t .bad{color:var(--warn);font-size:11px;margin-left:6px}
+  .t .none{color:var(--dim);font-style:italic}
+  .t .src{color:var(--dim);font-size:10px;margin-left:6px}
+  .t .sep{margin:10px 8px 4px}
+  .t .file{display:grid;grid-template-columns:minmax(210px,auto) 1fr;gap:12px;padding:3px 8px;color:var(--muted)}
+  .t .kids .row{grid-template-columns:162px 1fr auto auto}
+  .t .file{grid-template-columns:162px 1fr}
+  @media (max-width:1100px){.sp{grid-template-columns:1fr}.raw{height:180px}}
+  .ai{border:1px solid #1e293b;border-radius:8px;padding:6px 10px;margin-bottom:10px;color:var(--muted);font-size:11px}
+  .ai b{color:var(--fe)}
+  .t .faded .name,.t .faded .mean{color:var(--dim)}
+  .tag{font-size:9px;border:1px solid #334155;border-radius:999px;padding:0 5px;color:var(--muted);margin-left:6px}
+  .head{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px}
+</style>
+
+<h2>Biến thể D, bản 3 — đúng với repo thật, giải thích do AI viết từ dữ liệu đã quét</h2>
+<p class="subtitle">Mới: thanh báo AI ở đầu cây; không ẩn thư mục nào (tests, scripts, file gốc đều có, chỉ gập/làm mờ); câu Customer app lấy từ code vì README đã cũ. Di chuột vào câu để xem nguồn. Bên trái: Explorer của VS Code hôm nay (665 file). Bên phải: cây của ta. Bấm vào một dòng để mở/đóng. Di chuột vào dòng sẽ hiện "Architecture ›" — chỉ khi người dùng muốn đi sâu.</p>
+
+<div class="aa">
+<div class="sp">
+  <div>
+    <div class="lab" style="margin-bottom:8px">VS Code Explorer · 665 files</div>
+    <div class="raw">
+      ▾ .agents<br>&nbsp;&nbsp;▸ skills<br>&nbsp;&nbsp;<span class="f">README.md</span><br>▸ .architecture-assessment<br>▸ .claude<br>▸ .codeboarding<br>▸ .github<br>▸ .vscode<br>▾ backend<br>&nbsp;&nbsp;▸ scripts<br>&nbsp;&nbsp;▾ src<br>&nbsp;&nbsp;&nbsp;&nbsp;▾ cct<br>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;▸ api<br>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;▸ core_processes<br>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;▸ infrastructure<br>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;▸ resource_management<br>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="f">__init__.py</span><br>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span class="f">README.md</span><br>&nbsp;&nbsp;&nbsp;&nbsp;<span class="f">README.md</span><br>&nbsp;&nbsp;▸ tests<br>&nbsp;&nbsp;<span class="f">pyproject.toml</span><br>&nbsp;&nbsp;<span class="f">README.md</span><br>&nbsp;&nbsp;<span class="f">uv.lock</span><br>▾ docs<br>&nbsp;&nbsp;▸ architecture<br>&nbsp;&nbsp;▸ governance<br>&nbsp;&nbsp;▸ implementation<br>&nbsp;&nbsp;▸ management<br>&nbsp;&nbsp;▸ operations<br>&nbsp;&nbsp;▸ requirements<br>&nbsp;&nbsp;▸ test<br>&nbsp;&nbsp;<span class="f">README.md</span><br>▾ frontend<br>&nbsp;&nbsp;▸ apps<br>&nbsp;&nbsp;▸ packages<br>&nbsp;&nbsp;▸ tests<br>…
+    </div>
+  </div>
+
+  <div class="t">
+    <div class="ai"><b>✦ AI</b> wrote these explanations from the scanned README, docs and code · cached for commit 409f460 · <span style="color:var(--fe)">Rewrite</span></div>
+    <div class="head"><span class="lab">Project · Christopher Columbus Travel</span><span class="cnt">6 dòng chính · mở rộng khi cần</span></div>
+
+    <div class="row" data-k="fe"><span class="name"><span class="tw">▾</span><i class="dot" style="background:var(--fe)"></i>frontend</span><span class="mean">Two web apps and the packages they share</span><span class="cnt">166 files</span><span class="go">Architecture ›</span></div>
+    <div class="kids" id="fe">
+      <div class="row" data-k="cust"><span class="name"><span class="tw">▸</span>apps/customer</span><span class="mean" title="From code: routes search-results, product-detail, order, my-orders, my-travel, sign-in. README says &quot;one placeholder route&quot; — outdated.">Customers search trips, order them and follow their travel<span class="tag">code</span></span><span class="cnt">60 files</span><span class="go">Architecture ›</span></div>
+      <div class="kids" id="cust" hidden>
+        <div class="file"><span>app/routes/</span><span>11 pages: search, product, order, my travel, sign-in…</span></div>
+        <div class="file"><span>app/root.tsx</span><span>App shell and theme provider</span></div>
+        <div class="file"><span>app/lib/</span><span>Shared helpers: availability, order submission</span></div>
+        <div class="file"><span>… 37 more files</span><span></span></div>
+      </div>
+      <div class="row"><span class="name"><span class="tw">▸</span>apps/staff</span><span class="mean">Web app for staff (MOD-SI)</span><span class="cnt">69 files</span><span class="go">Architecture ›</span></div>
+      <div class="row"><span class="name"><span class="tw">▸</span>packages/api-client</span><span class="mean">The only package that calls the backend API</span><span class="cnt">12 files</span><span class="go">Architecture ›</span></div>
+      <div class="row"><span class="name"><span class="tw">▸</span>packages/ui</span><span class="mean">Shared theme and accessible UI parts</span><span class="cnt">14 files</span><span class="go">Architecture ›</span></div>
+      <div class="row faded"><span class="name"><span class="tw">▸</span>tests</span><span class="mean">End-to-end tests for both apps</span><span class="cnt">5 files</span><span class="go">Open ›</span></div>
+    </div>
+
+    <div class="row" data-k="be"><span class="name"><span class="tw">▾</span><i class="dot" style="background:var(--be)"></i>backend <span class="src">src/cct</span></span><span class="mean">Python backend (FastAPI), split by business module<span class="bad">! 2 contradicted</span></span><span class="cnt">153 files</span><span class="go">Architecture ›</span></div>
+    <div class="kids" id="be">
+      <div class="row"><span class="name"><span class="tw">▸</span>api</span><span class="mean">HTTP endpoints, one module per resource</span><span class="cnt">59 routes</span><span class="go">Architecture ›</span></div>
+      <div class="row"><span class="name"><span class="tw">▸</span>core_processes</span><span class="mean">The five core business processes</span><span class="cnt">18 files</span><span class="go">Architecture ›</span></div>
+      <div class="row"><span class="name"><span class="tw">▸</span>resource_management</span><span class="mean">Orders, partners, persons, inventory, products</span><span class="cnt">32 files</span><span class="go">Architecture ›</span></div>
+      <div class="row"><span class="name"><span class="tw">▸</span><i class="dot" style="background:var(--db)"></i>infrastructure</span><span class="mean">Database adapter (Neo4j)</span><span class="cnt">6 files</span><span class="go">Architecture ›</span></div>
+      <div class="row"><span class="name"><span class="tw">▸</span>scripts <span class="src">backend/scripts</span></span><span class="mean">Starts the server and wires in the real database (serve.py)<span class="tag">README</span></span><span class="cnt">18 files</span><span class="go">Architecture ›</span></div>
+      <div class="row faded"><span class="name"><span class="tw">▸</span>tests <span class="src">backend/tests</span></span><span class="mean">Architecture, unit, integration and API tests</span><span class="cnt">58 files</span><span class="go">Open ›</span></div>
+    </div>
+
+    <div class="lab sep">Supporting</div>
+    <div class="row"><span class="name"><span class="tw">▸</span>docs</span><span class="mean">Requirements, architecture, decisions, how to run</span><span class="cnt">281 files</span><span class="go">Open ›</span></div>
+    <div class="row"><span class="name"><span class="tw">▸</span>tools</span><span class="mean none">no description</span><span class="cnt">12 files</span><span class="go">Open ›</span></div>
+    <div class="row"><span class="name"><span class="tw">▸</span>root files</span><span class="mean">README, AGENTS.md, docker-compose, package.json</span><span class="cnt">9 files</span><span class="go">Open ›</span></div>
+    <div class="row"><span class="name"><span class="tw">▸</span>.agents · .github · …</span><span class="mean">Agent skills and CI settings</span><span class="cnt">44 files</span><span class="go">Open ›</span></div>
+  </div>
+</div>
+</div>
+
+<div class="section" style="margin-top:16px">
+<h3>Quy tắc rút gọn tôi đề xuất (mặc định — Daddy sửa nếu sai)</h3>
+<ul>
+  <li><b>Không ẩn, không bịa</b>: mọi thư mục thật đều có mặt; thành phần app ở trên, docs/tools/.github ở "Supporting", tests làm mờ. Số file là số thật từ git.</li>
+  <li><b>Gộp chuỗi thư mục rỗng</b>: <code>backend/src/cct</code> hiện là <code>backend</code> (đường dẫn thật in mờ bên cạnh).</li>
+  <li><b>Mở sẵn 2 tầng</b>; file chỉ hiện khi bấm vào, tối đa vài file chính + "… N more".</li>
+  <li><b>Mỗi dòng một câu do AI viết</b> từ dữ liệu đã quét (README, docs nhắc tới, tên file, phụ thuộc, route); mỗi câu phải trỏ được tới nguồn, không có nguồn thì "no description". Khi README mâu thuẫn với code, câu theo code và ghi chú README cũ.</li>
+  <li><b>Kiến trúc chỉ khi muốn</b>: nút "Architecture ›" chỉ hiện khi di chuột vào dòng.</li>
+</ul>
+</div>
+
+<script>
+document.querySelectorAll('.t .row').forEach(r=>r.addEventListener('click',()=>{
+  const n=r.nextElementSibling; if(!n||!n.classList.contains('kids'))return;
+  n.hidden=!n.hidden; const tw=r.querySelector('.tw'); if(tw) tw.textContent=n.hidden?'▸':'▾';
+}));
+</script>
