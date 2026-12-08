@@ -327,9 +327,10 @@ function validateTreeAnswer(answer, sent, glance) {
   const result = { sentences };
   const raw = answer?.glance;
   const conclusion = tidy(raw?.conclusion);
-  if (conclusion && Array.isArray(raw.points) && raw.points.length <= GLANCE_POINTS && raw.points.every(point => typeof point === 'string') &&
+  const points = (Array.isArray(raw?.points) ? raw.points : []).map(tidy).filter(point => point && [...point].length <= SENTENCE_LIMIT);
+  if (conclusion && [...conclusion].length <= SENTENCE_LIMIT && points.length <= GLANCE_POINTS &&
       grounded(raw.sources, new Set((glance ?? []).map(fact => fact.id)))) {
-    result.glance = { conclusion, points: raw.points.map(tidy).filter(Boolean), sources: [...new Set(raw.sources)] };
+    result.glance = { conclusion, points, sources: [...new Set(raw.sources)] };
   }
   return result;
 }
