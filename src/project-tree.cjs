@@ -6,6 +6,7 @@ const path = require('node:path');
 const { localGit } = require('./architecture-history.cjs');
 const { localInventory, markdownLines, readmeNames, readmeParagraph } = require('./doc-structure.cjs');
 const { localFile } = require('./snapshot.cjs');
+const { runEngine } = require('./extract.cjs');
 
 const TEST_FOLDERS = new Set(['test', 'tests', '__tests__', 'spec']);
 const ASSESSMENT = '.architecture-assessment';
@@ -335,4 +336,83 @@ function validateTreeAnswer(answer, sent, glance) {
   return result;
 }
 
-module.exports = { listWorkspaceFiles, buildFolderTree, boxForFolder, annotateTree, folderFacts, glanceFacts, TREE_SCHEMA, treePrompt, validateTreeAnswer };
+const PROJECT_TREE_FILE = '.architecture-assessment/explanations/project-tree.json';
+const FOLDER_CAP = 40;
+const PROMPT_BYTES = 16000;
+const NO_DESCRIPTION = 'no description';
+const hashOf = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+// What a folder says before (or without) the engine: its model role, else its README's first sentence.
+function placeholderSentences(rows, facts) {
+  const result = {};
+  for (const row of flatten(rows)) {
+    const readme = facts.get(row.path)?.facts.find(fact => fact.kind === 'readme');
+    if (row.role && row.boxId) result[row.path] = { text: row.role, sources: [`model:${row.boxId}`], from: 'model' };
+    else if (readme) result[row.path] = { text: [...firstSentence(readme.text)].slice(0, SENTENCE_LIMIT).join(''), sources: [readme.id], from: 'readme' };
+    else result[row.path] = { text: NO_DESCRIPTION, sources: [], from: 'none' };
+  }
+  return result;
+}
+
+// Greedy chunks under the byte limit; the glance rides in the first chunk only.
+function chunkFolders(folders, glance) {
+  const chunks = [];
+  let current = [];
+  for (const folder of folders) {
+    const next = [...current, folder];
+    const first = chunks.length === 0;
+    if (current.length && Buffer.byteLength(treePrompt({ folders: next, glance: first ? glance : [] })) > PROMPT_BYTES) {
+      chunks.push(current);
+      current = [folder];
+    } else current = next;
+  }
+  if (current.length || (!chunks.length && glance.length)) chunks.push(current);
+  return chunks;
+}
+
+async function explainProjectTree(root, { rows, facts, glanceFacts: glance = [], commit, engine, executable, run = runEngine, signal, rewrite = false }) {
+  const { readBranchArtifact, writeBranchArtifact } = require('./branch-summary.cjs');
+  const cached = await readBranchArtifact(root, PROJECT_TREE_FILE);
+  const known = cached && typeof cached.folders === 'object' && cached.folders ? cached.folders : {};
+  const sentences = placeholderSentences(rows, facts);
+  const folders = {};
+  const todo = [];
+  for (const row of flatten(rows)) {
+    const entry = facts.get(row.path);
+    if (sentences[row.path].from === 'model' || !entry?.facts.length) continue;
+    const old = known[row.path];
+    if (!rewrite && old?.hash === entry.hash && typeof old.text === 'string') {
+      folders[row.path] = old;
+      sentences[row.path] = { text: old.text, sources: old.sources, from: 'ai', readmeOutdated: old.readmeOutdated === true };
+    } else todo.push({ path: row.path, facts: entry.facts, hash: entry.hash });
+  }
+  const send = todo.slice(0, FOLDER_CAP);
+  const undescribed = todo.length - send.length;
+  const glanceHash = glance.length ? hashOf(glance) : undefined;
+  let kept = !rewrite && glanceHash && cached?.glance?.hash === glanceHash && typeof cached.glance.conclusion === 'string' ? cached.glance : undefined;
+  if (send.length || (glanceHash && !kept)) {
+    const fresh = {};
+    let freshGlance;
+    const chunks = chunkFolders(send, kept ? [] : glance);
+    for (const [index, chunk] of chunks.entries()) {
+      signal?.throwIfAborted();
+      const wanted = index === 0 && !kept ? glance : [];
+      const answer = await run(engine, treePrompt({ folders: chunk, glance: wanted }), { executable, signal, schema: TREE_SCHEMA });
+      const valid = validateTreeAnswer(answer, new Map(chunk.map(folder => [folder.path, folder.facts])), wanted);
+      for (const folder of chunk) {
+        const sentence = valid.sentences.get(folder.path);
+        if (sentence) fresh[folder.path] = { hash: folder.hash, ...sentence };
+      }
+      if (valid.glance) freshGlance = { hash: glanceHash, ...valid.glance };
+    }
+    for (const [folder, entry] of Object.entries(fresh)) {
+      folders[folder] = entry;
+      sentences[folder] = { text: entry.text, sources: entry.sources, from: 'ai', readmeOutdated: entry.readmeOutdated };
+    }
+    kept = freshGlance ?? kept;
+    await writeBranchArtifact(root, PROJECT_TREE_FILE, { commit, folders, ...(kept && { glance: kept }) });
+  }
+  return { sentences, ...(kept && { glance: kept }), undescribed };
+}
+
+module.exports = { explainProjectTree, placeholderSentences, PROJECT_TREE_FILE, listWorkspaceFiles, buildFolderTree, boxForFolder, annotateTree, folderFacts, glanceFacts, TREE_SCHEMA, treePrompt, validateTreeAnswer };

@@ -6,7 +6,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { annotateTree, boxForFolder, buildFolderTree, listWorkspaceFiles, folderFacts, glanceFacts, treePrompt, validateTreeAnswer, TREE_SCHEMA } = require('../src/project-tree.cjs');
+const { annotateTree, boxForFolder, buildFolderTree, listWorkspaceFiles, folderFacts, glanceFacts, treePrompt, validateTreeAnswer, TREE_SCHEMA, explainProjectTree, placeholderSentences, PROJECT_TREE_FILE } = require('../src/project-tree.cjs');
 
 const find = (rows, name) => rows.find(row => row.name === name);
 
@@ -259,4 +259,105 @@ test('glanceFacts names the root README, top-level folders and runtime units', a
   const facts = await glanceFacts(root, rows, model);
   assert.deepEqual(facts.map(fact => fact.id), ['readme:README.md:3', 'folder:app', 'unit:box:@runtime/app']);
   assert.match(facts[2].text, /React/);
+});
+
+// Engine stub: answers every folder it is sent with a grounded sentence and records each prompt.
+const stubEngine = () => {
+  const prompts = [];
+  const run = async (engine, prompt) => {
+    prompts.push(prompt);
+    const sent = JSON.parse(prompt.split('\n').find(line => line.startsWith('{')));
+    return {
+      folders: sent.folders.map(folder => ({ folder: folder.path, sentence: `About ${folder.path}.`, sources: [folder.facts[0].id], readmeOutdated: false })),
+      glance: { conclusion: 'A project.', points: [], sources: sent.glance.map(fact => fact.id).slice(0, 1) }
+    };
+  };
+  return { prompts, run };
+};
+
+const treeSetup = async files => {
+  const root = await workspace(files);
+  const names = Object.keys(files);
+  const rows = buildFolderTree(names).rows;
+  const facts = await folderFacts(root, rows, { files: names });
+  const glance = await glanceFacts(root, rows, { nodes: [] });
+  return { root, rows, facts, glance, names };
+};
+const explain = (setup, run, extra = {}) => explainProjectTree(setup.root, { rows: setup.rows, facts: setup.facts, glanceFacts: setup.glance, commit: 'abc', engine: 'x', run, ...extra });
+
+test('explainProjectTree does not send folders with a model role', async () => {
+  const setup = await treeSetup({ 'a/x.js': '', 'b/y.js': '' });
+  find(setup.rows, 'a').role = 'Handles orders.';
+  find(setup.rows, 'a').boxId = 'box:a';
+  const { prompts, run } = stubEngine();
+  const result = await explain(setup, run);
+  assert.ok(prompts.every(prompt => !prompt.includes('"path":"a"')));
+  assert.equal(result.sentences.a.from, 'model');
+  assert.deepEqual(result.sentences.a.sources, ['model:box:a']);
+  assert.equal(result.sentences.b.from, 'ai');
+});
+
+test('explainProjectTree reuses the cache', async () => {
+  const setup = await treeSetup({ 'a/x.js': '', 'b/y.js': '' });
+  const { prompts, run } = stubEngine();
+  await explain(setup, run);
+  const again = await explain(setup, run);
+  assert.equal(prompts.length, 1);
+  assert.equal(again.sentences.a.from, 'ai');
+  assert.ok(again.glance);
+});
+
+test('explainProjectTree regenerates only changed folders', async () => {
+  const setup = await treeSetup({ 'a/x.js': '', 'b/y.js': '' });
+  const { prompts, run } = stubEngine();
+  await explain(setup, run);
+  setup.facts.get('b').facts.push({ id: 'routes', kind: 'routes', text: 'GET /' });
+  setup.facts.get('b').hash = 'changed';
+  await explain(setup, run);
+  assert.equal(prompts.length, 2);
+  assert.ok(prompts[1].includes('"path":"b"'));
+  assert.ok(!prompts[1].includes('"path":"a"'));
+});
+
+test('explainProjectTree caps at 40 folders', async () => {
+  const files = {};
+  for (let index = 0; index < 45; index++) files[`d${String(index).padStart(2, '0')}/f.js`] = '';
+  const setup = await treeSetup(files);
+  const { prompts, run } = stubEngine();
+  const result = await explain(setup, run);
+  const sent = prompts.flatMap(prompt => JSON.parse(prompt.split('\n').find(line => line.startsWith('{'))).folders);
+  assert.equal(sent.length, 40);
+  assert.equal(result.undescribed, 5);
+  assert.ok(prompts.every(prompt => Buffer.byteLength(prompt) <= 16000));
+  assert.equal(Object.values(result.sentences).filter(sentence => sentence.from === 'none').length, 5);
+});
+
+test('explainProjectTree rewrite ignores the cache', async () => {
+  const setup = await treeSetup({ 'a/x.js': '' });
+  const { prompts, run } = stubEngine();
+  await explain(setup, run);
+  await explain(setup, run, { rewrite: true });
+  assert.equal(prompts.length, 2);
+});
+
+test('explainProjectTree keeps placeholders when the engine fails', async () => {
+  const setup = await treeSetup({ 'a/README.md': '# A\n\nThe A part. More.\n', 'a/x.js': '' });
+  const { run } = stubEngine();
+  await explain(setup, run);
+  const file = path.join(setup.root, PROJECT_TREE_FILE);
+  const before = await fs.readFile(file, 'utf8');
+  setup.facts.get('a').hash = 'changed';
+  await assert.rejects(explain(setup, async () => { throw new Error('engine down'); }), /engine down/);
+  assert.equal(await fs.readFile(file, 'utf8'), before);
+});
+
+test('placeholderSentences prefers model role, then README first sentence, then none', async () => {
+  const setup = await treeSetup({ 'a/README.md': '# A\n\nThe A part. More.\n', 'a/x.js': '', 'b/y.js': '', 'c/z.js': '' });
+  find(setup.rows, 'c').role = 'Does C.';
+  find(setup.rows, 'c').boxId = 'box:c';
+  const result = placeholderSentences(setup.rows, setup.facts);
+  assert.equal(result.a.from, 'readme');
+  assert.equal(result.a.text, 'The A part.');
+  assert.deepEqual(result.b, { text: 'no description', sources: [], from: 'none' });
+  assert.equal(result.c.from, 'model');
 });
