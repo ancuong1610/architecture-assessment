@@ -361,6 +361,20 @@ test('explainProjectTree spends the cap on shallow folders first', async () => {
   assert.equal(result.undescribed, 7);
 });
 
+test('explainProjectTree shows cached sentences before it asks the engine for the rest', async () => {
+  const setup = await treeSetup({ 'a/x.js': '', 'b/y.js': '' });
+  await explain(setup, stubEngine().run);
+  setup.facts.get('b').hash = 'changed';
+  const seen = [];
+  const { run } = stubEngine();
+  await explain(setup, async (...args) => { seen.push('run'); return run(...args); }, { onCached: early => seen.push(early) });
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0].sentences.a.from, 'ai');
+  assert.notEqual(seen[0].sentences.b.from, 'ai');
+  assert.ok(seen[0].glance);
+  assert.equal(seen[1], 'run');
+});
+
 test('explainProjectTree caps at 40 folders', async () => {
   const files = {};
   for (let index = 0; index < 45; index++) files[`d${String(index).padStart(2, '0')}/f.js`] = '';

@@ -109,6 +109,19 @@ test('the posted tree carries its quick links', async t => {
   assert.ok(posts.every(post => Array.isArray(post.quickLinks)));
 });
 
+test('the running notice already carries cached sentences', async t => {
+  const { host, posts, setSnapshot } = await setup(t, { run: async (_engine, prompt) => {
+    const sent = JSON.parse(prompt.split('\n').find(line => line.startsWith('{')));
+    return { folders: sent.folders.filter(folder => folder.path === 'src').map(folder => ({ folder: folder.path, sentence: 'Holds the application code.', sources: ['files'], readmeOutdated: false })) };
+  } });
+  await host.receive({ type: 'project-tree-request', fingerprint: 'f1' });
+  setSnapshot({ fingerprint: 'f2', nodes: [], edges: [], changes: { commit: 'abcdef1234567' } });
+  host.snapshotChanged();
+  await host.receive({ type: 'project-tree-request', fingerprint: 'f2' });
+  const running = posts.filter(post => post.fingerprint === 'f2' && post.status.state === 'running').at(-1);
+  assert.equal(running.sentences.src.from, 'ai');
+});
+
 test('project-tree-open rejects paths outside the workspace', async t => {
   const { host, root, revealed } = await setup(t);
   await host.receive({ type: 'project-tree-request', fingerprint: 'f1' });

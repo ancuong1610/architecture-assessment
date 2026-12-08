@@ -375,7 +375,7 @@ function chunkFolders(folders, glance) {
   return chunks;
 }
 
-async function explainProjectTree(root, { rows, facts, glanceFacts: glance = [], commit, engine, executable, run = runEngine, signal, rewrite = false }) {
+async function explainProjectTree(root, { rows, facts, glanceFacts: glance = [], commit, engine, executable, run = runEngine, signal, rewrite = false, onCached }) {
   const { readBranchArtifact, writeBranchArtifact } = require('./branch-summary.cjs');
   const cached = await readBranchArtifact(root, PROJECT_TREE_FILE);
   const known = cached && typeof cached.folders === 'object' && cached.folders ? cached.folders : {};
@@ -403,6 +403,8 @@ async function explainProjectTree(root, { rows, facts, glanceFacts: glance = [],
     validateTreeAnswer({ glance: cached.glance }, new Map(), glance).glance : undefined;
   let kept = cachedGlance && { hash: glanceHash, ...cachedGlance };
   if (send.length || (glanceHash && !kept)) {
+    // What the cache already answers shows while the engine writes the rest.
+    if (Object.keys(folders).length || kept) onCached?.({ sentences: { ...sentences }, ...(kept && { glance: kept }) });
     const fresh = {};
     let freshGlance;
     const chunks = chunkFolders(send, kept ? [] : glance);

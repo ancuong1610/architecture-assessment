@@ -81,7 +81,12 @@ function createProjectTreeHost({ root, post, snapshot, engine, run, loadModel = 
       if (!executable) return publish(entry, 'no-engine');
       publish(entry, 'running');
       const result = await projectTree.explainProjectTree(root, { rows: entry.tree.rows, facts: entry.facts, glanceFacts: entry.glance, commit,
-        engine: name, executable, signal: entry.controller.signal, rewrite, ...(run && { run }) });
+        engine: name, executable, signal: entry.controller.signal, rewrite, ...(run && { run }),
+        onCached: early => {
+          if (!isCurrent(entry)) return;
+          entry.sentences = early.sentences;
+          publish(entry, 'running', early.glance ? { glance: early.glance } : {});
+        } });
       if (!isCurrent(entry)) return;
       entry.sentences = result.sentences;
       publish(entry, 'done', { undescribed: result.undescribed, commit: commit?.slice(0, COMMIT_LENGTH), ...(result.glance && { glance: result.glance }) });
