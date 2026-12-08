@@ -95,3 +95,25 @@ test('project-tree-open rejects paths outside the workspace', async t => {
   await host.receive({ type: 'project-tree-open', path: 'src/deep' });
   assert.deepEqual(revealed, [path.join(root, 'src/deep')]);
 });
+
+test('snapshotChanged aborts a run for an old fingerprint without posting', async t => {
+  let seen;
+  const { host, posts, setSnapshot } = await setup(t, { run: (_engine, _prompt, { signal }) => {
+    seen = signal;
+    return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+  } });
+  const pending = host.receive({ type: 'project-tree-request', fingerprint: 'f1' });
+  while (!seen) await new Promise(resolve => setImmediate(resolve));
+  setSnapshot({ fingerprint: 'f2', nodes: [], edges: [] });
+  host.snapshotChanged();
+  await pending;
+  assert.equal(seen.aborted, true);
+  assert.deepEqual(posts.map(post => post.status.state), ['running']);
+});
+
+test('project-tree-open accepts a folder whose name starts with two dots', async t => {
+  const { host, root, revealed } = await setup(t);
+  await fs.mkdir(path.join(root, '..foo'));
+  await host.receive({ type: 'project-tree-open', path: '..foo' });
+  assert.deepEqual(revealed, [path.join(root, '..foo')]);
+});

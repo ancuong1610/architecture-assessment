@@ -414,6 +414,7 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
   }
 
   function update(type, value) {
+    if (type === 'snapshot') projectTree.snapshotChanged();
     if (bridge) bridge.update(type, value);
     else {
       const snapshot = type === 'snapshot';

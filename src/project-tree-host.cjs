@@ -29,7 +29,7 @@ async function revealablePath(root, value) {
     const base = await fs.realpath(root);
     const real = await fs.realpath(path.resolve(base, value));
     const relative = path.relative(base, real);
-    if (relative && !relative.startsWith('..') && !path.isAbsolute(relative) && (await fs.stat(real)).isDirectory()) return path.join(base, relative);
+    if (relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative) && (await fs.stat(real)).isDirectory()) return path.join(base, relative);
   } catch {
     // A missing or unreadable path is simply not revealable.
   }
@@ -112,7 +112,15 @@ function createProjectTreeHost({ root, post, snapshot, engine, run, loadModel = 
     }
   }
 
-  return { receive, dispose() { record?.controller.abort(); record = undefined; } };
+  // A refresh replaced the snapshot: stop a run for the old fingerprint without announcing it.
+  function snapshotChanged() {
+    if (record && ['preparing', 'running'].includes(record.state) && snapshot()?.fingerprint !== record.fingerprint) {
+      record.controller.abort();
+      record = undefined;
+    }
+  }
+
+  return { receive, snapshotChanged, dispose() { record?.controller.abort(); record = undefined; } };
 }
 
 module.exports = { createProjectTreeHost };
