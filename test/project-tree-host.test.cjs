@@ -103,6 +103,12 @@ test('explanations still show when the cache cannot be written', async t => {
   assert.equal(posts.at(-1).sentences.src.from, 'ai');
 });
 
+test('the posted tree carries its quick links', async t => {
+  const { host, posts } = await setup(t);
+  await host.receive({ type: 'project-tree-request', fingerprint: 'f1' });
+  assert.ok(posts.every(post => Array.isArray(post.quickLinks)));
+});
+
 test('project-tree-open rejects paths outside the workspace', async t => {
   const { host, root, revealed } = await setup(t);
   await host.receive({ type: 'project-tree-request', fingerprint: 'f1' });

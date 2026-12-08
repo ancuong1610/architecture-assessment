@@ -41,7 +41,7 @@ function createProjectTreeHost({ root, post, snapshot, engine, run, loadModel = 
   const publish = (entry, state, extra = {}) => {
     const { undescribed = 0, message, commit, ...rest } = extra;
     entry.last = { type: 'project-tree', fingerprint: entry.fingerprint, rows: entry.tree.rows, rootFiles: entry.tree.rootFiles,
-      dotFolders: entry.tree.dotFolders, sentences: entry.sentences, ...rest,
+      dotFolders: entry.tree.dotFolders, quickLinks: entry.tree.quickLinks ?? [], sentences: entry.sentences, ...rest,
       status: { state, ...(commit && { commit }), ...(message && { message }), undescribed } };
     entry.state = state;
     post(entry.last);
