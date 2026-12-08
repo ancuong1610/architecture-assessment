@@ -422,14 +422,46 @@ summary {
   padding: 0;
   list-style: none;
 }
-.guide-support { margin-top: 10px; }
-.guide-support summary { cursor: pointer; }
 .guide-flows { display: grid; gap: 8px; margin-top: 10px; }
 .guide-card { min-width: 0; border: 1px solid var(--rule); border-radius: 5px; padding: 10px; overflow-wrap: anywhere; }
 .guide-card h3 { margin: 0 0 5px; }
 .guide-card p { margin: 6px 0; }
 .guide-card summary { cursor: pointer; font-weight: 650; }
 .guide-topics { padding-left: 18px; margin: 8px 0; }
+
+/* Project tab: glance, notice and the explained folder tree (flat rows, hover highlight, mono labels). */
+.project-glance { margin: 14px 0; max-width: 66rem; display: grid; gap: 8px; }
+.project-glance p, .project-glance ol { margin: 0; }
+.glance-conclusion { font-weight: 650; }
+.glance-points { padding-left: 20px; }
+.glance-chips, .glance-links { display: flex; flex-wrap: wrap; gap: 6px; }
+.tree-chip { border: 1px solid var(--rule); border-radius: 999px; padding: 0 8px; font-size: 11px; color: var(--quiet); }
+.tree-chip-bad, .tree-bad { color: var(--deleted); }
+.tree-chip-bad { border-color: var(--deleted); }
+.project-tree-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 10px 0; padding: 5px 10px;
+  border: 1px solid var(--rule); border-radius: 8px; color: var(--quiet); font-size: 12px; }
+.project-tree { margin: 10px 0 20px; font-family: var(--mono); font-size: 12px; }
+.tree-label { margin: 12px 8px 4px; font-size: 10px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--quiet); }
+.tree-row { display: grid; grid-template-columns: minmax(150px, 220px) minmax(0, 1fr) auto auto auto; gap: 12px; align-items: center;
+  padding: 4px 8px; border-radius: 6px; cursor: pointer; }
+.tree-row:hover, .tree-row:focus-within { background: var(--hover); }
+.tree-name { white-space: nowrap; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.tree-twisty { display: inline-block; width: 14px; color: var(--quiet); }
+.tree-chain { margin-left: 6px; font-size: 10px; font-weight: 400; color: var(--quiet); }
+.tree-mean { overflow-wrap: anywhere; }
+.tree-none { color: var(--quiet); font-style: italic; }
+.tree-code { margin-left: 6px; padding: 0 5px; border: 1px solid var(--rule); border-radius: 999px; font-size: 9px; color: var(--quiet); }
+.tree-count { color: var(--quiet); font-size: 11px; white-space: nowrap; }
+.tree-bad { font-size: 11px; white-space: nowrap; }
+.tree-go { visibility: hidden; border: 0; background: none; padding: 0; color: var(--accent); font-size: 11px; white-space: nowrap; }
+.tree-row:hover .tree-go, .tree-row:focus-within .tree-go, .tree-go:focus-visible { visibility: visible; }
+.tree-kids { margin-left: 22px; padding-left: 6px; border-left: 1px solid var(--rule); }
+.tree-files { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0 0 4px 36px; color: var(--quiet); font-size: 11px; }
+.tree-row-test .tree-name, .tree-row-test .tree-mean { color: var(--quiet); }
+.tree-dot { display: inline-block; width: 7px; height: 7px; margin-right: 7px; border-radius: 50%; background: var(--quiet); vertical-align: 1px; }
+.tree-dot-app { background: var(--turn-agent); }
+.tree-dot-service { background: var(--turn-human); }
+.tree-dot-store { background: var(--turn-mixed); }
 
 .review-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .review-metrics {

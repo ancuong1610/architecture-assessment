@@ -8,7 +8,7 @@ const ELK = require('elkjs');
 
 class Element {
   constructor(tagName) {
-    Object.assign(this, { tagName, children: [], attributes: {}, listeners: {}, dataset: {}, style: {}, clientWidth: 1200 });
+    Object.assign(this, { tagName, children: [], attributes: {}, listeners: {}, dataset: {}, style: {}, clientWidth: 1200, value: '' });
     this.classList = {
       add: (...names) => { this.className = [this.className, ...names].filter(Boolean).join(' '); },
       toggle: (name, force) => {
@@ -135,6 +135,9 @@ async function mount(fields = {}, { remembered = {}, startView = 'architecture',
         hasModel: () => !!model,
         isComparing: () => false,
         selection: () => [],
+        contradicted: id => model?.contradicted?.[id] ?? 0,
+        boxInfo: () => undefined,
+        reveal: id => { messages.push({ type: 'test-reveal', id }); return true; },
         receive(message) {
           if (message.type === 'agent-focus') return false;
           model = message.model;
@@ -970,4 +973,137 @@ test('Git tab: a stored forecast shows when Forecast is turned on, without a new
   btn('Show rules baseline').click();
   const asked = messages.findLast(item => item.type === 'git-forecast');
   assert.equal(asked.method, 'baseline', 'without a stored baseline, showing it runs it');
+});
+
+// Project tab: the explained folder tree.
+const treeRow = (path, fields = {}) => ({ path, name: path.split('/').at(-1), chain: null, files: 10, sample: [], children: [],
+  test: false, open: true, depth: path.split('/').length - 1, app: false, ...fields });
+const treeFrontend = treeRow('frontend', { files: 166, app: true, boxId: 'box:@runtime/frontend', boxKind: 'app',
+  sample: ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts'], children: [treeRow('frontend/apps', { files: 69, sample: ['x.ts'] })] });
+const treeApi = treeRow('backend', { files: 153, app: true, routes: 59, boxId: 'box:@runtime/api', boxKind: 'service', name: 'backend', chain: 'backend/src/cct' });
+const treeDocs = treeRow('docs', { files: 281, sample: ['README.md'] });
+const treeTools = treeRow('tools', { files: 12 });
+const treeMessage = (extra = {}) => ({ type: 'project-tree', fingerprint: 'revision', rows: [treeFrontend, treeApi, treeDocs, treeTools],
+  rootFiles: { names: ['README.md', 'AGENTS.md'], count: 9 },
+  dotFolders: { path: '.agents · .github', name: '.agents · .github', chain: null, files: 44, sample: [], children: [], test: false, open: false, depth: 0 },
+  sentences: {
+    frontend: { text: 'Two web apps', sources: ['readme:frontend/README.md:3'], from: 'readme' },
+    'frontend/apps': { text: 'The apps', sources: ['files'], from: 'ai', readmeOutdated: true },
+    backend: { text: 'Python backend', sources: ['model:box:@runtime/api'], from: 'model' },
+    docs: { text: 'Requirements', sources: ['files'], from: 'ai' },
+    tools: { text: 'no description', sources: [], from: 'none' } },
+  status: { state: 'running', undescribed: 0 }, ...extra });
+const treeMount = (fields) => mount({ intent: {}, ...fields }, { startView: 'overview', unified: true });
+const treeRows = app => all(app).filter(node => (node.className || '').split(' ').includes('tree-row'));
+const treeRowOf = (app, path) => treeRows(app).find(node => node.dataset.path === path);
+const classOf = (node, name) => all(node).find(item => (item.className || '').split(' ').includes(name));
+
+test('Project tab asks for the tree once per snapshot', async () => {
+  const { messages, snapshot, btn } = await treeMount();
+  btn('Git').click(); btn('Project').click();
+  snapshot({ fingerprint: 'revision' });
+  assert.equal(messages.filter(message => message.type === 'project-tree-request').length, 1);
+  assert.equal(messages.find(message => message.type === 'project-tree-request').fingerprint, 'revision');
+  snapshot({ fingerprint: 'other' });
+  assert.equal(messages.filter(message => message.type === 'project-tree-request').length, 2);
+});
+
+test('Project tab shows the running notice and placeholders, and ignores other fingerprints', async () => {
+  const { app, receive, messages } = await treeMount();
+  receive(treeMessage({ fingerprint: 'stale' }));
+  assert.equal(treeRows(app).length, 0);
+  receive(treeMessage());
+  assert.equal(classOf(app, 'tree-notice-text').textContent, '✦ AI is writing explanations from the scanned README, docs and code…');
+  assert.equal(classOf(treeRowOf(app, 'tools'), 'tree-mean').textContent, 'no description');
+  all(app).find(node => node.tagName === 'button' && node.textContent === 'Stop').click();
+  assert.equal(messages.at(-1).type, 'project-tree-stop');
+});
+
+test('Project tab shows the done notice with Rewrite and the other states', async () => {
+  const { app, receive, messages, btn } = await treeMount();
+  receive(treeMessage({ status: { state: 'done', commit: '409f460', undescribed: 2 } }));
+  assert.equal(classOf(app, 'tree-notice-text').textContent,
+    '✦ AI wrote these explanations from the scanned README, docs and code · cached for commit 409f460 · 2 folders not described yet');
+  btn('Rewrite').click();
+  assert.deepEqual(messages.at(-1), { type: 'project-tree-rewrite', fingerprint: 'revision' });
+  receive(treeMessage({ status: { state: 'no-engine', undescribed: 0 } }));
+  assert.equal(classOf(app, 'tree-notice-text').textContent, 'No AI engine set up · showing README sentences');
+  receive(treeMessage({ status: { state: 'failed', message: 'boom', undescribed: 0 } }));
+  assert.equal(classOf(app, 'tree-notice-text').textContent, 'AI explanations failed: boom · showing README sentences');
+  receive(treeMessage({ status: { state: 'stopped', undescribed: 0 } }));
+  assert.equal(classOf(app, 'tree-notice-text').textContent, 'Stopped · No AI engine set up · showing README sentences');
+});
+
+test('Project tab rows toggle and show sample files', async () => {
+  const { app, receive } = await treeMount();
+  receive(treeMessage());
+  assert.ok(treeRowOf(app, 'frontend/apps'));
+  const files = classOf(app, 'tree-files');
+  assert.match(files.textContent, /a\.ts/);
+  assert.doesNotMatch(files.textContent, /d\.ts/);
+  assert.match(files.textContent, /… 163 more files/);
+  treeRowOf(app, 'frontend').click();
+  assert.equal(treeRowOf(app, 'frontend/apps'), undefined);
+  treeRowOf(app, 'frontend').click();
+  assert.ok(treeRowOf(app, 'frontend/apps'));
+});
+
+test('Project tab hides nothing and keeps HTTP workflows', async () => {
+  const { app, receive } = await treeMount({ edges: [{ id: 'e', kind: 'http', method: 'GET', route: '/x', source: 'file:api/main.ts', target: 'file:api/main.ts' }] });
+  const message = treeMessage();
+  receive(message);
+  const paths = treeRows(app).map(node => node.dataset.path);
+  for (const path of ['frontend', 'frontend/apps', 'backend', 'docs', 'tools', 'root files', '.agents · .github']) assert.ok(paths.includes(path), path);
+  assert.match(app.textContent, /Supporting/);
+  assert.match(app.textContent, /HTTP workflows/);
+  assert.doesNotMatch(app.textContent, /Component responsibilities/);
+});
+
+test('Project tab shows route counts, contradicted badge and Architecture link', async () => {
+  const { app, receive, messages, btn } = await treeMount();
+  receive({ type: 'unified', model: { contradicted: { 'box:@runtime/api': 2 } } });
+  receive(treeMessage());
+  assert.equal(classOf(treeRowOf(app, 'backend'), 'tree-count').textContent, '59 routes');
+  assert.equal(classOf(treeRowOf(app, 'frontend'), 'tree-count').textContent, '166 files');
+  assert.match(treeRowOf(app, 'backend').textContent, /! 2 contradicted/);
+  assert.doesNotMatch(treeRowOf(app, 'frontend').textContent, /contradicted/);
+  const open = classOf(treeRowOf(app, 'docs'), 'tree-go');
+  assert.equal(open.textContent, 'Open ›');
+  open.click();
+  assert.deepEqual(messages.at(-1), { type: 'project-tree-open', path: 'docs' });
+  assert.equal(classOf(treeRowOf(app, '.agents · .github'), 'tree-go'), undefined);
+  const go = classOf(treeRowOf(app, 'backend'), 'tree-go');
+  assert.equal(go.textContent, 'Architecture ›');
+  go.click();
+  assert.deepEqual(messages.at(-1), { type: 'test-reveal', id: 'box:@runtime/api' });
+  assert.equal(messages.filter(message => message.type === 'project-tree-open').length, 1);
+});
+
+test('Project tab opened row links its README source and marks outdated READMEs', async () => {
+  const { app, receive, messages } = await treeMount();
+  receive(treeMessage());
+  const link = all(classOf(app, 'tree-files')).find(node => node.tagName === 'button' && node.textContent === 'frontend/README.md:3');
+  assert.ok(link);
+  link.click();
+  assert.deepEqual(messages.at(-1), { type: 'open', file: 'frontend/README.md', line: 3 });
+  assert.equal(classOf(treeRowOf(app, 'frontend/apps'), 'tree-code').textContent, 'code');
+});
+
+test('Project at a glance shows the conclusion, points and only the links that exist', async () => {
+  const { app, receive, messages } = await treeMount();
+  receive(treeMessage({ glance: { conclusion: 'A travel shop.', points: ['Two apps', 'One API'], sources: [] },
+    status: { state: 'done', commit: '409f460', undescribed: 0 } }));
+  const glance = classOf(app, 'project-glance');
+  assert.match(glance.textContent, /A travel shop\./);
+  assert.match(glance.textContent, /Two apps/);
+  const links = all(glance).filter(node => node.tagName === 'button').map(node => node.textContent);
+  assert.deepEqual(links, ['AGENTS.md', 'README.md']);
+});
+
+test('Project tab renders only open rows of a large tree', async () => {
+  const { app, receive } = await treeMount();
+  const deep = Array.from({ length: 2000 }, (_, index) => treeRow(`big/a/b/c${index}`, { open: false, depth: 3 }));
+  const big = treeRow('big', { children: [treeRow('big/a', { children: [treeRow('big/a/b', { open: false, depth: 2, children: deep })], depth: 1 })] });
+  receive(treeMessage({ rows: [big] }));
+  assert.equal(treeRows(app).filter(node => node.dataset.path.startsWith('big')).length, 3);
 });

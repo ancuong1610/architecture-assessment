@@ -30,6 +30,9 @@ const state = {
   buildingSystem: false,
   graphFrame: null,
   fitGraph: null,
+  projectTree: null,
+  projectTreeRequested: null,
+  treeOpen: new Map(),
 }
 
 function element(tag, className, label) {
@@ -452,6 +455,149 @@ function publishUnifiedSelection(ids) {
   }
 }
 
+const TREE_NOTICES = {
+  'no-engine': 'No AI engine set up · showing README sentences',
+  done: commit => `✦ AI wrote these explanations from the scanned README, docs and code · cached for commit ${commit}`
+}
+
+function treeNoticeText(status) {
+  let text
+  switch (status.state) {
+    case 'running': case 'preparing': text = '✦ AI is writing explanations from the scanned README, docs and code…'; break
+    case 'done': text = TREE_NOTICES.done(status.commit ?? 'unknown'); break
+    case 'failed': text = `AI explanations failed: ${status.message ?? 'unknown error'} · showing README sentences`; break
+    case 'stopped': text = 'Stopped · ' + TREE_NOTICES['no-engine']; break
+    default: text = TREE_NOTICES['no-engine']
+  }
+  return status.undescribed > 0 ? `${text} · ${status.undescribed} folders not described yet` : text
+}
+
+function flattenTree(rows) {
+  return rows.flatMap(row => [row, ...flattenTree(row.children || [])])
+}
+
+const sourceLocation = source => {
+  const match = /^(?:readme|doc):(.+):(\d+)$/.exec(source)
+  return match && { file: match[1], line: Number(match[2]) }
+}
+
+function renderProjectGlance(tree) {
+  const rows = flattenTree(tree.rows)
+  const boxes = [...new Set(rows.map(row => row.boxId).filter(Boolean))]
+  const contradicted = boxes.reduce((sum, id) => sum + (unifiedView?.contradicted(id) ?? 0), 0)
+  const tech = [...new Set(rows.filter(row => row.app && row.boxId).flatMap(row => unifiedView?.boxInfo(row.boxId)?.tech ?? []))].slice(0, 8)
+  const names = new Set(tree.rootFiles?.names || [])
+  const links = [
+    ['AGENTS.md', 'CONTRIBUTING.md'].find(name => names.has(name)),
+    // A folder's sample names may come from subfolders, so only folders without subfolders can name a doc's path.
+    rows.filter(row => !row.children?.length).flatMap(row => (row.sample || []).filter(name => /(local-development|getting-started)/i.test(name))
+      .map(name => row.path + '/' + name))[0],
+    names.has('README.md') ? 'README.md' : undefined
+  ].filter(Boolean)
+  const glance = tree.glance
+  if (!glance && !contradicted && !tech.length && !links.length) return
+  const block = element('section', 'project-glance')
+  if (glance) {
+    block.append(element('p', 'glance-conclusion', glance.conclusion))
+    const points = element('ol', 'glance-points')
+    for (const point of glance.points || []) points.append(element('li', '', point))
+    block.append(points)
+  }
+  const chips = element('div', 'glance-chips')
+  for (const name of tech) chips.append(element('span', 'tree-chip', name))
+  if (contradicted) chips.append(element('span', 'tree-chip tree-chip-bad', `! ${contradicted} contradicted`))
+  if (chips.children.length) block.append(chips)
+  if (links.length) {
+    const quick = element('div', 'glance-links')
+    for (const file of links.slice(0, 3)) quick.append(button(file, () => openPosition({ file }), 'source'))
+    block.append(quick)
+  }
+  app.append(block)
+}
+
+function renderProjectTree() {
+  const snapshot = state.snapshot
+  if (state.projectTreeRequested !== snapshot.fingerprint) {
+    state.projectTreeRequested = snapshot.fingerprint
+    send('project-tree-request', { fingerprint: snapshot.fingerprint })
+  }
+  const tree = state.projectTree
+  if (!tree || tree.fingerprint !== snapshot.fingerprint) return
+  renderProjectGlance(tree)
+
+  const notice = element('div', 'project-tree-notice')
+  notice.setAttribute('role', 'status')
+  notice.append(element('span', 'tree-notice-text', treeNoticeText(tree.status || {})))
+  if (tree.status?.state === 'running') notice.append(button('Stop', () => send('project-tree-stop')))
+  else if (tree.status?.state === 'done') notice.append(button('Rewrite', () => send('project-tree-rewrite', { fingerprint: snapshot.fingerprint })))
+  app.append(notice)
+
+  const box = element('div', 'project-tree')
+  const isOpen = row => state.treeOpen.has(row.path) ? state.treeOpen.get(row.path) : !!row.open
+  const sentenceOf = row => tree.sentences?.[row.path]
+  function appendRow(parent, row, { go = true } = {}) {
+    const line = element('div', 'tree-row' + (row.test ? ' tree-row-test' : ''))
+    line.dataset.path = row.path
+    const open = isOpen(row)
+    const name = element('span', 'tree-name')
+    name.append(element('span', 'tree-twisty', open ? '▾' : '▸'))
+    if (row.boxKind) name.append(element('i', 'tree-dot tree-dot-' + row.boxKind))
+    name.append(element('span', 'tree-label-name', row.name))
+    if (row.chain) name.append(element('span', 'tree-chain', row.chain))
+    const sentence = sentenceOf(row)
+    const mean = element('span', 'tree-mean' + (!sentence || sentence.from === 'none' ? ' tree-none' : ''), sentence?.text ?? 'no description')
+    if (sentence?.sources?.length) {
+      mean.setAttribute('title', sentence.sources.join(' · ') + (sentence.readmeOutdated ? ' · the README looks out of date' : ''))
+    }
+    if (sentence?.readmeOutdated) mean.append(element('span', 'tree-code', 'code'))
+    const count = element('span', 'tree-count', row.routes ? `${row.routes} routes` : `${row.files} ${row.files === 1 ? 'file' : 'files'}`)
+    line.append(name, mean, count)
+    const bad = row.boxId ? unifiedView?.contradicted(row.boxId) ?? 0 : 0
+    if (bad > 0) line.append(element('span', 'tree-bad', `! ${bad} contradicted`))
+    if (go && row.boxId) {
+      line.append(button('Architecture ›', event => { event?.stopPropagation?.(); showNode(row.boxId) }, 'tree-go'))
+    } else if (go) {
+      line.append(button('Open ›', event => { event?.stopPropagation?.(); send('project-tree-open', { path: row.path }) }, 'tree-go'))
+    }
+    line.addEventListener('click', () => {
+      state.treeOpen.set(row.path, !isOpen(row))
+      paint()
+    })
+    parent.append(line)
+    if (!open) return
+    const shown = (row.sample || []).slice(0, 3)
+    const sources = (sentence?.sources || []).map(sourceLocation).filter(Boolean)
+    if (shown.length || sources.length) {
+      const files = element('div', 'tree-files')
+      for (const file of shown) files.append(element('span', 'tree-file', file))
+      if (row.files > shown.length) files.append(element('span', 'tree-file tree-more', `… ${row.files - shown.length} more files`))
+      for (const source of sources) files.append(locationButton(source))
+      parent.append(files)
+    }
+    if (row.children?.length) {
+      const kids = element('div', 'tree-kids')
+      for (const child of row.children) appendRow(kids, child)
+      parent.append(kids)
+    }
+  }
+  function paint() {
+    box.replaceChildren()
+    const apps = tree.rows.filter(row => row.app)
+    const supporting = tree.rows.filter(row => !row.app)
+    for (const row of apps) appendRow(box, row)
+    const root = tree.rootFiles?.count ? { path: 'root files', name: 'root files', files: tree.rootFiles.count, sample: [], children: [], open: false } : undefined
+    if (supporting.length || root || tree.dotFolders) box.append(element('div', 'tree-label', 'Supporting'))
+    for (const row of supporting) appendRow(box, row)
+    if (root) {
+      tree.sentences = { ...tree.sentences, [root.path]: { text: tree.rootFiles.names.join(', '), sources: [], from: 'files' } }
+      appendRow(box, root, { go: false })
+    }
+    if (tree.dotFolders) appendRow(box, tree.dotFolders, { go: false })
+  }
+  paint()
+  app.append(box)
+}
+
 function renderProject() {
   const snapshot = state.snapshot
   const overview = snapshot.overview
@@ -463,65 +609,15 @@ function renderProject() {
 
   const cited = new Set((snapshot.requirements || []).flatMap(requirement => requirement.evidence.map(locationLabel)))
   const facts = new Map()
-  const runtime = new Set()
   for (const edge of snapshot.edges) {
     if (edge.kind !== 'http' || !edge.method || !edge.route || !state.nodes.has(edge.source) || !state.nodes.has(edge.target)) continue
     const caller = ancestors(edge.source).find(node => node.kind === 'component')
     const handler = ancestors(edge.target).find(node => node.kind === 'component')
-    for (const node of [caller, handler]) if (node) runtime.add(node.id)
     const key = JSON.stringify([edge.method, edge.route, caller?.id, handler?.id])
     if (!facts.has(key) || cited.has(locationLabel(edge))) facts.set(key, { edge, caller, handler })
   }
 
-  const components = (state.children.get(null) || []).filter(node => node.overview)
-  // The map's box title comes first ("Customer app"), then the document's own title and module id.
-  function boxHeading(component) {
-    const source = component.overview.source?.file ?? component.overview.source
-    const folder = typeof source === 'string' && source.includes('/') ? source.slice(0, source.lastIndexOf('/')) : undefined
-    const info = unifiedView?.hasModel() ? unifiedView.boxInfo(component.id, folder) : undefined
-    const document = component.overview.title
-    if (!info) return { title: document, name: document, id: component.id }
-    const same = info.title.toLowerCase() === document.toLowerCase()
-    return { name: info.title, id: info.id,
-      title: info.title + (same ? '' : ' · ' + document) + (info.moduleId ? ` (${info.moduleId})` : '') }
-  }
-  function componentCards(items) {
-    const list = element('ul', 'guide-grid')
-    for (const component of items) {
-      const card = element('li', 'guide-card')
-      const heading = boxHeading(component)
-      card.append(
-        element('h3', '', heading.title),
-        element('p', '', component.overview.summary)
-      )
-      const highlights = (component.overview.highlights || []).filter(line => !/^(?:npm |pnpm |yarn |pip |uv |python )/.test(line))
-      if (highlights.length) {
-        const topics = element('ul', 'guide-topics')
-        for (const highlight of highlights) topics.append(element('li', '', highlight))
-        card.append(topics)
-      }
-      card.append(
-        locationButton(component.overview.source),
-        button('Explore ' + heading.name, () => showNode(heading.id)),
-      )
-      list.append(card)
-    }
-    return list
-  }
-
-  if (components.length) {
-    const section = element('section', 'guide-section')
-    section.append(element('h2', '', 'Component responsibilities'))
-    const primary = component => !runtime.size || runtime.has(component.id) || component.file?.endsWith('/package.json')
-    section.append(componentCards(components.filter(primary)))
-    const supporting = components.filter(component => !primary(component))
-    if (supporting.length) {
-      const details = element('details', 'guide-support')
-      details.append(element('summary', '', 'Supporting components'), componentCards(supporting))
-      section.append(details)
-    }
-    app.append(section)
-  }
+  renderProjectTree()
   if (!facts.size) return
 
   const flows = [...facts.values()].sort((a, b) => Number(cited.has(locationLabel(b.edge))) - Number(cited.has(locationLabel(a.edge))))
@@ -1284,6 +1380,11 @@ window.addEventListener('message', ({ data }) => {
     } else {
       updateSnapshot({ ...state.snapshot, focus: data.focus })
     }
+  } else if (data?.type === 'project-tree') {
+    // A tree built for an older snapshot must not replace the current one.
+    if (data.fingerprint !== state.snapshot?.fingerprint) return
+    state.projectTree = data
+    if (state.tab === 'overview') render()
   } else if (data?.type === 'system-building') {
     state.buildingSystem = !!data.active
     render()

@@ -2009,7 +2009,11 @@
     function boxInfo(id, folder) {
       if (!model || model.comparison) return undefined;
       const node = nodes.get(id) ?? (folder !== undefined ? boxForFolder(folder) : undefined);
-      return node ? { id: node.id, title: node.title, moduleId: docStructure?.byBox[node.id]?.catalog?.id } : undefined;
+      return node ? { id: node.id, title: node.title, moduleId: docStructure?.byBox[node.id]?.catalog?.id, tech: node.tech ?? [] } : undefined;
+    }
+    // How many documented claims about a box the code contradicts (0 when none or no document check ran).
+    function contradicted(boxId) {
+      return boxDocumentCounts[boxId]?.contradicted ?? 0;
     }
     // The box whose code lives in `folder`: the runtime box of that folder, else the deepest box whose files all sit in it.
     function boxForFolder(folder) {
@@ -2021,7 +2025,7 @@
         .sort((a, b) => depth(a) - depth(b) || b.files.length - a.files.length)[0];
     }
 
-    return { render, receive, selection: () => model?.comparison ? [] : [...picked], reveal, boxInfo,
+    return { render, receive, selection: () => model?.comparison ? [] : [...picked], reveal, boxInfo, contradicted,
       hasModel: () => !!model, isComparing: () => !!model?.comparison };
   }
 

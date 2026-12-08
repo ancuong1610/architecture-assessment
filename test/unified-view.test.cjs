@@ -1169,7 +1169,7 @@ test('a fresh map routes its ready message through the extension and uses the st
   assert.equal(tour.hidden, true);
 });
 
-test('Project cards name the map box first, and Explore opens that box on the repository level, not inside the old scope', async t => {
+test('Project tree rows open their map box with Architecture ›, on the repository level, not inside the old scope', async t => {
   const web = webview({ t, map: true });
   const { window, container, settled } = web;
   const backend = { ...box('box:@runtime/backend'), title: 'Backend service', source: 'runtime', kind: 'service' };
@@ -1181,10 +1181,7 @@ test('Project cards name the map box first, and Explore opens that box on the re
   send({ type: 'unified', model, analysisFingerprint: 'a', modelFingerprint: 'm',
     docStructure: { byBox: { 'box:@runtime/backend': { catalog: { id: 'MOD-B', name: 'CCT Backend', doc: 'd.md', line: 1 } } }, stepCounts: {} } });
   await settled();
-  // Real snapshots use their own ids ("box:backend"); the card is matched to the map box by its README folder.
-  send({ type: 'snapshot', snapshot: { project: 'p', nodes: [component('box:backend', 'CCT Backend',
-    { overview: { title: 'CCT Backend', summary: 'Summary.', source: { file: 'backend/README.md', line: 3 } } }),
-    component('Orphan', 'Notes')], edges: [] } });
+  send({ type: 'snapshot', snapshot: { project: 'p', fingerprint: 'fp', nodes: [], edges: [] } });
   // Open a scope first: this is what the old Explore wrongly kept.
   currentCard(container, 'Frame').querySelector('.unified-expand').dispatch('click');
   await settled();
@@ -1192,11 +1189,12 @@ test('Project cards name the map box first, and Explore opens that box on the re
   await settled();
   assert.match(container.querySelector('.unified-caption').textContent, /Inside Frame/, 'a scope is open before Explore');
   byText(container, 'Project').dispatch('click');
-  const headings = container.find('h3').map(item => item.textContent);
-  assert.ok(headings.includes('Backend service · CCT Backend (MOD-B)'), headings.join('|'));
-  assert.ok(headings.includes('Notes'), 'a card without a box keeps its document title');
-  assert.ok(byText(container, 'Explore Backend service') && byText(container, 'Explore Notes'));
-  byText(container, 'Explore Backend service').dispatch('click');
+  const row = { path: 'backend', name: 'backend', chain: null, files: 3, sample: [], children: [], test: false, open: true, depth: 0,
+    app: true, boxId: 'box:@runtime/backend', boxKind: 'service' };
+  send({ type: 'project-tree', fingerprint: 'fp', rows: [row], rootFiles: { names: [], count: 0 }, dotFolders: null,
+    sentences: { backend: { text: 'Serves the API', sources: [], from: 'model' } }, status: { state: 'no-engine', undescribed: 0 } });
+  assert.doesNotMatch(container.text, /Component responsibilities/);
+  byText(container, 'Architecture ›').dispatch('click');
   await settled();
   assert.ok(currentCard(container, 'box:@runtime/backend'), 'the repository level shows the box');
   assert.doesNotMatch(container.querySelector('.unified-caption').textContent, /Inside/);
