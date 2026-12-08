@@ -361,3 +361,41 @@ test('placeholderSentences prefers model role, then README first sentence, then 
   assert.deepEqual(result.b, { text: 'no description', sources: [], from: 'none' });
   assert.equal(result.c.from, 'model');
 });
+
+const tamper = async (setup, edit) => {
+  const file = path.join(setup.root, PROJECT_TREE_FILE);
+  const data = JSON.parse(await fs.readFile(file, 'utf8'));
+  edit(data);
+  await fs.writeFile(file, JSON.stringify(data));
+};
+
+test('explainProjectTree re-sends a cached entry whose source is not in the facts', async () => {
+  const setup = await treeSetup({ 'a/x.js': '' });
+  const { prompts, run } = stubEngine();
+  await explain(setup, run);
+  await tamper(setup, data => { data.folders.a.sources = ['made-up']; });
+  const result = await explain(setup, run);
+  assert.equal(prompts.length, 2);
+  assert.ok(prompts[1].includes('"path":"a"'));
+  assert.ok(!result.sentences.a.sources.includes('made-up'));
+});
+
+test('explainProjectTree re-sends a cached entry with 200-character text', async () => {
+  const setup = await treeSetup({ 'a/x.js': '' });
+  const { prompts, run } = stubEngine();
+  await explain(setup, run);
+  await tamper(setup, data => { data.folders.a.text = 'x'.repeat(200); });
+  const result = await explain(setup, run);
+  assert.equal(prompts.length, 2);
+  assert.notEqual(result.sentences.a.text, 'x'.repeat(200));
+});
+
+test('explainProjectTree drops a cached glance with a foreign source', async () => {
+  const setup = await treeSetup({ 'a/x.js': '' });
+  const { prompts, run } = stubEngine();
+  await explain(setup, run);
+  await tamper(setup, data => { data.glance.sources = ['made-up']; });
+  const result = await explain(setup, run);
+  assert.equal(prompts.length, 2);
+  assert.ok(!result.glance.sources.includes('made-up'));
+});

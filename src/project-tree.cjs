@@ -377,19 +377,25 @@ async function explainProjectTree(root, { rows, facts, glanceFacts: glance = [],
   const sentences = placeholderSentences(rows, facts);
   const folders = {};
   const todo = [];
-  for (const row of flatten(rows)) {
-    const entry = facts.get(row.path);
-    if (sentences[row.path].from === 'model' || !entry?.facts.length) continue;
-    const old = known[row.path];
-    if (!rewrite && old?.hash === entry.hash && typeof old.text === 'string') {
-      folders[row.path] = old;
-      sentences[row.path] = { text: old.text, sources: old.sources, from: 'ai', readmeOutdated: old.readmeOutdated === true };
-    } else todo.push({ path: row.path, facts: entry.facts, hash: entry.hash });
+  const candidates = flatten(rows).filter(row => sentences[row.path].from !== 'model' && facts.get(row.path)?.facts.length);
+  // Cached entries pass the same rules as fresh answers; an invalid one is a miss.
+  const reusable = rewrite ? { sentences: new Map() } : validateTreeAnswer({
+    folders: candidates.filter(row => known[row.path]?.hash === facts.get(row.path).hash && typeof known[row.path].readmeOutdated === 'boolean')
+      .map(row => ({ folder: row.path, sentence: known[row.path].text, sources: known[row.path].sources, readmeOutdated: known[row.path].readmeOutdated }))
+  }, new Map(candidates.map(row => [row.path, facts.get(row.path).facts])), []);
+  for (const row of candidates) {
+    const hit = reusable.sentences.get(row.path);
+    if (hit) {
+      folders[row.path] = { hash: facts.get(row.path).hash, ...hit };
+      sentences[row.path] = { ...hit, from: 'ai' };
+    } else todo.push({ path: row.path, facts: facts.get(row.path).facts, hash: facts.get(row.path).hash });
   }
   const send = todo.slice(0, FOLDER_CAP);
   const undescribed = todo.length - send.length;
   const glanceHash = glance.length ? hashOf(glance) : undefined;
-  let kept = !rewrite && glanceHash && cached?.glance?.hash === glanceHash && typeof cached.glance.conclusion === 'string' ? cached.glance : undefined;
+  const cachedGlance = !rewrite && glanceHash && cached?.glance?.hash === glanceHash ?
+    validateTreeAnswer({ glance: cached.glance }, new Map(), glance).glance : undefined;
+  let kept = cachedGlance && { hash: glanceHash, ...cachedGlance };
   if (send.length || (glanceHash && !kept)) {
     const fresh = {};
     let freshGlance;
