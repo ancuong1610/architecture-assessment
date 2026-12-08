@@ -547,7 +547,8 @@ function renderProjectTree() {
     const line = element('div', 'tree-row' + (row.test ? ' tree-row-test' : ''))
     line.dataset.path = row.path
     const open = isOpen(row)
-    const name = element('span', 'tree-name')
+    const name = element('button', 'tree-name tree-toggle')
+    name.type = 'button'
     name.append(element('span', 'tree-twisty', open ? '▾' : '▸'))
     if (row.boxKind) name.append(element('i', 'tree-dot tree-dot-' + row.boxKind))
     name.append(element('span', 'tree-label-name', row.name))
@@ -572,17 +573,11 @@ function renderProjectTree() {
       paint()
       lines.get(row.path)?.focus?.()
     }
-    line.setAttribute('tabindex', '0')
-    line.setAttribute('role', 'button')
-    if (row.children?.length) line.setAttribute('aria-expanded', String(open))
+    if (row.children?.length) name.setAttribute('aria-expanded', String(open))
+    // The whole row stays clickable for the mouse; the name button is the keyboard and screen-reader control.
     line.addEventListener('click', toggle)
-    line.addEventListener('keydown', event => {
-      // Keys on the inner Architecture / Open button keep their own meaning.
-      if (event.target !== line || (event.key !== 'Enter' && event.key !== ' ')) return
-      event.preventDefault()
-      toggle()
-    })
-    lines.set(row.path, line)
+    name.addEventListener('click', event => { event?.stopPropagation?.(); toggle() })
+    lines.set(row.path, name)
     parent.append(line)
     const appendKids = () => {
       if (!row.children?.length) return

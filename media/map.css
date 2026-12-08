@@ -445,6 +445,7 @@ summary {
 .tree-row { display: grid; grid-template-columns: minmax(150px, 220px) minmax(0, 1fr) auto auto auto; gap: 12px; align-items: center;
   padding: 4px 8px; border-radius: 6px; cursor: pointer; }
 .tree-row:hover, .tree-row:focus-within { background: var(--hover); }
+button.tree-name { border: 0; background: none; padding: 0; text-align: left; color: inherit; font: inherit; }
 .tree-name { white-space: nowrap; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .tree-twisty { display: inline-block; width: 14px; color: var(--quiet); }
 .tree-chain { margin-left: 6px; font-size: 10px; font-weight: 400; color: var(--quiet); }

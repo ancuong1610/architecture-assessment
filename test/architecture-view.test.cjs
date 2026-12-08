@@ -1049,21 +1049,23 @@ test('Project tab rows toggle, and sample files show only on rows the user opene
   assert.match(files.textContent, /… 163 more files/);
 });
 
-test('Project tab rows are keyboard operable', async () => {
+test('Project tab rows are keyboard operable through a real toggle button', async () => {
   const { app, receive } = await treeMount();
   receive(treeMessage());
   const row = () => treeRowOf(app, 'frontend');
-  assert.equal(row().attributes.tabindex, '0');
-  assert.equal(row().attributes.role, 'button');
-  assert.equal(row().attributes['aria-expanded'], 'true');
-  row().listeners.keydown({ key: 'Enter', target: row(), preventDefault() {} });
-  assert.equal(row().attributes['aria-expanded'], 'false');
+  const toggle = () => classOf(row(), 'tree-toggle');
+  assert.equal(row().attributes.role, undefined, 'the row is a plain container');
+  assert.equal(row().attributes.tabindex, undefined);
+  assert.equal(toggle().tagName, 'button');
+  assert.equal(toggle().attributes['aria-expanded'], 'true');
+  toggle().click();
+  assert.equal(toggle().attributes['aria-expanded'], 'false');
   assert.equal(treeRowOf(app, 'frontend/apps'), undefined);
-  row().listeners.keydown({ key: ' ', target: row(), preventDefault() {} });
-  assert.equal(row().attributes['aria-expanded'], 'true');
+  toggle().click();
+  assert.equal(toggle().attributes['aria-expanded'], 'true');
   assert.ok(treeRowOf(app, 'frontend/apps'));
-  row().listeners.keydown({ key: 'Enter', target: classOf(row(), 'tree-go'), preventDefault() {} });
-  assert.equal(row().attributes['aria-expanded'], 'true', 'keys on the inner button do not toggle');
+  assert.ok(classOf(row(), 'tree-go'), 'Architecture › stays a sibling control');
+  assert.equal(treeRowOf(app, 'tools').attributes['aria-expanded'], undefined);
 });
 
 test('a repeat project-tree message does not ask for the tree again', async () => {
