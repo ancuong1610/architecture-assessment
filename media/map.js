@@ -522,7 +522,14 @@ function renderProjectTree() {
     send('project-tree-request', { fingerprint: snapshot.fingerprint })
   }
   const tree = state.projectTree
-  if (!tree || tree.fingerprint !== snapshot.fingerprint) return
+  const current = tree && tree.fingerprint === snapshot.fingerprint
+  // The README summary stands in until an AI glance arrives; then the glance replaces it.
+  if (snapshot.overview && !(current && tree.glance)) {
+    const introduction = element('div', 'project-intro')
+    introduction.append(element('p', 'view-summary', snapshot.overview.summary), locationButton(snapshot.overview.source))
+    app.append(introduction)
+  }
+  if (!current) return
   renderProjectGlance(tree)
 
   const notice = element('div', 'project-tree-notice')
@@ -533,6 +540,7 @@ function renderProjectTree() {
   app.append(notice)
 
   const box = element('div', 'project-tree')
+  const lines = new Map()
   const isOpen = row => state.treeOpen.has(row.path) ? state.treeOpen.get(row.path) : !!row.open
   const sentenceOf = row => tree.sentences?.[row.path]
   function appendRow(parent, row, { go = true } = {}) {
@@ -559,12 +567,32 @@ function renderProjectTree() {
     } else if (go) {
       line.append(button('Open ›', event => { event?.stopPropagation?.(); send('project-tree-open', { path: row.path }) }, 'tree-go'))
     }
-    line.addEventListener('click', () => {
+    const toggle = () => {
       state.treeOpen.set(row.path, !isOpen(row))
       paint()
+      lines.get(row.path)?.focus?.()
+    }
+    line.setAttribute('tabindex', '0')
+    line.setAttribute('role', 'button')
+    if (row.children?.length) line.setAttribute('aria-expanded', String(open))
+    line.addEventListener('click', toggle)
+    line.addEventListener('keydown', event => {
+      // Keys on the inner Architecture / Open button keep their own meaning.
+      if (event.target !== line || (event.key !== 'Enter' && event.key !== ' ')) return
+      event.preventDefault()
+      toggle()
     })
+    lines.set(row.path, line)
     parent.append(line)
+    const appendKids = () => {
+      if (!row.children?.length) return
+      const kids = element('div', 'tree-kids')
+      for (const child of row.children) appendRow(kids, child)
+      parent.append(kids)
+    }
     if (!open) return
+    // Files and sources appear only on rows the user opened, not on rows open by default.
+    if (state.treeOpen.get(row.path) !== true) return appendKids()
     const shown = (row.sample || []).slice(0, 3)
     const sources = (sentence?.sources || []).map(sourceLocation).filter(Boolean)
     if (shown.length || sources.length) {
@@ -574,14 +602,11 @@ function renderProjectTree() {
       for (const source of sources) files.append(locationButton(source))
       parent.append(files)
     }
-    if (row.children?.length) {
-      const kids = element('div', 'tree-kids')
-      for (const child of row.children) appendRow(kids, child)
-      parent.append(kids)
-    }
+    appendKids()
   }
   function paint() {
     box.replaceChildren()
+    lines.clear()
     const apps = tree.rows.filter(row => row.app)
     const supporting = tree.rows.filter(row => !row.app)
     for (const row of apps) appendRow(box, row)
@@ -600,13 +625,6 @@ function renderProjectTree() {
 
 function renderProject() {
   const snapshot = state.snapshot
-  const overview = snapshot.overview
-  if (overview) {
-    const introduction = element('div', 'project-intro')
-    introduction.append(element('p', 'view-summary', overview.summary), locationButton(overview.source))
-    app.append(introduction)
-  }
-
   const cited = new Set((snapshot.requirements || []).flatMap(requirement => requirement.evidence.map(locationLabel)))
   const facts = new Map()
   for (const edge of snapshot.edges) {

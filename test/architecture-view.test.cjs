@@ -1034,18 +1034,53 @@ test('Project tab shows the done notice with Rewrite and the other states', asyn
   assert.equal(classOf(app, 'tree-notice-text').textContent, 'Stopped · No AI engine set up · showing README sentences');
 });
 
-test('Project tab rows toggle and show sample files', async () => {
+test('Project tab rows toggle, and sample files show only on rows the user opened', async () => {
   const { app, receive } = await treeMount();
   receive(treeMessage());
+  assert.ok(treeRowOf(app, 'frontend/apps'));
+  assert.equal(classOf(app, 'tree-files'), undefined, 'rows open by default show only child rows');
+  treeRowOf(app, 'frontend').click();
+  assert.equal(treeRowOf(app, 'frontend/apps'), undefined);
+  treeRowOf(app, 'frontend').click();
   assert.ok(treeRowOf(app, 'frontend/apps'));
   const files = classOf(app, 'tree-files');
   assert.match(files.textContent, /a\.ts/);
   assert.doesNotMatch(files.textContent, /d\.ts/);
   assert.match(files.textContent, /… 163 more files/);
-  treeRowOf(app, 'frontend').click();
+});
+
+test('Project tab rows are keyboard operable', async () => {
+  const { app, receive } = await treeMount();
+  receive(treeMessage());
+  const row = () => treeRowOf(app, 'frontend');
+  assert.equal(row().attributes.tabindex, '0');
+  assert.equal(row().attributes.role, 'button');
+  assert.equal(row().attributes['aria-expanded'], 'true');
+  row().listeners.keydown({ key: 'Enter', target: row(), preventDefault() {} });
+  assert.equal(row().attributes['aria-expanded'], 'false');
   assert.equal(treeRowOf(app, 'frontend/apps'), undefined);
-  treeRowOf(app, 'frontend').click();
+  row().listeners.keydown({ key: ' ', target: row(), preventDefault() {} });
+  assert.equal(row().attributes['aria-expanded'], 'true');
   assert.ok(treeRowOf(app, 'frontend/apps'));
+  row().listeners.keydown({ key: 'Enter', target: classOf(row(), 'tree-go'), preventDefault() {} });
+  assert.equal(row().attributes['aria-expanded'], 'true', 'keys on the inner button do not toggle');
+});
+
+test('a repeat project-tree message does not ask for the tree again', async () => {
+  const { receive, messages } = await treeMount();
+  receive(treeMessage());
+  receive(treeMessage({ status: { state: 'done', commit: '409f460', undescribed: 0 } }));
+  assert.equal(messages.filter(message => message.type === 'project-tree-request').length, 1);
+});
+
+test('the README summary shows until a glance arrives, then the glance replaces it', async () => {
+  const { app, receive } = await treeMount({ overview: { summary: 'README summary text.', source: { file: 'README.md', line: 1 } } });
+  assert.match(app.textContent, /README summary text\./);
+  receive(treeMessage());
+  assert.match(app.textContent, /README summary text\./);
+  receive(treeMessage({ glance: { conclusion: 'A travel shop.', points: [], sources: [] } }));
+  assert.doesNotMatch(app.textContent, /README summary text\./);
+  assert.match(app.textContent, /A travel shop\./);
 });
 
 test('Project tab hides nothing and keeps HTTP workflows', async () => {
@@ -1082,6 +1117,8 @@ test('Project tab shows route counts, contradicted badge and Architecture link',
 test('Project tab opened row links its README source and marks outdated READMEs', async () => {
   const { app, receive, messages } = await treeMount();
   receive(treeMessage());
+  treeRowOf(app, 'frontend').click();
+  treeRowOf(app, 'frontend').click();
   const link = all(classOf(app, 'tree-files')).find(node => node.tagName === 'button' && node.textContent === 'frontend/README.md:3');
   assert.ok(link);
   link.click();

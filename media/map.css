@@ -453,8 +453,8 @@ summary {
 .tree-code { margin-left: 6px; padding: 0 5px; border: 1px solid var(--rule); border-radius: 999px; font-size: 9px; color: var(--quiet); }
 .tree-count { color: var(--quiet); font-size: 11px; white-space: nowrap; }
 .tree-bad { font-size: 11px; white-space: nowrap; }
-.tree-go { visibility: hidden; border: 0; background: none; padding: 0; color: var(--accent); font-size: 11px; white-space: nowrap; }
-.tree-row:hover .tree-go, .tree-row:focus-within .tree-go, .tree-go:focus-visible { visibility: visible; }
+.tree-go { opacity: 0; border: 0; background: none; padding: 0; color: var(--accent); font-size: 11px; white-space: nowrap; }
+.tree-row:hover .tree-go, .tree-row:focus-within .tree-go, .tree-go:focus-visible { opacity: 1; }
 .tree-kids { margin-left: 22px; padding-left: 6px; border-left: 1px solid var(--rule); }
 .tree-files { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0 0 4px 36px; color: var(--quiet); font-size: 11px; }
 .tree-row-test .tree-name, .tree-row-test .tree-mean { color: var(--quiet); }
