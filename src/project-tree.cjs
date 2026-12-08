@@ -122,4 +122,67 @@ function buildFolderTree(files, { openDepth = 2 } = {}) {
   };
 }
 
-module.exports = { listWorkspaceFiles, buildFolderTree };
+const RUNTIME = 'box:@runtime/';
+const ROUTE_LIST = 10;
+
+function parentIndex(model) {
+  const byId = new Map((model?.nodes ?? []).map(node => [node.id, node]));
+  const parents = new Map();
+  for (const node of byId.values()) for (const child of node.children ?? []) parents.set(child, node.id);
+  return { byId, parents };
+}
+
+function depthOf(index, node) {
+  let depth = 0;
+  for (let current = node; current; current = index.byId.get(index.parents.get(current.id))) depth++;
+  return depth;
+}
+
+// The box whose code lives in `folder`: the runtime box of that folder, else the shallowest box whose files all sit in it.
+function boxForFolder(model, folder, index = parentIndex(model)) {
+  const runtime = index.byId.get(RUNTIME + folder);
+  if (runtime) return runtime;
+  const inside = file => folder === '.' || file.startsWith(folder + '/');
+  return [...index.byId.values()]
+    .filter(node => !node.id.includes('/@') && node.code?.length && node.code.every(inside))
+    .sort((a, b) => depthOf(index, a) - depthOf(index, b) || b.code.length - a.code.length)[0];
+}
+
+const firstSentence = text => (String(text ?? '').trim().match(/^.*?[.!?](?=\s|$)/s)?.[0] ?? String(text ?? '').trim()) || undefined;
+
+function isRuntime(index, node) {
+  for (let current = node; current; current = index.byId.get(index.parents.get(current.id))) {
+    if (current.id.startsWith(RUNTIME)) return true;
+  }
+  return false;
+}
+
+function annotateRow(row, { model, index, edges }, skipBox) {
+  const box = skipBox ? undefined : boxForFolder(model, row.path, index);
+  if (box) {
+    row.boxId = box.id;
+    row.boxTitle = box.title;
+    row.boxKind = box.kind;
+    const role = firstSentence(box.role);
+    if (role) row.role = role;
+  }
+  row.app = box ? isRuntime(index, box) : false;
+  const inside = edge => typeof edge.handlerFile === 'string' && edge.handlerFile.startsWith(row.path + '/');
+  const distinct = [...new Set(edges.filter(inside).map(edge => `${String(edge.method).toUpperCase()} ${edge.route}`))].sort();
+  if (distinct.length) {
+    row.routes = distinct.length;
+    row.routeList = distinct.slice(0, ROUTE_LIST);
+  }
+  for (const child of row.children ?? []) annotateRow(child, { model, index, edges }, false);
+  return row;
+}
+
+function annotateTree(tree, { model, httpEdges = [] } = {}) {
+  const context = { model, index: parentIndex(model), edges: httpEdges };
+  for (const row of tree.rows) annotateRow(row, context, false);
+  // The dot-folder row's path is a display string, so it never matches a box.
+  if (tree.dotFolders) annotateRow(tree.dotFolders, context, true);
+  return tree;
+}
+
+module.exports = { listWorkspaceFiles, buildFolderTree, boxForFolder, annotateTree };

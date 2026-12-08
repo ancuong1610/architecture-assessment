@@ -6,7 +6,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { buildFolderTree, listWorkspaceFiles } = require('../src/project-tree.cjs');
+const { annotateTree, boxForFolder, buildFolderTree, listWorkspaceFiles } = require('../src/project-tree.cjs');
 
 const find = (rows, name) => rows.find(row => row.name === name);
 
@@ -88,4 +88,77 @@ test('listWorkspaceFiles falls back to a directory walk outside Git', async t =>
   await fs.writeFile(path.join(dir, 'a/x.js'), 'x');
   await fs.writeFile(path.join(dir, 'r.md'), 'x');
   assert.deepEqual(await listWorkspaceFiles(dir), ['a/x.js', 'r.md']);
+});
+
+const node = (id, extra = {}) => ({ id, kind: 'module', title: id, role: '', code: [], children: [], ...extra });
+const modelOf = (...nodes) => ({ nodes, edges: [], meta: {} });
+
+test('boxForFolder prefers the runtime box', () => {
+  const model = modelOf(node('box:@runtime/frontend/apps/customer', { kind: 'app' }),
+    node('box:frontend/apps/customer/app', { code: ['frontend/apps/customer/app/page.tsx'] }));
+  assert.equal(boxForFolder(model, 'frontend/apps/customer').id, 'box:@runtime/frontend/apps/customer');
+});
+
+test('boxForFolder ignores synthetic boxes', () => {
+  const model = modelOf(node('box:backend/@config', { code: ['backend/pyproject.toml'] }));
+  assert.equal(boxForFolder(model, 'backend'), undefined);
+});
+
+test('boxForFolder picks the shallowest box inside the folder', () => {
+  const model = modelOf(node('box:a', { children: ['box:a/b'], code: ['a/b/x.js', 'a/y.js'] }),
+    node('box:a/b', { code: ['a/b/x.js'] }));
+  assert.equal(boxForFolder(model, 'a').id, 'box:a');
+});
+
+const edge = (method, route, handlerFile) => ({ method, route, handlerFile });
+
+test('annotateTree counts routes by handler file', () => {
+  const tree = buildFolderTree(['backend/src/cct/api/a.py', 'backend/src/cct/core/b.py', 'docs/x.md']);
+  annotateTree(tree, { model: modelOf(), httpEdges: [edge('get', '/a', 'backend/src/cct/api/a.py'),
+    edge('GET', '/a', 'backend/src/cct/api/a.py'), edge('post', '/b', 'backend/src/cct/api/c.py')] });
+  const cct = find(tree.rows, 'cct');
+  assert.equal(find(cct.children, 'api').routes, 2);
+  assert.deepEqual(find(cct.children, 'api').routeList, ['GET /a', 'POST /b']);
+  assert.equal(find(cct.children, 'core').routes, undefined);
+  assert.equal(find(tree.rows, 'docs').routes, undefined);
+  assert.equal(cct.routes, 2);
+});
+
+test('annotateTree caps the route list at ten sorted entries', () => {
+  const tree = buildFolderTree(['api/a.py']);
+  const httpEdges = Array.from({ length: 12 }, (_, i) => edge('get', '/r' + String(i).padStart(2, '0'), 'api/a.py'));
+  annotateTree(tree, { model: modelOf(), httpEdges });
+  assert.equal(tree.rows[0].routes, 12);
+  assert.equal(tree.rows[0].routeList.length, 10);
+  assert.equal(tree.rows[0].routeList[0], 'GET /r00');
+});
+
+test('annotateTree marks app rows and records the box kind', () => {
+  const tree = buildFolderTree(['frontend/apps/customer/app/page.tsx', 'frontend/apps/customer/lib/u.ts', 'docs/x.md']);
+  const model = modelOf(node('box:@runtime/frontend/apps/customer', { kind: 'app', children: ['box:frontend/apps/customer/app'] }),
+    node('box:frontend/apps/customer/app', { kind: 'module', code: ['frontend/apps/customer/app/page.tsx'] }));
+  annotateTree(tree, { model, httpEdges: [] });
+  const customer = find(tree.rows, 'customer');
+  assert.equal(customer.app, true);
+  assert.equal(customer.boxKind, 'app');
+  const app = find(customer.children, 'app');
+  assert.equal(app.app, true);
+  assert.equal(app.boxKind, 'module');
+  assert.equal(find(tree.rows, 'docs').app, false);
+  assert.equal(find(tree.rows, 'docs').boxId, undefined);
+});
+
+test('annotateTree takes the first sentence of the role', () => {
+  const tree = buildFolderTree(['a/x.js']);
+  const result = annotateTree(tree, { model: modelOf(node('box:a', { title: 'A', role: 'A. B.', code: ['a/x.js'] })), httpEdges: [] });
+  assert.equal(result, tree);
+  assert.equal(tree.rows[0].role, 'A.');
+  assert.equal(tree.rows[0].boxTitle, 'A');
+});
+
+test('annotateTree leaves the dot-folder row without a box', () => {
+  const tree = buildFolderTree(['.github/w.yml', 'a/x.js']);
+  annotateTree(tree, { model: modelOf(node('box:@runtime/.github')), httpEdges: [] });
+  assert.equal(tree.dotFolders.boxId, undefined);
+  assert.equal(tree.dotFolders.app, false);
 });
