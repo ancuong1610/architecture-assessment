@@ -86,6 +86,23 @@ test('Project tree stop aborts the run and posts stopped; failures post failed w
   assert.ok(failed.posts.at(-1).rows.length);
 });
 
+test('Stop while a newer run is still preparing leaves that run alone', async t => {
+  const { host, posts } = await setup(t);
+  const pending = host.receive({ type: 'project-tree-request', fingerprint: 'f1' });
+  await host.receive({ type: 'project-tree-stop' });
+  await pending;
+  assert.ok(posts.every(post => post.status.state !== 'stopped'));
+  assert.equal(posts.at(-1).status.state, 'done');
+});
+
+test('explanations still show when the cache cannot be written', async t => {
+  const { host, posts, root } = await setup(t);
+  await fs.mkdir(path.join(root, '.architecture-assessment/explanations/project-tree.json'), { recursive: true });
+  await host.receive({ type: 'project-tree-request', fingerprint: 'f1' });
+  assert.equal(posts.at(-1).status.state, 'done');
+  assert.equal(posts.at(-1).sentences.src.from, 'ai');
+});
+
 test('project-tree-open rejects paths outside the workspace', async t => {
   const { host, root, revealed } = await setup(t);
   await host.receive({ type: 'project-tree-request', fingerprint: 'f1' });

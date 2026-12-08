@@ -98,7 +98,7 @@ function createProjectTreeHost({ root, post, snapshot, engine, run, loadModel = 
       case 'project-tree-rewrite':
         return request(true);
       case 'project-tree-stop':
-        if (record && ['preparing', 'running'].includes(record.state)) {
+        if (record?.state === 'running') {
           const entry = record;
           entry.controller.abort();
           publish(entry, 'stopped');

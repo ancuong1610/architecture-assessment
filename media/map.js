@@ -128,7 +128,7 @@ let unifiedImport = false
 let unifiedTourSeen = remembered.unifiedTourSeen === true
 let unifiedLegendOpen = typeof remembered.unifiedLegendOpen === 'boolean' ? remembered.unifiedLegendOpen : undefined
 const unifiedView = typeof createUnifiedView === 'function' ? createUnifiedView({
-  send, redraw: () => { if (state.tab === 'architecture') render() }, tourSeen: unifiedTourSeen ? true : null,
+  send, redraw: () => { if (state.tab === 'architecture' || state.tab === 'overview') render() }, tourSeen: unifiedTourSeen ? true : null,
   rememberTour: () => {
     unifiedTourSeen = true
     persist()
@@ -466,7 +466,7 @@ function treeNoticeText(status) {
     case 'running': case 'preparing': text = '✦ AI is writing explanations from the scanned README, docs and code…'; break
     case 'done': text = TREE_NOTICES.done(status.commit ?? 'unknown'); break
     case 'failed': text = `AI explanations failed: ${status.message ?? 'unknown error'} · showing README sentences`; break
-    case 'stopped': text = 'Stopped · ' + TREE_NOTICES['no-engine']; break
+    case 'stopped': text = 'Stopped · showing README sentences'; break
     default: text = TREE_NOTICES['no-engine']
   }
   return status.undescribed > 0 ? `${text} · ${status.undescribed} folders not described yet` : text
@@ -486,14 +486,7 @@ function renderProjectGlance(tree) {
   const boxes = [...new Set(rows.map(row => row.boxId).filter(Boolean))]
   const contradicted = boxes.reduce((sum, id) => sum + (unifiedView?.contradicted(id) ?? 0), 0)
   const tech = [...new Set(rows.filter(row => row.app && row.boxId).flatMap(row => unifiedView?.boxInfo(row.boxId)?.tech ?? []))].slice(0, 8)
-  const names = new Set(tree.rootFiles?.names || [])
-  const links = [
-    ['AGENTS.md', 'CONTRIBUTING.md'].find(name => names.has(name)),
-    // A folder's sample names may come from subfolders, so only folders without subfolders can name a doc's path.
-    rows.filter(row => !row.children?.length).flatMap(row => (row.sample || []).filter(name => /(local-development|getting-started)/i.test(name))
-      .map(name => row.path + '/' + name))[0],
-    names.has('README.md') ? 'README.md' : undefined
-  ].filter(Boolean)
+  const links = tree.quickLinks || []
   const glance = tree.glance
   if (!glance && !contradicted && !tech.length && !links.length) return
   const block = element('section', 'project-glance')
@@ -537,11 +530,13 @@ function renderProjectTree() {
   notice.append(element('span', 'tree-notice-text', treeNoticeText(tree.status || {})))
   if (tree.status?.state === 'running') notice.append(button('Stop', () => send('project-tree-stop')))
   else if (tree.status?.state === 'done') notice.append(button('Rewrite', () => send('project-tree-rewrite', { fingerprint: snapshot.fingerprint })))
+  else if (['stopped', 'failed'].includes(tree.status?.state)) notice.append(button('Retry', () => send('project-tree-request', { fingerprint: snapshot.fingerprint })))
   app.append(notice)
 
   const box = element('div', 'project-tree')
   const lines = new Map()
-  const isOpen = row => state.treeOpen.has(row.path) ? state.treeOpen.get(row.path) : !!row.open
+  // A folder without subfolders starts closed, so its first click shows its files.
+  const isOpen = row => state.treeOpen.has(row.path) ? state.treeOpen.get(row.path) : !!row.open && !!row.children?.length
   const sentenceOf = row => tree.sentences?.[row.path]
   function appendRow(parent, row, { go = true } = {}) {
     const line = element('div', 'tree-row' + (row.test ? ' tree-row-test' : ''))
@@ -559,7 +554,9 @@ function renderProjectTree() {
       mean.setAttribute('title', sentence.sources.join(' · ') + (sentence.readmeOutdated ? ' · the README looks out of date' : ''))
     }
     if (sentence?.readmeOutdated) mean.append(element('span', 'tree-code', 'code'))
-    const count = element('span', 'tree-count', row.routes ? `${row.routes} routes` : `${row.files} ${row.files === 1 ? 'file' : 'files'}`)
+    // Routes show on the folder that handles them; its parents keep their file counts.
+    const showRoutes = row.routes && !(row.children ?? []).some(child => child.routes === row.routes)
+    const count = element('span', 'tree-count', showRoutes ? `${row.routes} routes` : `${row.files} ${row.files === 1 ? 'file' : 'files'}`)
     line.append(name, mean, count)
     const bad = row.boxId ? unifiedView?.contradicted(row.boxId) ?? 0 : 0
     if (bad > 0) line.append(element('span', 'tree-bad', `! ${bad} contradicted`))

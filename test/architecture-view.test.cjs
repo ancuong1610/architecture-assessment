@@ -984,7 +984,7 @@ const treeApi = treeRow('backend', { files: 153, app: true, routes: 59, boxId: '
 const treeDocs = treeRow('docs', { files: 281, sample: ['README.md'] });
 const treeTools = treeRow('tools', { files: 12 });
 const treeMessage = (extra = {}) => ({ type: 'project-tree', fingerprint: 'revision', rows: [treeFrontend, treeApi, treeDocs, treeTools],
-  rootFiles: { names: ['README.md', 'AGENTS.md'], count: 9 },
+  rootFiles: { names: ['README.md', 'AGENTS.md'], count: 9 }, quickLinks: ['AGENTS.md', 'README.md'],
   dotFolders: { path: '.agents · .github', name: '.agents · .github', chain: null, files: 44, sample: [], children: [], test: false, open: false, depth: 0 },
   sentences: {
     frontend: { text: 'Two web apps', sources: ['readme:frontend/README.md:3'], from: 'readme' },
@@ -1031,7 +1031,47 @@ test('Project tab shows the done notice with Rewrite and the other states', asyn
   receive(treeMessage({ status: { state: 'failed', message: 'boom', undescribed: 0 } }));
   assert.equal(classOf(app, 'tree-notice-text').textContent, 'AI explanations failed: boom · showing README sentences');
   receive(treeMessage({ status: { state: 'stopped', undescribed: 0 } }));
-  assert.equal(classOf(app, 'tree-notice-text').textContent, 'Stopped · No AI engine set up · showing README sentences');
+  assert.equal(classOf(app, 'tree-notice-text').textContent, 'Stopped · showing README sentences');
+});
+
+test('Project tab offers Retry after a stop or a failure', async () => {
+  const { receive, messages, btn } = await treeMount();
+  for (const status of [{ state: 'stopped', undescribed: 0 }, { state: 'failed', message: 'boom', undescribed: 0 }]) {
+    receive(treeMessage({ status }));
+    btn('Retry').click();
+    assert.deepEqual(messages.at(-1), { type: 'project-tree-request', fingerprint: 'revision' });
+  }
+});
+
+test('Project tab redraws badges when the map data arrives after the tree', async () => {
+  const { app, receive } = await treeMount();
+  receive(treeMessage());
+  assert.doesNotMatch(treeRowOf(app, 'backend').textContent, /contradicted/);
+  receive({ type: 'unified', model: { contradicted: { 'box:@runtime/api': 2 } } });
+  assert.match(treeRowOf(app, 'backend').textContent, /! 2 contradicted/);
+});
+
+test('Project tab: one click on a folder without subfolders shows its files', async () => {
+  const { app, receive } = await treeMount();
+  receive(treeMessage());
+  assert.equal(classOf(classOf(treeRowOf(app, 'docs'), 'tree-toggle'), 'tree-twisty').textContent, '▸');
+  treeRowOf(app, 'docs').click();
+  assert.match(classOf(app, 'tree-files').textContent, /README\.md/);
+});
+
+test('Project tab shows routes only on the folder that handles them', async () => {
+  const { app, receive } = await treeMount();
+  const api = treeRow('backend/api', { files: 8, routes: 59 });
+  receive(treeMessage({ rows: [{ ...treeApi, chain: null, children: [api] }, treeDocs] }));
+  assert.equal(classOf(treeRowOf(app, 'backend'), 'tree-count').textContent, '153 files');
+  assert.equal(classOf(treeRowOf(app, 'backend/api'), 'tree-count').textContent, '59 routes');
+});
+
+test('Project tab quick links come from the tree, not the shortened root list', async () => {
+  const { app, receive } = await treeMount();
+  receive(treeMessage({ rootFiles: { names: ['.a', '.b', 'AGENTS.md', 'CLAUDE.md'], count: 9 }, quickLinks: ['AGENTS.md', 'docs/run/local-development.md', 'README.md'] }));
+  const links = all(classOf(app, 'glance-links')).filter(node => node.tagName === 'button').map(node => node.textContent);
+  assert.deepEqual(links, ['AGENTS.md', 'docs/run/local-development.md', 'README.md']);
 });
 
 test('Project tab rows toggle, and sample files show only on rows the user opened', async () => {

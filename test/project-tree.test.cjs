@@ -40,6 +40,12 @@ test('buildFolderTree puts root files in one row', () => {
   assert.equal(buildFolderTree(['LICENSE', 'README.md', 'package.json']).rootFiles.count, 3);
 });
 
+test('buildFolderTree finds quick links among all files', () => {
+  const tree = buildFolderTree(['.a', '.b', 'AGENTS.md', 'CLAUDE.md', 'LICENSE', 'README.md', 'docs/run/local-development.md', 'docs/run/x.md', 'docs/y.md']);
+  assert.deepEqual(tree.quickLinks, ['AGENTS.md', 'docs/run/local-development.md', 'README.md']);
+  assert.deepEqual(buildFolderTree(['src/a.js']).quickLinks, []);
+});
+
 test('buildFolderTree groups dot-folders', () => {
   const { rows, dotFolders } = buildFolderTree(['.github/x', '.agents/y', '.vscode/z', 'src/a.js']);
   assert.ok(rows.every(row => !row.name.startsWith('.')));
@@ -104,10 +110,19 @@ test('boxForFolder ignores synthetic boxes', () => {
   assert.equal(boxForFolder(model, 'backend'), undefined);
 });
 
-test('boxForFolder picks the shallowest box inside the folder', () => {
+test('boxForFolder picks the box with the same path', () => {
   const model = modelOf(node('box:a', { children: ['box:a/b'], code: ['a/b/x.js', 'a/y.js'] }),
     node('box:a/b', { code: ['a/b/x.js'] }));
   assert.equal(boxForFolder(model, 'a').id, 'box:a');
+  assert.equal(boxForFolder(model, 'a/b').id, 'box:a/b');
+});
+
+test('boxForFolder never borrows a box from a subfolder', () => {
+  const model = modelOf(node('box:@runtime/frontend/apps/staff', { kind: 'app', code: ['frontend/apps/staff/x.ts'] }),
+    node('box:backend/src/cct/resource_management', { code: ['backend/src/cct/resource_management/x.py'] }));
+  assert.equal(boxForFolder(model, 'frontend'), undefined);
+  assert.equal(boxForFolder(model, 'frontend/apps'), undefined);
+  assert.equal(boxForFolder(model, 'backend/src/cct'), undefined);
 });
 
 const edge = (method, route, handlerFile) => ({ method, route, handlerFile });
@@ -146,6 +161,16 @@ test('annotateTree marks app rows and records the box kind', () => {
   assert.equal(app.boxKind, 'module');
   assert.equal(find(tree.rows, 'docs').app, false);
   assert.equal(find(tree.rows, 'docs').boxId, undefined);
+});
+
+test('annotateTree marks a folder that holds an app as an app row', () => {
+  const tree = buildFolderTree(['frontend/apps/staff/x.ts', 'frontend/apps/customer/y.ts', 'frontend/packages/ui/z.ts', 'frontend/packages/api/w.ts']);
+  const model = modelOf(node('box:@runtime/frontend/apps/staff', { kind: 'app' }), node('box:@runtime/frontend/apps/customer', { kind: 'app' }));
+  annotateTree(tree, { model, httpEdges: [] });
+  const frontend = find(tree.rows, 'frontend');
+  assert.equal(frontend.app, true);
+  assert.equal(frontend.boxId, undefined);
+  assert.equal(find(frontend.children, 'packages').app, false);
 });
 
 test('annotateTree takes the first sentence of the role', () => {
@@ -231,7 +256,7 @@ test('validateTreeAnswer keeps the glance only when it is grounded', () => {
   const good = { folders: [], glance: { conclusion: 'One app.', points: ['p'], sources: ['unit:box:a'] } };
   assert.equal(validateTreeAnswer(good, new Map(), glance).glance.conclusion, 'One app.');
   assert.equal(validateTreeAnswer({ folders: [], glance: { ...good.glance, sources: ['nope'] } }, new Map(), glance).glance, undefined);
-  assert.equal(validateTreeAnswer({ folders: [], glance: { ...good.glance, points: ['1', '2', '3', '4'] } }, new Map(), glance).glance, undefined);
+  assert.deepEqual(validateTreeAnswer({ folders: [], glance: { ...good.glance, points: ['1', '2', '3', '4'] } }, new Map(), glance).glance.points, ['1', '2', '3']);
   assert.equal(validateTreeAnswer({ folders: [], glance: { ...good.glance, conclusion: ' ' } }, new Map(), glance).glance, undefined);
 });
 
@@ -241,6 +266,11 @@ test('validateTreeAnswer holds the glance to 120 characters', () => {
   assert.equal(validateTreeAnswer({ folders: [], glance: { ...base, conclusion: 'x'.repeat(121) } }, new Map(), glance).glance, undefined);
   const kept = validateTreeAnswer({ folders: [], glance: { ...base, points: ['1', 'x'.repeat(121), 'x'.repeat(120)] } }, new Map(), glance).glance;
   assert.deepEqual(kept.points, ['1', 'x'.repeat(120)]);
+});
+
+test('treePrompt states the length limit for the glance', () => {
+  const prompt = treePrompt({ folders: [], glance: [{ id: 'unit:box:a', kind: 'unit', text: 'A' }] });
+  assert.match(prompt, /conclusion sentence and up to 3 short points, each at most 120 characters/);
 });
 
 test('treePrompt keeps folder names as data', () => {
@@ -319,6 +349,18 @@ test('explainProjectTree regenerates only changed folders', async () => {
   assert.ok(!prompts[1].includes('"path":"a"'));
 });
 
+test('explainProjectTree spends the cap on shallow folders first', async () => {
+  const files = { 'a/f.js': '', 'b/f.js': '' };
+  for (let index = 0; index < 45; index++) files[`a/s${String(index).padStart(2, '0')}/f.js`] = '';
+  const setup = await treeSetup(files);
+  const { prompts, run } = stubEngine();
+  const result = await explain(setup, run);
+  const sent = prompts.flatMap(prompt => JSON.parse(prompt.split('\n').find(line => line.startsWith('{'))).folders).map(folder => folder.path);
+  assert.ok(sent.includes('a') && sent.includes('b'));
+  assert.equal(result.sentences.b.from, 'ai');
+  assert.equal(result.undescribed, 7);
+});
+
 test('explainProjectTree caps at 40 folders', async () => {
   const files = {};
   for (let index = 0; index < 45; index++) files[`d${String(index).padStart(2, '0')}/f.js`] = '';
@@ -360,6 +402,14 @@ test('placeholderSentences prefers model role, then README first sentence, then 
   assert.equal(result.a.text, 'The A part.');
   assert.deepEqual(result.b, { text: 'no description', sources: [], from: 'none' });
   assert.equal(result.c.from, 'model');
+});
+
+test('placeholderSentences marks a clipped README sentence with an ellipsis', async () => {
+  const setup = await treeSetup({ 'a/README.md': '# A\n\n' + 'word '.repeat(40) + '\n', 'a/x.js': '' });
+  const text = placeholderSentences(setup.rows, setup.facts).a.text;
+  assert.ok([...text].length <= 120);
+  assert.ok(text.endsWith('…'));
+  assert.ok(!/\s…$/.test(text));
 });
 
 const tamper = async (setup, edit) => {
