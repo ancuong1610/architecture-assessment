@@ -654,4 +654,4 @@ function attachDocStructure(unified, structure, analysis, siteKinds) {
 }
 
 module.exports = { createDocStructureLoader, attachDocStructure, commonFolder, localInventory, gitInventory,
-  readmeParagraph, markdownLines, OVERVIEW_READMES };
+  readmeParagraph, readmeNames, markdownLines, OVERVIEW_READMES };
