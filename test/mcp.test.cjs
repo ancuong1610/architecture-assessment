@@ -886,6 +886,34 @@ test('an agent reads the facts on screen and posts an explanation with an ELI5',
   await server.close();
 });
 
+test('post_explanation accepts steps over known boxes and facts and rejects too many or too long ones', async t => {
+  const { root } = await unifiedWorkspace(t);
+  const server = client(t, root);
+  const { analysisFingerprint, modelFingerprint } = await server.call('get_overview');
+  const fingerprint = { analysisFingerprint, modelFingerprint };
+  const key = levelKey(fingerprint, {});
+  await writeExplainRequest(root, { key, fingerprint, level: { title: 'Level 0', caption: 'Systems' },
+    facts: [{ id: 'f1', kind: 'shape', text: 'Five boxes.', refs: [] }, { id: 'f2', kind: 'proof', text: 'Two tests.', refs: [] }],
+    boxes: [{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }] });
+  await server.call('get_level_facts', { key });
+  const eli5 = [{ text: 'Plain.', refs: ['f1'] }];
+  const step = { text: 'A calls B.', boxes: ['a', 'b'], refs: ['f1', 'f2'] };
+  const posted = await server.call('post_explanation', { key, eli5, steps: [step,
+    { text: 'Ghost box.', boxes: ['ghost'], refs: ['f1'] }, { text: 'Ghost fact.', boxes: ['a'], refs: ['f9'] }] });
+  assert.deepEqual({ kept: posted.kept, dropped: posted.dropped }, { kept: 2, dropped: 2 });
+  const saved = JSON.parse(fs.readFileSync(path.join(root, EXPLANATION_DIR, key + '.json'), 'utf8'));
+  assert.deepEqual(saved.steps, [{ ...step, ai: true }]);
+  const nine = await server.call('post_explanation', { key, eli5, steps: Array.from({ length: 9 }, () => step) }, true);
+  assert.match(nine.error, /Invalid argument: steps/);
+  const long = await server.call('post_explanation', { key, eli5, steps: [{ ...step, text: 'x'.repeat(241) }] }, true);
+  assert.match(long.error, /Invalid argument: steps/);
+  const wide = await server.call('post_explanation', { key, eli5, steps: [{ ...step, boxes: ['a', 'a', 'a', 'a', 'a', 'a', 'a'] }] }, true);
+  assert.match(wide.error, /Invalid argument: steps/);
+  const plain = await server.call('post_explanation', { key, eli5 });
+  assert.equal(plain.kept, 1);
+  await server.close();
+});
+
 test('posting an explanation needs the facts first, the same key, a current map and a grounded ELI5', async t => {
   const { root, write } = await unifiedWorkspace(t);
   const server = client(t, root);

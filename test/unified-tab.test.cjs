@@ -699,6 +699,7 @@ test('explain asks for consent with the fact count, runs the engine without sour
   assert.deepEqual(explained[0].sentences.map(sentence => sentence.text), ['The API is the entry.']);
   assert.deepEqual(explained[0].names, []);
   assert.equal(explained[0].dropped, 2);
+  assert.match(explained[0].requestKey, /^[a-f0-9]{64}$/);
   assert.equal(explained[0].key, JSON.stringify([null, null, []]));
   assert.ok(explained[0].facts.length > 0 && explained[0].facts.every(fact => /^f\d+$/.test(fact.id)));
   assert.deepEqual(messages.filter(message => message.type === 'unified-explain-status').map(message => message.state), ['running-cli', 'idle']);
@@ -881,6 +882,7 @@ test('with a connected agent, explain asks the agent, shows who is working and s
   const key = levelKey({ analysisFingerprint, modelFingerprint }, { expanded: [] });
   assert.match(asked[0].packet, new RegExp(`get_level_facts.*${key}`, 's'));
   assert.match(asked[0].packet, /post_explanation/);
+  assert.match(asked[0].packet, /up to 8 steps.*1-6 box IDs.*fact IDs/s);
   const request = await readExplainRequest(root, key);
   assert.ok(request.facts.length > 0);
   const states = messages.filter(message => message.type === 'unified-explain-status');
@@ -889,6 +891,8 @@ test('with a connected agent, explain asks the agent, shows who is working and s
   assert.equal(typeof states[0].startedAt, 'number');
   const reply = messages.find(message => message.type === 'unified-explain');
   assert.equal(reply.via, 'agent');
+  assert.equal(reply.requestKey, key);
+  assert.deepEqual(reply.steps, []);
   assert.deepEqual(reply.eli5.map(item => item.text), ['Plain.']);
   assert.equal(reply.facts.length, request.facts.length);
 });
