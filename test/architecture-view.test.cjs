@@ -533,11 +533,11 @@ test('Git tab: the summary runs the CLI with a clock and Cancel; there is no sen
 
   const summaryStatus = (state, fields) => receive({ type: 'git-summary-status', base: data.base, head: data.head, runId: messages.findLast(item => item.type === 'git-summarise')?.runId, state, ...fields });
   assert.equal(btn('Send to Claude Code chat'), undefined);
-  assert.equal(btn('Cancel'), undefined);
+  assert.equal(btn('Cancel summary'), undefined);
   btn('Summarise this branch').click();
   assert.deepEqual(messages.at(-1), { type: 'git-summarise', base: data.base, head: data.head, includeCode: false, runId: messages.at(-1).runId });
   assert.match(app.textContent, /Preparing branch summary…/);
-  assert.ok(btn('Cancel'));
+  assert.ok(btn('Cancel summary'));
   assert.equal(btn('Summarise this branch').disabled, true);
   summaryStatus('running', { agent: 'Claude CLI', startedAt: now() });
   assert.match(app.textContent, /Running Claude CLI… 0:00/);
@@ -545,10 +545,10 @@ test('Git tab: the summary runs the CLI with a clock and Cancel; there is no sen
   assert.match(app.textContent, /Running Claude CLI… 0:12/);
   tickClock(60);
   assert.match(app.textContent, /Running Claude CLI… 1:12/);
-  btn('Cancel').click();
+  btn('Cancel summary').click();
   assert.deepEqual(messages.at(-1), { type: 'git-summary-cancel' });
   assert.doesNotMatch(app.textContent, /Running Claude CLI/);
-  assert.equal(btn('Cancel'), undefined);
+  assert.equal(btn('Cancel summary'), undefined);
   assert.equal(btn('Summarise this branch').disabled, false);
   tickClock(5);
   assert.doesNotMatch(app.textContent, /Running/);
@@ -587,17 +587,17 @@ test('Git tab: a cancelled summary run cannot come back: late status messages of
   btn('Summarise this branch').click();
   const first = messages.at(-1).runId;
   assert.equal(typeof first, 'number');
-  btn('Cancel').click();
+  btn('Cancel summary').click();
   status(first, 'running', { agent: 'Claude CLI', startedAt: now() });
   assert.doesNotMatch(app.textContent, /Running/);
-  assert.equal(btn('Cancel'), undefined, 'a late running message of a cancelled run does not revive it');
+  assert.equal(btn('Cancel summary'), undefined, 'a late running message of a cancelled run does not revive it');
   btn('Summarise this branch').click();
   const second = messages.at(-1).runId;
   assert.ok(second > first);
   status(first, 'error', { message: 'Old run failed.' });
   status(first, 'ready', { sentences: [{ text: 'Old summary.', refs: [], ai: true }] });
   assert.doesNotMatch(app.textContent, /Old run failed|Old summary/);
-  assert.ok(btn('Cancel'), 'the new run is still the active one');
+  assert.ok(btn('Cancel summary'), 'the new run is still the active one');
   status(second, 'ready', { sentences: [{ text: 'New summary.', refs: [], ai: true }] });
   assert.match(app.textContent, /New summary/);
   // A posted summary only shows when no run is busy.
@@ -605,7 +605,7 @@ test('Git tab: a cancelled summary run cannot come back: late status messages of
   receive({ type: 'git-summary-status', base: data.base, head: data.head, posted: true, state: 'ready',
     sentences: [{ text: 'Posted summary.', refs: [], ai: true }] });
   assert.doesNotMatch(app.textContent, /Posted summary/);
-  btn('Cancel').click();
+  btn('Cancel summary').click();
   receive({ type: 'git-summary-status', base: data.base, head: data.head, posted: true, state: 'ready',
     sentences: [{ text: 'Posted summary.', refs: [], ai: true }] });
   assert.match(app.textContent, /Posted summary/);
@@ -918,12 +918,12 @@ test('Git tab: the Forecast view shows the base map plus the forecast, with evid
   btn('Forecast with Claude CLI').click();
   const llm = messages.findLast(item => item.type === 'git-forecast');
   assert.deepEqual([llm.method, llm.runId > asked.runId], ['llm', true]);
-  assert.ok(btn('Cancel'));
+  assert.ok(btn('Cancel forecast'));
   status(llm.runId, 'running', { method: 'llm', agent: 'Claude CLI', startedAt: now() });
   assert.match(app.textContent, /Running Claude CLI… 0:00/);
   tickClock(12);
   assert.match(app.textContent, /Running Claude CLI… 0:12/);
-  btn('Cancel').click();
+  btn('Cancel forecast').click();
   assert.deepEqual(messages.at(-1), { type: 'git-forecast-cancel' });
   assert.doesNotMatch(app.textContent, /Running Claude CLI/);
   status(llm.runId, 'ready', { method: 'llm', forecast: { boxes: [], arrows: [] }, dropped: [] });
@@ -1093,6 +1093,71 @@ test('Git tab: the hints live in title attributes, not in rows of text', async (
   assert.match(graph.title, /Click a branch in the graph to replace Left\./);
   assert.equal(graph.attributes['aria-description'], graph.title);
   assert.ok(byClass('git-graph-note')[0].className.split(' ').includes('muted'));
+});
+
+
+test('Git tab: with Forecast on, the strip counts and the chip focus follow the forecast rows the maps show', async () => {
+  const { btn, byClass, messages, receive, settle, data, tickClock } = await openGitComparison();
+  btn('Forecast').click();
+  const asked = messages.findLast(item => item.type === 'git-forecast');
+  receive({ type: 'git-forecast-status', base: data.base, head: data.head, method: 'baseline', runId: asked.runId, state: 'ready',
+    forecast: { boxes: [{ id: frontend.id, level: 0, status: 'changed', evidence: [], reason: 'x' }], arrows: [] }, dropped: [] });
+  await settle();
+  assert.deepEqual(byClass('git-count').map(chip => chip.textContent), ['~1 changed']);
+  btn('~1 changed').click();
+  const marked = () => byClass('git-card').filter(item => item.className.split(' ').includes('git-focus')).map(item => item.firstElementChild.dataset.node);
+  assert.deepEqual(marked(), [frontend.id, frontend.id]);
+  tickClock(4);
+});
+
+test('Git tab: the maps are scrolled into view after the redraw, not before', async () => {
+  const { btn, byClass } = await openGitComparison();
+  const before = btn('+1 added');
+  let fresh;
+  byClass('git-maps')[0].scrollIntoView = () => { fresh = btn('+1 added') !== before; };
+  btn('+1 added').click();
+  assert.equal(fresh, true);
+});
+
+test('Git tab: a highlight ends when the level changes, Forecast is toggled, or the tab is left', async () => {
+  const { btn, byClass, receive, settle, messages, data } = await openGitComparison();
+  const pressed = () => byClass('git-count').filter(chip => chip.attributes['aria-pressed'] === 'true').length;
+  btn('~1 changed').click();
+  assert.equal(pressed(), 1);
+  byClass('git-card-inside')[0].click();
+  await settle();
+  assert.equal(pressed(), 0, 'Inside');
+  btn('Top level').click();
+  btn('+1 added').click();
+  assert.equal(pressed(), 1);
+  btn('Forecast').click();
+  assert.equal(pressed(), 0, 'Forecast on');
+  const asked = messages.findLast(item => item.type === 'git-forecast');
+  receive({ type: 'git-forecast-status', base: data.base, head: data.head, method: 'baseline', runId: asked.runId, state: 'ready',
+    forecast: { boxes: [{ id: frontend.id, level: 0, status: 'changed', evidence: [], reason: 'x' }], arrows: [] }, dropped: [] });
+  btn('~1 changed').click();
+  assert.equal(pressed(), 1);
+  btn('Project').click();
+  btn('Git').click();
+  assert.equal(pressed(), 0, 'tab left');
+});
+
+test('Git tab: the pan and zoom hint stays available to screen readers and as a short caption', async () => {
+  const { btn, byClass } = await openGitComparison();
+  assert.match(byClass('git-maps')[0].attributes['aria-description'], /Drag to move both maps\. Ctrl or Cmd and scroll to zoom\./);
+  assert.equal(byClass('git-map-caption')[0].textContent, 'Drag to move · Ctrl/Cmd+scroll to zoom');
+  assert.ok(byClass('git-map-caption')[0].className.split(' ').includes('muted'));
+  assert.match(btn('Fit').title, /Drag to move/);
+});
+
+test('Git tab: forecast and summary runs have distinct Cancel buttons', async () => {
+  const { btn, byClass, messages } = await openGitComparison();
+  btn('Forecast').click();
+  btn('Summarise this branch').click();
+  assert.ok(btn('Cancel forecast') && btn('Cancel summary'));
+  assert.equal(btn('Cancel'), undefined);
+  assert.ok(messages.length);
+  assert.ok(byClass('git-toolbar-actions').length);
 });
 
 // Project tab: the explained folder tree.

@@ -331,6 +331,7 @@ function legacyArchitecture() {
 }
 
 function render() {
+  if (state.tab !== 'git') gitView.leave?.()
   destroyGraph()
   app.replaceChildren()
   persist()

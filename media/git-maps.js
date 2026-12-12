@@ -313,7 +313,8 @@
     fitButton.setAttribute('aria-label', 'Fit both maps')
     zoomIn.setAttribute('aria-label', 'Zoom both maps in')
     zoomOut.setAttribute('aria-label', 'Zoom both maps out')
-    tools.append(fitButton, zoomIn, zoomOut)
+    root.setAttribute('aria-description', hint)
+    tools.append(fitButton, zoomIn, zoomOut, element('span', 'muted git-map-caption', 'Drag to move · Ctrl/Cmd+scroll to zoom'))
 
     // Scrolls the maps into view (a chip was clicked far above them).
     const reveal = () => root.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })

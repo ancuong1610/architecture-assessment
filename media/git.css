@@ -154,6 +154,7 @@ body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .git-view .butt
 .git-breadcrumb { margin-block: 8px; font-size: 12px; }
 .git-map-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-block-end: 6px; }
 .git-map-tool { min-width: 32px; }
+.git-map-caption { font-size: 11px; }
 .git-map-note { font-size: 12px; margin: 0; }
 .git-map-note { margin-block: 6px; }
 .git-map-panes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }

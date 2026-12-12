@@ -36,7 +36,7 @@ function createGitView({ send, redraw }) {
   let focusTimer
   const maps = gitMaps.createGitMaps({ element, button,
     onSelect: id => { selected = selected === id ? undefined : id; redraw() },
-    onInside: id => { scope = id; redraw() } })
+    onInside: id => { scope = id; resetFocus(); redraw() } })
 
   const short = sha => sha.slice(0, 7)
   const refLabel = ref => graph?.branches.find(row => row.ref === ref)?.label
@@ -195,6 +195,7 @@ function createGitView({ send, redraw }) {
     const node = nodes.get(id)
     if (!node) return false
     scope = node.level > 0 ? parents.get(id) ?? null : null
+    resetFocus()
     selected = id
     redraw()
     return true
@@ -219,10 +220,17 @@ function createGitView({ send, redraw }) {
   }
 
   function resetStrip() {
-    clearTimeout(focusTimer)
-    focusStatus = focusTimer = undefined
+    resetFocus()
     outsideOpen = false
   }
+
+  function resetFocus() {
+    clearTimeout(focusTimer)
+    focusStatus = focusTimer = undefined
+  }
+
+  // The Git tab is no longer on show: nothing stays highlighted for when it comes back.
+  function leave() { resetFocus() }
 
   // A status chip points at its boxes on both maps for a few seconds; the same chip again, or another one, ends or replaces it.
   function focusOn(status) {
@@ -231,9 +239,9 @@ function createGitView({ send, redraw }) {
     focusStatus = focusStatus === status ? undefined : status
     if (focusStatus) {
       focusTimer = setTimeout(() => { focusStatus = focusTimer = undefined; redraw() }, 3000)
-      maps.reveal()
     }
     redraw()
+    if (focusStatus) maps.reveal()
   }
 
   function resetForecast() {
@@ -261,6 +269,7 @@ function createGitView({ send, redraw }) {
     if (!comparison || pending) return
     forecastOn = !forecastOn
     selected = undefined
+    resetFocus()
     // The forecast map is the base map: a box only the right branch has is not on it.
     if (forecastOn && scope && !(comparison.baseNodes ?? []).some(node => node.id === scope)) scope = null
     if (!forecastOn) {
@@ -420,7 +429,7 @@ function createGitView({ send, redraw }) {
     const llm = button('Forecast with Claude CLI', () => startForecast('llm'), 'button')
     llm.disabled = forecastBusy() || !cli
     actions.push(llm)
-    if (forecastBusy()) actions.push(button('Cancel', cancelForecast))
+    if (forecastBusy()) actions.push(button('Cancel forecast', cancelForecast))
     for (const method of ['baseline', 'llm']) {
       // A stored Claude CLI forecast can show without a baseline yet; showing the baseline then runs it.
       if (shownMethod && shownMethod !== method && (forecasts[method] || (method === 'baseline' && !forecastBusy()))) {
@@ -527,10 +536,10 @@ function createGitView({ send, redraw }) {
     for (let at = scope; at; at = parents.get(at)) trail.unshift(at)
     const bar = element('nav', 'git-breadcrumb')
     bar.setAttribute('aria-label', 'Architecture level')
-    bar.append(trail.length ? button('Top level', () => { scope = null; redraw() }) : element('span', '', 'Top level'))
+    bar.append(trail.length ? button('Top level', () => { scope = null; resetFocus(); redraw() }) : element('span', '', 'Top level'))
     trail.forEach((id, index) => {
       bar.append(element('span', 'muted', '›'))
-      bar.append(index === trail.length - 1 ? element('span', '', titleOf(id)) : button(titleOf(id), () => { scope = id; redraw() }))
+      bar.append(index === trail.length - 1 ? element('span', '', titleOf(id)) : button(titleOf(id), () => { scope = id; resetFocus(); redraw() }))
     })
     view.append(bar)
   }
@@ -585,7 +594,7 @@ function createGitView({ send, redraw }) {
     renderLegend(view, rows)
     // On the page first: a map resized while detached measures 0 x 0 and clears its canvas.
     view.append(maps.node)
-    maps.update({ rows, arrows, selected, focus: focusStatus ? comparisonRows().filter(row => row.status === focusStatus).map(row => row.id) : [],
+    maps.update({ rows, arrows, selected, focus: focusStatus ? rows.filter(row => row.status === focusStatus).map(row => row.id) : [],
       sides: [{ side: 'Left', ref: refLabel(left), commit: short(comparison.base) },
         { side: forecastOn ? 'Forecast ·' : 'Right', ref: refLabel(right), commit: short(comparison.head) }] })
     renderArrowList(view, arrows)
@@ -667,7 +676,7 @@ function createGitView({ send, redraw }) {
       checkbox.addEventListener('change', () => { includeCode = checkbox.checked })
       label.append(checkbox, element('span', '', 'include code excerpts'))
       bar.append(label)
-      if (summaryBusy()) bar.append(button('Cancel', cancelSummary))
+      if (summaryBusy()) bar.append(button('Cancel summary', cancelSummary))
     }
     const refresh = button('Refresh', () => request('git-graph'))
     const fetch = button('Fetch', () => request('git-fetch'))
@@ -760,15 +769,18 @@ function createGitView({ send, redraw }) {
     view.append(list)
   }
 
-  function renderMeaning(view, cmp) {
+  function shownView(cmp) {
+    return forecastOn ? gitPanes.forecastRows({ baseNodes: comparison.baseNodes ?? [], baseEdges: comparison.baseEdges ?? [],
+      forecast: forecasts[shownMethod]?.forecast, scope }) : cmp
+  }
+
+  function renderMeaning(view, cmp, shown) {
     const { summary: counts } = comparison.diff
     if (forecastOn) {
-      const shown = gitPanes.forecastRows({ baseNodes: comparison.baseNodes ?? [], baseEdges: comparison.baseEdges ?? [],
-        forecast: forecasts[shownMethod]?.forecast, scope })
       const meaning = element('p', 'git-meaning', `Forecast from docs and tests of ${refLabel(right)}; no code read.`)
       meaning.setAttribute('role', 'status')
       view.append(meaning)
-      return shown
+      return
     }
     const { rows, arrows } = cmp
     const text = gitPanes.explainComparison({ left: refLabel(left), right: refLabel(right), ahead: comparison.ahead ?? 0,
@@ -777,7 +789,6 @@ function createGitView({ send, redraw }) {
     const meaning = element('p', 'git-meaning', text)
     meaning.setAttribute('role', 'status')
     view.append(meaning)
-    return cmp
   }
 
   function render(container) {
@@ -805,8 +816,10 @@ function createGitView({ send, redraw }) {
     renderGraph(view)
     clock = forecastClock = undefined
     const cmp = comparison ? comparisonView() : undefined
-    if (comparison) renderStrip(view, cmp)
-    const shown = comparison ? renderMeaning(view, cmp) : undefined
+    // The strip, the maps and the legend all read the rows on show: the forecast's when Forecast is on.
+    const shown = comparison ? shownView(cmp) : undefined
+    if (comparison) renderStrip(view, shown)
+    if (comparison) renderMeaning(view, cmp, shown)
     renderToolbar(view)
     if (!comparison) {
       if (graph && !pending && !(left && right)) {
@@ -822,5 +835,5 @@ function createGitView({ send, redraw }) {
     renderFiles(view)
   }
 
-  return { render, receive }
+  return { render, receive, leave }
 }
