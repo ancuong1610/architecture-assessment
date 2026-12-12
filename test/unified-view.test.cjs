@@ -2860,7 +2860,7 @@ async function answerPage(t, extra = {}) {
   const steps = [{ text: 'A person opens the App.', boxes: ['App'], refs: ['f1'], ai: true },
     { text: 'The App calls the Api.', boxes: ['App', 'Api'], refs: ['f1', 'f2'], ai: true },
     { text: 'The Api reads the Store.', boxes: ['Api', 'Store'], refs: ['f3'], ai: true }];
-  web.view.receive(explainResult(JSON.stringify([null, null, []]), { facts, requestKey: 'k'.repeat(64), steps,
+  web.view.receive(explainResult(JSON.stringify([null, null, []]), { facts, requestKey: 'ab12'.repeat(16), steps,
     eli5: [{ text: 'People use the App.', refs: ['f1'], ai: true }],
     sentences: [{ text: 'First thing.', refs: ['f1'], ai: true }, { text: 'Second thing.', refs: ['f2'], ai: true }],
     gaps: [{ text: 'Nothing shows it works.', refs: ['f1'], ai: true }], ...extra }));
@@ -2889,6 +2889,8 @@ test('the answer page runs Answer, Why, Step through, Check, Ask and keeps proof
   assert.equal(why.querySelectorAll('.unified-explain-ref').length, 2);
   assert.equal(web.page().querySelector('.unified-explain-eli5').querySelectorAll('.unified-explain-ref').length, 1);
   assert.match(web.page().querySelector('.unified-explain-check').text, /☐ Nothing shows it works\./);
+  assert.equal(web.page().querySelector('.unified-explain-check').getAttribute('role'), 'list');
+  assert.equal(web.page().querySelector('.unified-explain-box').getAttribute('aria-hidden'), 'true');
   assert.equal(web.counter(), '0 / 3');
 });
 
@@ -2966,17 +2968,21 @@ test('Ask copies a question with the level, request key, current step, box IDs a
   web.window.navigator = { clipboard: { writeText: async text => copied.push(text) } };
   web.control('Next step').dispatch('click');
   web.control('Next step').dispatch('click');
-  const ask = web.control('Copy question for your agent');
+  const ask = byText(web.page(), 'Copy question for your agent');
   ask.dispatch('click');
-  await Promise.resolve();
+  assert.notEqual(ask.textContent, 'Copied', 'not before the clipboard confirms');
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(copied.length, 1);
   assert.match(copied[0], /Running system/);
-  assert.ok(copied[0].includes('k'.repeat(64)));
+  assert.ok(copied[0].includes('ab12'.repeat(16)));
   assert.match(copied[0], /The App calls the Api\./);
   assert.match(copied[0], /App, Api/);
   assert.match(copied[0], /f1, f2/);
   assert.match(copied[0], /Answer using get_level_facts and cite fact IDs\./);
   assert.equal(ask.textContent, 'Copied');
+  assert.equal(web.page().querySelector('.unified-explain-copy-status').getAttribute('aria-live'), 'polite');
+  assert.match(web.page().querySelector('.unified-explain-copy-status').textContent, /Copied/);
+  assert.equal(ask.getAttribute('aria-label'), undefined);
   const [[id, timer]] = [...web.timers].filter(([, entry]) => entry.delay === 2000);
   assert.ok(id);
   timer.callback();
@@ -2987,8 +2993,58 @@ test('Ask works before any step is chosen', async t => {
   const web = await answerPage(t);
   const copied = [];
   web.window.navigator = { clipboard: { writeText: async text => copied.push(text) } };
-  web.control('Copy question for your agent').dispatch('click');
-  await Promise.resolve();
+  byText(web.page(), 'Copy question for your agent').dispatch('click');
+  await new Promise(resolve => setImmediate(resolve));
   assert.match(copied[0], /Running system/);
   assert.doesNotMatch(copied[0], /Step:/);
+});
+
+test('Copy shows Copy failed when the clipboard is missing, throws or rejects, and a second click keeps its own 2 s reset', async t => {
+  const web = await answerPage(t);
+  const ask = () => web.page().find('button').find(b => /^Cop/.test(b.textContent) && b.className.includes('unified-explain-ask'));
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  web.window.navigator = undefined;
+  ask().dispatch('click');
+  await settle();
+  assert.equal(ask().textContent, 'Copy failed');
+  web.window.navigator = { clipboard: { writeText: () => { throw new Error('denied'); } } };
+  ask().dispatch('click');
+  await settle();
+  assert.equal(ask().textContent, 'Copy failed');
+  web.window.navigator = { clipboard: { writeText: () => Promise.reject(new Error('denied')) } };
+  ask().dispatch('click');
+  await settle();
+  assert.equal(ask().textContent, 'Copy failed');
+  web.window.navigator = { clipboard: { writeText: async () => {} } };
+  ask().dispatch('click');
+  await settle();
+  const resets = () => [...web.timers.values()].filter(entry => entry.delay === 2000);
+  assert.equal(resets().length, 1);
+  ask().dispatch('click');
+  await settle();
+  assert.equal(resets().length, 1, 'the first reset timer is replaced, not kept');
+  currentCard(web.container, 'Api').querySelector('.unified-box-title').dispatch('click');
+  assert.equal(resets().length, 0, 'a redraw clears the reset timer');
+});
+
+test('a CLI explanation without a valid request key leaves the key line out', async t => {
+  const web = await answerPage(t, { requestKey: undefined });
+  const copied = [];
+  web.window.navigator = { clipboard: { writeText: async text => copied.push(text) } };
+  byText(web.page(), 'Copy question for your agent').dispatch('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.doesNotMatch(copied[0], /Request key: \[/);
+  assert.match(copied[0], /Explain this level again in Alpha Architecture to get a request key\./);
+});
+
+test('Play that lands on the last step stops at once; steps with no visible box do not dim the map', async t => {
+  const web = await answerPage(t, { steps: [
+    { text: 'One.', boxes: ['App'], refs: ['f1'], ai: true }, { text: 'Two.', boxes: ['Store'], refs: ['f3'], ai: true },
+    { text: 'Ghost.', boxes: ['Missing'], refs: ['f1'], ai: true }] });
+  web.control('Go to step 2').dispatch('click');
+  web.control('Play steps').dispatch('click');
+  assert.equal(web.counter(), '3 / 3');
+  assert.equal(web.control('Play steps').textContent, 'Play');
+  assert.equal([...web.timers.values()].filter(entry => entry.delay === 2500).length, 0);
+  assert.deepEqual(web.classes(), { App: 'none', Api: 'none', Store: 'none' }, 'no matching box: nothing is dimmed');
 });

@@ -699,6 +699,7 @@ test('explain asks for consent with the fact count, runs the engine without sour
   assert.deepEqual(explained[0].sentences.map(sentence => sentence.text), ['The API is the entry.']);
   assert.deepEqual(explained[0].names, []);
   assert.equal(explained[0].dropped, 2);
+  assert.match(explained[0].requestKey, /^[a-f0-9]{64}$/);
   assert.equal(explained[0].key, JSON.stringify([null, null, []]));
   assert.ok(explained[0].facts.length > 0 && explained[0].facts.every(fact => /^f\d+$/.test(fact.id)));
   assert.deepEqual(messages.filter(message => message.type === 'unified-explain-status').map(message => message.state), ['running-cli', 'idle']);

@@ -581,7 +581,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
         }
       });
       if (!result || signal.aborted) return void await status('idle');
-      const reply = { type: 'unified-explain', key, via: 'cli', level: result.level, engine: result.engine, eli5: result.eli5,
+      const reply = { type: 'unified-explain', key, via: 'cli', requestKey: levelKey(fingerprint, options), level: result.level, engine: result.engine, eli5: result.eli5,
         sentences: result.sentences,
         gaps: result.gaps, names: result.names, steps: result.steps, dropped: result.dropped, fingerprint,
         facts: result.facts.map(({ id: factId, kind, text, refs, cite }) => ({ id: factId, kind, text, refs, ...(cite && { cite }) })) };

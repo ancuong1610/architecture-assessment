@@ -651,6 +651,7 @@
     let imported, runtimeBuild, legendByDefault = false;
     let explainState;
     let stepTimer;
+    let copyTimer;
     let answer;
     // Data journeys (the host's reply per map fingerprint), the one that is open, and the selection to restore on Back.
     const journeyReplies = new Map(), journeyAsked = new Set();
@@ -995,7 +996,7 @@
         },
         cancel: () => { send('unified-explain-cancel'); explainState = undefined; redraw(); },
         focusFact: highlightFact,
-        lightSteps, schedule: scheduleStep, clearSteps
+        lightSteps, schedule: scheduleStep, scheduleCopyReset, clearSteps
       };
     }
 
@@ -1007,17 +1008,22 @@
       };
       const lit = new Set((ids ?? []).map(end).filter(Boolean));
       for (const [id, el] of cards) {
-        el.classList.toggle('unified-step-lit', !!ids && lit.has(id));
-        el.classList.toggle('unified-step-dim', !!ids && !lit.has(id));
+        el.classList.toggle('unified-step-lit', lit.has(id));
+        el.classList.toggle('unified-step-dim', lit.size > 0 && !lit.has(id));
       }
     }
     function scheduleStep(action, delay) {
       clearTimeout(stepTimer);
       stepTimer = action ? setTimeout(() => { stepTimer = undefined; action(); }, delay) : undefined;
     }
+    function scheduleCopyReset(action, delay) {
+      clearTimeout(copyTimer);
+      copyTimer = action ? setTimeout(() => { copyTimer = undefined; action(); }, delay) : undefined;
+    }
     function clearSteps() {
       clearTimeout(stepTimer);
       stepTimer = undefined;
+      scheduleCopyReset();
       lightSteps(undefined);
     }
 
@@ -2242,7 +2248,8 @@
         play.textContent = 'Stop';
         play.setAttribute('aria-label', 'Stop steps');
         go(current + 1, true);
-        explain.schedule(tick, 2500);
+        if (current + 1 >= steps.length) stop();
+        else explain.schedule(tick, 2500);
       };
       function go(index, keepPlaying = false) {
         if (index < 0 || index >= steps.length) return;
@@ -2280,8 +2287,12 @@
     if (result.gaps.length) {
       block.append(element('h4', 'unified-doc-heading', 'What the facts do not show'));
       const list = element('ul', 'unified-explain-check');
+      list.setAttribute('role', 'list');
       for (const gap of result.gaps) {
-        const item = element('li', 'unified-doc-claim', '☐ ' + gap.text + ' ');
+        const item = element('li', 'unified-doc-claim');
+        const mark = element('span', 'unified-explain-box', '☐ ');
+        mark.setAttribute('aria-hidden', 'true');
+        item.append(mark, element('span', '', gap.text + ' '));
         const detail = factFor();
         refs(item, gap.refs, detail);
         item.append(detail);
@@ -2289,19 +2300,33 @@
       }
       block.append(list);
     }
-    const ask = button('Copy question for your agent', () => {
+    const askLabel = 'Copy question for your agent';
+    const copyStatus = element('span', 'unified-explain-copy-status unified-panel-note');
+    copyStatus.setAttribute('aria-live', 'polite');
+    const ask = button(askLabel, () => {
       const step = steps[current];
+      const requestKey = /^[a-f0-9]{64}$/.test(result.requestKey ?? '') ? result.requestKey : undefined;
       const lines = [`Alpha Architecture: question about the map level "${result.level?.title ?? 'this level'}".`,
-        `Request key: ${result.requestKey ?? result.key ?? ''}`,
+        requestKey ? `Request key: ${requestKey}` : 'Explain this level again in Alpha Architecture to get a request key.',
         ...(step ? [`Step: ${step.text}`, `Boxes: ${step.boxes.join(', ')}`, `Fact IDs: ${step.refs.join(', ')}`] : []),
         'Answer using get_level_facts and cite fact IDs.'];
-      const clipboard = window.navigator?.clipboard ?? globalThis.navigator?.clipboard;
-      ask.textContent = 'Copied';
-      Promise.resolve(clipboard?.writeText(lines.join('\n'))).catch(() => { ask.textContent = 'Copy failed'; });
-      setTimeout(() => { ask.textContent = 'Copy question for your agent'; }, 2000);
+      const show = (label, spoken) => {
+        ask.textContent = label;
+        copyStatus.textContent = spoken;
+        explain.scheduleCopyReset(() => { ask.textContent = askLabel; copyStatus.textContent = ''; }, 2000);
+      };
+      let written;
+      try {
+        const clipboard = window.navigator?.clipboard ?? globalThis.navigator?.clipboard;
+        written = typeof clipboard?.writeText === 'function' ? Promise.resolve(clipboard.writeText(lines.join('\n'))) :
+          Promise.reject(new Error('no clipboard'));
+      } catch (error) {
+        written = Promise.reject(error);
+      }
+      written.then(() => show('Copied', 'Copied the question to the clipboard.'),
+        () => show('Copy failed', 'Copy failed. Select the text manually.'));
     }, 'button unified-explain-ask');
-    ask.setAttribute('aria-label', 'Copy question for your agent');
-    block.append(ask);
+    block.append(ask, copyStatus);
     if (result.dropped > 0) block.append(element('p', 'unified-panel-note',
       `${result.dropped} unsupported ${result.dropped === 1 ? 'statement was' : 'statements were'} removed.`));
     block.append(element('p', 'unified-panel-note', 'Generated from the facts above; verify before acting.'));
