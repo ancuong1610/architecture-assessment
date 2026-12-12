@@ -1,0 +1,5 @@
+{
+  "name": "tsapp",
+  "version": "0.1.0",
+  "bin": { "tsapp": "bin/cli.js" }
+}

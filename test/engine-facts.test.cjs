@@ -1,0 +1,98 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { collectFacts, symbolKey } = require('../src/engine/facts.cjs');
+
+const FIXTURES = path.join(__dirname, 'fixtures', 'native-engine');
+
+function copyFixture(name) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-facts-'));
+  const target = path.join(dir, name);
+  fs.cpSync(path.join(FIXTURES, name), target, { recursive: true });
+  return target;
+}
+
+test('pyapp: files, shallow files, module symbols and methods', async () => {
+  const facts = await collectFacts(copyFixture('pyapp'));
+  assert.equal(facts.files.size, 5);
+  assert.deepEqual([...facts.files.keys()].every(f => f.endsWith('.py')), true);
+  assert.deepEqual(facts.notAnalysed.find(n => n.file === 'tool.go'), { file: 'tool.go', reason: 'not analysed: Go' });
+  assert.ok(facts.shallow.has('tool.go'));
+  for (const file of ['README.md', 'pyproject.toml']) {
+    assert.deepEqual(facts.notAnalysed.find(n => n.file === file), { file, reason: 'not source' });
+  }
+  for (const file of facts.files.keys()) {
+    const modules = [...facts.symbols.values()].filter(s => s.file === file && s.kind === 'module');
+    assert.equal(modules.length, 1, file);
+    assert.equal(modules[0].start, 1);
+    assert.equal(modules[0].end, facts.files.get(file).lineCount);
+    assert.equal(modules[0].qualifiedName, facts.files.get(file).module);
+  }
+  assert.equal(facts.files.get('pyapp/core.py').module, 'pyapp.core');
+  const run = facts.symbols.get(symbolKey('pyapp/core.py', 'Command.run'));
+  assert.equal(run.kind, 'method');
+  assert.ok(run.start <= run.end);
+  assert.match(run.hash, /^[0-9a-f]{64}$/);
+  assert.equal(run.owner, symbolKey('pyapp/core.py', 'Command'));
+  assert.equal(symbolKey('a.py', 'x').length, 12);
+  assert.equal(facts.totalFiles, facts.files.size + facts.notAnalysed.length);
+  const makeContext = symbolKey('pyapp/core.py', 'Command.make_context');
+  assert.ok(facts.calls.some(c => c.from === run.id && c.to === makeContext && c.line > 0));
+  assert.ok(facts.imports.some(i => i.fromFile === 'pyapp/core.py' && i.toFile === 'pyapp/context.py'));
+});
+
+test('tsapp: listOrders calls findAll', async () => {
+  const facts = await collectFacts(copyFixture('tsapp'));
+  const from = symbolKey('src/orders.ts', 'listOrders');
+  const to = symbolKey('src/repo.ts', 'findAll');
+  const call = facts.calls.find(c => c.from === from && c.to === to);
+  assert.ok(call);
+  assert.equal(call.callee, 'findAll');
+  assert.ok(call.line > 0);
+  assert.equal(facts.files.get('src/orders.ts').language, 'typescript');
+  assert.equal(facts.files.get('bin/cli.js').language, 'javascript');
+  assert.equal(facts.totalFiles, facts.files.size + facts.notAnalysed.length);
+});
+
+test('no Python interpreter: .py files are not analysed and nothing throws', async () => {
+  const root = copyFixture('pyapp');
+  const saved = { PATH: process.env.PATH, py: process.env.ARCHITECTURE_ASSESSMENT_PYTHON };
+  process.env.PATH = '';
+  delete process.env.ARCHITECTURE_ASSESSMENT_PYTHON;
+  try {
+    const facts = await collectFacts(root, { python: '/nonexistent/python' });
+    const py = facts.notAnalysed.filter(n => n.file.endsWith('.py'));
+    assert.equal(py.length, 5);
+    for (const entry of py) assert.equal(entry.reason, 'not analysed: Python interpreter not found');
+    assert.equal(facts.files.size, 0);
+  } finally {
+    process.env.PATH = saved.PATH;
+    if (saved.py === undefined) delete process.env.ARCHITECTURE_ASSESSMENT_PYTHON;
+    else process.env.ARCHITECTURE_ASSESSMENT_PYTHON = saved.py;
+  }
+});
+
+test('ignore files: .codeboardingignore and .architecture-assessment/ignore', async () => {
+  const root = copyFixture('pyapp');
+  fs.writeFileSync(path.join(root, '.codeboardingignore'), '# comment\npyapp/decorators.py\n');
+  let facts = await collectFacts(root);
+  assert.deepEqual(facts.notAnalysed.find(n => n.file === 'pyapp/decorators.py'),
+    { file: 'pyapp/decorators.py', reason: 'ignored' });
+  assert.ok(!facts.files.has('pyapp/decorators.py'));
+  assert.equal(facts.files.size, 4);
+
+  fs.rmSync(path.join(root, '.codeboardingignore'));
+  fs.mkdirSync(path.join(root, '.architecture-assessment'));
+  fs.writeFileSync(path.join(root, '.architecture-assessment', 'ignore'), '**/co*.py\npyapp/\n!pyapp/core.py\n');
+  facts = await collectFacts(root);
+  const reason = file => facts.notAnalysed.find(n => n.file === file)?.reason;
+  assert.equal(reason('pyapp/context.py'), 'ignored');
+  assert.equal(reason('pyapp/cli.py'), 'ignored');
+  assert.equal(reason('pyapp/core.py'), 'ignored'); // directory rule wins over a file negation, as in gitignore
+  assert.equal(facts.files.size, 0);
+  assert.equal(facts.totalFiles, facts.files.size + facts.notAnalysed.length);
+});
