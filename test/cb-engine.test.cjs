@@ -3,15 +3,13 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs/promises');
-const Module = require('node:module');
 const os = require('node:os');
 const path = require('node:path');
 const { PassThrough } = require('node:stream');
 const test = require('node:test');
 const { toolDirectories } = require('../src/engine-select.cjs');
-const { findUv, progressMessage, runCodeBoarding, validateEngine } = require('../src/cb-engine.cjs');
+const { findUv, progressMessage, runCodeBoarding, validateEngine } = require('../scripts/baseline/cb-engine.cjs');
 const { analysis } = require('./fixtures/unified-map.cjs');
-const { MODEL_PATH } = require('../src/system-model.cjs');
 
 const uvName = process.platform === 'win32' ? 'uv.exe' : 'uv';
 
@@ -245,116 +243,6 @@ test('failure keeps the last 20 log lines and streams redacted stderr to progres
   }), { code: 'ENGINE_PROVIDER', exitCode: 1, message: /provider and API key/,
     logLines: [...stdout.slice(-17), '~/foo', '<staging>/src', 'No LLM provider selected'] });
   assert.deepEqual(progress, ['~/foo', '<staging>/src', 'No LLM provider selected']);
-});
-
-test('the analyze command builds a missing runtime model, preserves existing bytes and reports completion and failures', async t => {
-  const { engine, root } = await fixture(t);
-  const commands = new Map();
-  const errors = [];
-  const actions = [];
-  const warnings = [];
-  const notices = [];
-  const titles = [];
-  const progress = [];
-  const runs = [];
-  const logs = [];
-  const subscriptions = [];
-  const disposable = { dispose() {} };
-  const config = {};
-  let approved;
-  let shown = false;
-  const vscode = {
-    ProgressLocation: { Notification: 15 },
-    workspace: {
-      isTrusted: true,
-      workspaceFolders: [{ uri: { scheme: 'file', fsPath: root } }],
-      getConfiguration: () => ({ get: (name, fallback) => config[name] ?? fallback }),
-      registerTextDocumentContentProvider: () => disposable,
-      onDidCloseTextDocument: () => disposable
-    },
-    commands: {
-      registerCommand: (id, command) => commands.set(id, command),
-      executeCommand: (...args) => actions.push(args)
-    },
-    window: {
-      showErrorMessage(message, action) { errors.push(message); return action; },
-      showInformationMessage(message, action) { notices.push([message, action]); },
-      showWarningMessage(message, options, action) { warnings.push({ message, options, action }); return approved; },
-      withProgress(options, task) {
-        titles.push(options.title);
-        assert.equal(options.cancellable, true);
-        return task({ report: update => progress.push(update.message) }, { onCancellationRequested: () => disposable });
-      },
-      createOutputChannel(name) {
-        assert.equal(name, 'Alpha Architecture: CodeBoarding');
-        return { appendLine: line => logs.push(line), show: () => { shown = true; }, dispose() {} };
-      }
-    }
-  };
-  const load = Module._load;
-  Module._load = function (id, parent, isMain) {
-    if (id === 'vscode') return vscode;
-    if (id === './cb-engine.cjs') return { progressMessage, validateEngine, setEngineResolver() {}, runCodeBoarding: async (directory, options) => {
-      runs.push([directory, options.engine, options.llm]);
-      options.onProgress('2026-11-27 22:54:00 INFO [infra.install:698] Engine progress');
-      if (options.llm === 'configured') throw Object.assign(new Error('Engine failed'), { logLines: ['last line'] });
-    } };
-    return load.call(this, id, parent, isMain);
-  };
-  try {
-    require('../src/extension.cjs').activate({ subscriptions, globalStorageUri: { fsPath: path.join(root, '..', 'engine-storage') } });
-  } finally {
-    Module._load = load;
-  }
-
-  const analyze = commands.get('architectureAssessment.analyzeCodeBoarding');
-  await analyze();
-  // No engine anywhere: the first-use setup prompt appears (declined here), and nothing runs or fails loudly.
-  assert.match(notices.at(-1)[0], /^Set up the analysis engine\?/);
-  assert.equal(errors.length, 0);
-  assert.equal(runs.length, 0);
-  notices.length = 0; // The prompt is not part of the completion notices counted below.
-
-  config.codeboardingEngine = engine;
-  await fs.mkdir(path.join(root, 'web'));
-  await fs.writeFile(path.join(root, 'package.json'), '{"dependencies":{"react":"1"}}');
-  await fs.writeFile(path.join(root, 'web/View.tsx'), 'fetch("/api/status");\nexport const View = () => <main />;');
-  await fs.mkdir(path.join(root, 'pages/api'), { recursive: true });
-  await fs.writeFile(path.join(root, 'pages/api/status.ts'), 'export default function handler() {}');
-  await fs.writeFile(path.join(root, 'compose.yaml'), 'services:\n  project:\n    build: .\n');
-  await analyze();
-  assert.deepEqual(runs, [[root, engine, 'none']]);
-  assert.match(titles.at(-1), /without AI/);
-  assert.equal(warnings.length, 0);
-  assert.deepEqual(progress, ['Engine progress', 'Building the running-system layer']);
-  assert.deepEqual(notices, [['CodeBoarding analysis complete.', 'Open map']]);
-  const modelPath = path.join(root, MODEL_PATH);
-  const built = JSON.parse(await fs.readFile(modelPath, 'utf8'));
-  assert.equal(built.meta.runtimeDetected, true);
-  assert.ok(built.nodes.some(node => node.level === 0 && node.kind === 'app'));
-
-  const existing = 'preserve this existing model file';
-  await fs.writeFile(modelPath, existing);
-  await analyze();
-  assert.equal(await fs.readFile(modelPath, 'utf8'), existing);
-
-  await fs.rm(path.dirname(modelPath), { recursive: true });
-  await fs.writeFile(path.dirname(modelPath), 'blocks the model cache directory');
-  await analyze();
-  assert.match(logs.at(-1), /Could not build the running-system layer/);
-  assert.equal(notices.length, 3);
-  assert.equal(errors.length, 0);
-  config.codeboardingLlm = 'configured';
-  await analyze();
-  assert.equal(runs.length, 3);
-  assert.equal(warnings[0].options.modal, true);
-  assert.match(warnings[0].options.detail, /Code excerpts.*~\/\.codeboarding\/config\.toml/);
-  approved = warnings[0].action;
-  await analyze();
-  assert.deepEqual(runs.at(-1), [root, engine, 'configured']);
-  assert.equal(errors.at(-1), 'Engine failed');
-  assert.equal(logs.at(-1), 'last line');
-  assert.equal(shown, true);
 });
 
 test('the trusted current workspace can run without safe static mode; it stays on by default', async t => {

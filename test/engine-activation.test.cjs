@@ -7,7 +7,7 @@ const Module = require('node:module');
 const { test } = require('node:test');
 const { interpreter } = require('../src/polyglot.cjs');
 
-test('interpreter order: configured, then the managed engine venv, then PATH', async t => {
+test('interpreter order: configured, then PATH; a managed engine venv is no longer consulted', async t => {
   const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'aa-py-')));
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   const root = path.join(base, 'repo');
@@ -33,7 +33,7 @@ test('interpreter order: configured, then the managed engine venv, then PATH', a
   });
   const real = file => fs.realpath(file);
   assert.equal((await interpreter(root, { pythonExecutable: configured, engine }, [], 10)).binary, await real(configured));
-  assert.equal((await interpreter(root, { engine }, [], 10)).binary, await real(venvPython));
+  assert.equal((await interpreter(root, { engine }, [], 10)).binary, await real(onPath));
   assert.equal((await interpreter(root, { engine: path.join(base, 'missing') }, [], 10)).binary, await real(onPath));
   assert.equal((await interpreter(root, {}, [], 10)).binary, await real(onPath));
 });
@@ -85,5 +85,26 @@ test('Restricted Mode registers only a trust hint, and a trust grant activates f
   assert.equal(items.length, 2, 'full activation adds the Architecture entry');
   assert.equal(items[1].command, 'architectureAssessment.open');
   const full = registered.filter(d => !d.disposed).map(d => d.name);
-  assert.ok(full.includes('architectureAssessment.setUpEngine') && full.includes('architectureAssessment.resetEngine'));
+  assert.ok(full.includes('architectureAssessment.analyzeCodeBoarding'));
+  assert.ok(!full.includes('architectureAssessment.setUpEngine') && !full.includes('architectureAssessment.resetEngine'));
+});
+
+test('nothing in src or media refers to the CodeBoarding runner, and the manifest has no engine-setup commands', async () => {
+  const root = path.join(__dirname, '..');
+  for (const folder of ['src', 'media']) {
+    for (const entry of await fs.readdir(path.join(root, folder), { recursive: true })) {
+      if (!/\.(?:cjs|js)$/.test(entry)) continue;
+      const text = await fs.readFile(path.join(root, folder, entry), 'utf8');
+      assert.doesNotMatch(text, /cb-engine|engine-setup|runCodeBoarding/, `${folder}/${entry}`);
+    }
+  }
+  const manifest = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8'));
+  const commands = manifest.contributes.commands.map(command => command.command);
+  assert.ok(!commands.includes('architectureAssessment.setUpEngine') && !commands.includes('architectureAssessment.resetEngine'));
+  const analyze = manifest.contributes.commands.find(command => command.command === 'architectureAssessment.analyzeCodeBoarding');
+  assert.equal(analyze.title, 'Analyze Structure');
+  const properties = manifest.contributes.configuration.properties;
+  for (const key of ['codeboardingEngine', 'codeboardingLlm', 'codeboardingExecutable']) {
+    assert.match(properties['architectureAssessment.' + key].deprecationMessage, /^Ignored since 0\.14: /);
+  }
 });

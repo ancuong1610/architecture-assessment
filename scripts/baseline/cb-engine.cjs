@@ -8,9 +8,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { performance } = require('node:perf_hooks');
 const { promisify } = require('node:util');
-const { parseAnalysis, readAnalysisText } = require('./cb-analysis.cjs');
-const { parseIntentToml } = require('./intent-text.cjs');
-const { toolDirectories } = require('./engine-select.cjs');
+const { parseAnalysis, readAnalysisText } = require('../../src/cb-analysis.cjs');
+const { parseIntentToml } = require('../../src/intent-text.cjs');
+const { toolDirectories } = require('../../src/engine-select.cjs');
 
 const TIMEOUT_MS = 60 * 60 * 1000;
 const HOMEBREW_UV = '/opt/homebrew/bin/uv';

@@ -86,7 +86,7 @@ const TOOLS = new Map(Object.entries({
     focusView, ['id']),
   highlight: tool('Highlight up to 40 elements in the architecture view with an optional note.',
     { nodes: { type: 'array', minItems: 1, maxItems: 40, items: nodeId }, note }, highlight, ['nodes']),
-  compare_branches: tool('Compare committed architecture on local Git branches. Unified mode uses the merge base and requires ARCHITECTURE_ASSESSMENT_CODEBOARDING_ENGINE in the server environment. Repeat marks with their exact claim text.',
+  compare_branches: tool('Compare committed architecture on local Git branches. Unified mode uses the merge base. Repeat marks with their exact claim text.',
     { target: ref, branch: ref, other: ref, mode: choice('Comparison mode.', ['three-dot', 'two-dot', 'unified']),
       level: { type: 'integer', minimum: 0, description: 'Only show changes at this box depth.' },
       id: { ...nodeId, description: 'Limit changes to descendants of this box ID.' } }, compareBranches, ['branch']),
@@ -232,7 +232,7 @@ async function loadUnified(context) {
 }
 
 function requireUnifiedNode(unified, id) {
-  if (!unified) throw new ToolError('Missing ' + ANALYSIS_PATH + '. Run Analyze with CodeBoarding engine.');
+  if (!unified) throw new ToolError('Missing ' + ANALYSIS_PATH + '. Run Analyze Structure.');
   const node = unified.nodes.find(node => node.id === id);
   if (!node) throw new ToolError('Unknown unified map ID: ' + id, { unknownId: id, suggestions: suggestions(id, unified) });
   return node;
@@ -702,12 +702,10 @@ async function compareBranches(context, { target, branch, other, mode, level, id
 }
 
 async function compareUnified(context, refs, { level, id }) {
-  const engine = process.env.ARCHITECTURE_ASSESSMENT_CODEBOARDING_ENGINE;
-  if (!engine) throw new ToolError('Set ARCHITECTURE_ASSESSMENT_CODEBOARDING_ENGINE to the research-nollm checkout in the MCP server environment.');
   const { base, head, fork } = await comparisonCommits(context.root, refs);
   const baseLabel = 'Merge base · ' + base.slice(0, 7);
   const headLabel = (refs.other ?? refs.branch) + ' · ' + head.slice(0, 7);
-  const sides = await branchComparison(context.root, { base, head, baseLabel, headLabel }, { engine });
+  const sides = await branchComparison(context.root, { base, head, baseLabel, headLabel });
   let map = composeComparison(sides.base, sides.head, sides.lines);
   if (id !== undefined || level !== undefined) {
     const nodes = new Map(map.nodes.map(node => [node.id, node]));

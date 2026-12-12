@@ -7,7 +7,6 @@ const { testFile } = require('./system-facts.cjs');
 const { localPath } = require('./snapshot.cjs');
 const { modelAt } = require('./model-at.cjs');
 const { analysisAt } = require('./cb-at-commit.cjs');
-const { progressMessage } = require('./cb-engine.cjs');
 const { diffAnalyses, descendantStatus, rollupStatus, gitEvidence, callEvidence, evidenceChange, hasLine } =
   require('./cb-compare.cjs');
 const { composeUnified, rankComponentFiles, parseManifest } = require('./unified-model.cjs');
@@ -412,7 +411,7 @@ async function branchComparison(root, { base, head, baseLabel, headLabel }, opti
     signal?.throwIfAborted();
     onProgress?.(role === 'base' ? 'Analyzing the merge base…' : 'Analyzing the branch head…');
     const [analysis, historical] = await Promise.allSettled([
-      analysisAt(root, commit, { ...options, onProgress: onProgress && (line => onProgress(progressMessage(line))) }),
+      analysisAt(root, commit, { ...options, python: pythonOptions?.pythonExecutable || undefined, onProgress }),
       modelAt(root, commit, { pythonOptions, signal, describeFromWorkspace: false })
     ]);
     signal?.throwIfAborted();
@@ -421,7 +420,7 @@ async function branchComparison(root, { base, head, baseLabel, headLabel }, opti
     const manifests = await manifestsAt(root, commit, signal);
     return { root, commit, label, analysis: analysis.value, model, manifests, runtimeState: runtimeState(model) };
   }
-  // The engine owns its language servers. Run the two committed trees in order.
+  // Run the two committed trees in order.
   const before = await side(base, baseLabel, 'base');
   const after = base === head ? { ...before, label: headLabel } : await side(head, headLabel, 'head');
   const lines = await comparisonLines(root, base, head, { signal });

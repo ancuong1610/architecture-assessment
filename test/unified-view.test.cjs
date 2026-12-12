@@ -1067,6 +1067,7 @@ async function extensionHost(t, { seen = false, analysisOnDisk = true, stubs = {
       showQuickPick: () => 'Analysis file',
       showOpenDialog: () => [{ fsPath: exportFile, scheme: 'file' }],
       showInformationMessage(message, action) { notices.push([message, action]); return host.informationAction; },
+      showWarningMessage: (_message, _options, ...buttons) => buttons[0],
       showErrorMessage: message => errors.push(message),
       withProgress(_options, run) {
         let cancel;
@@ -1081,8 +1082,8 @@ async function extensionHost(t, { seen = false, analysisOnDisk = true, stubs = {
     if (id === 'vscode') return vscode;
     const exports = load.call(this, id, ...args);
     if (stubs[id]) return stubs[id](exports);
-    if (id !== './cb-engine.cjs') return exports;
-    return { ...exports, validateEngine: async () => 'test-engine', async runCodeBoarding(_root, { signal, onProgress }) {
+    if (id !== './engine/index.cjs') return exports;
+    return { ...exports, async runNativeEngine(_root, { signal, onProgress }) {
       onProgress('Analyzing source');
       signal.throwIfAborted();
       publishAnalysis();
@@ -1111,16 +1112,42 @@ test('the missing-analysis state offers one primary action, hides Compare and ne
   const web = webview({ t, map: true });
   const { window, container, messages } = web;
   window.dispatch('message', { data: { type: 'snapshot', snapshot: { nodes: [], edges: [] } } });
-  window.dispatch('message', { data: { type: 'unified-missing', reason: 'This repository has not been analysed yet. Run Analyze with CodeBoarding engine.' } });
+  window.dispatch('message', { data: { type: 'unified-missing', reason: 'This repository has not been analysed yet. Run Analyze Structure.' } });
   assert.match(container.text, /This repository has not been analysed yet\./);
   const primary = container.find('button').filter(button => /primary/.test(button.className));
   assert.deepEqual(primary.map(button => button.textContent), ['Analyze repository']);
-  assert.match(container.text, /Runs on this computer without AI\. The first time, it also sets up the analysis engine \(about 2–4 minutes\)\./);
+  assert.match(container.text, /Runs on this computer without AI\./);
+  assert.doesNotMatch(container.text, /sets up the analysis engine/);
   assert.equal(byText(container, 'Compare with…'), undefined);
   assert.equal(byText(container, 'Build architecture map'), undefined, 'no legacy card beside the unified call to action');
-  assert.doesNotMatch(container.text, /analysis\.json|Analyze with CodeBoarding engine/);
+  assert.doesNotMatch(container.text, /analysis\.json|Analyze with CodeBoarding engine|Run Analyze Structure/);
   primary[0].dispatch('click');
   assert.deepEqual(messages.at(-1), { type: 'unified-analyze' });
+});
+
+const structureSource = container => container.matches(element => element.id === 'structure-source')[0];
+
+test('the level header names where the structure came from', () => {
+  const { view, container } = webview();
+  view.receive({ type: 'unified', model: { nodes: [], flows: [] }, structureSource: 'Alpha native 0.13.0' });
+  assert.equal(structureSource(container).textContent, 'Structure: Alpha native 0.13.0');
+  assert.equal(structureSource(container).hidden, false);
+  view.receive({ type: 'unified', model: { nodes: [], flows: [] }, structureSource: 'CodeBoarding' });
+  assert.equal(structureSource(container).textContent, 'Structure: CodeBoarding');
+  view.receive({ type: 'unified', model: { nodes: [], flows: [] } });
+  assert.equal(structureSource(container).hidden, true);
+});
+
+test('a repository without supported source files says why instead of showing an empty canvas', () => {
+  const { view, container } = webview();
+  const coverage = { total_files: 5, analyzed: 0, not_analyzed: 5,
+    not_analyzed_by_reason: { 'not analysed: Go': 3, 'not analysed: Rust': 2 } };
+  view.receive({ type: 'unified', model: { nodes: [], flows: [], coverage }, structureSource: 'Alpha native 0.13.0' });
+  assert.equal(container.querySelector('.unified-state').textContent,
+    'No supported source files to group (only Go, Rust)');
+  assert.equal(container.querySelector('.unified-state').hidden, false);
+  view.receive({ type: 'unified', model: { nodes: [], flows: [] } });
+  assert.match(container.querySelector('.unified-state').textContent, /The analysis contains no boxes for this scope/);
 });
 
 test('Compare appears only once a map exists', () => {
@@ -1263,7 +1290,7 @@ test('analysis completion prefers a local panel and offers Open map when only im
   compared.active = false;
   host.informationAction = 'Open map';
   await host.analyze();
-  assert.deepEqual(host.notices, [['CodeBoarding analysis complete.', 'Open map']]);
+  assert.deepEqual(host.notices, [['Structure analysis complete.', 'Open map']]);
   assert.equal(imported.revealed, 0);
   const fresh = host.panels.at(-1);
   assert.notEqual(fresh, compared);
@@ -1282,7 +1309,7 @@ test('canceling the runtime build after publication still completes analysis', a
   await host.analyze();
   assert.equal(JSON.parse(fs.readFileSync(host.analysisFile, 'utf8')).description, analysis.description);
   assert.equal(fs.existsSync(path.join(host.root, MODEL_PATH)), false);
-  assert.deepEqual(host.notices, [['CodeBoarding analysis complete.', 'Open map']]);
+  assert.deepEqual(host.notices, [['Structure analysis complete.', 'Open map']]);
   assert.deepEqual(host.errors, []);
 });
 

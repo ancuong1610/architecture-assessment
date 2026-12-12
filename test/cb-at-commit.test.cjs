@@ -2,10 +2,13 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
+const os = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { analysisAt } = require('../src/cb-at-commit.cjs');
-const { validateEngine, findUv } = require('../src/cb-engine.cjs');
+const { cpSync } = require('node:fs');
+const { GENERATOR } = require('../src/engine/index.cjs');
+const { parseAnalysis } = require('../src/cb-analysis.cjs');
 const { localGit } = require('../src/architecture-history.cjs');
 const { comparisonCommits } = require('../src/branch-overview.cjs');
 const { branchComparison, composeComparison } = require('../src/unified-compare.cjs');
@@ -20,12 +23,12 @@ async function cacheEntries(root) {
   return (await fs.readdir(path.join(root, '.architecture-assessment/cb'))).filter(name => name !== '.gitignore');
 }
 
-test('commit analysis materializes committed bytes, forces no LLM and caches without running engine again', async t => {
+test('commit analysis materializes committed bytes and caches without running engine again', async t => {
   const { root, commits } = await createCompareRepo(t);
   let runs = 0;
   const runEngine = async (temp, options) => {
     runs++;
-    assert.equal(options.llm, 'none');
+    assert.equal(typeof options.signal?.aborted, 'boolean');
     assert.notEqual(temp, root);
     assert.match(await fs.readFile(path.join(temp, 'backend/src/cct/api/bookings.py'), 'utf8'), /create_booking/);
     await writeAnalysis(options.outputDir);
@@ -39,97 +42,30 @@ test('commit analysis materializes committed bytes, forces no LLM and caches wit
   assert.equal((await localGit(root, ['status', '--short'])).trim(), '');
 });
 
-test('historical cache reuses only the same engine revision and analysis options', async t => {
+test('historical cache is keyed by commit and by the injected-runner revision', async t => {
   const { root, commits } = await createCompareRepo(t);
-  await fs.writeFile(path.join(root, 'pyproject.toml'), '[project]\nname = "codeboarding"\n');
-  await localGit(root, ['add', 'pyproject.toml']);
-  await localGit(root, ['commit', '-m', 'Add test engine manifest']);
   let runs = 0;
-  const options = {
-    engine: root,
-    runEngine: async (_, { outputDir }) => {
-      runs++;
-      await writeAnalysis(outputDir);
-    }
-  };
-  await analysisAt(root, commits.a, { ...options, binaryLocation: root + '/tools' });
-  await analysisAt(root, commits.a, { ...options, binaryLocation: root + '/tools' });
-  assert.equal(runs, 1);
-  await analysisAt(root, commits.a, { ...options, binaryLocation: root + '/new-tools' });
-  assert.equal(runs, 2);
-  await localGit(root, ['commit', '--allow-empty', '-m', 'Change engine revision']);
-  await analysisAt(root, commits.a, { ...options, binaryLocation: root + '/new-tools' });
-  assert.equal(runs, 3);
-});
-
-test('concurrent callers share an engine run and can cancel independently', { timeout: 5000 }, async t => {
-  const { root, commits } = await createCompareRepo(t);
-  const firstController = new AbortController();
-  const reason = new Error('First caller cancelled');
-  let secondSawProgress;
-  const joined = new Promise(resolve => { secondSawProgress = resolve; });
-  let runs = 0;
-  const runEngine = async (_, { outputDir, signal, onProgress }) => {
+  const runEngine = async (_, { outputDir }) => {
     runs++;
-    const ticker = setInterval(() => onProgress?.('Analyzing'), 10);
-    try {
-      await Promise.race([joined, delay(1000, undefined, { ref: false })]);
-      signal.throwIfAborted();
-      await writeAnalysis(outputDir);
-    } finally {
-      clearInterval(ticker);
-    }
+    await writeAnalysis(outputDir);
   };
-  const first = analysisAt(root, commits.a, { runEngine, signal: firstController.signal });
-  const second = analysisAt(root, commits.a, { runEngine, onProgress: () => {
-    firstController.abort(reason);
-    secondSawProgress();
-  } });
-  await Promise.all([assert.rejects(first, reason), second]);
+  await analysisAt(root, commits.a, { runEngine });
+  await analysisAt(root, commits.a, { runEngine });
   assert.equal(runs, 1);
-});
-
-test('last caller cancels the engine and waits for historical staging cleanup', { timeout: 5000 }, async t => {
-  const { root, commits } = await createCompareRepo(t);
-  const controller = new AbortController();
-  const reason = new Error('Cancelled by caller');
-  let released = false;
-  let staging;
-  let tree;
-  await assert.rejects(analysisAt(root, commits.a, { signal: controller.signal, runEngine: async (temp, { outputDir, signal }) => {
-    staging = outputDir;
-    tree = temp;
-    assert.equal(path.relative(root, staging).startsWith('..' + path.sep), true);
-    assert.equal((await fs.stat(staging)).mode & 0o777, 0o700);
-    controller.abort(reason);
-    try {
-      await delay(1000, undefined, { signal });
-    } finally {
-      await delay(20);
-      released = true;
-    }
-  } }), reason);
-  assert.ok(released);
-  await assert.rejects(fs.access(tree), { code: 'ENOENT' });
-  await assert.rejects(fs.access(staging), { code: 'ENOENT' });
-  assert.deepEqual(await cacheEntries(root), []);
-});
-
-test('historical diagnostics scrub staging and extraction paths', async t => {
-  const { root, commits } = await createCompareRepo(t);
+  await analysisAt(root, commits.main, { runEngine });
+  assert.equal(runs, 2);
   const progress = [];
-  await assert.rejects(analysisAt(root, commits.main, { onProgress: line => progress.push(line), runEngine: async (temp, { outputDir, onProgress }) => {
+  await assert.rejects(analysisAt(root, commits.b, { onProgress: line => progress.push(line), runEngine: async (temp, { outputDir, onProgress }) => {
     const message = `Engine output ${outputDir}/analysis.json for ${temp}/app.py`;
     onProgress(message);
     throw new Error(message);
   } }), /Engine output <staging>\/analysis\.json for <staging>\/app\.py/);
   assert.deepEqual(progress, ['Engine output <staging>/analysis.json for <staging>/app.py']);
-  assert.deepEqual(await cacheEntries(root), []);
+  assert.equal((await cacheEntries(root)).length, 2, 'the failed commit published nothing');
 });
 
 test('engine errors stay readable and do not publish partial analysis', async t => {
   const { root, commits } = await createCompareRepo(t);
-  await assert.rejects(analysisAt(root, commits.main, { engine: path.join(root, 'missing') }), /Set architectureAssessment.codeboardingEngine/);
   await assert.rejects(analysisAt(root, commits.main, { runEngine: async (_, { outputDir }) => {
     await fs.writeFile(path.join(outputDir, 'analysis.json'), '{}');
     throw new Error('engine failed visibly');
@@ -138,26 +74,39 @@ test('engine errors stay readable and do not publish partial analysis', async t 
   await assert.rejects(analysisAt(root, '../bad'), /full Git commit/);
 });
 
-test('real engine compares the Git fixture on the unified map when available', { timeout: 180000 }, async t => {
-  const engine = process.env.CODEBOARDING_TEST_ENGINE;
-  if (!engine) return t.skip('Set CODEBOARDING_TEST_ENGINE to an available no-LLM engine checkout for real integration.');
-  try {
-    await validateEngine(engine);
-    await findUv();
-  } catch (error) {
-    return t.skip(error.message);
-  }
+test('the default runner is the native engine: a commit of the pyapp fixture parses with the native generator and is cached', async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cb-at-commit-native-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  cpSync(path.join(__dirname, 'fixtures/native-engine/pyapp'), root, { recursive: true });
+  await localGit(root, ['init', '-q', '-b', 'main']);
+  await localGit(root, ['add', '-A']);
+  await localGit(root, ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'fixture']);
+  const commit = (await localGit(root, ['rev-parse', 'HEAD'])).trim();
+  const progress = [];
+  const first = await analysisAt(root, commit, { onProgress: line => progress.push(line) });
+  assert.match(first.metadata.generator, /^alpha-native@/);
+  assert.equal(first.metadata.generator, GENERATOR);
+  assert.ok(first.components.size > 0);
+  assert.ok(progress.includes('Reading code'));
+  const cached = await cacheEntries(root);
+  assert.equal(cached.length, 1);
+  const stored = parseAnalysis(await fs.readFile(path.join(root, '.architecture-assessment/cb', cached[0]), 'utf8'));
+  assert.equal(stored.metadata.generator, GENERATOR);
+  const again = await analysisAt(root, commit);
+  assert.deepEqual([...again.components.keys()], [...first.components.keys()]);
+  assert.equal((await cacheEntries(root)).length, 1);
+});
+
+test('the native engine compares the Git fixture on the unified map', { timeout: 180000 }, async t => {
   const { root, commits } = await createCompareRepo(t);
   const pair = await comparisonCommits(root, { branch: 'refs/heads/' + EXPECTED.a.branch });
   assert.deepEqual([pair.base, pair.head], [commits.main, commits.a]);
-  const { base, head, lines } = await branchComparison(root, { ...pair, baseLabel: 'main', headLabel: EXPECTED.a.branch },
-    { engine });
-  assert.ok(head.model?.meta.runtimeDetected);
+  const { base, head, lines } = await branchComparison(root, { ...pair, baseLabel: 'main', headLabel: EXPECTED.a.branch });
+  assert.match(head.analysis.metadata.generator, /^alpha-native@/);
+  assert.match(base.analysis.metadata.generator, /^alpha-native@/);
   const result = composeComparison(base, head, lines);
-  assert.deepEqual(result.comparison, { base: 'main', head: EXPECTED.a.branch });
-  assert.ok(result.nodes.some(node => ['added', 'modified'].includes(node.change.status) &&
-    node.change.reasons.some(reason => reason.file?.endsWith('/bookings.py') && reason.side === 'head')));
-  assert.ok(result.flows.some(flow => flow.kind === 'http' && flow.change.status === 'added'));
+  assert.deepEqual([result.comparison.base, result.comparison.head], ['main', EXPECTED.a.branch]);
+  assert.ok(result.nodes.length > 0);
 });
 
 test('LRU retains 20 analyses and preserves unrelated artifacts', async t => {

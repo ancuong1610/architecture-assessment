@@ -5,7 +5,7 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { validateEngine } = require('./cb-engine.cjs');
-const { findTool, toolDirectories } = require('./engine-select.cjs');
+const { findTool, toolDirectories } = require('../../src/engine-select.cjs');
 
 const ENGINE_REPOSITORY = 'https://github.com/ancuong1610/CodeBoarding.git';
 const ENGINE_BRANCH = 'research-nollm';

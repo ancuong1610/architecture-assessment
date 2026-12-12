@@ -126,8 +126,7 @@ Without an LLM the model is still complete: titles come from names and roles sta
 | `architectureAssessment.codexExecutable` | `codex` | Path to the Codex CLI if VS Code cannot find it. |
 | `architectureAssessment.claudeExecutable` | `claude` | Path to the Claude CLI. |
 | `architectureAssessment.pythonExecutable` | *(empty)* | Python used for analysis. Empty means it is found on PATH. |
-| `architectureAssessment.codeboardingEngine` | *(empty)* | Path to a checkout of the CodeBoarding engine (our fork adds `--no-llm`). Needed for **Analyze with CodeBoarding engine** and for branches on the unified map. |
-| `architectureAssessment.codeboardingLlm` | `none` | `none` analyses without any AI (deterministic names, no descriptions). `configured` uses the provider in `~/.codeboarding/config.toml`, after a consent dialog. |
+| `architectureAssessment.codeboardingEngine`, `codeboardingLlm`, `codeboardingExecutable` | | Deprecated and ignored since 0.14. Alpha Architecture analyses structure with its own native engine, on this computer and without AI. |
 
 Older settings for CodeBoarding and the pull request dashboard are listed under [Other tools](#other-tools).
 
@@ -174,19 +173,14 @@ The Architecture tab switches to the unified map when the workspace has `.codebo
   The inspector shows the base label for a renamed component while its status continues to follow the code evidence.
 - Edge modes (Same level, Focused, All, Changes), numbered relations, hold **H** for help, and a short tour.
 
-**Analyze with CodeBoarding engine** requires the `research-nollm` checkout with `--safe-static` and `--no-llm`.
-Safe mode uses private staging and preinstalled language servers. The default disables the LLM and telemetry.
+**Analyze Structure** runs the native engine (Python and JS/TS) on this computer, without AI, and writes
+`.codeboarding/analysis.json` (format v1) and `.architecture-assessment/flows.json`. A map with no analysis builds it on
+first open. The level header shows where the structure came from (`Structure: Alpha native <version>` or
+`Structure: CodeBoarding`). An analysis made by CodeBoarding is never replaced without a confirmation.
+Branch comparisons use the same engine on each committed tree.
 
-Setup (once):
-
-```sh
-git clone -b research-nollm https://github.com/ancuong1610/CodeBoarding.git codeboarding-engine
-cd codeboarding-engine && uv sync --python 3.12
-uv run codeboarding-setup
-```
-
-Then set `architectureAssessment.codeboardingEngine` to that folder. For unified MCP branch comparisons, set
-`ARCHITECTURE_ASSESSMENT_CODEBOARDING_ENGINE` to the same absolute path in the MCP server environment.
+For thesis baselines, `scripts/baseline/run-baseline.cjs <repo> <outDir> --engine <fork checkout>` still runs the
+CodeBoarding fork (`--no-llm --safe-static`). It is not part of the packaged extension.
 The viewer is our own implementation; it uses
 [elkjs](https://github.com/kieler/elkjs) (EPL-2.0) for layout. See `THIRD_PARTY_NOTICES.md`.
 

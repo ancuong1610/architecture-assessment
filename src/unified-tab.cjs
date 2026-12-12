@@ -20,6 +20,7 @@ const { explainLevel, levelFacts, levelKey, writeExplainRequest, readExplanation
 const { askAgent: defaultAskAgent } = require('./agent-request.cjs');
 const { buildDataJourneys } = require('./data-journey.cjs');
 const { sourceGraph } = require('./snapshot.cjs');
+const { runNativeEngine } = require('./engine/index.cjs');
 
 const ANALYSIS_PATH = '.codeboarding/analysis.json';
 const MAX_MODEL_BYTES = 8 * 1024 * 1024;
@@ -107,11 +108,17 @@ function validViewState(state) {
   return { expanded: [...expanded], scope, selected: [...selected], edgeMode, showReferences };
 }
 const EXPLAIN_IDS = 500;
+// Where the structure came from: our native engine stamps its version, anything else is a CodeBoarding file.
+function provenance(metadata) {
+  const generator = metadata?.generator;
+  return typeof generator === 'string' && generator.startsWith('alpha-native@') ?
+    'Alpha native ' + generator.slice('alpha-native@'.length) : 'CodeBoarding';
+}
 const engineNames = { claude: 'Claude', codex: 'Codex' };
 const digest = value => createHash('sha256').update(JSON.stringify(value) ?? '').digest('hex').slice(0, 16);
 
 function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOptions, initialComparison, globalState, workspaceState, runEngine,
-  storageDirectory, askAgent = defaultAskAgent }) {
+  storageDirectory, askAgent = defaultAskAgent, runNative = runNativeEngine }) {
   let ready = false;
   let disposed = false;
   let revision = 0;
@@ -132,6 +139,9 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
   let latest;
   let explainRun;
   let viewStateSent = false;
+  let nativeRun;
+  let nativeFailure;
+  const nativeAbort = new AbortController();
   const explainCache = new Map();
   const journeyCache = new Map();
   const journeyRuns = new Set();
@@ -227,11 +237,25 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     try {
       analysis = imported?.analysis ?? await loadAnalysis(root);
     } catch (error) {
-      return publish({ type: 'unified-missing', reason: error.message + ' Run Analyze with CodeBoarding engine again.' }, current);
+      return publish({ type: 'unified-missing', reason: error.message + ' Run Analyze Structure again.' }, current);
     }
     if (disposed || current !== revision) return;
+    if (!analysis && nativeFailure) return publish({ type: 'unified-missing', reason: nativeFailure }, current);
     if (!analysis) {
-      return publish({ type: 'unified-missing', reason: 'This repository has not been analysed yet. Run Analyze with CodeBoarding engine.' }, current);
+      // No analysis yet: build it here, locally and without AI. A failure is shown once, not retried on every refresh.
+      try {
+        nativeRun ??= Promise.resolve(runNative(root, { signal: nativeAbort.signal })).finally(() => { nativeRun = undefined; });
+        await nativeRun;
+        analysis = await loadAnalysis(root);
+      } catch (error) {
+        if (disposed || nativeAbort.signal.aborted) return;
+        nativeFailure = error.message;
+        return publish({ type: 'unified-missing', reason: nativeFailure }, current);
+      }
+      if (disposed || current !== revision) return;
+    }
+    if (!analysis) {
+      return publish({ type: 'unified-missing', reason: 'This repository has not been analysed yet. Run Analyze Structure.' }, current);
     }
 
     let model;
@@ -262,7 +286,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     const documents = await documentData(model, bytes, nextSource);
     if (disposed || current !== revision) return;
     return publish({ type: 'unified', model, imported: !!imported, ...documents,
-      overview: unifiedOverview(model, documents.intent, documents.docStructure),
+      overview: unifiedOverview(model, documents.intent, documents.docStructure), structureSource: provenance(analysis.metadata),
       ...unifiedFingerprints(analysis, stored) }, current, evidence, nextSource);
   }
 
@@ -303,6 +327,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
 
   async function reload(reveal = false) {
     if (disposed || (comparison && !reveal)) return;
+    nativeFailure = undefined;
     revealMap ||= reveal;
     if (!ready) return;
     files.clear();
@@ -761,6 +786,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
 
   function dispose() {
     disposed = true;
+    nativeAbort.abort();
     selectionRun?.abort();
     explainRun?.abort();
     for (const controller of journeyRuns) controller.abort();
@@ -772,4 +798,4 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     isLocal: () => !imported && !comparison && !initialComparison };
 }
 
-module.exports = { createUnifiedTab, loadAnalysis, verifiesWorkspaceImport };
+module.exports = { createUnifiedTab, loadAnalysis, provenance, verifiesWorkspaceImport };

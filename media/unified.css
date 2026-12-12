@@ -101,6 +101,8 @@
 .unified-runtime-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; color: var(--quiet); }
 .unified-runtime-notice p { margin: 0; }
 .unified-breadcrumb { color: var(--quiet); min-width: 0; }
+.unified-structure-source { color: var(--quiet); font-size: 12px; white-space: nowrap; }
+.unified-structure-source[hidden] { display: none; }
 .unified-context {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

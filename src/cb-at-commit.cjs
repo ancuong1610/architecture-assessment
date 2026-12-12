@@ -6,11 +6,25 @@ const path = require('node:path');
 const { materializeTree, git } = require('./snapshot.cjs');
 const { GIT_OPTIONS } = require('./architecture-history.cjs');
 const { parseAnalysis, readAnalysis, readAnalysisText } = require('./cb-analysis.cjs');
-const { engineRevision, runCodeBoarding, scrubStaging } = require('./cb-engine.cjs');
+const { runNativeEngine, GENERATOR } = require('./engine/index.cjs');
 const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const CACHE_FILE = /^[a-f0-9]{64}\.json$/;
-const ANALYSIS_OPTIONS = { llm: 'none', safeStatic: true };
 const inFlight = new Map();
+
+// The default runner: the same native engine as the workspace map, run on the materialized commit.
+function nativeRunner(temp, { signal, outputDir, onProgress, python }) {
+  return runNativeEngine(temp, { signal, outputDir, onProgress, python });
+}
+
+// Keep staging and home paths out of messages that reach the UI.
+function scrubStaging(message, ...staging) {
+  const home = os.homedir();
+  for (const directory of new Set([...staging, os.tmpdir()])) {
+    if (!directory || directory === path.parse(directory).root) continue;
+    for (const prefix of new Set([directory, directory.replace(/^\/private(?=\/)/, '')])) message = message.replaceAll(prefix, '<staging>');
+  }
+  return home ? message.replaceAll(home, '~') : message;
+}
 
 async function directory(folder) {
   await fs.mkdir(folder).catch(error => { if (error.code !== 'EEXIST') throw error; });
@@ -60,7 +74,7 @@ async function readCached(file) {
   }
 }
 
-async function build(root, commit, cache, file, { runEngine, engine, env, signal, onProgress, binaryLocation }) {
+async function build(root, commit, cache, file, { runEngine, signal, onProgress, python }) {
   signal.throwIfAborted();
   const cached = await readCached(file);
   signal.throwIfAborted();
@@ -71,7 +85,7 @@ async function build(root, commit, cache, file, { runEngine, engine, env, signal
   try {
     await materializeTree(root, commit, { ...GIT_OPTIONS, signal }, async temp => {
       signal.throwIfAborted();
-      return runEngine(temp, { engine, env, signal, binaryLocation, llm: ANALYSIS_OPTIONS.llm, safeStatic: true, outputDir: staging,
+      return runEngine(temp, { signal, python, outputDir: staging,
         onProgress: line => onProgress(scrub(line, temp, staging)) });
     });
     signal.throwIfAborted();
@@ -120,8 +134,7 @@ function subscribe(work, signal, onProgress) {
   });
 }
 
-async function analysisAt(root, commit, { runEngine = runCodeBoarding, engine, env = process.env,
-  signal, onProgress, binaryLocation } = {}) {
+async function analysisAt(root, commit, { runEngine = nativeRunner, signal, onProgress, python } = {}) {
   signal?.throwIfAborted();
   root = await fs.realpath(root);
   if (typeof commit !== 'string' || !OID.test(commit.toLowerCase())) throw new Error('Use a full Git commit ID.');
@@ -136,15 +149,9 @@ async function analysisAt(root, commit, { runEngine = runCodeBoarding, engine, e
       })).trim() !== 'commit') {
     throw new Error('The selected Git commit is unavailable.');
   }
-  const checkout = runEngine === runCodeBoarding || engine !== undefined;
-  const revision = checkout ? await engineRevision(engine, { signal }) : 'injected-runner';
-  if (binaryLocation !== undefined) {
-    if (typeof binaryLocation !== 'string' || !binaryLocation.trim()) throw new TypeError('Invalid CodeBoarding binary location.');
-    binaryLocation = path.resolve(binaryLocation);
-  }
-  const runtime = [process.platform, process.arch, env.PATH ?? '', path.resolve(env.HOME || os.homedir()), env.LANG || 'C.UTF-8'];
-  const key = createHash('sha256').update(JSON.stringify([commit, checkout ? path.resolve(engine) : null, revision,
-    ANALYSIS_OPTIONS, binaryLocation, runtime])).digest('hex');
+  // A new engine version can group differently, so it never reuses an older analysis.
+  const revision = runEngine === nativeRunner ? GENERATOR : 'injected-runner';
+  const key = createHash('sha256').update(JSON.stringify([commit, revision])).digest('hex');
   const cache = await cacheDirectory(root);
   const file = path.join(cache, key + '.json');
   let work = inFlight.get(file);
@@ -161,8 +168,8 @@ async function analysisAt(root, commit, { runEngine = runCodeBoarding, engine, e
         try { subscriber.onProgress?.(line); } catch { /* Progress cannot interrupt shared work. */ }
       }
     };
-    const promise = build(root, commit, cache, file, { runEngine, engine, env, signal: controller.signal,
-      onProgress: notify, binaryLocation }).finally(() => inFlight.delete(file));
+    const promise = build(root, commit, cache, file, { runEngine, signal: controller.signal,
+      onProgress: notify, python }).finally(() => inFlight.delete(file));
     work = { controller, subscribers, promise };
     inFlight.set(file, work);
   }

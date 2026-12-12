@@ -293,53 +293,32 @@ test('focus_view rejects stale analysis or model fingerprints before publishing 
   await server.close();
 });
 
-test('compare_branches unified mode returns the commit-bound map scoped to a CodeBoarding component',
+test('compare_branches unified mode returns the commit-bound map from the native engine, scoped to a box',
   { skip: process.platform === 'win32' }, async t => {
     const { root, git, write } = fixture(t);
     const sourceFile = 'web/handlers.js';
-    write(sourceFile, '// baseline\n');
+    write(sourceFile, 'export function handle() { return 1; }\n');
     git('add', sourceFile);
     git('commit', '-qm', 'Baseline source');
     const base = git('rev-parse', 'HEAD');
     git('branch', 'baseline', base);
     git('checkout', '-qb', 'feature');
-    fs.writeFileSync(path.join(root, 'head-only.txt'), 'selected commit');
-    write(sourceFile, '// committed head\n');
-    git('add', 'head-only.txt', sourceFile);
+    write(sourceFile, 'export function handle() { return 2; }\nexport function extra() { return handle(); }\n');
+    git('add', sourceFile);
     git('commit', '-qm', 'Head revision');
     const head = git('rev-parse', 'HEAD');
-    fs.unlinkSync(path.join(root, 'head-only.txt'));
-    write(sourceFile, '// baseline\n');
-    const tools = fs.mkdtempSync(path.join(os.tmpdir(), 'assessment-mcp-tools-'));
-    t.after(() => fs.rmSync(tools, { recursive: true, force: true }));
-    fs.writeFileSync(path.join(tools, 'pyproject.toml'), '[project]\nname = "codeboarding"\n');
-    execFileSync('git', ['init', '-q', tools]);
-    execFileSync('git', ['-C', tools, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--allow-empty', '-qm', 'engine']);
-    fs.writeFileSync(path.join(tools, 'uv'), `#!${process.execPath}\n` + `
-const fs = require('node:fs');
-const path = require('node:path');
-const args = process.argv.slice(2);
-if (args.includes('--help')) { console.log('--no-llm --safe-static'); process.exit(); }
-const source = args[args.indexOf('--local') + 1];
-const result = ${JSON.stringify(unifiedFixture.analysis)};
-if (fs.existsSync(path.join(source, 'head-only.txt'))) {
-  result.description = 'Committed head';
-  result.files['web/handlers.js'].methods.outer[3] = 'changed-in-head';
-  result.files['web/handlers.js'].content_hash = 'updated-file-hash';
-}
-fs.writeFileSync(path.join(args[args.indexOf('--output-dir') + 1], 'analysis.json'), JSON.stringify(result));
-`, { mode: 0o755 });
-    const server = client(t, root, { ...process.env, PATH: tools + path.delimiter + process.env.PATH,
-      ARCHITECTURE_ASSESSMENT_CODEBOARDING_ENGINE: tools });
+    // The worktree differs from the committed head; the comparison must use the commits.
+    write(sourceFile, '// uncommitted\n');
+    const server = client(t, root);
     const refs = { target: 'refs/heads/baseline', branch: 'refs/heads/feature', mode: 'unified' };
-    const result = await server.call('compare_branches', { ...refs, id: handlers });
-    assert.deepEqual([result.base, result.head, result.mode], [base, head, 'unified']);
-    assert.equal(result.map.description, 'Committed head');
-    assert.ok(result.map.nodes.some(node => node.id === handlers));
-    assert.ok(result.map.nodes.every(node => [handlers, 'cb:2.1.2', inner].includes(node.id)));
-    const atDepth = await server.call('compare_branches', { ...refs, id: handlers, level: 2 });
-    assert.deepEqual(atDepth.map.nodes.map(node => node.id), ['cb:2.1.2', inner]);
-    assert.equal(atDepth.map.nodes[0].change.status, 'modified');
+    const whole = await server.call('compare_branches', refs);
+    assert.deepEqual([whole.base, whole.head, whole.mode], [base, head, 'unified']);
+    assert.match(whole.map.nodes.map(node => node.title).join(' '), /\S/);
+    const changed = whole.map.nodes.find(node => node.change.status !== 'unchanged');
+    assert.ok(changed, 'the committed change shows on the map');
+    const scoped = await server.call('compare_branches', { ...refs, id: changed.id });
+    assert.ok(scoped.map.nodes.some(node => node.id === changed.id));
+    assert.ok(scoped.map.nodes.length <= whole.map.nodes.length);
     assert.match((await server.call('compare_branches', { ...refs, id: 'cb:unknown' }, true)).error, /Unknown comparison box/);
     await server.close();
   });

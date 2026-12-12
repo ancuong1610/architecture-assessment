@@ -16,8 +16,7 @@ const { openHistoryPanel, historyDocument: committedDocument, historyDocuments, 
 const { createGitTab } = require('./git-tab.cjs');
 const { createUnifiedTab } = require('./unified-tab.cjs');
 const { branchComparison } = require('./unified-compare.cjs');
-const { progressMessage, runCodeBoarding, setEngineResolver, validateEngine } = require('./cb-engine.cjs');
-const { ensureEngine, managedEngineDirectory, resetEngine } = require('./engine-setup.cjs');
+const { runNativeEngine, GENERATOR } = require('./engine/index.cjs');
 const agentLink = require('./agent-link.cjs');
 const { GIT_FOCUS_FILE } = require('./branch-summary.cjs');
 const { askArchitecture } = require('./codex-view.cjs');
@@ -31,26 +30,7 @@ const selectionOwners = new Map();
 const systemBuilds = new Set();
 const ANALYZE_CODEBOARDING = 'architectureAssessment.analyzeCodeBoarding';
 const codeboardingRuns = new Map();
-let engineOutput;
-const SETUP_ENGINE = 'architectureAssessment.setUpEngine';
-const RESET_ENGINE = 'architectureAssessment.resetEngine';
 
-// A valid analysis engine, set up once after approval. Callers continue their own action when this resolves.
-function engineFor(context, signal) {
-  return ensureEngine(vscode, context, { output: engineOutput, signal });
-}
-
-// Synchronous hint for code that cannot wait: the configured engine, else the managed install when it exists.
-function engineHint(context, folderUri) {
-  const configured = vscode.workspace.getConfiguration('architectureAssessment', folderUri).get('codeboardingEngine', '');
-  if (configured) return configured;
-  const managed = managedEngineDirectory(context);
-  return require('node:fs').existsSync(path.join(managed, 'pyproject.toml')) ? managed : '';
-}
-
-function engineHandled(error) {
-  return error?.code === 'ENGINE_CANCELLED' || error?.reported === true;
-}
 const unifiedTabs = new Map();
 
 function mapSelection(graph, ids) {
@@ -115,14 +95,26 @@ async function workspace() {
   return (await vscode.window.showQuickPick(options, { placeHolder: 'Select a workspace folder to analyze' }))?.folder;
 }
 
+// The generator that wrote the workspace analysis, '' when it names none, undefined when there is no file.
+async function existingGenerator(root) {
+  const file = await localFile(root, '.codeboarding/analysis.json').catch(() => null);
+  if (!file) return await localStat(root, '.codeboarding/analysis.json').catch(() => null) ? '' : undefined;
+  try {
+    const generator = JSON.parse(await require('node:fs/promises').readFile(file, 'utf8'))?.metadata?.generator;
+    return typeof generator === 'string' ? generator : '';
+  } catch {
+    return '';
+  }
+}
+
 async function analyzeCodeBoarding(context, selectedFolder, output) {
-  if (!vscode.workspace.isTrusted) throw new Error('Trust the workspace before running CodeBoarding analysis.');
+  if (!vscode.workspace.isTrusted) throw new Error('Trust the workspace before analyzing structure.');
   const folder = selectedFolder ? vscode.workspace.workspaceFolders?.find(candidate =>
     candidate.uri.scheme === 'file' && candidate.uri.fsPath === selectedFolder.uri?.fsPath) : await workspace();
   if (!folder) return;
   const root = await realpath(folder.uri.fsPath);
   if (codeboardingRuns.has(root)) {
-    vscode.window.showInformationMessage('CodeBoarding analysis is already running for this workspace folder.');
+    vscode.window.showInformationMessage('Structure analysis is already running for this workspace folder.');
     return;
   }
   const controller = new AbortController();
@@ -131,33 +123,26 @@ async function analyzeCodeBoarding(context, selectedFolder, output) {
   let published = false;
   try {
     const config = vscode.workspace.getConfiguration('architectureAssessment', folder.uri);
-    let engine;
-    try {
-      engine = await validateEngine(config.get('codeboardingEngine', ''));
-    } catch (error) {
-      if (error.code !== 'ENGINE_PATH') throw error;
-      engine = await engineFor(context, controller.signal);
-    }
-    const llm = config.get('codeboardingLlm', 'none');
-    if (llm === 'configured') {
-      const approval = await vscode.window.showWarningMessage('Analyze with the configured CodeBoarding LLM?', {
-        modal: true,
-        detail: 'Code excerpts will be sent to the LLM provider configured in ~/.codeboarding/config.toml.'
-      }, 'Analyze');
-      if (approval !== 'Analyze') return;
+    // An analysis made by another generator (CodeBoarding) is never replaced silently.
+    const existing = await existingGenerator(root);
+    if (existing !== undefined && !existing.startsWith('alpha-native@')) {
+      const approval = await vscode.window.showWarningMessage(
+        "Replace the existing CodeBoarding analysis with Alpha's native analysis?", { modal: true,
+          detail: 'The map will use Alpha native ' + GENERATOR.slice('alpha-native@'.length) + ' until you analyze again.' }, 'Replace');
+      if (approval !== 'Replace') return;
     }
     if (controller.signal.aborted) return;
     await vscode.window.withProgress({
       location: vscode.ProgressLocation.Notification,
-      title: llm === 'none' ? 'Analyzing with CodeBoarding without AI' : 'Analyzing with CodeBoarding',
+      title: 'Analyzing structure (local, no AI)',
       cancellable: true
     }, async (progress, token) => {
       const cancellation = token.onCancellationRequested(() => controller.abort());
       try {
         if (token.isCancellationRequested) controller.abort();
         const { signal } = controller;
-        await runCodeBoarding(root, { engine, llm, safeStatic: false, signal,
-          onProgress: line => progress.report({ message: progressMessage(line) }) });
+        await runNativeEngine(root, { signal, python: config.get('pythonExecutable', '') || undefined,
+          onProgress: message => progress.report({ message }) });
         published = true;
         try {
           if (!signal.aborted && !await localStat(root, MODEL_PATH)) {
@@ -177,21 +162,14 @@ async function analyzeCodeBoarding(context, selectedFolder, output) {
     codeboardingRuns.delete(root);
   }
   if (controller.signal.aborted && !published) return;
-  if (engineHandled(failure)) return;
   if (!failure) {
     const tabs = [...unifiedTabs].filter(([tab, entry]) => tab.root === root && entry.isLocal());
     const selected = tabs.find(([, { panel }]) => panel.active) ?? tabs.at(-1);
     if (selected) {
       selected[1].panel.reveal();
       await Promise.allSettled(tabs.map(([tab]) => tab.reload(tab === selected[0])));
-    } else if (await vscode.window.showInformationMessage('CodeBoarding analysis complete.', 'Open map') === 'Open map') {
+    } else if (await vscode.window.showInformationMessage('Structure analysis complete.', 'Open map') === 'Open map') {
       await openPanel(context, 'map', folder);
-    }
-    return;
-  }
-  if (failure.code === 'ENGINE_PATH' || failure.code === 'ENGINE_COMPATIBILITY') {
-    if (await vscode.window.showErrorMessage(failure.message, 'Open Settings') === 'Open Settings') {
-      await vscode.commands.executeCommand('workbench.action.openSettings', 'architectureAssessment.codeboardingEngine');
     }
     return;
   }
@@ -207,9 +185,8 @@ async function openHistory(context, selectedFolder) {
   const root = await realpath(folder.uri.fsPath);
   async function showArchitecture(pair, options) {
     const config = vscode.workspace.getConfiguration('architectureAssessment', folder.uri);
-    const engine = engineHint(context, folder.uri);
-    const sides = await branchComparison(root, pair, { engine,
-      pythonOptions: { pythonExecutable: config.get('pythonExecutable', ''), engine }, ...options });
+    const sides = await branchComparison(root, pair, {
+      pythonOptions: { pythonExecutable: config.get('pythonExecutable', '') }, ...options });
     options.signal.throwIfAborted();
     // Reuse the workspace's open map instead of adding a second map tab.
     const open = [...unifiedTabs].filter(([, entry]) => entry.root === root && entry.isLocal());
@@ -402,8 +379,7 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
 
   function engineOptions() {
     const config = vscode.workspace.getConfiguration('architectureAssessment', folder.uri);
-    const engine = engineHint(context, folder.uri);
-    return { engine, pythonOptions: { pythonExecutable: config.get('pythonExecutable', ''), engine } };
+    return { pythonOptions: { pythonExecutable: config.get('pythonExecutable', '') } };
   }
 
   async function showBranchArchitecture(pair, options) {
@@ -956,9 +932,9 @@ async function connectCodingAgent(context) {
   const cliPath = SERVER_CLI;
   const result = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
     title: 'Connecting your coding agent to the architecture map…' },
-  () => agentLink.connectAgents({ root, cliPath, engineEnv: engineHint(context, folder.uri) }));
+  () => agentLink.connectAgents({ root, cliPath }));
   if (result.connected.length) {
-    await context.workspaceState.update(agentLink.STATE_KEY, agentLink.linkSignature({ cliPath, engineEnv: engineHint(context, folder.uri) }));
+    await context.workspaceState.update(agentLink.STATE_KEY, agentLink.linkSignature({ cliPath }));
     const names = result.connected.map(agent => agentLink.NAMES[agent]).join(' and ');
     vscode.window.showInformationMessage(`Coding agent connected: ${names}. Start a new agent session to load the architecture tools.`);
   }
@@ -975,8 +951,7 @@ function startAgentLink(context) {
   const folder = vscode.workspace.workspaceFolders?.[0];
   if (!folder) return;
   const cliPath = SERVER_CLI;
-  Promise.resolve().then(() => agentLink.ensureAgentLink(context, { root: folder.uri.fsPath, cliPath,
-    engineEnv: engineHint(context, folder.uri) }))
+  Promise.resolve().then(() => agentLink.ensureAgentLink(context, { root: folder.uri.fsPath, cliPath }))
     .then(result => {
       if (!result?.failed?.length) return;
       // A silent reconnect that fails must not leave the agent pointing at a removed extension folder unnoticed.
@@ -1013,12 +988,8 @@ function activateFull(context) {
     }
     return codeboardingOutput;
   }
-  engineOutput = output;
-  // Branch comparisons reach the engine deep inside cb-engine. The resolver sets it up there, on first need.
-  setEngineResolver(({ signal }) => engineFor(context, signal));
   startAgentLink(context);
   context.subscriptions.push(
-    { dispose() { setEngineResolver(undefined); } },
     { dispose() { for (const controller of codeboardingRuns.values()) controller.abort(); } },
     vscode.workspace.registerTextDocumentContentProvider(DIFF_SCHEME, {
       provideTextDocumentContent: uri => historyDocuments.get(uri.query) ?? ''
@@ -1043,17 +1014,6 @@ function activateFull(context) {
     vscode.commands.registerCommand(ANALYZE_CODEBOARDING, folder => analyzeCodeBoarding(context, folder, output).catch(error =>
       vscode.window.showErrorMessage('Alpha Architecture: ' + error.message))),
     register('architectureAssessment.compare', 'compare'),
-    vscode.commands.registerCommand(SETUP_ENGINE, async () => {
-      try {
-        const engine = await engineFor(context);
-        vscode.window.showInformationMessage(`The analysis engine is ready: ${engine}`);
-      } catch (error) {
-        if (!engineHandled(error)) vscode.window.showErrorMessage('Alpha Architecture: ' + error.message);
-      }
-    }),
-    vscode.commands.registerCommand(RESET_ENGINE, () => resetEngine(vscode, context).then(removed => {
-      if (removed) vscode.window.showInformationMessage('The analysis engine was removed.');
-    }).catch(error => vscode.window.showErrorMessage('Alpha Architecture: ' + error.message))),
     register('architectureAssessment.importCodeBoarding', 'import'),
     vscode.commands.registerCommand('architectureAssessment.renderCodeBoardingDocs', () => renderDocumentation().catch(error =>
       vscode.window.showErrorMessage('Alpha Architecture: ' + error.message))),

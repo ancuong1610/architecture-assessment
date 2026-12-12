@@ -7,7 +7,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
-const { createUnifiedTab } = require('../src/unified-tab.cjs');
+const { createUnifiedTab, provenance } = require('../src/unified-tab.cjs');
 const { parseAnalysis } = require('../src/cb-analysis.cjs');
 const { localGit } = require('../src/architecture-history.cjs');
 const { historyDocuments, DIFF_SCHEME } = require('../src/history-view.cjs');
@@ -71,7 +71,8 @@ async function fixture(t, onAnalyze, repository, globalState, extra = {}) {
     await fs.mkdir(path.dirname(target), { recursive: true });
     await fs.writeFile(target, typeof contents === 'string' ? contents : JSON.stringify(contents));
   }
-  const tab = createUnifiedTab({ vscode, root, post: message => messages.push(message), onAnalyze, globalState, ...extra });
+  const tab = createUnifiedTab({ vscode, root, post: message => messages.push(message), onAnalyze, globalState,
+    runNative: async () => {}, ...extra });
   t.after(() => tab.dispose());
   return {
     root, tab, messages, opened, shown, watchers, warnings, write, vscode,
@@ -149,7 +150,7 @@ test('unified tab explains missing analysis, invalid fields and renders v1 witho
   const { write, ready, messages } = await fixture(t);
   await ready();
   assert.equal(messages.at(-1).type, 'unified-missing');
-  assert.match(messages.at(-1).reason, /Run Analyze with CodeBoarding engine/);
+  assert.match(messages.at(-1).reason, /Run Analyze Structure/);
   await write(analysisPath, '{');
   await ready();
   assert.match(messages.at(-1).reason, /saved analysis.*valid JSON/);
@@ -993,4 +994,56 @@ test('when the request cannot be placed in the agent chat, the user is told befo
   const { analysisFingerprint, modelFingerprint } = messages.at(-1);
   await tab.receive({ type: 'unified-explain', fingerprint: { analysisFingerprint, modelFingerprint } });
   assert.match(notes.join(' '), /could not be placed in the Claude Code chat/);
+});
+
+test('provenance names the native generator version and calls any other analysis CodeBoarding', () => {
+  assert.equal(provenance({ generator: 'alpha-native@0.13.0' }), 'Alpha native 0.13.0');
+  assert.equal(provenance({ codeboarding_version: 'x' }), 'CodeBoarding');
+  assert.equal(provenance(undefined), 'CodeBoarding');
+});
+
+test('a missing analysis runs the native engine once and then publishes the map with its provenance', async t => {
+  const native = { ...analysis, metadata: { ...analysis.metadata, generator: 'alpha-native@0.13.0' } };
+  let runs = 0;
+  let write;
+  const fx = await fixture(t, undefined, undefined, undefined, {
+    runNative: async (root, options) => {
+      runs++;
+      assert.ok(options.signal instanceof AbortSignal);
+      await write(analysisPath, native);
+    }
+  });
+  write = fx.write;
+  await fx.ready();
+  assert.equal(runs, 1);
+  assert.deepEqual(fx.messages.map(message => message.type), ['unified']);
+  assert.equal(fx.messages[0].structureSource, 'Alpha native 0.13.0');
+});
+
+test('a native run that fails publishes the error and is not repeated by later refreshes', async t => {
+  let runs = 0;
+  const fx = await fixture(t, undefined, undefined, undefined, {
+    runNative: async () => { runs++; throw new Error('python exploded'); }
+  });
+  await fx.ready();
+  // A document change refreshes the map again; the failure stays on screen without a second run.
+  fx.watchers.get('**/README.md').change();
+  await waitForMessages(fx.messages, 2);
+  assert.equal(runs, 1);
+  assert.deepEqual(fx.messages.map(({ type, reason }) => [type, reason]),
+    [['unified-missing', 'python exploded'], ['unified-missing', 'python exploded']]);
+  // Analyzing again (which reloads the tab) tries once more.
+  await fx.tab.reload();
+  assert.equal(runs, 2);
+});
+
+test('an existing CodeBoarding analysis is loaded as it is and the native engine does not run', async t => {
+  let runs = 0;
+  const fx = await fixture(t, undefined, undefined, undefined, { runNative: async () => { runs++; } });
+  await fx.write(analysisPath, analysis);
+  await fx.ready();
+  assert.equal(runs, 0);
+  assert.equal(fx.messages.at(-1).type, 'unified');
+  assert.equal(fx.messages.at(-1).structureSource, 'CodeBoarding');
+  assert.equal(JSON.parse(await fs.readFile(path.join(fx.root, analysisPath), 'utf8')).metadata.generator, analysis.metadata.generator);
 });

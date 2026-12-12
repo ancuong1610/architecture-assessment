@@ -75,7 +75,7 @@ test('Open Map handles model builds, selection, file updates, the latest turn an
       showWarningMessage: (message, options, ...buttons) => {
         if (!options?.modal) return errors.push(message);
         consent.push({ message, options, buttons });
-        return buttons.find(button => button.title === approval);
+        return buttons.includes('Replace') ? 'Replace' : buttons.find(button => button.title === approval);
       },
       showInputBox: options => { question.push(options); },
       withProgress: (_options, task) => task({ report() {} }, {
@@ -90,8 +90,8 @@ test('Open Map handles model builds, selection, file updates, the latest turn an
     const exports = load.call(this, id, ...args);
     if (id === './engine-select.cjs') return { ...exports, selectEngine: async (...rest) =>
       noEngine ? { engine: 'claude', executable: undefined } : exports.selectEngine(...rest) };
-    if (id !== './cb-engine.cjs') return exports;
-    return { ...exports, validateEngine: async () => 'engine', runCodeBoarding: async () => {
+    if (id !== './engine/index.cjs') return exports;
+    return { ...exports, runNativeEngine: async () => {
       await fs.mkdir(path.join(root, '.codeboarding'), { recursive: true });
       await fs.writeFile(path.join(root, '.codeboarding/analysis.json'), JSON.stringify(analysis));
     } };
@@ -310,7 +310,7 @@ test('Open Map handles model builds, selection, file updates, the latest turn an
     disposePanel();
     informationAction = 'Open map';
     await analyze();
-    assert.equal(notices.at(-1), 'CodeBoarding analysis complete.');
+    assert.equal(notices.at(-1), 'Structure analysis complete.');
     assert.notEqual(panel, original);
     assert.match(panel.webview.html, /data-start-view="architecture"/);
   });

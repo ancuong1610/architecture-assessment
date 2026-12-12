@@ -651,7 +651,7 @@
 
   function createUnifiedView({ send, redraw, tourSeen = false, rememberTour = () => {}, onSelection = () => {},
     legendOpen, rememberLegend }) {
-    let model, scoped, status, compareStatus, activeEdge, hoveredEdge, scope, elk, cy;
+    let model, structureSource, scoped, status, compareStatus, activeEdge, hoveredEdge, scope, elk, cy;
     let nodes = new Map();
     let intent, intentError, intentNote, comparisonId, comparisonKind, focusBinding, boxDocumentCounts = {}, contradiction;
     let docStructure, docStructureNote, docStructureRevision, overview;
@@ -686,6 +686,10 @@
     const toolbar = element('div', 'unified-toolbar');
     const crumbs = element('nav', 'unified-breadcrumb');
     crumbs.setAttribute('aria-label', 'Map scope');
+    // Which engine produced the structure: Alpha's native one, or an imported or older CodeBoarding file.
+    const structureSourceLabel = element('span', 'unified-structure-source');
+    structureSourceLabel.id = 'structure-source';
+    structureSourceLabel.hidden = true;
     const context = element('div', 'unified-context');
     const caption = element('p', 'unified-caption');
     const statusLine = element('p', 'unified-status-line');
@@ -786,7 +790,7 @@
     viewGroup.append(modeLabel, references);
     zoomGroup.append(zoomButtons, tourButton);
     controls.append(compareGroup, viewGroup, zoomGroup);
-    toolbar.append(crumbs, controls);
+    toolbar.append(crumbs, structureSourceLabel, controls);
     const workspace = element('div', 'unified-workspace');
     const board = element('div', 'unified-board');
     const viewport = element('div', 'unified-viewport');
@@ -1085,6 +1089,8 @@
     }
 
     function renderBreadcrumb() {
+      structureSourceLabel.textContent = structureSource ? 'Structure: ' + structureSource : '';
+      structureSourceLabel.hidden = !structureSource;
       const path = [];
       for (let node = nodes.get(scope); node; node = nodes.get(node.parent)) path.unshift(node);
       // The boxes opened in place continue the path: the open chain that holds the selection, else the first one.
@@ -1775,7 +1781,10 @@
         badges.clear();
         canvas.removeAttribute('data-layout');
         state.hidden = false;
-        state.textContent = 'The analysis contains no boxes for this scope. Return to the repository or analyze it again.';
+        const reasons = Object.keys(model.coverage?.not_analyzed_by_reason ?? {}).map(reason => reason.replace(/^not analysed: /, ''));
+        state.textContent = !scope && !model.nodes.length && reasons.length ?
+          `No supported source files to group (only ${reasons.join(', ')})` :
+          'The analysis contains no boxes for this scope. Return to the repository or analyze it again.';
         return;
       }
       const style = getComputedStyle(root);
@@ -1918,12 +1927,12 @@
             symbol.setAttribute('aria-hidden', 'true');
             notice.prepend(symbol);
             const steps = element('ol', 'unified-first-run-steps');
-            for (const text of ['Sets up the analysis engine (first time only)', 'Analyses the code on this computer, without AI',
+            for (const text of ['Reads the code on this computer, without AI', 'Groups it into boxes and labels what flows between them',
               'Shows the map']) steps.append(element('li', '', text));
             const next = element('div', 'unified-first-run-next');
             next.append(element('h3', '', 'What happens'), steps);
             notice.append(element('p', 'unified-fallback-detail',
-              'Runs on this computer without AI. The first time, it also sets up the analysis engine (about 2–4 minutes).'),
+              'Runs on this computer without AI.'),
             button('Analyze repository', () => send('unified-analyze'), 'button primary'), next);
           }
           notice.append(compareNotice);
@@ -2022,6 +2031,7 @@
         if (message.model.comparison && !model?.comparison) mode = 'changes';
         if (!message.model.comparison && mode === 'changes') mode = 'focused';
         model = message.model;
+        structureSource = typeof message.structureSource === 'string' ? message.structureSource : undefined;
         overview = message.overview ?? model.overview;
         ({ intent, intentError, intentNote, comparisonId, comparisonKind, imported } = message);
         ({ docStructure, docStructureNote, docStructureRevision } = message);
@@ -2061,6 +2071,7 @@
         applyLegend();
       } else if (message.type === 'unified-missing' || message.type === 'unified-error') {
         model = undefined;
+        structureSource = undefined;
         focusBinding = undefined;
         answer = undefined;
         explainState = undefined;
@@ -2070,7 +2081,7 @@
         mode = 'focused';
         const missing = message.type === 'unified-missing';
         const reason = message.reason || 'CodeBoarding analysis is unavailable.';
-        status = { missing, reason: missing ? reason.replace(/ Run Analyze with CodeBoarding engine(?: again)?\.$/, '') : reason };
+        status = { missing, reason: missing ? reason.replace(/ Run Analyze (?:Structure|with CodeBoarding engine)(?: again)?\.$/, '') : reason };
         if (status.reason === 'analysis.json is missing.') status.reason = 'This repository has not been analysed yet.';
         if (picked.size) { picked.clear(); onSelection([]); }
         expanded.clear();

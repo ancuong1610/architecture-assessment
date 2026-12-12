@@ -214,7 +214,7 @@ test('branch comparison keeps no-runtime and failed commit builds independent of
   const compare = () => branchComparison(root, { base: commits.main, head: commits.main }, {
     onProgress: message => messages.push(message),
     runEngine: async (root, { outputDir, onProgress }) => {
-      onProgress('2026-11-27 22:54:00 INFO [infra.install:698] Scanning ' + root);
+      onProgress('Scanning ' + root);
       await fs.writeFile(path.join(outputDir, 'analysis.json'), JSON.stringify(fixture));
     }
   });

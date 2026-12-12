@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { ensureEngine, ENGINE_COMMIT } = require('../src/engine-setup.cjs');
+const { ensureEngine, ENGINE_COMMIT } = require('../scripts/baseline/engine-setup.cjs');
 const { findTool, selectEngine } = require('../src/engine-select.cjs');
 
 const PYPROJECT = '[project]\nname = "codeboarding"\nversion = "0.0.0"\n';
