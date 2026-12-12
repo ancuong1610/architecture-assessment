@@ -914,7 +914,12 @@
     }
 
     function renderTour() {
+      const wasHidden = guide.hidden;
       guide.hidden = step < 0;
+      // Opening or closing the tour changes the free area of the map: fit again so nothing sits under the card.
+      if (wasHidden !== guide.hidden && cy?.nodes().length) {
+        requestAnimationFrame?.(() => { if (root.isConnected && cy && !cy.destroyed() && cy.nodes().length) fit(); });
+      }
       legendToggle.classList.toggle('unified-tour-target', step === 0);
       explainBar.querySelector('.unified-explain-run')?.classList.toggle('unified-tour-target', step === 5);
       compare.classList.toggle('unified-tour-target', step === 6);
@@ -1345,10 +1350,27 @@
       }
       // Opening a level uses the same fit threshold as the toolbar, with the readable view as its fallback.
       if ((!frame && viewport.zoom >= wholeMapZoom) || viewport.zoom >= readableZoom || readableZoom / viewport.zoom < 1.15) {
-        cy.viewport(viewport);
+        cy.viewport(aboveTour(frame ?? cy.elements()) ?? viewport);
         return;
       }
       placeAt(readableZoom, frame ?? visibleBox([...picked].at(-1)) ?? visibleBox(lastToggled));
+    }
+
+    // While the tour card floats over the bottom of the map, fit into the area above it so no box hides under it.
+    function tourInset() {
+      if (guide.hidden || !guide.isConnected) return 0;
+      const card = guide.getBoundingClientRect(), area = canvas.getBoundingClientRect();
+      return card.height ? Math.max(0, area.bottom - card.top + 8) : 0;
+    }
+    function aboveTour(elements) {
+      const inset = tourInset();
+      if (!inset) return undefined;
+      const pad = 38, box = elements.boundingBox();
+      const width = canvas.clientWidth - 2 * pad, height = canvas.clientHeight - inset - 2 * pad;
+      if (width <= 0 || height <= 0 || !box.w || !box.h) return undefined;
+      const zoom = Math.min(width / box.w, height / box.h, readableZoom);
+      if (zoom < wholeMapZoom) return undefined;
+      return { zoom, pan: { x: (canvas.clientWidth - box.w * zoom) / 2 - box.x1 * zoom, y: pad - box.y1 * zoom } };
     }
 
     function applyPendingFit() {
