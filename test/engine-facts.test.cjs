@@ -121,3 +121,19 @@ test('members sharing a qualified name are all kept with distinct ids', async ()
   assert.deepEqual(fs_.map(s => s.start).sort((a, b) => a - b), [2, 5]);
   assert.ok(facts.warnings.some(w => /share a qualified name/.test(w)));
 });
+
+test('tests, test support, docs and examples are not analysed', async () => {
+  const root = copyFixture('pyapp');
+  fs.mkdirSync(path.join(root, 'tests'));
+  fs.writeFileSync(path.join(root, 'tests', 'test_core.py'), 'def test_a():\n    pass\n');
+  fs.mkdirSync(path.join(root, 'examples'));
+  fs.writeFileSync(path.join(root, 'examples', 'demo.py'), 'def demo():\n    pass\n');
+  fs.mkdirSync(path.join(root, 'docs'));
+  fs.writeFileSync(path.join(root, 'docs', 'conf.py'), 'x = 1\n');
+  const facts = await collectFacts(root);
+  assert.deepEqual(facts.notAnalysed.find(n => n.file === 'tests/test_core.py'), { file: 'tests/test_core.py', reason: 'test or test support' });
+  assert.deepEqual(facts.notAnalysed.find(n => n.file === 'examples/demo.py'), { file: 'examples/demo.py', reason: 'docs or examples' });
+  assert.deepEqual(facts.notAnalysed.find(n => n.file === 'docs/conf.py'), { file: 'docs/conf.py', reason: 'docs or examples' });
+  for (const f of ['tests/test_core.py', 'examples/demo.py', 'docs/conf.py']) assert.ok(!facts.files.has(f), f);
+  assert.equal(facts.totalFiles, facts.files.size + facts.notAnalysed.length);
+});

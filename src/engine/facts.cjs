@@ -5,6 +5,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { sourceGraph } = require('../snapshot.cjs');
 const { listWorkspaceFiles } = require('../project-tree.cjs');
+const { evidenceOnlyFile } = require('../unified-model.cjs');
 
 const SUPPORTED = new Map([
   ['.py', 'python'],
@@ -20,6 +21,7 @@ const IGNORE_FILES = ['.codeboardingignore', '.architecture-assessment/ignore'];
 const WALK_SKIP = new Set(['.git', 'node_modules']);
 // Unambiguous key input for the module pseudo-symbol, so a member named like the module cannot collide.
 const MODULE_KEY = '<module>';
+const DOC_DIRECTORY = /(?:^|\/)(?:docs?|examples?)\//i;
 const PYTHON_MISSING = 'not analysed: Python interpreter not found';
 
 const sha256 = data => crypto.createHash('sha256').update(data).digest('hex');
@@ -147,6 +149,10 @@ async function collectFacts(root, { signal, python } = {}) {
     const ext = path.posix.extname(file).toLowerCase();
     const language = SUPPORTED.get(ext);
     if (ignored(rules, file)) { facts.notAnalysed.push({ file, reason: 'ignored' }); continue; }
+    if ((language || OTHER.has(ext)) && (evidenceOnlyFile(file) || DOC_DIRECTORY.test(file))) {
+      facts.notAnalysed.push({ file, reason: evidenceOnlyFile(file) ? 'test or test support' : 'docs or examples' });
+      continue;
+    }
     if (!language) {
       const other = OTHER.get(ext);
       if (!other) { facts.notAnalysed.push({ file, reason: 'not source' }); continue; }
