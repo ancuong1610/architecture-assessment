@@ -1034,6 +1034,7 @@
 
     // Collapse every box opened inside `id` (not `id` itself); a selection inside one moves up to the box that now shows it.
     function collapseBelow(id) {
+      contradiction = undefined;
       const inside = [...expanded].filter(other => other !== id && isWithin(other, id));
       if (!inside.length) return;
       const previous = [...picked];
@@ -1140,6 +1141,7 @@
 
     function openScope(id) {
       if (scope === id) return;
+      contradiction = undefined;
       activeJourney = journeySaved = undefined;
       scope = id;
       activeEdge = hoveredEdge = undefined;
@@ -1209,6 +1211,7 @@
 
     // Select every box of the journey (the handler last, so it stays primary) so the map numbers its arrows.
     function openJourney(id) {
+      contradiction = undefined;
       const endpoint = journeyReply()?.data?.endpoints?.find(item => item?.id === id);
       if (!endpoint) return;
       if (!activeJourney) journeySaved = { picked: [...picked], edge: activeEdge, from: [...picked].at(-1) ?? scope };
@@ -1243,6 +1246,7 @@
     }
 
     function selectEdge(id) {
+      contradiction = undefined;
       activeJourney = journeySaved = undefined;
       activeEdge = id;
       hoveredEdge = undefined;
@@ -1311,6 +1315,7 @@
 
     // Collapse every open box; a selection inside one moves to the box that now shows it.
     function collapseAll() {
+      contradiction = undefined;
       const previous = [...picked];
       const outer = id => {
         let top;
@@ -1941,6 +1946,7 @@
         }
         const { focus } = message;
         const text = [focus.summary, ...(focus.notes ?? [])].filter(item => typeof item === 'string' && item.trim());
+        contradiction = undefined;
         answer = text.length || focus.title ? {
           title: typeof focus.title === 'string' ? focus.title : undefined, text,
           engine: typeof focus.engine === 'string' ? focus.engine : undefined,
@@ -1999,6 +2005,10 @@
         boxDocumentCounts = documentCounts(intent);
         status = undefined;
         nodes = new Map(model.nodes.map(node => [node.id, node]));
+        // The answer card follows fresh claims; it never outlives its box, its claims or a comparison.
+        if (contradiction && (model.comparison ||
+            (contradiction.box === undefined ? !Object.values(boxDocumentCounts).some(counts => counts.contradicted) :
+              !nodes.has(contradiction.box) || !boxDocumentCounts[contradiction.box]?.contradicted))) contradiction = undefined;
         if (scope && !nodes.get(scope)?.canExpand) {
           scope = undefined;
           pendingFit = {};
@@ -2309,7 +2319,7 @@
           item.append(button(place, () => openCode(file, place === file ? 1 : at, 'head'), 'unified-panel-location'));
         }
       }
-      card.append(button('Back to box', closeContradiction, 'unified-panel-link'));
+      card.append(button(contradiction.box === undefined ? 'Back to map' : 'Back to box', closeContradiction, 'unified-panel-link'));
     }
     if (contradiction) {
       contradictionCard();
