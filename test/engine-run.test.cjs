@@ -1,0 +1,168 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { runNativeEngine, GENERATOR } = require('../src/engine/index.cjs');
+const { parseAnalysis } = require('../src/cb-analysis.cjs');
+
+const FIXTURE = path.join(__dirname, 'fixtures', 'native-engine', 'pyapp');
+
+async function temp() { return fs.mkdtemp(path.join(os.tmpdir(), 'engine-run-')); }
+async function copyOfPyapp() {
+  const dir = await temp();
+  await fs.cp(FIXTURE, dir, { recursive: true });
+  return dir;
+}
+async function put(root, files) {
+  for (const [file, text] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(root, file)), { recursive: true });
+    await fs.writeFile(path.join(root, file), text);
+  }
+}
+const read = async file => JSON.parse(await fs.readFile(file, 'utf8'));
+const leaves = list => list.flatMap(c => c.components.length ? leaves(c.components) : [c]);
+
+test('contract: output parses, nothing undeclared, generator is stamped', async () => {
+  const root = await copyOfPyapp();
+  const { analysis, stats } = await runNativeEngine(root);
+  const text = await fs.readFile(path.join(root, '.codeboarding', 'analysis.json'), 'utf8');
+  const parsed = parseAnalysis(text);
+  assert.equal(parsed.undeclared, 0);
+  assert.equal(parsed.metadata.generator, GENERATOR);
+  assert.match(GENERATOR, /^alpha-native@\d+\.\d+\.\d+/);
+  assert.equal(analysis.metadata.format_version, 'v1');
+  assert.ok(stats.boxes >= 1 && stats.files >= 5 && stats.edges >= 1 && stats.ms >= 0);
+  for (const c of parsed.components.values()) {
+    assert.ok(c.keyEntities.length >= 1 && c.keyEntities[0].file && c.keyEntities[0].line, c.id);
+    assert.ok(!/\+\s*\d/.test(c.title), c.title);
+  }
+  for (const r of parsed.relations) {
+    assert.ok(r.label && r.label !== 'calls' && r.label !== 'references', r.label);
+  }
+});
+
+test('coverage: each analysed file in exactly one leaf; other files listed with a reason', async () => {
+  const root = await copyOfPyapp();
+  const { analysis } = await runNativeEngine(root);
+  const owners = new Map();
+  for (const leaf of leaves(analysis.components)) {
+    const ids = new Set(leaf.file_methods);
+    for (const [file, entry] of Object.entries(analysis.files)) {
+      if (Object.values(entry.methods).some(row => ids.has(row[4]))) owners.set(file, (owners.get(file) ?? 0) + 1);
+    }
+  }
+  for (const file of Object.keys(analysis.files)) assert.equal(owners.get(file), 1, file);
+  const summary = analysis.metadata.file_coverage_summary;
+  const listed = new Map(summary.not_analyzed_files.map(e => [e.file, e.reason]));
+  assert.equal(listed.get('tool.go'), 'not analysed: Go');
+  assert.ok(listed.has('README.md'));
+  assert.equal(summary.analyzed + summary.not_analyzed, summary.total_files);
+  assert.equal(summary.not_analyzed, summary.not_analyzed_files.length);
+  assert.equal(Object.values(summary.not_analyzed_by_reason).reduce((a, b) => a + b, 0), summary.not_analyzed);
+  // tool.go stays a folder-level leaf member as a module pseudo-symbol.
+  assert.ok(analysis.files['tool.go'] && Object.values(analysis.files['tool.go'].methods)[0][2] === 'MODULE');
+});
+
+test('flows.json has entries and paths and contains the cli entry', async () => {
+  const root = await copyOfPyapp();
+  const { flows } = await runNativeEngine(root);
+  const onDisk = await read(path.join(root, '.architecture-assessment', 'flows.json'));
+  assert.deepEqual(onDisk, flows);
+  assert.ok(flows.entries.some(e => e.kind === 'cli'));
+  for (const e of flows.entries) assert.deepEqual(Object.keys(e).sort(), ['file', 'id', 'kind', 'line', 'name']);
+  for (const p of flows.paths) {
+    assert.ok(flows.entries.some(e => e.id === p.entry));
+    for (const s of p.steps) assert.deepEqual(Object.keys(s).sort(), ['file', 'label', 'line', 'symbol']);
+  }
+});
+
+test('no supported language: folder-level boxes, everything listed, no throw', async () => {
+  const root = await temp();
+  await put(root, { 'cmd/main.go': 'package main\nfunc main() {}\n', 'pkg/util.go': 'package pkg\n', 'README.md': '# hi\n' });
+  const { analysis } = await runNativeEngine(root);
+  parseAnalysis(JSON.stringify(analysis));
+  const boxes = leaves(analysis.components);
+  assert.ok(boxes.length >= 1);
+  const rows = Object.entries(analysis.files).filter(([f]) => f.endsWith('.go'));
+  assert.equal(rows.length, 2);
+  for (const [, entry] of rows) assert.equal(Object.values(entry.methods)[0][2], 'MODULE');
+  const listed = new Map(analysis.metadata.file_coverage_summary.not_analyzed_files.map(e => [e.file, e.reason]));
+  assert.equal(listed.get('cmd/main.go'), 'not analysed: Go');
+  assert.equal(listed.get('pkg/util.go'), 'not analysed: Go');
+  assert.ok(listed.has('README.md'));
+  assert.equal(analysis.edges.length, 0);
+});
+
+test('only a README: empty components, still valid', async () => {
+  const root = await temp();
+  await put(root, { 'README.md': '# hi\n' });
+  const { analysis } = await runNativeEngine(root);
+  assert.deepEqual(analysis.components, []);
+  parseAnalysis(await fs.readFile(path.join(root, '.codeboarding', 'analysis.json'), 'utf8'));
+});
+
+test('abort after grouping: rejects, previous file byte-identical, no temp files', async () => {
+  const root = await copyOfPyapp();
+  const dir = path.join(root, '.codeboarding');
+  await fs.mkdir(dir, { recursive: true });
+  const file = path.join(dir, 'analysis.json');
+  await fs.writeFile(file, '{"previous":true}\n');
+  const controller = new AbortController();
+  await assert.rejects(runNativeEngine(root, {
+    signal: controller.signal,
+    onProgress: m => { if (m === 'Grouping into boxes') controller.abort(); }
+  }), { name: 'AbortError' });
+  assert.equal(await fs.readFile(file, 'utf8'), '{"previous":true}\n');
+  assert.deepEqual((await fs.readdir(dir)).filter(n => n.endsWith('.tmp')), []);
+  await assert.rejects(fs.access(path.join(root, '.architecture-assessment', 'flows.json')));
+});
+
+test('progress messages come in order', async () => {
+  const root = await copyOfPyapp();
+  const seen = [];
+  await runNativeEngine(root, { onProgress: m => seen.push(m) });
+  assert.deepEqual(seen, ['Reading code', 'Finding entry points', 'Grouping into boxes', 'Linking boxes', 'Writing the map']);
+});
+
+test('validation failure keeps the previous file and leaves no temp files', async () => {
+  const root = await copyOfPyapp();
+  const dir = path.join(root, '.codeboarding');
+  await fs.mkdir(dir, { recursive: true });
+  const file = path.join(dir, 'analysis.json');
+  await fs.writeFile(file, '{"previous":true}\n');
+  await assert.rejects(runNativeEngine(root, { _compose: () => ({ metadata: { format_version: 'v0' } }) }), /format_version/);
+  assert.equal(await fs.readFile(file, 'utf8'), '{"previous":true}\n');
+  assert.deepEqual((await fs.readdir(dir)).filter(n => n.endsWith('.tmp')), []);
+});
+
+test('naming override renames a known box, ignores unknown ids, keeps other names', async () => {
+  const root = await copyOfPyapp();
+  const base = (await runNativeEngine(root, { outputDir: path.join(root, 'out0') })).analysis;
+  const top = base.components[0].component_id;
+  let received;
+  const { analysis } = await runNativeEngine(root, {
+    outputDir: path.join(root, 'out1'),
+    naming: async levels => { received = levels; return new Map([[top, { name: 'X' }], ['nope', { name: 'Y' }]]); }
+  });
+  assert.ok(Array.isArray(received) && received.length >= 1);
+  assert.equal(analysis.components[0].name, 'X');
+  assert.equal(analysis.components[0].description, base.components[0].description);
+  assert.deepEqual(analysis.components.slice(1).map(c => c.name), base.components.slice(1).map(c => c.name));
+  assert.ok(await fs.stat(path.join(root, 'out1', 'flows.json')));
+});
+
+test('CLI structure prints stats and the generator', async () => {
+  const root = await copyOfPyapp();
+  const run = spawnSync(process.execPath, [path.join(__dirname, '..', 'bin', 'assessment.cjs'), 'structure', root, '--json'], { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  const out = JSON.parse(run.stdout);
+  assert.equal(out.generator, GENERATOR);
+  assert.ok(out.stats.boxes >= 1);
+  const plain = spawnSync(process.execPath, [path.join(__dirname, '..', 'bin', 'assessment.cjs'), 'structure', root], { encoding: 'utf8' });
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.ok(plain.stdout.includes(GENERATOR));
+});

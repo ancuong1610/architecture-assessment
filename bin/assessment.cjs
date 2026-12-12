@@ -127,6 +127,29 @@ async function runModel(directory, options) {
   }
 }
 
+async function runStructure(directory, options) {
+  if (!directory) throw new Error('Pass a repository folder.');
+  const json = options.includes('--json');
+  const unexpected = options.find(option => option !== '--json');
+  if (unexpected) throw new Error('Unexpected structure option: ' + unexpected);
+  const root = await fs.realpath(directory);
+  if (!(await fs.stat(root)).isDirectory()) throw new Error('Select a repository directory.');
+  const { runNativeEngine, GENERATOR } = require('../src/engine/index.cjs');
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  process.once('SIGINT', cancel);
+  process.once('SIGTERM', cancel);
+  try {
+    const { stats } = await runNativeEngine(root, { signal: controller.signal, onProgress: status => process.stderr.write(status + '\n') });
+    if (json) print({ generator: GENERATOR, stats });
+    else process.stdout.write(`${GENERATOR}: ${stats.boxes} boxes, ${stats.files} files, ${stats.edges} edges, ` +
+      `${stats.unresolvedCalls} unresolved calls, ${stats.ms} ms\n`);
+  } finally {
+    process.removeListener('SIGINT', cancel);
+    process.removeListener('SIGTERM', cancel);
+  }
+}
+
 async function main(args) {
   const [command, ...options] = args;
   if (['turn', 'serve', 'model'].includes(command)) {
@@ -145,6 +168,7 @@ async function main(args) {
     process.stdout.write('architecture-assessment snapshot [folder] [--base ref] [--python path] [--codeboarding analysis.json | --revision sha [--parent sha]]\n' +
       'architecture-assessment intent <folder> --claims <file.json> [--python path]\n' +
       'architecture-assessment extract <folder> [--engine codex|claude] [--executable path] [--model m] [--docs a.md,b.md | --max-docs n (default 15)] [--per-document|--single-call] [--max-claims n (1..1000, default 400)] [--concurrency n (1..4, default 3)] [--timeout seconds (default 600)] [--output file] [--dry-run]\n' +
+      'architecture-assessment structure <folder> [--json]\n' +
       'architecture-assessment model <repo> [--engine codex|claude] [--executable path] [--no-llm] [--dry-run]\n' +
       'architecture-assessment review [folder] [--base ref] [--format markdown|json] [--python path]\n' +
       'architecture-assessment render <analysis.json> --output-dir <parent-folder> [--format md|html|mdx|rst] [--executable path]\n' +
@@ -156,6 +180,7 @@ async function main(args) {
   }
   if (command === 'extract') return runExtract(directory, options);
   if (command === 'model') return runModel(directory, options);
+  if (command === 'structure') return runStructure(directory, options);
   if (!['snapshot', 'focus', 'upstream', 'review', 'render', 'intent'].includes(command)) {
     throw new Error('Unknown command. Run architecture-assessment --help.');
   }
