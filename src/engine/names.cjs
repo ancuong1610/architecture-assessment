@@ -1,0 +1,148 @@
+'use strict';
+// Deterministic box names: no AI, only entries, incoming calls and directory structure.
+
+const ENTRY_PRIORITY = ['cli', 'route', 'main', 'decorator', 'export'];
+const byName = (a, b) => (a < b ? -1 : Number(a > b));
+const base = (file) => file.slice(file.lastIndexOf('/') + 1);
+const dirOf = (file) => (file.includes('/') ? file.slice(0, file.lastIndexOf('/')) : '');
+
+function humanise(text) {
+  const words = String(text)
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean)
+    .map((w) => w.toLowerCase());
+  if (!words.length) return String(text);
+  const joined = words.join(' ');
+  return joined[0].toUpperCase() + joined.slice(1);
+}
+
+function commonDir(files) {
+  let parts = null;
+  for (const file of files) {
+    const d = dirOf(file) ? dirOf(file).split('/') : [];
+    if (!parts) parts = d;
+    else {
+      let i = 0;
+      while (i < parts.length && i < d.length && parts[i] === d[i]) i++;
+      parts = parts.slice(0, i);
+    }
+  }
+  return (parts ?? []).join('/');
+}
+
+function nameClusters(facts, clusters, entries) {
+  const allFiles = [...facts.files.keys(), ...facts.shallow.keys()];
+  const entryRank = (e) => [ENTRY_PRIORITY.indexOf(e.kind), e.id];
+  const sortedEntries = [...entries].sort((a, b) => {
+    const [ka, ia] = entryRank(a);
+    const [kb, ib] = entryRank(b);
+    return ka - kb || byName(ia, ib);
+  });
+  const entryOrder = new Map(sortedEntries.map((e, i) => [e.id, i]));
+
+  // Class sizes (member count) for the largest-class fallback.
+  const classSize = new Map();
+  for (const s of facts.symbols.values()) if (s.owner) classSize.set(s.owner, (classSize.get(s.owner) ?? 0) + 1);
+
+  const result = new Map();
+  const nameOne = (cluster) => {
+    const fileSet = new Set(cluster.files);
+    const files = [...cluster.files].sort(byName);
+    const members = [...facts.symbols.values()].filter((s) => fileSet.has(s.file) && s.kind !== 'module');
+    const memberIds = new Set(members.map((s) => s.id));
+    const incoming = new Map();
+    for (const call of facts.calls) {
+      if (!memberIds.has(call.to)) continue;
+      const from = facts.symbols.get(call.from);
+      if (from && fileSet.has(from.file)) continue;
+      incoming.set(call.to, (incoming.get(call.to) ?? 0) + 1);
+    }
+    // An export is a public symbol, not a start of flow: it does not make the box an entry box.
+    const here = sortedEntries.filter((e) => e.kind !== 'export' && fileSet.has(e.file));
+    const entrySymbols = new Map();
+    for (const e of here) if (!entrySymbols.has(e.symbol)) entrySymbols.set(e.symbol, entryOrder.get(e.id));
+    const size = (s) => classSize.get(s.id) ?? 0;
+    const ranked = [...members].sort((a, b) =>
+      (incoming.get(b.id) ?? 0) - (incoming.get(a.id) ?? 0)
+      || (entrySymbols.get(a.id) ?? Infinity) - (entrySymbols.get(b.id) ?? Infinity)
+      || (b.kind === 'class') - (a.kind === 'class')
+      || size(b) - size(a)
+      || byName(a.qualifiedName, b.qualifiedName));
+    const anchors = ranked.slice(0, 3);
+    const anchor = anchors[0];
+
+    const dir = commonDir(files);
+    const underDir = allFiles.filter((f) => (dir ? f.startsWith(dir + '/') : true));
+    const wholeDir = underDir.length === files.length && underDir.every((f) => fileSet.has(f));
+
+    let name;
+    if (here.length) {
+      const e = here[0];
+      name = `${humanise(e.name)} entry (${base(e.file)})`;
+    } else if (wholeDir) {
+      name = dir || '.';
+    } else if (anchor) {
+      name = `${humanise(anchor.name)} (${base(anchor.file)})`;
+    } else {
+      name = `${humanise(base(files[0]).replace(/\.[^.]*$/, ''))} (${base(files[0])})`;
+    }
+
+    const functions = members.filter((s) => s.kind === 'function' || s.kind === 'method').length;
+    let description = `${files.length} files · ${functions} functions`;
+    const entryNames = [...new Set(here.map((e) => e.name))];
+    if (entryNames.length) description += ` · entry points: ${entryNames.join(', ')}`;
+    if (anchors.length) description += ` · most used: ${anchors.map((s) => s.name).join(', ')}`;
+
+    let keyEntities = anchors.map((s) => ({
+      qualified_name: s.qualifiedName, reference_file: s.file, reference_start_line: s.start, reference_end_line: s.end
+    }));
+    if (!keyEntities.length) {
+      const mod = [...facts.symbols.values()].find((s) => s.file === files[0] && s.kind === 'module');
+      keyEntities = [{
+        qualified_name: mod?.qualifiedName ?? base(files[0]).replace(/\.[^.]*$/, ''),
+        reference_file: files[0], reference_start_line: 1, reference_end_line: Math.max(1, mod?.end ?? 1)
+      }];
+    }
+    result.set(cluster.id, { name, description, keyEntities });
+  };
+
+  const walk = (list) => {
+    for (const c of list) { nameOne(c); walk(c.children); }
+    makeUnique(list);
+  };
+
+  function makeUnique(siblings) {
+    const groups = new Map();
+    for (const c of siblings) {
+      const n = result.get(c.id).name;
+      if (!groups.has(n)) groups.set(n, []);
+      groups.get(n).push(c);
+    }
+    for (const group of groups.values()) {
+      if (group.length < 2) continue;
+      const baseSets = group.map((c) => new Set(c.files.map(base)));
+      group.forEach((c, i) => {
+        const sorted = [...c.files].sort(byName);
+        const others = baseSets.filter((_, j) => j !== i);
+        const pick = sorted.find((f) => others.every((s) => !s.has(base(f))));
+        const entry = result.get(c.id);
+        entry.name += ` — ${pick ? base(pick) : sorted[0]}`;
+      });
+    }
+    // Last resort so siblings never collide.
+    const seen = new Map();
+    for (const c of siblings) {
+      const entry = result.get(c.id);
+      const n = (seen.get(entry.name) ?? 0) + 1;
+      seen.set(entry.name, n);
+      if (n > 1) entry.name += ` (${n})`;
+    }
+  }
+
+  walk(clusters);
+  return result;
+}
+
+module.exports = { nameClusters, humanise };
