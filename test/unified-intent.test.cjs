@@ -204,3 +204,13 @@ test('uses current operand resolution for pending claims and parses line-scoped 
   assert.deepEqual(projected.byBox['cb:api'].map(entry => entry.claimId), ['coverage']);
   assert.deepEqual(projected.unlinked.map(entry => entry.claimId), ['literal']);
 });
+
+test('carries the known code locations of a verdict as evidence, and nothing it cannot place', () => {
+  const map = { nodes: [box('cb:api', ['backend/api.js']), box('cb:db', ['backend/db.js'])] };
+  const checks = [status('evidence', { value: 'contradicted', reason: 'Calls differ',
+    evidence: ['backend/api.js:8 -> backend/db.js', 'nowhere.js:3', 'checked: backend/db.js:4'] }), status('plain')];
+  const projection = projectIntent(map, intent([claim('evidence', 'missing.js'), claim('plain', 'backend/api.js')], checks));
+  assert.deepEqual(projection.byBox['cb:api'].find(entry => entry.claimId === 'evidence').evidence,
+    [{ file: 'backend/api.js', line: 8 }, { file: 'backend/db.js' }, { file: 'backend/db.js', line: 4 }]);
+  assert.equal('evidence' in projection.byBox['cb:api'].find(entry => entry.claimId === 'plain'), false);
+});

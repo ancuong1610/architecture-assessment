@@ -569,3 +569,8 @@ details.review-card[open] { border-inline-start-color: var(--accent); }
   .button, .tab { min-height: 36px; }
   .change { grid-template-columns: minmax(0, 1fr); justify-items: start; }
 }
+
+/* Contradicted badges are buttons that open the answer card; they keep the look of the label they replace. */
+button.tree-bad, button.tree-chip-bad { font: inherit; font-size: 11px; background: none; cursor: pointer; }
+button.tree-bad { border: 0; padding: 0; }
+button.tree-bad:hover, button.tree-chip-bad:hover { text-decoration: underline; }

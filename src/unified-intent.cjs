@@ -149,6 +149,7 @@ function attributeClaims(unified, intent, analysis = unified.intentAnalysis) {
         else if (separator) add(symbolOperand(operand, separator), 'symbol');
       }
     }
+    const places = new Map();
     for (const item of status.evidence ?? []) {
       if (typeof item !== 'string') continue;
       const text = knownFile(item) ? item : item.replace(/^checked: /u, '');
@@ -156,11 +157,13 @@ function attributeClaims(unified, intent, analysis = unified.intentAnalysis) {
         const location = evidenceLocation(value, knownFile);
         if (!location) continue;
         const { file, line } = location;
+        places.set(`${file}:${line ?? ''}`, line ? { file, line } : { file });
         if (line) add(evidenceLineOwner(file, line), 'evidence line');
         else add(fileScope(file), 'evidence file');
       }
     }
     const entry = claimEntry(claim, status);
+    if (places.size) entry.evidence = [...places.values()];
     const evidencePriority = basis => basis.has('evidence line') ? 2 : basis.has('evidence file') ? 1 : 0;
     const ranked = [...matches].sort(([a, basisA], [b, basisB]) =>
       evidencePriority(basisB) - evidencePriority(basisA) || byDepth(a, b));
@@ -195,15 +198,17 @@ function groupQuoteEntries(entries, claims, statuses) {
     }
     if (entries.some(entry => entry.time === 'forward')) grouped.time = 'forward';
     if (entries.some(entry => entry.stale)) grouped.stale = true;
+    const places = new Map(entries.flatMap(entry => entry.evidence ?? []).map(place => [`${place.file}:${place.line ?? ''}`, place]));
+    if (places.size) grouped.evidence = [...places.values()];
     const outcomes = new Set(entries.map(({ status, reason, locationOnly }) => JSON.stringify([status, reason, locationOnly])));
     if (outcomes.size > 1) {
       const verdicts = new Map();
-      for (const { claimId, status, reason, locationOnly } of entries) {
+      for (const { claimId, status, reason, locationOnly, evidence } of entries) {
         const declared = claims.get(claimId).predicate;
         const args = statuses.get(claimId).resolvedArgs ?? declared?.args;
         const predicate = typeof declared?.op === 'string' && Array.isArray(args) &&
           args.every(arg => typeof arg === 'string') ? { op: declared.op, args } : undefined;
-        const verdict = { predicate, status, reason, ...(locationOnly && { locationOnly }) };
+        const verdict = { predicate, status, reason, ...(locationOnly && { locationOnly }), ...(evidence && { evidence }) };
         verdicts.set(JSON.stringify(verdict), verdict);
       }
       grouped.verdicts = [...verdicts.values()];

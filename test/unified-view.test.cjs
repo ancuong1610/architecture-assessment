@@ -2848,3 +2848,147 @@ test('cards carry their box kind for the accent, and arrows carry their kind for
     assert.ok(entry && Object.hasOwn(entry.style, 'line-color'), kind);
   }
 });
+
+const contradictedEntry = (extra = {}) => ({ claimId: 'c1', doc: 'docs/api.md', lines: [12, 12], docKind: 'requirement',
+  quote: 'The API retries failed payments.', status: 'contradicted', reason: 'No retry loop in the payment client.',
+  evidence: [{ file: 'src/pay.js', line: 40 }, { file: 'src/retry.js' }], ...extra });
+
+test('the contradiction answer card shows quote, reason and proof links, and returns to the box', () => {
+  const long = 'The API retries failed payments. ' + 'x'.repeat(200);
+  const opened = [], docs = [];
+  let closed = 0;
+  const panel = inspector({ contradiction: { box: 'cb:api' }, closeContradiction: () => closed++,
+    intent: { byBox: { 'cb:api': [contradictedEntry({ quote: long }),
+      { claimId: 'ok', doc: 'docs/api.md', lines: [3], status: 'holds', quote: 'Fine.' }] } },
+    openCode: (...args) => opened.push(args), openDocument: id => docs.push(id) });
+  assert.match(panel.text, /1 document claim contradicted by the code.*API/);
+  assert.doesNotMatch(panel.text, /Fine\./);
+  assert.match(panel.text, /Docs say:.*The API retries failed payments\. x+…/);
+  assert.ok(!panel.text.includes('x'.repeat(200)));
+  assert.match(panel.text, /Code shows:.*No retry loop in the payment client\./);
+  byText(panel, 'docs/api.md:12').dispatch('click');
+  assert.deepEqual(docs, ['c1']);
+  byText(panel, 'src/pay.js:40').dispatch('click');
+  byText(panel, 'src/retry.js').dispatch('click');
+  assert.deepEqual(opened, [['src/pay.js', 40, 'head'], ['src/retry.js', 1, 'head']]);
+  byText(panel, 'Back to box').dispatch('click');
+  assert.equal(closed, 1);
+});
+
+test('a contradicted claim without a reason falls back to a plain sentence, and a verdict supplies its own proof', () => {
+  const panel = inspector({ contradiction: { box: 'cb:api' }, intent: { byBox: { 'cb:api': [
+    contradictedEntry({ reason: null, evidence: undefined }),
+    { claimId: 'm', doc: 'docs/api.md', lines: [20], quote: 'Mixed.', status: 'holds', verdicts: [
+      { status: 'holds', reason: null, evidence: [{ file: 'src/ok.js', line: 1 }] },
+      { status: 'contradicted', reason: 'File check differs', evidence: [{ file: 'src/bad.js', line: 7 }] }] }] } } });
+  assert.match(panel.text, /2 document claims contradicted by the code/);
+  assert.match(panel.text, /The code does not match this claim\./);
+  assert.match(panel.text, /File check differs/);
+  assert.ok(byText(panel, 'src/bad.js:7'));
+  assert.equal(byText(panel, 'src/ok.js:1'), undefined);
+});
+
+test('the project-wide answer lists the contradicted claims of every box under their titles', () => {
+  const api = { id: 'cb:api', title: 'API', files: [] }, web = { id: 'cb:web', title: 'Web', files: [] };
+  const panel = inspector({ contradiction: {}, model: { nodes: [api, web] },
+    nodes: new Map([[api.id, api], [web.id, web]]),
+    intent: { byBox: { 'cb:api': [contradictedEntry()], 'cb:web': [contradictedEntry({ claimId: 'c2', quote: 'Web caches.' })] } } });
+  assert.match(panel.text, /2 document claims contradicted by the code.*the project/);
+  assert.match(panel.text, /API.*The API retries failed payments\..*Web.*Web caches\./);
+});
+
+test('every contradicted badge on a box card is a labelled button that opens the answer card', async t => {
+  const { view, container, settled } = webview({ t });
+  const api = box('cb:api');
+  view.receive({ type: 'unified', model: modelFor([api, box('cb:web')]),
+    intent: { totals: {}, byBox: { 'cb:api': [contradictedEntry(), contradictedEntry({ claimId: 'c2' })] } } });
+  await settled();
+  const badge = currentCard(container, api.id).querySelector('.unified-doc-contradicted');
+  assert.equal(badge.tag, 'button');
+  assert.equal(badge.textContent, '2 contradicted');
+  assert.equal(badge.getAttribute('aria-label'), 'Show 2 contradicted claims of cb:api');
+  badge.dispatch('click');
+  await settled();
+  const aside = container.find('aside')[0];
+  assert.match(aside.text, /2 document claims contradicted by the code/);
+  assert.ok(byText(aside, 'docs/api.md:12'));
+  byText(aside, 'Back to box').dispatch('click');
+  assert.doesNotMatch(container.find('aside')[0].text, /contradicted by the code/);
+  assert.equal(view.contradicted(api.id), 2);
+});
+
+test('showContradictions without a box opens the project-wide answer', async t => {
+  const { view, container, settled } = webview({ t });
+  view.receive({ type: 'unified', model: modelFor([box('cb:api')]),
+    intent: { totals: {}, byBox: { 'cb:api': [contradictedEntry()] } } });
+  await settled();
+  view.showContradictions();
+  assert.match(container.find('aside')[0].text, /1 document claim contradicted by the code.*the project/);
+});
+
+test('the contradicted card badge receives pointer events like the other card controls', () => {
+  // The card overlay is pointer-events: none, so a control is only clickable when its own rule turns them back on.
+  const css = fs.readFileSync(require.resolve('../media/unified.css'), 'utf8');
+  const clickable = selector => css.split('}').some(rule => {
+    const [selectors, body = ''] = rule.split('{');
+    return selectors.split(',').some(item => item.trim() === selector) && /pointer-events:\s*auto/.test(body);
+  });
+  assert.ok(clickable('.unified-icon'), 'reference control');
+  assert.ok(clickable('button.unified-doc-contradicted'));
+});
+
+// Review fixes: the answer card never outlives the facts or the navigation that justified it.
+const openCard = async (t, boxes = [box('cb:api'), box('cb:web')]) => {
+  const web = webview({ t });
+  const intent = { totals: {}, byBox: { 'cb:api': [contradictedEntry(), contradictedEntry({ claimId: 'c2' })] } };
+  web.view.receive({ type: 'unified', model: modelFor(boxes), intent, analysisFingerprint: 'a', modelFingerprint: 'm' });
+  await web.settled();
+  web.view.showContradictions('cb:api');
+  const aside = () => web.container.find('aside')[0];
+  assert.match(aside().text, /2 document claims contradicted by the code/);
+  return { ...web, aside, intent };
+};
+
+test('a new model refreshes the open answer card and drops it when nothing is contradicted any more', async t => {
+  const { view, aside, intent } = await openCard(t);
+  const fresh = { totals: {}, byBox: { 'cb:api': [contradictedEntry()] } };
+  view.receive({ type: 'unified', model: modelFor([box('cb:api'), box('cb:web')]), intent: fresh });
+  assert.match(aside().text, /1 document claim contradicted by the code/);
+  view.receive({ type: 'unified', model: modelFor([box('cb:api')]), intent: { totals: {}, byBox: { 'cb:api': [] } } });
+  assert.doesNotMatch(aside().text, /contradicted by the code/);
+  view.showContradictions('cb:api');
+  view.receive({ type: 'unified', model: modelFor([box('cb:web')]), intent });
+  assert.doesNotMatch(aside().text, /contradicted by the code|0 document/);
+});
+
+test('switching to a comparison closes the answer card', async t => {
+  const { view, aside } = await openCard(t);
+  view.receive({ type: 'unified', model: { ...modelFor([box('cb:api')]), comparison: { base: 'a', head: 'b' } },
+    comparisonId: 1, comparisonKind: 'file', intent: { totals: {}, byBox: { 'cb:api': [contradictedEntry()] } } });
+  assert.doesNotMatch(aside().text, /contradicted by the code/);
+});
+
+test('an agent answer, a level change and an opened scope close the answer card', async t => {
+  let ui = await openCard(t);
+  ui.view.receive({ type: 'agent-focus', focus: { nodes: ['cb:web'], summary: 'Look here.', analysisFingerprint: 'a', modelFingerprint: 'm' } });
+  assert.doesNotMatch(ui.aside().text, /Contradiction|contradicted by the code/);
+  assert.match(ui.aside().text, /Look here\./);
+  ui = await openCard(t, [box('cb:api', ['cb:kid']), box('cb:kid', [], 'cb:api'), box('cb:web')]);
+  byLabel(ui.container, 'Expand cb:api').dispatch('click');
+  await ui.settled();
+  ui.view.showContradictions('cb:api');
+  assert.match(ui.aside().text, /contradicted by the code/);
+  byText(ui.container.querySelector('.unified-breadcrumb'), 'Repository').dispatch('click');
+  assert.doesNotMatch(ui.aside().text, /contradicted by the code/);
+  byLabel(ui.container, 'Expand cb:api').dispatch('click');
+  await ui.settled();
+  ui.view.showContradictions('cb:api');
+  byLabel(ui.container, 'Open cb:api as root').dispatch('click');
+  await ui.settled();
+  assert.doesNotMatch(ui.aside().text, /contradicted by the code/);
+});
+
+test('the project-wide card offers Back to map, a box card Back to box', () => {
+  assert.ok(byText(inspector({ contradiction: {}, intent: { byBox: {} } }), 'Back to map'));
+  assert.ok(byText(inspector({ contradiction: { box: 'cb:api' }, intent: { byBox: {} } }), 'Back to box'));
+});

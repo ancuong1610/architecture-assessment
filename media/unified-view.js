@@ -50,11 +50,18 @@
     return [...groups.values()].filter(group => group.entries.length);
   }
 
+  // The claims the code contradicts: the ones a "N contradicted" badge counts and its answer card lists.
+  function contradictedEntries(entries) {
+    return (entries ?? []).filter(entry =>
+      !entry.unanchored && (entry.verdicts ?? [entry]).some(verdict => verdict.status === 'contradicted'));
+  }
+
   function documentCounts(intent) {
     return Object.fromEntries(Object.entries(intent?.byBox ?? {}).map(([id, entries]) =>
-      [id, { total: entries.length, contradicted: entries.filter(entry =>
-        !entry.unanchored && (entry.verdicts ?? [entry]).some(verdict => verdict.status === 'contradicted')).length }]));
+      [id, { total: entries.length, contradicted: contradictedEntries(entries).length }]));
   }
+
+  const contradictedLabel = (count, title) => `Show ${count} contradicted ${count === 1 ? 'claim' : 'claims'} of ${title}`;
 
   function documentBadges(counts) {
     if (!counts?.total) return [];
@@ -646,7 +653,7 @@
     legendOpen, rememberLegend }) {
     let model, scoped, status, compareStatus, activeEdge, hoveredEdge, scope, elk, cy;
     let nodes = new Map();
-    let intent, intentError, intentNote, comparisonId, comparisonKind, focusBinding, boxDocumentCounts = {};
+    let intent, intentError, intentNote, comparisonId, comparisonKind, focusBinding, boxDocumentCounts = {}, contradiction;
     let docStructure, docStructureNote, docStructureRevision, overview;
     let imported, runtimeBuild, legendByDefault = false;
     let explainState;
@@ -1027,6 +1034,7 @@
 
     // Collapse every box opened inside `id` (not `id` itself); a selection inside one moves up to the box that now shows it.
     function collapseBelow(id) {
+      contradiction = undefined;
       const inside = [...expanded].filter(other => other !== id && isWithin(other, id));
       if (!inside.length) return;
       const previous = [...picked];
@@ -1133,6 +1141,7 @@
 
     function openScope(id) {
       if (scope === id) return;
+      contradiction = undefined;
       activeJourney = journeySaved = undefined;
       scope = id;
       activeEdge = hoveredEdge = undefined;
@@ -1145,8 +1154,25 @@
       if (hadSelection) onSelection([]);
     }
 
+    // Open the Contradiction answer card for one box, or (no id) for every box. The next selection returns to the box panel.
+    function showContradictions(id) {
+      if (!model) return false;
+      if (id !== undefined) {
+        if (!nodes.has(id)) return false;
+        if (picked.size !== 1 || !picked.has(id)) select(id);
+      }
+      contradiction = { box: id };
+      refresh();
+      return true;
+    }
+    function closeContradiction() {
+      contradiction = undefined;
+      refresh();
+    }
+
     function select(id, additive = false) {
       if (id && !nodes.has(id)) return;
+      contradiction = undefined;
       activeJourney = journeySaved = undefined;
       const wasPicked = picked.has(id);
       if (!additive || !id) picked.clear();
@@ -1185,6 +1211,7 @@
 
     // Select every box of the journey (the handler last, so it stays primary) so the map numbers its arrows.
     function openJourney(id) {
+      contradiction = undefined;
       const endpoint = journeyReply()?.data?.endpoints?.find(item => item?.id === id);
       if (!endpoint) return;
       if (!activeJourney) journeySaved = { picked: [...picked], edge: activeEdge, from: [...picked].at(-1) ?? scope };
@@ -1219,6 +1246,7 @@
     }
 
     function selectEdge(id) {
+      contradiction = undefined;
       activeJourney = journeySaved = undefined;
       activeEdge = id;
       hoveredEdge = undefined;
@@ -1287,6 +1315,7 @@
 
     // Collapse every open box; a selection inside one moves to the box that now shows it.
     function collapseAll() {
+      contradiction = undefined;
       const previous = [...picked];
       const outer = id => {
         let top;
@@ -1389,6 +1418,7 @@
       const text = element('div', 'unified-card-copy');
       const heading = element('div', 'unified-card-heading');
       const label = visibleTitles.get(node.id);
+      const boxLabel = label ?? node.title;
       const title = button(lines.join('\n'), event => select(node.id, event.ctrlKey || event.metaKey), 'unified-box-title');
       title.title = label;
       title.setAttribute('aria-label', [label, changeLabels[node.change?.status], ...badges.map(([badge]) => badge),
@@ -1406,7 +1436,10 @@
       const metadata = element('span', '', counts);
       for (const [label, className] of badges) {
         if (metadata.childNodes.length) metadata.append(' · ');
-        const chip = element('span', className, label);
+        const contradictedCount = className.includes('unified-doc-contradicted') ? boxDocumentCounts[node.id]?.contradicted ?? 0 : 0;
+        const chip = contradictedCount ? button(label, event => { event?.stopPropagation?.(); showContradictions(node.id); }, className) :
+          element('span', className, label);
+        if (contradictedCount) chip.setAttribute('aria-label', contradictedLabel(contradictedCount, boxLabel));
         if (className.includes('unified-module-id')) {
           const { doc, line } = docStructure.byBox[node.id].catalog;
           chip.title = `${doc}:${line}`;
@@ -1688,7 +1721,7 @@
         const currentDocStructureRevision = docStructureRevision;
         for (const el of cards.values()) el.classList.remove('unified-explain-hit');
         renderUnifiedInspector(panel, { model, intent, explain: explainView(), answer,
-          dismissAnswer: () => { answer = undefined; refresh(); }, intentError, intentNote, nodes, graph, selected: primary,
+          dismissAnswer: () => { answer = undefined; refresh(); }, contradiction, closeContradiction, intentError, intentNote, nodes, graph, selected: primary,
           scope, openScope, roleNames: roleLabels(),
           journeys: journeyReply(), journey: activeJourney, openJourney, closeJourney,
           edgeSelection: activeEdge, select, selectEdge, docStructure, docStructureNote,
@@ -1913,6 +1946,7 @@
         }
         const { focus } = message;
         const text = [focus.summary, ...(focus.notes ?? [])].filter(item => typeof item === 'string' && item.trim());
+        contradiction = undefined;
         answer = text.length || focus.title ? {
           title: typeof focus.title === 'string' ? focus.title : undefined, text,
           engine: typeof focus.engine === 'string' ? focus.engine : undefined,
@@ -1971,6 +2005,10 @@
         boxDocumentCounts = documentCounts(intent);
         status = undefined;
         nodes = new Map(model.nodes.map(node => [node.id, node]));
+        // The answer card follows fresh claims; it never outlives its box, its claims or a comparison.
+        if (contradiction && (model.comparison ||
+            (contradiction.box === undefined ? !Object.values(boxDocumentCounts).some(counts => counts.contradicted) :
+              !nodes.has(contradiction.box) || !boxDocumentCounts[contradiction.box]?.contradicted))) contradiction = undefined;
         if (scope && !nodes.get(scope)?.canExpand) {
           scope = undefined;
           pendingFit = {};
@@ -2047,7 +2085,7 @@
         .sort((a, b) => depth(a) - depth(b) || b.files.length - a.files.length)[0];
     }
 
-    return { render, receive, selection: () => model?.comparison ? [] : [...picked], reveal, boxInfo, contradicted,
+    return { render, receive, selection: () => model?.comparison ? [] : [...picked], reveal, boxInfo, contradicted, showContradictions,
       hasModel: () => !!model, isComparing: () => !!model?.comparison };
   }
 
@@ -2190,7 +2228,7 @@
 
   function renderUnifiedInspector(panel, { model, intent, intentError, intentNote, nodes, graph, selected, edgeSelection, select,
     selectEdge, openCode, openDocument, extractClaims, runtimeBuild, docStructure, docStructureNote, openDocStructure,
-    overview = model.overview, explain, scope, openScope, answer, dismissAnswer, roleNames = new Map(),
+    overview = model.overview, explain, scope, openScope, answer, dismissAnswer, contradiction, closeContradiction, roleNames = new Map(),
     journeys, journey, openJourney, closeJourney }) {
     panel.replaceChildren();
     const add = (parent, tag, cls, text) => { const el = element(tag, cls, text); parent.append(el); return el; };
@@ -2214,7 +2252,7 @@
     const endpointsById = new Map((Array.isArray(journeyData?.endpoints) ? journeyData.endpoints : [])
       .filter(item => item && typeof item.id === 'string').map(item => [item.id, item]));
     const journeyEndpoint = journey && openJourney ? endpointsById.get(journey.id) : undefined;
-    if (answer && !journeyEndpoint) {
+    if (answer && !journeyEndpoint && !contradiction) {
       const box = add(panel, 'section', 'unified-panel-section unified-answer');
       box.setAttribute('aria-label', 'AI answer');
       const head = add(box, 'div', 'unified-answer-head');
@@ -2244,6 +2282,49 @@
         parent.append(button(`${label}${file}:${line}`, () => openCode(file, line, side), 'unified-panel-location'));
       } else note(parent, `${label}${file || 'Location unavailable'}${line ? ':' + line : ''}`);
     };
+    // Answer first, proof on demand: what the documents claim, what the code shows, and where to check both.
+    function contradictionCard() {
+      const clip = text => text.length > 160 ? text.slice(0, 159).trimEnd() + '…' : text;
+      const groups = contradiction.box === undefined ? Object.entries(intent?.byBox ?? {}) :
+        [[contradiction.box, intent?.byBox?.[contradiction.box] ?? []]];
+      const items = groups.flatMap(([id, entries]) => contradictedEntries(entries).map(entry => ({ id, entry })));
+      const total = items.length;
+      const card = add(panel, 'section', 'unified-panel-section unified-contradiction');
+      card.setAttribute('aria-label', 'Contradiction answer');
+      heading(card, `${total} document ${total === 1 ? 'claim' : 'claims'} contradicted by the code`);
+      note(card, contradiction.box === undefined ? 'the project' : nodes.get(contradiction.box)?.title ?? contradiction.box);
+      const list = add(card, 'ul', 'unified-doc-list');
+      for (const { id, entry } of items) {
+        const item = add(list, 'li', 'unified-doc-claim');
+        if (contradiction.box === undefined) {
+          item.append(button(nodes.get(id)?.title ?? id, () => select(id), 'unified-panel-link'));
+        }
+        const proven = (entry.verdicts ?? [entry]).filter(verdict => verdict.status === 'contradicted');
+        const says = add(item, 'p', 'unified-panel-note unified-contradiction-says');
+        add(says, 'strong', '', 'Docs say: ');
+        says.append(clip(String(entry.quote ?? '')));
+        const shows = add(item, 'p', 'unified-panel-note unified-contradiction-shows');
+        add(shows, 'strong', '', 'Code shows: ');
+        shows.append([...new Set(proven.map(verdict => verdict.reason).filter(Boolean))].join(' · ') ||
+          'The code does not match this claim.');
+        const line = entry.lines?.[0];
+        if (entry.doc && Number.isSafeInteger(line) && line > 0) {
+          item.append(button(`${entry.doc}:${line}`, () => openDocument(entry.claimId), 'unified-panel-location'));
+        }
+        const seen = new Set();
+        for (const { file, line: at } of proven.flatMap(verdict => verdict.evidence ?? [])) {
+          const place = Number.isSafeInteger(at) && at > 0 ? `${file}:${at}` : file;
+          if (typeof file !== 'string' || !file || seen.has(place)) continue;
+          seen.add(place);
+          item.append(button(place, () => openCode(file, place === file ? 1 : at, 'head'), 'unified-panel-location'));
+        }
+      }
+      card.append(button(contradiction.box === undefined ? 'Back to map' : 'Back to box', closeContradiction, 'unified-panel-link'));
+    }
+    if (contradiction) {
+      contradictionCard();
+      return;
+    }
     const counts = (parent, node) => note(parent, `${countOf(node.files?.length || 0, 'file')} · ${countOf(node.methods?.length || 0, 'method')}`);
     const endpoint = (parent, id, label, titles) => {
       const row = add(parent, 'div', 'unified-panel-endpoint');
