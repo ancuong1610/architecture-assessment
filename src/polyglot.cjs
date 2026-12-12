@@ -317,6 +317,11 @@ class Inspector(ast.NodeVisitor):
                 and isinstance(node.func.value.func, ast.Name) and node.func.value.func.id == "super" \
                 and not node.func.value.args and not node.func.value.keywords:
             callee = "super()." + node.func.attr
+        elif not callee and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Call):
+            # Chained constructor call: Command().run(), pkg.Command(x).run()
+            constructor = dotted(node.func.value.func)
+            if constructor:
+                callee = constructor + "()." + node.func.attr
         if callee:
             self.record("calls", node, callee=callee)
             if callee in self.import_calls:
@@ -617,6 +622,12 @@ function appendPython(facts, graph, table, add) {
 
   function resolve(fact, owner, expression, hideSelf = false, depth = 0) {
     if (!expression || depth > 12) return undefined;
+    // Chained constructor call: the method on the constructed class (inherited methods included).
+    const chained = /^(.+)\(\)\.(\w+)$/.exec(expression);
+    if (chained && chained[1] !== "super") {
+      const cls = resolve(fact, owner, chained[1], true, depth + 1);
+      return cls?.symbol && cls.declaration?.kind === "class" ? findMethod(cls, chained[2], false, depth) : undefined;
+    }
     const [head, ...tail] = expression.split(".");
     // Ported from CodeBoarding (MIT) © CodeBoarding contributors — static_analyzer/engine/edge_builder.py, call_graph_builder.py @ 2fbae6b7
     // (inherited methods, constructor-typed locals, super()).

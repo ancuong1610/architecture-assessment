@@ -265,6 +265,8 @@ test("Python calls resolve inherited methods, constructor-typed locals and super
   assert.ok(has("Command.run", "BaseCommand.invoke"), "inherited method via self");
   assert.ok(has("parse", "Context.parse_args"), "constructor-typed local");
   assert.ok(has("Verbose.invoke", "BaseCommand.invoke"), "super()");
+  assert.ok(has("main", "Command.run"), "chained constructor call Command().run()");
+  assert.ok(has("main", "Command"), "plain constructor edge is kept");
   assert.ok(!calls.some(([a]) => a === "probe"), "unknown receiver stays unresolved");
   assert.ok(graph.coverage.unresolvedCalls >= 1);
 });

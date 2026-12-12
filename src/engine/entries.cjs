@@ -209,20 +209,6 @@ async function findEntries(facts) {
 
 // --- call paths ---------------------------------------------------------------
 
-// Instantiating a class reaches the methods no sibling method calls (its public surface); the class step itself is elided.
-function classRoots(facts, out) {
-  const roots = new Map();
-  for (const c of facts.symbols.values()) {
-    if (c.kind !== 'class') continue;
-    const members = [...facts.symbols.values()].filter(m => m.owner === c.id && m.kind !== 'class');
-    const ids = new Set(members.map(m => m.id));
-    const called = new Set();
-    for (const m of members) for (const call of out.get(m.id) ?? []) if (ids.has(call.to) && call.to !== m.id) called.add(call.to);
-    roots.set(c.id, members.filter(m => !called.has(m.id)).sort((a, b) => a.start - b.start || byName(a.id, b.id)));
-  }
-  return roots;
-}
-
 function tracePaths(facts, entries, { maxDepth = 8 } = {}) {
   const out = new Map();
   for (const c of facts.calls) {
@@ -230,10 +216,6 @@ function tracePaths(facts, entries, { maxDepth = 8 } = {}) {
     out.get(c.from).push(c);
   }
   for (const list of out.values()) list.sort((a, b) => a.line - b.line || a.column - b.column || byName(a.to, b.to));
-  const roots = classRoots(facts, out);
-  const next = id => facts.symbols.get(id).kind === 'class'
-    ? (roots.get(id) ?? []).map(m => ({ to: m.id, callee: m.name }))
-    : out.get(id) ?? [];
 
   const paths = [];
   const reach = new Map();
@@ -246,7 +228,7 @@ function tracePaths(facts, entries, { maxDepth = 8 } = {}) {
     for (let i = 0; i < queue.length; i++) {
       const id = queue[i];
       if (depth.get(id) >= maxDepth) continue;
-      for (const c of next(id)) {
+      for (const c of out.get(id) ?? []) {
         if (parent.has(c.to) || !facts.symbols.has(c.to)) continue;
         parent.set(c.to, { from: id, callee: c.callee });
         depth.set(c.to, depth.get(id) + 1);
@@ -261,11 +243,10 @@ function tracePaths(facts, entries, { maxDepth = 8 } = {}) {
       if (hasChild.has(id)) continue;
       const chain = [];
       for (let n = id; n; n = parent.get(n)?.from) chain.unshift(n);
-      const shown = chain.filter((n, i) => i === 0 || facts.symbols.get(n).kind !== 'class');
-      const files = new Set(shown.map(n => facts.symbols.get(n).file)).size;
-      if (!best || files > best.files || (files === best.files && id < best.id)) best = { id, files, shown };
+      const files = new Set(chain.map(n => facts.symbols.get(n).file)).size;
+      if (!best || files > best.files || (files === best.files && id < best.id)) best = { id, files, chain };
     }
-    paths.push({ entry: entry.id, steps: best.shown.map(id => {
+    paths.push({ entry: entry.id, steps: best.chain.map(id => {
       const s = facts.symbols.get(id);
       return { symbol: id, file: s.file, line: s.start, label: parent.get(id)?.callee ?? s.name };
     }) });
