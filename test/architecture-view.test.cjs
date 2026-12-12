@@ -138,6 +138,7 @@ async function mount(fields = {}, { remembered = {}, startView = 'architecture',
         contradicted: id => model?.contradicted?.[id] ?? 0,
         boxInfo: () => undefined,
         reveal: id => { messages.push({ type: 'test-reveal', id }); return true; },
+        showContradictions: id => { messages.push({ type: 'test-contradictions', id }); return true; },
         receive(message) {
           if (message.type === 'agent-focus') return false;
           model = message.model;
@@ -1185,4 +1186,25 @@ test('Project tab renders only open rows of a large tree', async () => {
   const big = treeRow('big', { children: [treeRow('big/a', { children: [treeRow('big/a/b', { open: false, depth: 2, children: deep })], depth: 1 })] });
   receive(treeMessage({ rows: [big] }));
   assert.equal(treeRows(app).filter(node => node.dataset.path.startsWith('big')).length, 3);
+});
+
+test('contradicted badges in the Project tab are buttons that open the answer card on the box', async () => {
+  const { app, receive, messages, btn } = await treeMount();
+  receive({ type: 'unified', model: { contradicted: { 'box:@runtime/api': 2, 'box:@runtime/frontend': 1 } } });
+  receive(treeMessage());
+  const badge = classOf(treeRowOf(app, 'backend'), 'tree-bad');
+  assert.equal(badge.tagName, 'button');
+  assert.equal(badge.textContent, '! 2 contradicted');
+  assert.equal(badge.attributes['aria-label'], 'Show 2 contradicted claims of backend');
+  const chip = classOf(app, 'tree-chip-bad');
+  assert.equal(chip.tagName, 'button');
+  assert.equal(chip.textContent, '! 3 contradicted');
+  assert.equal(chip.attributes['aria-label'], 'Show 3 contradicted claims of the project');
+  chip.click();
+  assert.deepEqual(messages.at(-1), { type: 'test-contradictions', id: undefined });
+  assert.match(app.textContent, /Unified graph/);
+  btn('Project').click();
+  badge.click();
+  assert.deepEqual(messages.slice(-2), [{ type: 'test-reveal', id: 'box:@runtime/api' },
+    { type: 'test-contradictions', id: 'box:@runtime/api' }]);
 });

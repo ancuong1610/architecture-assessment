@@ -2848,3 +2848,80 @@ test('cards carry their box kind for the accent, and arrows carry their kind for
     assert.ok(entry && Object.hasOwn(entry.style, 'line-color'), kind);
   }
 });
+
+const contradictedEntry = (extra = {}) => ({ claimId: 'c1', doc: 'docs/api.md', lines: [12, 12], docKind: 'requirement',
+  quote: 'The API retries failed payments.', status: 'contradicted', reason: 'No retry loop in the payment client.',
+  evidence: [{ file: 'src/pay.js', line: 40 }, { file: 'src/retry.js' }], ...extra });
+
+test('the contradiction answer card shows quote, reason and proof links, and returns to the box', () => {
+  const long = 'The API retries failed payments. ' + 'x'.repeat(200);
+  const opened = [], docs = [];
+  let closed = 0;
+  const panel = inspector({ contradiction: { box: 'cb:api' }, closeContradiction: () => closed++,
+    intent: { byBox: { 'cb:api': [contradictedEntry({ quote: long }),
+      { claimId: 'ok', doc: 'docs/api.md', lines: [3], status: 'holds', quote: 'Fine.' }] } },
+    openCode: (...args) => opened.push(args), openDocument: id => docs.push(id) });
+  assert.match(panel.text, /1 document claim contradicted by the code.*API/);
+  assert.doesNotMatch(panel.text, /Fine\./);
+  assert.match(panel.text, /Docs say:.*The API retries failed payments\. x+…/);
+  assert.ok(!panel.text.includes('x'.repeat(200)));
+  assert.match(panel.text, /Code shows:.*No retry loop in the payment client\./);
+  byText(panel, 'docs/api.md:12').dispatch('click');
+  assert.deepEqual(docs, ['c1']);
+  byText(panel, 'src/pay.js:40').dispatch('click');
+  byText(panel, 'src/retry.js').dispatch('click');
+  assert.deepEqual(opened, [['src/pay.js', 40, 'head'], ['src/retry.js', 1, 'head']]);
+  byText(panel, 'Back to box').dispatch('click');
+  assert.equal(closed, 1);
+});
+
+test('a contradicted claim without a reason falls back to a plain sentence, and a verdict supplies its own proof', () => {
+  const panel = inspector({ contradiction: { box: 'cb:api' }, intent: { byBox: { 'cb:api': [
+    contradictedEntry({ reason: null, evidence: undefined }),
+    { claimId: 'm', doc: 'docs/api.md', lines: [20], quote: 'Mixed.', status: 'holds', verdicts: [
+      { status: 'holds', reason: null, evidence: [{ file: 'src/ok.js', line: 1 }] },
+      { status: 'contradicted', reason: 'File check differs', evidence: [{ file: 'src/bad.js', line: 7 }] }] }] } } });
+  assert.match(panel.text, /2 document claims contradicted by the code/);
+  assert.match(panel.text, /The code does not match this claim\./);
+  assert.match(panel.text, /File check differs/);
+  assert.ok(byText(panel, 'src/bad.js:7'));
+  assert.equal(byText(panel, 'src/ok.js:1'), undefined);
+});
+
+test('the project-wide answer lists the contradicted claims of every box under their titles', () => {
+  const api = { id: 'cb:api', title: 'API', files: [] }, web = { id: 'cb:web', title: 'Web', files: [] };
+  const panel = inspector({ contradiction: {}, model: { nodes: [api, web] },
+    nodes: new Map([[api.id, api], [web.id, web]]),
+    intent: { byBox: { 'cb:api': [contradictedEntry()], 'cb:web': [contradictedEntry({ claimId: 'c2', quote: 'Web caches.' })] } } });
+  assert.match(panel.text, /2 document claims contradicted by the code.*the project/);
+  assert.match(panel.text, /API.*The API retries failed payments\..*Web.*Web caches\./);
+});
+
+test('every contradicted badge on a box card is a labelled button that opens the answer card', async t => {
+  const { view, container, settled } = webview({ t });
+  const api = box('cb:api');
+  view.receive({ type: 'unified', model: modelFor([api, box('cb:web')]),
+    intent: { totals: {}, byBox: { 'cb:api': [contradictedEntry(), contradictedEntry({ claimId: 'c2' })] } } });
+  await settled();
+  const badge = currentCard(container, api.id).querySelector('.unified-doc-contradicted');
+  assert.equal(badge.tag, 'button');
+  assert.equal(badge.textContent, '2 contradicted');
+  assert.equal(badge.getAttribute('aria-label'), 'Show 2 contradicted claims of cb:api');
+  badge.dispatch('click');
+  await settled();
+  const aside = container.find('aside')[0];
+  assert.match(aside.text, /2 document claims contradicted by the code/);
+  assert.ok(byText(aside, 'docs/api.md:12'));
+  byText(aside, 'Back to box').dispatch('click');
+  assert.doesNotMatch(container.find('aside')[0].text, /contradicted by the code/);
+  assert.equal(view.contradicted(api.id), 2);
+});
+
+test('showContradictions without a box opens the project-wide answer', async t => {
+  const { view, container, settled } = webview({ t });
+  view.receive({ type: 'unified', model: modelFor([box('cb:api')]),
+    intent: { totals: {}, byBox: { 'cb:api': [contradictedEntry()] } } });
+  await settled();
+  view.showContradictions();
+  assert.match(container.find('aside')[0].text, /1 document claim contradicted by the code.*the project/);
+});

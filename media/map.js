@@ -298,6 +298,23 @@ function diffButton(position) {
   return control
 }
 
+// A contradicted badge in the Project tab: show the box (or the whole map) on the Architecture tab and open the answer card there.
+function showContradictions(boxId) {
+  if (boxId !== undefined) showNode(boxId)
+  else if (!legacyArchitecture() && state.tab !== 'architecture') {
+    state.tab = 'architecture'
+    persist()
+    render()
+  }
+  unifiedView?.showContradictions(boxId)
+}
+
+function contradictedButton(text, count, title, boxId, className) {
+  const control = button(text, event => { event?.stopPropagation?.(); showContradictions(boxId) }, className)
+  control.setAttribute('aria-label', `Show ${count} contradicted ${count === 1 ? 'claim' : 'claims'} of ${title}`)
+  return control
+}
+
 function showNode(id) {
   if (!legacyArchitecture()) {
     state.tab = 'architecture'
@@ -498,7 +515,7 @@ function renderProjectGlance(tree) {
   }
   const chips = element('div', 'glance-chips')
   for (const name of tech) chips.append(element('span', 'tree-chip', name))
-  if (contradicted) chips.append(element('span', 'tree-chip tree-chip-bad', `! ${contradicted} contradicted`))
+  if (contradicted) chips.append(contradictedButton(`! ${contradicted} contradicted`, contradicted, 'the project', undefined, 'tree-chip tree-chip-bad'))
   if (chips.children.length) block.append(chips)
   if (links.length) {
     const quick = element('div', 'glance-links')
@@ -559,7 +576,7 @@ function renderProjectTree() {
     const count = element('span', 'tree-count', showRoutes ? `${row.routes} routes` : `${row.files} ${row.files === 1 ? 'file' : 'files'}`)
     line.append(name, mean, count)
     const bad = row.boxId ? unifiedView?.contradicted(row.boxId) ?? 0 : 0
-    if (bad > 0) line.append(element('span', 'tree-bad', `! ${bad} contradicted`))
+    if (bad > 0) line.append(contradictedButton(`! ${bad} contradicted`, bad, row.name, row.boxId, 'tree-bad'))
     if (go && row.boxId) {
       line.append(button('Architecture ›', event => { event?.stopPropagation?.(); showNode(row.boxId) }, 'tree-go'))
     } else if (go) {

@@ -681,3 +681,6 @@ body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .unified-view .
 .unified-connections .unified-panel-group { margin-block: 6px; }
 .unified-connection { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding-block: 2px; }
 .unified-connection-kind { font: 11px/1.4 var(--mono); color: var(--quiet); text-transform: uppercase; }
+button.unified-doc-contradicted { font: inherit; background: none; cursor: pointer; }
+button.unified-doc-contradicted:hover { text-decoration: underline; }
+.unified-contradiction .unified-panel-location { margin-top: 2px; }
