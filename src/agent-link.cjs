@@ -7,7 +7,6 @@ const { findTool } = require('./engine-select.cjs');
 
 const SERVER = 'architecture';
 const STATE_KEY = 'agentLink.cliPath';
-const ENGINE_VARIABLE = 'ARCHITECTURE_ASSESSMENT_CODEBOARDING_ENGINE';
 const AGENTS = ['claude', 'codex'];
 const NAMES = { claude: 'Claude Code', codex: 'Codex' };
 const HEARTBEAT_DIR = '.architecture-assessment/agents';
@@ -55,14 +54,12 @@ async function agentConnected(root, { alive = processAlive } = {}) {
 // Inside VS Code the extension host runs on Electron; it behaves as Node only with this variable.
 const electronEnv = () => process.versions.electron ? ['ELECTRON_RUN_AS_NODE=1'] : [];
 
-function environment(engineEnv) {
-  return [...electronEnv(), ...(engineEnv ? [`${ENGINE_VARIABLE}=${engineEnv}`] : [])];
-}
+const environment = electronEnv;
 
 // Claude Code keeps a per-project ("local") registration, so it serves this exact folder.
 // Codex keeps one global registration, so the server serves whatever folder Codex runs in.
-function registrationCommands({ cliPath, root, engineEnv, agents, node = process.execPath }) {
-  const env = environment(engineEnv);
+function registrationCommands({ cliPath, root, agents, node = process.execPath }) {
+  const env = environment();
   return agents.map(({ agent, file }) => agent === 'claude'
     ? { agent, file, args: ['mcp', 'add', '--scope', 'local', SERVER, ...env.flatMap(value => ['-e', value]),
       '--', node, cliPath, 'serve', root] }
@@ -96,9 +93,9 @@ function runFile(file, args, { cwd }, { platform = process.platform, exec = exec
   });
 }
 
-const linkSignature = ({ cliPath, engineEnv, node = process.execPath }) => JSON.stringify([node, cliPath, engineEnv ?? null]);
+const linkSignature = ({ cliPath, node = process.execPath }) => JSON.stringify([node, cliPath]);
 
-async function connectAgents({ root, cliPath, engineEnv, node, only, find = findTool, run = runFile }) {
+async function connectAgents({ root, cliPath, node, only, find = findTool, run = runFile }) {
   const agents = [];
   for (const agent of AGENTS) {
     if (only && !only.includes(agent)) continue;
@@ -106,7 +103,7 @@ async function connectAgents({ root, cliPath, engineEnv, node, only, find = find
     if (file) agents.push({ agent, file });
   }
   const connected = [], failed = [];
-  for (const { agent, file, args } of registrationCommands({ cliPath, root, engineEnv, agents, node })) {
+  for (const { agent, file, args } of registrationCommands({ cliPath, root, agents, node })) {
     try {
       try {
         await run(file, args, { cwd: root });
@@ -134,13 +131,13 @@ async function connectAgents({ root, cliPath, engineEnv, node, only, find = find
 
 // Re-registers a project that was connected before when the extension or VS Code itself moved, and only the agents
 // linked before: a CLI installed since then is not registered without asking.
-async function ensureAgentLink(context, { root, cliPath, engineEnv, node, find, run }) {
+async function ensureAgentLink(context, { root, cliPath, node, find, run }) {
   const stored = context.workspaceState.get(STATE_KEY);
-  const signature = linkSignature({ cliPath, engineEnv, node });
+  const signature = linkSignature({ cliPath, node });
   if (!stored || stored === signature) return { connected: [], failed: [] };
   const link = await readJsonFile(path.join(root, LINK_FILE));
   const only = Array.isArray(link?.agents) ? link.agents.filter(agent => AGENTS.includes(agent)) : undefined;
-  const result = await connectAgents({ root, cliPath, engineEnv, node, only, find, run });
+  const result = await connectAgents({ root, cliPath, node, only, find, run });
   if (result.connected.length) await context.workspaceState.update(STATE_KEY, signature);
   return result;
 }

@@ -1047,3 +1047,13 @@ test('an existing CodeBoarding analysis is loaded as it is and the native engine
   assert.equal(fx.messages.at(-1).structureSource, 'CodeBoarding');
   assert.equal(JSON.parse(await fs.readFile(path.join(fx.root, analysisPath), 'utf8')).metadata.generator, analysis.metadata.generator);
 });
+
+test('the automatic native run receives the configured Python interpreter', async t => {
+  let received;
+  const fx = await fixture(t, undefined, undefined, undefined, {
+    engineOptions: () => ({ pythonOptions: { pythonExecutable: '/opt/py/python3' } }),
+    runNative: async (_root, options) => { received = options.python; }
+  });
+  await fx.ready();
+  assert.equal(received, '/opt/py/python3');
+});

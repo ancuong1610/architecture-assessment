@@ -104,7 +104,10 @@ test('nothing in src or media refers to the CodeBoarding runner, and the manifes
   const analyze = manifest.contributes.commands.find(command => command.command === 'architectureAssessment.analyzeCodeBoarding');
   assert.equal(analyze.title, 'Analyze Structure');
   const properties = manifest.contributes.configuration.properties;
-  for (const key of ['codeboardingEngine', 'codeboardingLlm', 'codeboardingExecutable']) {
+  for (const key of ['codeboardingEngine', 'codeboardingLlm']) {
     assert.match(properties['architectureAssessment.' + key].deprecationMessage, /^Ignored since 0\.14: /);
   }
+  const executable = properties['architectureAssessment.codeboardingExecutable'];
+  assert.equal(executable.deprecationMessage, undefined);
+  assert.match(executable.description, /Generate Map With CodeBoarding/);
 });

@@ -5,11 +5,11 @@ const { registrationCommands, connectAgents, ensureAgentLink, linkSignature, man
 const cliPath = '/ext/bin/assessment.cjs';
 const root = '/work/my repo';
 
-test('Claude Code is registered for this project with the local scope and the engine path', () => {
+test('Claude Code is registered for this project with the local scope and no engine variable', () => {
   const [claude] = registrationCommands({ cliPath, root, engineEnv: '/engine/python', agents: [{ agent: 'claude', file: '/bin/claude' }] });
   assert.equal(claude.file, '/bin/claude');
   assert.deepEqual(claude.args, ['mcp', 'add', '--scope', 'local', 'architecture',
-    '-e', 'ARCHITECTURE_ASSESSMENT_CODEBOARDING_ENGINE=/engine/python', '--', process.execPath, cliPath, 'serve', root]);
+    '--', process.execPath, cliPath, 'serve', root]);
 });
 
 test('Codex is registered globally and serves the folder it runs in', () => {
@@ -233,4 +233,8 @@ test('on Windows a .cmd agent CLI runs through the shell with quoted paths, and 
   assert.deepEqual(seen[0].args, ['mcp', 'add', '"C:\\Program Files\\x.cjs"']);
   assert.equal(manualCommand('claude', ['mcp', 'add', 'C:\\Program Files\\x.cjs'], 'C:\\my repo', 'win32'),
     'cd /d "C:\\my repo" && claude mcp add "C:\\Program Files\\x.cjs"');
+});
+
+test('the link signature depends only on the node and CLI paths', () => {
+  assert.equal(linkSignature({ cliPath, engineEnv: '/engine' }), JSON.stringify([process.execPath, cliPath]));
 });

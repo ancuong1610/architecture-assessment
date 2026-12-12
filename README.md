@@ -126,7 +126,8 @@ Without an LLM the model is still complete: titles come from names and roles sta
 | `architectureAssessment.codexExecutable` | `codex` | Path to the Codex CLI if VS Code cannot find it. |
 | `architectureAssessment.claudeExecutable` | `claude` | Path to the Claude CLI. |
 | `architectureAssessment.pythonExecutable` | *(empty)* | Python used for analysis. Empty means it is found on PATH. |
-| `architectureAssessment.codeboardingEngine`, `codeboardingLlm`, `codeboardingExecutable` | | Deprecated and ignored since 0.14. Alpha Architecture analyses structure with its own native engine, on this computer and without AI. |
+| `architectureAssessment.codeboardingEngine`, `codeboardingLlm` | | Deprecated and ignored since 0.14. Alpha Architecture analyses structure with its own native engine, on this computer and without AI. |
+| `architectureAssessment.codeboardingExecutable` | `codeboarding` | Path to the official CodeBoarding CLI. Used only by **Generate Map With CodeBoarding**. |
 
 Older settings for CodeBoarding and the pull request dashboard are listed under [Other tools](#other-tools).
 

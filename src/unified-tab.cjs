@@ -244,7 +244,8 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     if (!analysis) {
       // No analysis yet: build it here, locally and without AI. A failure is shown once, not retried on every refresh.
       try {
-        nativeRun ??= Promise.resolve(runNative(root, { signal: nativeAbort.signal })).finally(() => { nativeRun = undefined; });
+        nativeRun ??= Promise.resolve(runNative(root, { signal: nativeAbort.signal,
+          python: engineOptions?.().pythonOptions?.pythonExecutable || undefined })).finally(() => { nativeRun = undefined; });
         await nativeRun;
         analysis = await loadAnalysis(root);
       } catch (error) {

@@ -74,11 +74,10 @@
           "description": "Path to the Python interpreter used for static source analysis. Leave empty to discover Python on PATH."
         },
         "architectureAssessment.codeboardingExecutable": {
-          "deprecationMessage": "Ignored since 0.14: Alpha Architecture uses its native engine.",
           "type": "string",
           "default": "codeboarding",
           "scope": "machine",
-          "description": "Command or absolute path to the official CodeBoarding CLI."
+          "description": "Command or absolute path to the official CodeBoarding CLI. Used only by Generate Map With CodeBoarding."
         },
         "architectureAssessment.codeboardingEngine": {
           "deprecationMessage": "Ignored since 0.14: Alpha Architecture uses its native engine.",
