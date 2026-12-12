@@ -81,8 +81,8 @@ function nameClusters(facts, clusters, entries) {
     if (here.length) {
       const e = here[0];
       name = `${humanise(e.name)} entry (${base(e.file)})`;
-    } else if (wholeDir) {
-      name = dir || '.';
+    } else if (wholeDir || (!members.length && files.every((f) => facts.shallow.has(f)))) {
+      name = dir || 'Root files';
     } else if (anchor) {
       name = `${humanise(anchor.name)} (${base(anchor.file)})`;
     } else {

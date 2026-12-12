@@ -66,9 +66,17 @@ test('whole directory clusters are named by path, including parents', async () =
   const clusters = [cl('pkg', pkg, [cl('a', ['pyapp/context.py', 'pyapp/decorators.py']), cl('b', pkg.filter((f) => !['pyapp/context.py', 'pyapp/decorators.py'].includes(f)))]), cl('go', ['tool.go'])];
   const names = nameClusters(facts, clusters, []);
   assert.equal(names.get('pkg').name, 'pyapp');
-  assert.equal(names.get('go').name, 'Tool (tool.go)');
+  assert.equal(names.get('go').name, 'Root files');
   assert.ok(names.get('go').keyEntities[0].reference_start_line === 1);
   assert.equal(names.get('go').keyEntities[0].reference_file, 'tool.go');
+});
+
+test('shallow-only cluster is named by its directory path', async () => {
+  const facts = { files: new Map(), shallow: new Map([['cmd/main.go', {}], ['cmd/util.go', {}], ['cmd/x/a.go', {}]]), calls: [], imports: [], symbols: new Map() };
+  const names = nameClusters(facts, [cl('a', ['cmd/main.go', 'cmd/util.go']), cl('b', ['cmd/x/a.go'])], []);
+  assert.equal(names.get('a').name, 'cmd');
+  assert.equal(names.get('b').name, 'cmd/x');
+  assert.equal(names.get('a').keyEntities[0].reference_start_line, 1);
 });
 
 test('sibling names are unique, collisions get a differing file basename', async () => {
