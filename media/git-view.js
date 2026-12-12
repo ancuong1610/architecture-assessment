@@ -30,6 +30,10 @@ function createGitView({ send, redraw }) {
   let forecastRun
   let activeForecastId
   let shownMethod
+  let legendFull = false
+  let outsideOpen = false
+  let focusStatus
+  let focusTimer
   const maps = gitMaps.createGitMaps({ element, button,
     onSelect: id => { selected = selected === id ? undefined : id; redraw() },
     onInside: id => { scope = id; redraw() } })
@@ -55,6 +59,7 @@ function createGitView({ send, redraw }) {
     requested = { branch: left, other: right, mode: 'tips' }
     comparison = selected = summary = activeRunId = undefined
     resetForecast()
+    resetStrip()
     scope = null
     includeCode = false
     request('git-compare', requested)
@@ -94,6 +99,7 @@ function createGitView({ send, redraw }) {
         ;[left, right] = message.other ? [message.branch, message.other] : [message.target, message.branch]
         comparison = summary = error = selected = activeRunId = undefined
         resetForecast()
+        resetStrip()
         scope = null
         includeCode = false
         pending = 'git-compare'
@@ -212,6 +218,24 @@ function createGitView({ send, redraw }) {
     redraw()
   }
 
+  function resetStrip() {
+    clearTimeout(focusTimer)
+    focusStatus = focusTimer = undefined
+    outsideOpen = false
+  }
+
+  // A status chip points at its boxes on both maps for a few seconds; the same chip again, or another one, ends or replaces it.
+  function focusOn(status) {
+    clearTimeout(focusTimer)
+    focusTimer = undefined
+    focusStatus = focusStatus === status ? undefined : status
+    if (focusStatus) {
+      focusTimer = setTimeout(() => { focusStatus = focusTimer = undefined; redraw() }, 3000)
+      maps.reveal()
+    }
+    redraw()
+  }
+
   function resetForecast() {
     forecastOn = false
     forecasts = {}
@@ -264,41 +288,29 @@ function createGitView({ send, redraw }) {
     setTimeout(tick, 1000)
   }
 
-  function renderSummary(view) {
+  // The summary's progress, or why it cannot run: one muted line under the toolbar.
+  function renderSummaryNotice(view) {
     const { cli } = comparison.summaryOptions ?? {}
-    const actions = element('div', 'git-actions git-summary-actions')
-    const summarise = button('Summarise this branch', beginSummary)
-    summarise.disabled = summaryBusy() || !cli
-    const label = element('label')
-    const checkbox = element('input')
-    checkbox.type = 'checkbox'
-    checkbox.checked = includeCode
-    checkbox.disabled = summaryBusy() || !cli
-    checkbox.addEventListener('change', () => { includeCode = checkbox.checked })
-    label.append(checkbox, element('span', '', 'include code excerpts'))
-    actions.append(summarise, label)
-    if (summaryBusy()) actions.append(button('Cancel', cancelSummary))
-    view.append(actions)
-
-    clock = undefined
     const status = {
       preparing: 'Preparing branch summary…', running: `Running ${summary?.agent ?? 'Claude CLI'}…`,
       error: summary?.message, ready: summary?.sentences?.length ? undefined : 'No summary sentences cited changes in this comparison.'
     }[summary?.state]
     const description = !cli ? 'Install or sign in to the Claude or Codex CLI to summarise.' : status
-    if (description) {
-      const notice = element('p', 'muted git-summary', description)
-      notice.setAttribute('role', summary?.state === 'error' ? 'alert' : 'status')
-      if (summary?.state === 'running' && Number.isFinite(summary.startedAt)) {
-        clock = { node: element('span', 'git-summary-elapsed', ' ' + elapsed(summary.startedAt)), startedAt: summary.startedAt }
-        notice.append(clock.node)
-        if (!ticking) {
-          ticking = true
-          setTimeout(tick, 1000)
-        }
+    if (!description) return
+    const notice = element('p', 'muted git-status-line git-summary', description)
+    notice.setAttribute('role', summary?.state === 'error' ? 'alert' : 'status')
+    if (summary?.state === 'running' && Number.isFinite(summary.startedAt)) {
+      clock = { node: element('span', 'git-summary-elapsed', ' ' + elapsed(summary.startedAt)), startedAt: summary.startedAt }
+      notice.append(clock.node)
+      if (!ticking) {
+        ticking = true
+        setTimeout(tick, 1000)
       }
-      view.append(notice)
     }
+    view.append(notice)
+  }
+
+  function renderSummarySentences(view) {
     if (!summary?.sentences?.length) return
     const list = element('ul', 'git-summary-sentences')
     list.setAttribute('aria-label', 'AI branch summary')
@@ -401,24 +413,27 @@ function createGitView({ send, redraw }) {
   const evidenceLink = site => button(`${site.file}:${site.line}`,
     () => send('git-open-file', { path: site.file, line: site.line, commit: comparison.head }), 'source')
 
-  function renderForecastBar(view) {
-    const { cli } = comparison.summaryOptions ?? {}
-    const actions = element('div', 'git-actions git-forecast-actions')
-    const llm = button('Forecast with Claude CLI', () => startForecast('llm'))
+  // The forecast's own buttons sit in the toolbar, right after the Forecast switch.
+  function forecastActions() {
+    const { cli } = comparison?.summaryOptions ?? {}
+    const actions = []
+    const llm = button('Forecast with Claude CLI', () => startForecast('llm'), 'button')
     llm.disabled = forecastBusy() || !cli
-    actions.append(llm)
-    if (forecastBusy()) actions.append(button('Cancel', cancelForecast))
+    actions.push(llm)
+    if (forecastBusy()) actions.push(button('Cancel', cancelForecast))
     for (const method of ['baseline', 'llm']) {
       // A stored Claude CLI forecast can show without a baseline yet; showing the baseline then runs it.
       if (shownMethod && shownMethod !== method && (forecasts[method] || (method === 'baseline' && !forecastBusy()))) {
-        actions.append(button('Show ' + METHOD_NAMES[method], () => {
+        actions.push(button('Show ' + METHOD_NAMES[method], () => {
           selected = undefined
           if (forecasts[method]) { shownMethod = method; redraw() } else startForecast(method)
         }))
       }
     }
-    view.append(actions)
-    forecastClock = undefined
+    return actions
+  }
+
+  function renderForecastNotice(view) {
     const shown = forecasts[shownMethod]
     const text = {
       preparing: 'Preparing forecast…', running: `Running ${forecastRun?.agent ?? 'Claude CLI'}…`, error: forecastRun?.message
@@ -426,19 +441,18 @@ function createGitView({ send, redraw }) {
       + `${plural(shown.forecast.arrows.length, 'arrow')}${shown.dropped?.length ? `; ${shown.dropped.length} dropped by the checker` : ''}.`
       + `${shown.reason ? ' ' + shown.reason[0].toUpperCase() + shown.reason.slice(1) + '.' : ''}`
       + `${shown.stored ? ' Saved from an earlier run.' : ''}` : undefined)
-    if (text) {
-      const notice = element('p', 'muted git-forecast-status', text)
-      notice.setAttribute('role', forecastRun?.state === 'error' ? 'alert' : 'status')
-      if (forecastRun?.state === 'running' && Number.isFinite(forecastRun.startedAt)) {
-        forecastClock = { node: element('span', 'git-summary-elapsed', ' ' + elapsed(forecastRun.startedAt)), startedAt: forecastRun.startedAt }
-        notice.append(forecastClock.node)
-        if (!ticking) {
-          ticking = true
-          setTimeout(tick, 1000)
-        }
+    if (!text) return
+    const notice = element('p', 'muted git-status-line git-forecast-status', text)
+    notice.setAttribute('role', forecastRun?.state === 'error' ? 'alert' : 'status')
+    if (forecastRun?.state === 'running' && Number.isFinite(forecastRun.startedAt)) {
+      forecastClock = { node: element('span', 'git-summary-elapsed', ' ' + elapsed(forecastRun.startedAt)), startedAt: forecastRun.startedAt }
+      notice.append(forecastClock.node)
+      if (!ticking) {
+        ticking = true
+        setTimeout(tick, 1000)
       }
-      view.append(notice)
     }
+    view.append(notice)
   }
 
   function renderForecastDetails(panel, id) {
@@ -521,11 +535,16 @@ function createGitView({ send, redraw }) {
     view.append(bar)
   }
 
-  function renderLegend(view) {
+  const LEGEND = [['added', 'Added'], ['removed', 'Removed'], ['changed', 'Changed'], ['moved', 'Moved'],
+    ['affected', 'Depends on changed code'], ['unanalysed', 'Changed, not analysed']]
+
+  // Only the statuses on show, as chips; the Legend toggle brings the full list back.
+  function renderLegend(view, shownRows) {
+    const present = new Set(shownRows.map(row => row.status))
+    const row = element('div', 'git-legend-row')
     const legend = element('ul', 'git-legend')
     legend.setAttribute('aria-label', 'Colour legend')
-    for (const [status, label] of [['added', 'Added'], ['removed', 'Removed'], ['changed', 'Changed'], ['moved', 'Moved'],
-      ['affected', 'Depends on changed code'], ['unanalysed', 'Changed, not analysed'],
+    for (const [status, label] of [...LEGEND.filter(([status]) => legendFull || present.has(status)),
       ...(forecastOn ? [['forecast', 'Forecast (dashed)']] : [])]) {
       const item = element('li', 'git-legend-item')
       const mark = element('span', 'git-legend-mark chg-' + status)
@@ -533,7 +552,11 @@ function createGitView({ send, redraw }) {
       item.append(mark, element('span', '', label))
       legend.append(item)
     }
-    view.append(legend)
+    const toggle = button('Legend', () => { legendFull = !legendFull; redraw() }, 'button git-legend-toggle')
+    toggle.setAttribute('aria-pressed', String(legendFull))
+    toggle.title = 'Show every colour in the legend'
+    row.append(legend, toggle)
+    view.append(row)
   }
 
   const ARROW_WORDS = { added: 'added', removed: 'removed', relabelled: 'changed' }
@@ -559,10 +582,10 @@ function createGitView({ send, redraw }) {
   // Both maps share one layout (see media/git-maps.js); this hands them the two sides and the picked box.
   function renderMaps(view, rows, arrows) {
     renderBreadcrumb(view)
-    renderLegend(view)
+    renderLegend(view, rows)
     // On the page first: a map resized while detached measures 0 x 0 and clears its canvas.
     view.append(maps.node)
-    maps.update({ rows, arrows, selected,
+    maps.update({ rows, arrows, selected, focus: focusStatus ? comparisonRows().filter(row => row.status === focusStatus).map(row => row.id) : [],
       sides: [{ side: 'Left', ref: refLabel(left), commit: short(comparison.base) },
         { side: forecastOn ? 'Forecast ·' : 'Right', ref: refLabel(right), commit: short(comparison.head) }] })
     renderArrowList(view, arrows)
@@ -603,17 +626,22 @@ function createGitView({ send, redraw }) {
     swapButton.title = 'Swap left and right'
     swapButton.setAttribute('aria-label', 'Swap left and right')
     swapButton.disabled = !left || !right || !!pending || forecastOn
-    const refresh = button('Refresh', () => request('git-graph'))
-    const fetch = button('Fetch', () => request('git-fetch'))
-    refresh.disabled = fetch.disabled = !!pending
     const picks = element('div', 'git-actions git-picker')
     picks.append(choose('Left', left, 'Left (base)'), swapButton, choose('Right', right, 'Right (head)'))
-    const actions = element('div', 'git-actions')
+    bar.append(picks)
+    view.append(bar)
+  }
+
+  // Every action in one row. The first of "Show on the architecture map" and "Summarise this branch" is the primary one.
+  function renderToolbar(view) {
+    const bar = element('div', 'git-actions git-toolbar-actions')
+    const lead = []
     if (comparison?.architectureMapAvailable) {
       const show = button('Show on the architecture map', () =>
         request('git-show-architecture', { base: comparison.base, head: comparison.head }))
       show.disabled = !!pending
-      actions.append(show)
+      bar.append(show)
+      lead.push(show)
     }
     if (right) {
       const forecastSwitch = button('Forecast', toggleForecast)
@@ -621,10 +649,31 @@ function createGitView({ send, redraw }) {
       forecastSwitch.setAttribute('aria-checked', String(forecastOn))
       forecastSwitch.title = 'Show a forecast of the right branch from its docs and tests'
       forecastSwitch.disabled = !comparison || !!pending
-      actions.append(forecastSwitch)
+      bar.append(forecastSwitch)
+      if (comparison && forecastOn) bar.append(...forecastActions())
     }
-    actions.append(refresh, fetch)
-    bar.append(picks, actions)
+    if (comparison) {
+      const { cli } = comparison.summaryOptions ?? {}
+      const summarise = button('Summarise this branch', beginSummary)
+      summarise.disabled = summaryBusy() || !cli
+      bar.append(summarise)
+      lead.push(summarise)
+      const label = element('label', 'git-toggle muted')
+      label.title = 'Send short code excerpts of the changed files to the summary as well'
+      const checkbox = element('input')
+      checkbox.type = 'checkbox'
+      checkbox.checked = includeCode
+      checkbox.disabled = summaryBusy() || !cli
+      checkbox.addEventListener('change', () => { includeCode = checkbox.checked })
+      label.append(checkbox, element('span', '', 'include code excerpts'))
+      bar.append(label)
+      if (summaryBusy()) bar.append(button('Cancel', cancelSummary))
+    }
+    const refresh = button('Refresh', () => request('git-graph'))
+    const fetch = button('Fetch', () => request('git-fetch'))
+    refresh.disabled = fetch.disabled = !!pending
+    bar.append(refresh, fetch)
+    if (lead[0]) lead[0].className = 'button primary'
     view.append(bar)
   }
 
@@ -638,6 +687,8 @@ function createGitView({ send, redraw }) {
     }
     const drawn = gitGraph.renderGitGraph({ graph, left, right, element, button, scrollLeft: graphScroll,
       onPick: ref => pick(ref), onScroll: value => { graphScroll = value } })
+    drawn.node.title = hint
+    drawn.node.setAttribute('aria-description', hint)
     view.append(drawn.node)
     const notes = element('p', 'muted git-graph-note')
     const parts = [hint]
@@ -647,7 +698,69 @@ function createGitView({ send, redraw }) {
     view.append(notes)
   }
 
-  function renderMeaning(view) {
+  // The comparison itself at this level: one row per box with its status, and the arrows between them.
+  function comparisonRows() {
+    return gitPanes.paneRows({ baseNodes: comparison.baseNodes ?? [], nodes: comparison.model.nodes,
+      overlayBoxes: comparison.overlay.boxes, scope })
+  }
+
+  function comparisonView() {
+    const rows = comparisonRows()
+    const arrows = gitPanes.mapEdges({ edges: comparison.model.edges, flows: comparison.overlay.flows, rows,
+      baseNodes: comparison.baseNodes ?? [], nodes: comparison.model.nodes })
+    return { rows, arrows }
+  }
+
+  const STRIP = [['added', n => `+${n} added`, 'added'], ['changed', n => `~${n} changed`, 'changed'],
+    ['removed', n => `−${n} removed`, 'removed'], ['moved', n => `↔${n} moved`, 'moved'],
+    ['affected', n => `${n} depend on changed code`, 'depending on changed code'],
+    ['unanalysed', n => `${n} changed, not analysed`, 'changed but not analysed']]
+
+  // The answer first: coloured counts of what changed at this level. A chip points at its boxes; the amber one opens the folders.
+  function renderStrip(view, { rows, arrows }) {
+    const { summary: counts } = comparison.diff
+    const outside = counts.unmappedCount ?? counts.unmapped?.length ?? 0
+    const strip = element('div', 'git-summary-strip')
+    strip.setAttribute('role', 'group')
+    strip.setAttribute('aria-label', 'Change summary')
+    for (const [status, text, words] of STRIP) {
+      const n = rows.filter(row => row.status === status).length
+      if (!n) continue
+      const chip = button(text(n), () => focusOn(status), `button git-count git-count-${status}`)
+      chip.setAttribute('aria-pressed', String(focusStatus === status))
+      chip.title = `Highlight the boxes ${words} on both maps`
+      strip.append(chip)
+    }
+    if (outside) {
+      const chip = button(`${plural(outside, 'file')} outside the map`, () => { outsideOpen = !outsideOpen; redraw() },
+        'button git-count git-count-outside')
+      chip.setAttribute('aria-expanded', String(outsideOpen))
+      chip.title = 'Changed files that no box of the map owns'
+      strip.append(chip)
+    }
+    if (strip.children.length) view.append(strip)
+    else {
+      const changedArrows = arrows.filter(arrow => arrow.changed).length
+      const where = scope ? ` inside ${titleOf(scope)}` : ''
+      view.append(element('p', 'muted git-no-change', changedArrows
+        ? `No box changed${where}; ${plural(changedArrows, 'arrow')} changed.`
+        : `No architecture change${where} between ${refLabel(left)} and ${refLabel(right)}.`))
+    }
+    if (!outside || !outsideOpen) return
+    const list = element('div', 'git-outside-list')
+    list.setAttribute('role', 'region')
+    list.setAttribute('aria-label', 'Changes outside the map')
+    const groups = element('ul')
+    for (const group of counts.unmappedGroups || []) {
+      const folder = group.from ? `${group.from} → ${group.to}` : group.path
+      groups.append(element('li', '', `${folder} · ${plural(group.files, 'file')}`))
+    }
+    if (!groups.children.length) for (const file of counts.unmapped ?? []) groups.append(element('li', '', file.path))
+    list.append(groups)
+    view.append(list)
+  }
+
+  function renderMeaning(view, cmp) {
     const { summary: counts } = comparison.diff
     if (forecastOn) {
       const shown = gitPanes.forecastRows({ baseNodes: comparison.baseNodes ?? [], baseEdges: comparison.baseEdges ?? [],
@@ -657,33 +770,14 @@ function createGitView({ send, redraw }) {
       view.append(meaning)
       return shown
     }
-    const rows = gitPanes.paneRows({ baseNodes: comparison.baseNodes ?? [], nodes: comparison.model.nodes,
-      overlayBoxes: comparison.overlay.boxes, scope })
-    const arrows = gitPanes.mapEdges({ edges: comparison.model.edges, flows: comparison.overlay.flows, rows,
-      baseNodes: comparison.baseNodes ?? [], nodes: comparison.model.nodes })
+    const { rows, arrows } = cmp
     const text = gitPanes.explainComparison({ left: refLabel(left), right: refLabel(right), ahead: comparison.ahead ?? 0,
       behind: comparison.behind ?? 0, rows, arrows: arrows.filter(arrow => arrow.changed).length, files: counts.counts.files,
       scopeTitle: scope ? titleOf(scope) : undefined })
     const meaning = element('p', 'git-meaning', text)
     meaning.setAttribute('role', 'status')
     view.append(meaning)
-    return { rows, arrows }
-  }
-
-  function renderOutsideMap(view) {
-    const { summary: counts } = comparison.diff
-    const unmappedCount = counts.unmappedCount ?? counts.unmapped?.length
-    if (!unmappedCount) return
-    const banner = element('aside', 'git-outside-map')
-    banner.setAttribute('aria-label', 'Changes outside the map')
-    banner.append(element('strong', '', `${plural(unmappedCount, 'changed file')} ${unmappedCount === 1 ? 'is' : 'are'} outside the map`))
-    const groups = element('ul')
-    for (const group of counts.unmappedGroups || []) {
-      const folder = group.from ? `${group.from} → ${group.to}` : group.path
-      groups.append(element('li', '', `${folder} · ${plural(group.files, 'file')}`))
-    }
-    if (groups.children.length) banner.append(groups)
-    view.append(banner)
+    return cmp
   }
 
   function render(container) {
@@ -709,18 +803,22 @@ function createGitView({ send, redraw }) {
     }
     renderPicker(view)
     renderGraph(view)
+    clock = forecastClock = undefined
+    const cmp = comparison ? comparisonView() : undefined
+    if (comparison) renderStrip(view, cmp)
+    const shown = comparison ? renderMeaning(view, cmp) : undefined
+    renderToolbar(view)
     if (!comparison) {
       if (graph && !pending && !(left && right)) {
         view.append(element('p', 'empty', 'Pick two branches to compare their architecture side by side.'))
       }
       return
     }
-    const { rows, arrows } = renderMeaning(view)
-    if (forecastOn) renderForecastBar(view)
-    renderSummary(view)
-    renderOutsideMap(view)
+    if (forecastOn) renderForecastNotice(view)
+    renderSummaryNotice(view)
+    renderSummarySentences(view)
     if (comparison.diff.summary.truncated) view.append(element('p', 'notice', `Showing changes for the first ${comparison.files.length} files.`))
-    renderMaps(view, rows, arrows)
+    renderMaps(view, shown.rows, shown.arrows)
     renderFiles(view)
   }
 

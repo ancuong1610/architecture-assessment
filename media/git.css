@@ -68,8 +68,6 @@ body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .git-view .butt
 }
 .git-view :is(button, a, input, select, summary):focus-visible { outline: 2px solid var(--git-accent); outline-offset: 2px; }
 .git-summary { margin-block: 8px; overflow-wrap: anywhere; }
-.git-summary-actions { margin-block: 10px; }
-.git-summary-actions label { display: inline-flex; align-items: center; gap: 4px; }
 .git-summary-sentences {
   display: grid;
   gap: 8px;
@@ -144,20 +142,19 @@ body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .git-view .butt
 .lane-c0 { --lane: var(--lane-0); } .lane-c1 { --lane: var(--lane-1); } .lane-c2 { --lane: var(--lane-2); }
 .lane-c3 { --lane: var(--lane-3); } .lane-c4 { --lane: var(--lane-4); } .lane-c5 { --lane: var(--lane-5); }
 .lane-c6 { --lane: var(--lane-6); } .lane-c7 { --lane: var(--lane-7); }
-.git-graph-note { margin-block: 4px 10px; font-size: 12px; }
+.git-graph-note { margin-block: 4px 6px; font-size: 11px; }
 
 /* What the comparison means, then the two panes. */
 .git-meaning {
-  margin-block: 10px;
-  padding: 8px 12px;
-  border-inline-start: 3px solid var(--git-accent);
-  background: var(--git-card);
+  margin-block: 4px 6px;
+  font-size: 12px;
+  color: var(--git-quiet);
   overflow-wrap: anywhere;
 }
 .git-breadcrumb { margin-block: 8px; font-size: 12px; }
 .git-map-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-block-end: 6px; }
 .git-map-tool { min-width: 32px; }
-.git-map-hint, .git-map-note { font-size: 12px; margin: 0; }
+.git-map-note { font-size: 12px; margin: 0; }
 .git-map-note { margin-block: 6px; }
 .git-map-panes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
 .git-map-pane { min-width: 0; }
@@ -243,12 +240,19 @@ body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .git-view .butt
 
 .git-legend {
   list-style: none;
-  margin-block: 8px 12px;
+  margin: 0;
   padding: 0;
-  column-gap: 12px;
+  gap: 6px;
   font-size: 11px;
 }
-.git-legend-item { display: inline-flex; gap: 4px; align-items: center; }
+.git-legend-item {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  padding: 1px 8px;
+  border: 1px solid var(--git-border);
+  border-radius: 999px;
+}
 .git-legend-mark { width: 14px; height: 10px; box-sizing: border-box; border: 2px solid var(--git-border); border-radius: 3px; }
 .git-legend-mark.chg-added { border-color: var(--git-added); }
 .git-legend-mark.chg-removed { border: 2px dashed var(--git-removed); }
@@ -276,12 +280,52 @@ body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .git-view .butt
 .git-file-row code { flex: 1 1 110px; min-width: 0; }
 .git-view .source { overflow-wrap: anywhere; text-align: start; }
 
-.git-outside-map {
-  margin-block: 10px;
-  padding: 10px 12px;
-  border-inline-start: 3px solid var(--git-changed);
-  background: var(--vscode-textBlockQuote-background);
+.git-outside-list {
+  margin-block: 6px 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--git-changed);
+  border-radius: 6px;
+  background: var(--git-card);
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
-.git-outside-map ul { margin-block: 6px 0; padding-inline-start: 20px; }
-.git-outside-map-chip { border-color: var(--git-changed); }
+.git-outside-list ul { margin: 0; padding-inline-start: 18px; }
+
+/* Summary strip: coloured counts, the answer before the proof. Colour = meaning, the same colours as the boxes. */
+.git-summary-strip { display: flex; flex-wrap: wrap; gap: 6px; margin-block: 10px 6px; }
+.git-no-change { margin-block: 10px 6px; font-size: 12px; }
+body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .git-view .button.git-count,
+.git-view .button.git-count {
+  --count: var(--git-quiet);
+  min-height: 24px;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--count);
+  background: color-mix(in srgb, var(--count) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--count) 55%, transparent);
+  border-radius: 999px;
+}
+.git-view .button.git-count-added { --count: var(--git-added); }
+.git-view .button.git-count-changed, .git-view .button.git-count-unanalysed, .git-view .button.git-count-outside { --count: var(--git-changed); }
+.git-view .button.git-count-removed { --count: var(--git-removed); }
+.git-view .button.git-count-moved { --count: var(--git-moved); }
+.git-view .button.git-count-affected { --count: var(--git-affected); }
+.git-view .button.git-count[aria-pressed="true"], .git-view .button.git-count[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--count) 32%, transparent);
+  border-color: var(--count);
+}
+.git-card.git-focus { box-shadow: 0 0 0 3px var(--git-accent); }
+
+/* One row of actions, one quiet line of status. */
+.git-toolbar-actions { margin-block: 8px 4px; }
+body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .git-view .button.primary,
+.git-view .button.primary {
+  color: var(--vscode-button-foreground, #fff);
+  background: var(--vscode-button-background, var(--git-accent));
+  border-color: var(--vscode-button-background, var(--git-accent));
+}
+.git-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }
+.git-status-line { margin-block: 2px; font-size: 12px; }
+.git-legend-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-block: 6px 10px; }
+.git-legend-toggle { min-height: 22px; padding: 0 8px; font-size: 11px; }

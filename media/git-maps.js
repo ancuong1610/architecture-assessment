@@ -47,6 +47,7 @@
       { selector: 'node.chg-moved', style: { 'border-color': colour('moved'), 'border-width': 2.5 } },
       { selector: 'node.chg-affected', style: { 'border-color': colour('affected'), 'border-width': 1.5, 'border-style': 'dashed' } },
       { selector: 'node.git-selected', style: { 'overlay-color': colour('accent'), 'overlay-opacity': 0.2, 'overlay-padding': 5 } },
+      { selector: 'node.git-focus', style: { 'overlay-color': colour('accent'), 'overlay-opacity': 0.3, 'overlay-padding': 8 } },
       { selector: 'node.forecast', style: { 'border-style': 'dashed' } },
       { selector: 'edge', style: { width: 1.5, 'curve-style': 'taxi', 'taxi-direction': 'vertical', ...arrow('edge'),
         'target-arrow-shape': 'triangle', 'arrow-scale': 0.9 } },
@@ -220,6 +221,7 @@
       fit()
       for (const pane of panes) paintViewport(pane)
       paintSelection()
+      paintFocus()
     }
 
     function paintSelection() {
@@ -228,6 +230,17 @@
         if (!pane.cy) continue
         pane.cy.nodes().removeClass('git-selected')
         if (data.selected) pane.cy.getElementById(data.selected).addClass('git-selected')
+      }
+    }
+
+    // Boxes a summary chip points at (input.focus: a list of box ids) carry the class git-focus on the cards and on the canvas.
+    function paintFocus() {
+      const ids = new Set(data.focus ?? [])
+      for (const pane of panes) {
+        for (const [id, holder] of pane.cards) holder.classList.toggle('git-focus', ids.has(id))
+        if (!pane.cy) continue
+        pane.cy.nodes().removeClass('git-focus')
+        for (const id of ids) pane.cy.getElementById(id).addClass('git-focus')
       }
     }
 
@@ -287,17 +300,24 @@
       }
       for (const pane of panes) resizeIfSized(pane)
       paintSelection()
+      paintFocus()
     }
 
     const fitButton = button('Fit', fit, 'button git-map-tool')
     const zoomIn = button('+', () => zoomBy(1.25), 'button git-map-tool')
     const zoomOut = button('−', () => zoomBy(0.8), 'button git-map-tool')
+    const hint = 'Drag to move both maps. Ctrl or Cmd and scroll to zoom.'
+    fitButton.title = 'Fit both maps. ' + hint
+    zoomIn.title = 'Zoom both maps in. ' + hint
+    zoomOut.title = 'Zoom both maps out. ' + hint
     fitButton.setAttribute('aria-label', 'Fit both maps')
     zoomIn.setAttribute('aria-label', 'Zoom both maps in')
     zoomOut.setAttribute('aria-label', 'Zoom both maps out')
-    tools.append(fitButton, zoomIn, zoomOut, element('span', 'muted git-map-hint', 'Drag to move both maps. Ctrl or Cmd and scroll to zoom.'))
+    tools.append(fitButton, zoomIn, zoomOut)
 
-    return { node: root, update, destroy() { run++; for (const pane of panes) { pane.watcher?.disconnect(); pane.cy?.destroy() } } }
+    // Scrolls the maps into view (a chip was clicked far above them).
+    const reveal = () => root.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
+    return { node: root, update, reveal, destroy() { run++; for (const pane of panes) { pane.watcher?.disconnect(); pane.cy?.destroy() } } }
   }
 
   const api = { createGitMaps, layoutMaps, unionGraph, arrowId, CARD }

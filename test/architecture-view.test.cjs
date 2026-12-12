@@ -511,6 +511,8 @@ test('Git tab: a branch with no architectural change says so plainly and still d
     overlay: { boxes: {}, flows: [] }, ahead: 1, behind: 0,
     diff: { boxes: [], summary: { openAt: null, counts: { files: 1, flows: {}, boxes: {} } } } } });
   await settle();
+  assert.equal(byClass('git-count').length, 0);
+  assert.equal(byClass('git-no-change')[0].textContent, 'No architecture change between main and feat/api.');
   assert.equal(byClass('git-meaning')[0].textContent,
     'Left is main, right is feat/api (1 commit ahead, 0 behind). Nothing changed in the architecture at this level: no box or arrow was added, removed or changed. 1 file differs.');
   const [left, right] = byClass('git-map');
@@ -653,8 +655,16 @@ test('Git surfaces unmapped renames in the comparison header and the Changed fil
       unmappedGroups: [{ from: 'frontend/packages/ui', to: 'frontend/packages/design-system', files: 1 }],
       counts: { files: 2, flows: { added: 0 }, boxes: { added: 0 } } } }
   } });
-  assert.match(byClass('git-outside-map')[0].textContent, /1 changed file is outside the map/);
-  assert.match(byClass('git-outside-map')[0].textContent, /frontend\/packages\/ui → frontend\/packages\/design-system · 1 file/);
+  // The old banner is gone: one amber chip in the summary strip opens the folder list.
+  assert.equal(byClass('git-outside-map').length, 0);
+  assert.equal(byClass('git-outside-list').length, 0);
+  assert.deepEqual(byClass('git-count').map(chip => chip.textContent), ['1 file outside the map']);
+  btn('1 file outside the map').click();
+  assert.match(byClass('git-outside-list')[0].textContent, /frontend\/packages\/ui → frontend\/packages\/design-system · 1 file/);
+  assert.equal(btn('1 file outside the map').attributes['aria-expanded'], 'true');
+  btn('1 file outside the map').click();
+  assert.equal(byClass('git-outside-list').length, 0);
+  assert.equal(btn('1 file outside the map').attributes['aria-expanded'], 'false');
   const [unmapped, omitted] = byClass('git-file-group');
   assert.match(unmapped.textContent, /Outside the map/);
   assert.match(omitted.textContent, /Changed files.*backend\/regrouped.ts/s);
@@ -973,6 +983,116 @@ test('Git tab: a stored forecast shows when Forecast is turned on, without a new
   btn('Show rules baseline').click();
   const asked = messages.findLast(item => item.type === 'git-forecast');
   assert.equal(asked.method, 'baseline', 'without a stored baseline, showing it runs it');
+});
+
+
+async function openGitComparison(fields) {
+  const view = await mount();
+  const comparison = gitComparison();
+  view.btn('Git').click();
+  view.receive({ type: 'git-graph-result', data: graphData });
+  view.byClass('git-lane-label')[1].click();
+  view.receive({ type: 'git-compare-result', data: { ...comparison.data, ...fields } });
+  await view.settle();
+  return { ...view, ...comparison };
+}
+
+test('Git tab: the summary strip shows one chip per non-zero status, in order, under the graph and above the maps', async () => {
+  const { app, byClass } = await openGitComparison();
+  assert.deepEqual(byClass('git-count').map(chip => chip.textContent), ['+1 added', '~1 changed', '−1 removed']);
+  assert.deepEqual(byClass('git-count').map(chip => chip.className.split(' ').find(name => name.startsWith('git-count-'))),
+    ['git-count-added', 'git-count-changed', 'git-count-removed']);
+  assert.equal(byClass('git-no-change').length, 0);
+  const text = app.textContent;
+  assert.ok(text.indexOf('Click a branch in the graph') < text.indexOf('+1 added'));
+  assert.ok(text.indexOf('+1 added') < text.indexOf('Fit'));
+  assert.equal(byClass('git-outside-map').length, 0);
+});
+
+test('Git tab: the strip counts moved, affected and unanalysed boxes at the current level', async () => {
+  const database = box('@runtime/db', 0, 'store', 'Database', { code: ['db.ts'] });
+  const { byClass } = await openGitComparison({ baseNodes: [...system.nodes, database].map(compact), ghostNodes: [],
+    model: { ...system, nodes: [...system.nodes, database] },
+    overlay: { boxes: { [frontend.id]: { status: 'moved', text: 'Moved' }, [api.id]: { status: 'affected', text: 'Depends' },
+      [database.id]: { status: 'unanalysed', text: 'Not analysed' } }, flows: [] } });
+  assert.deepEqual(byClass('git-count').map(chip => chip.textContent),
+    ['↔1 moved', '1 depend on changed code', '1 changed, not analysed']);
+});
+
+test('Git tab: a status chip marks the matching boxes in both maps, a second click or the timer clears it', async () => {
+  const { btn, byClass, maps, tickClock, db } = await openGitComparison();
+  const marked = () => byClass('git-card').filter(item => item.className.split(' ').includes('git-focus')).map(item => item.firstElementChild.dataset.node);
+  assert.deepEqual(marked(), []);
+  btn('+1 added').click();
+  assert.deepEqual(marked(), [db.id]);
+  assert.deepEqual(maps().map(cy => cy.nodes('.git-focus').map(item => item.id())), [[], [db.id]]);
+  assert.equal(btn('+1 added').attributes['aria-pressed'], 'true');
+  // Another chip replaces it; the same chip again clears it.
+  btn('−1 removed').click();
+  assert.deepEqual(marked(), [api.id]);
+  btn('−1 removed').click();
+  assert.deepEqual(marked(), []);
+  btn('~1 changed').click();
+  assert.deepEqual(marked(), [frontend.id, frontend.id]);
+  tickClock(4);
+  assert.deepEqual(marked(), []);
+  assert.deepEqual(maps().map(cy => cy.nodes('.git-focus').length), [0, 0]);
+});
+
+test('Git tab: the toolbar holds every action in one row, with the primary one marked', async () => {
+  const { app, byClass } = await openGitComparison({ architectureMapAvailable: true });
+  const bar = byClass('git-toolbar-actions');
+  assert.equal(bar.length, 1);
+  const labels = all(bar[0]).filter(item => item.tagName === 'button').map(item => item.textContent);
+  assert.deepEqual(labels, ['Show on the architecture map', 'Forecast', 'Summarise this branch', 'Refresh', 'Fetch']);
+  assert.ok(all(bar[0]).some(item => item.tagName === 'input' && item.attributes.type === undefined && item.type === 'checkbox'));
+  assert.match(bar[0].textContent, /include code excerpts/);
+  const primary = all(bar[0]).filter(item => item.tagName === 'button' && item.className.split(' ').includes('primary'));
+  assert.deepEqual(primary.map(item => item.textContent), ['Show on the architecture map']);
+  assert.equal(byClass('git-summary-actions').length + byClass('git-forecast-actions').length, 0);
+  assert.ok(app.textContent.indexOf('Fetch') < app.textContent.indexOf('Fit'));
+});
+
+test('Git tab: the status line is one muted line under the toolbar', async () => {
+  const { app, btn, byClass, messages, receive, data } = await openGitComparison();
+  btn('Forecast').click();
+  const asked = messages.findLast(item => item.type === 'git-forecast');
+  receive({ type: 'git-forecast-status', base: data.base, head: data.head, method: 'baseline', runId: asked.runId, state: 'ready',
+    forecast: { boxes: [], arrows: [] }, dropped: [] });
+  const line = byClass('git-status-line');
+  assert.equal(line.length, 1);
+  assert.match(line[0].textContent, /^Showing the rules baseline: 0 boxes, 0 arrows\./);
+  assert.ok(line[0].className.split(' ').includes('muted'));
+  assert.ok(app.textContent.indexOf('Fetch') < app.textContent.indexOf('Showing the rules baseline'));
+});
+
+test('Git tab: the legend lists only the statuses present, the Legend toggle shows all, Forecast adds its dashed mark', async () => {
+  const { btn, byClass, messages, receive, settle, data } = await openGitComparison();
+  const items = () => byClass('git-legend-item').map(item => item.textContent);
+  assert.deepEqual(items(), ['Added', 'Removed', 'Changed']);
+  assert.equal(btn('Legend').attributes['aria-pressed'], 'false');
+  btn('Legend').click();
+  assert.deepEqual(items(), ['Added', 'Removed', 'Changed', 'Moved', 'Depends on changed code', 'Changed, not analysed']);
+  assert.equal(btn('Legend').attributes['aria-pressed'], 'true');
+  btn('Legend').click();
+  assert.deepEqual(items(), ['Added', 'Removed', 'Changed']);
+  btn('Forecast').click();
+  const asked = messages.findLast(item => item.type === 'git-forecast');
+  receive({ type: 'git-forecast-status', base: data.base, head: data.head, method: 'baseline', runId: asked.runId, state: 'ready',
+    forecast: { boxes: [{ id: frontend.id, level: 0, status: 'changed', evidence: [], reason: 'x' }], arrows: [] }, dropped: [] });
+  await settle();
+  assert.ok(items().includes('Forecast (dashed)'));
+});
+
+test('Git tab: the hints live in title attributes, not in rows of text', async () => {
+  const { app, btn, byClass } = await openGitComparison();
+  assert.equal(byClass('git-map-hint').length, 0);
+  assert.doesNotMatch(app.textContent, /Drag to move both maps/);
+  for (const name of ['Fit', '+', '−']) assert.match(btn(name).title, /Drag to move both maps\. Ctrl or Cmd and scroll to zoom\./);
+  const graph = byClass('git-graph')[0];
+  assert.match(graph.title, /Click a branch in the graph to replace Left\./);
+  assert.equal(graph.attributes['aria-description'], graph.title);
+  assert.ok(byClass('git-graph-note')[0].className.split(' ').includes('muted'));
 });
 
 // Project tab: the explained folder tree.
