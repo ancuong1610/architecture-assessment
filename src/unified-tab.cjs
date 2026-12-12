@@ -489,7 +489,8 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
         '"Alpha Architecture: Connect Coding Agent".',
       `Call get_level_facts with {"key":"${requestKey}"}.`,
       `Then call post_explanation with the same key: eli5 first (1-2 plain sentences a newcomer understands), then up to 6 ` +
-        'sentences, up to 4 gaps and box role names. Every item cites fact IDs. Use only those facts.'
+        'sentences, up to 4 gaps and box role names. Also give up to 8 steps that walk a newcomer through how a request or the work ' +
+        'flows across the boxes; each step names 1-6 box IDs from the boxes list and cites fact IDs. Every item cites fact IDs. Use only those facts.'
     ].join('\n');
     const answer = await askAgent({ vscode, root, storageDirectory, packet, signal,
       prepare: () => writeExplainRequest(root, { key: requestKey, fingerprint, level, facts, boxes }),
@@ -513,8 +514,8 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
       return undefined;
     }
     if (!answer.result) return { timeout: answer.agent };
-    const { eli5, sentences, gaps, names, dropped } = answer.result;
-    return { reply: { via: 'agent', engine: answer.agent, level, eli5, sentences, gaps, names, dropped, fingerprint,
+    const { eli5, sentences, gaps, names, steps = [], dropped } = answer.result;
+    return { reply: { via: 'agent', engine: answer.agent, level, requestKey, eli5, sentences, gaps, names, steps, dropped, fingerprint,
       facts: facts.map(({ id, kind, text, refs, cite }) => ({ id, kind, text, refs, ...(cite && { cite }) })) } };
   }
 
@@ -582,7 +583,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
       if (!result || signal.aborted) return void await status('idle');
       const reply = { type: 'unified-explain', key, via: 'cli', level: result.level, engine: result.engine, eli5: result.eli5,
         sentences: result.sentences,
-        gaps: result.gaps, names: result.names, dropped: result.dropped, fingerprint,
+        gaps: result.gaps, names: result.names, steps: result.steps, dropped: result.dropped, fingerprint,
         facts: result.facts.map(({ id: factId, kind, text, refs, cite }) => ({ id: factId, kind, text, refs, ...(cite && { cite }) })) };
       explainCache.set(cacheKey, reply);
       if (explainCache.size > 20) explainCache.delete(explainCache.keys().next().value);

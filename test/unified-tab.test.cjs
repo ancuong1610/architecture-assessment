@@ -881,6 +881,7 @@ test('with a connected agent, explain asks the agent, shows who is working and s
   const key = levelKey({ analysisFingerprint, modelFingerprint }, { expanded: [] });
   assert.match(asked[0].packet, new RegExp(`get_level_facts.*${key}`, 's'));
   assert.match(asked[0].packet, /post_explanation/);
+  assert.match(asked[0].packet, /up to 8 steps.*1-6 box IDs.*fact IDs/s);
   const request = await readExplainRequest(root, key);
   assert.ok(request.facts.length > 0);
   const states = messages.filter(message => message.type === 'unified-explain-status');
@@ -889,6 +890,8 @@ test('with a connected agent, explain asks the agent, shows who is working and s
   assert.equal(typeof states[0].startedAt, 'number');
   const reply = messages.find(message => message.type === 'unified-explain');
   assert.equal(reply.via, 'agent');
+  assert.equal(reply.requestKey, key);
+  assert.deepEqual(reply.steps, []);
   assert.deepEqual(reply.eli5.map(item => item.text), ['Plain.']);
   assert.equal(reply.facts.length, request.facts.length);
 });

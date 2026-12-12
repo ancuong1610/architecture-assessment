@@ -82,7 +82,7 @@ test('validation keeps only items whose refs are all known facts and reports dro
   assert.equal(result.sentences[1].text.length, 300);
   assert.equal(result.gaps.length, 4);
   assert.equal(result.dropped, (raw.sentences.length - 6) + (raw.gaps.length - 4));
-  assert.deepEqual(validateExplanation(undefined, facts), { eli5: [], sentences: [], gaps: [], names: [], dropped: 0 });
+  assert.deepEqual(validateExplanation(undefined, facts), { eli5: [], sentences: [], gaps: [], names: [], steps: [], dropped: 0 });
 });
 
 test('role names keep only known boxes, refs that cite that box, short plain labels that differ from the title', () => {
@@ -126,7 +126,7 @@ test('an approved explanation is filtered against the facts and the prompt carri
       assert.equal(engine, 'codex');
       assert.equal(options.executable, '/bin/codex');
       assert.equal(options.schema.additionalProperties, false);
-      assert.deepEqual(options.schema.required, ['eli5', 'sentences', 'gaps', 'names']);
+      assert.deepEqual(options.schema.required, ['eli5', 'sentences', 'gaps', 'names', 'steps']);
       assert.equal(options.schema.properties.names.items.additionalProperties, false);
       return { sentences: [{ text: 'Grounded.', refs: ['f1'] }, { text: 'Invented.', refs: ['f999'] }],
         gaps: [{ text: 'No proof of passing.', refs: ['f1'] }],
@@ -243,4 +243,26 @@ test('an explanation file that is a symlink is not read', async t => {
   await fsp.writeFile(pathm.join(root, 'elsewhere.json'), JSON.stringify({ key, eli5: [] }));
   await fsp.symlink(pathm.join(root, 'elsewhere.json'), pathm.join(root, EXPLANATION_DIR, key + '.json'));
   assert.equal(await readExplanation(root, key), undefined);
+});
+
+test('steps keep only boxes from the list and facts the server knows, at most 8 with 240 characters', () => {
+  const facts = [{ id: 'f1', refs: ['a'] }, { id: 'f2', refs: ['b'] }];
+  const boxes = [{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }];
+  const good = { text: 'A calls B.', boxes: ['a', 'b'], refs: ['f1', 'f2'] };
+  const raw = { steps: [good, { text: 'Unknown box.', boxes: ['zzz'], refs: ['f1'] }, { text: 'Unknown fact.', boxes: ['a'], refs: ['f9'] },
+    { text: 'No boxes.', boxes: [], refs: ['f1'] }, { text: 'x'.repeat(400), boxes: ['b', 'b'], refs: ['f2'] }] };
+  const result = validateExplanation(raw, facts, boxes);
+  assert.deepEqual(result.steps[0], { text: 'A calls B.', boxes: ['a', 'b'], refs: ['f1', 'f2'], ai: true });
+  assert.equal(result.steps.length, 2);
+  assert.deepEqual(result.steps[1].boxes, ['b']);
+  assert.ok([...result.steps[1].text].length <= 240);
+  assert.equal(result.dropped, 3);
+  const many = Array.from({ length: 12 }, () => good);
+  assert.equal(validateExplanation({ steps: many }, facts, boxes).steps.length, 8);
+});
+
+test('the CLI prompt and schema ask for steps', () => {
+  const { explainSchema } = require('../src/level-explain.cjs');
+  assert.ok(explainSchema.properties.steps);
+  assert.match(explainPrompt({ level: { title: 't', caption: 'c' }, facts: [], boxes: [] }), /up to 8 steps/);
 });

@@ -52,6 +52,10 @@ function tool(description, properties, run, required = []) {
 }
 
 const explanationKey = { type: 'string', pattern: '^[a-f0-9]{64}$', description: 'The explanation request key from the chat request.' };
+const explanationSteps = { type: 'array', maxItems: 8, items: { type: 'object', additionalProperties: false,
+  required: ['text', 'boxes', 'refs'], properties: { text: string('One step of how the work flows, at most 240 characters.', 240),
+    boxes: { type: 'array', minItems: 1, maxItems: 6, items: string('Box ID from the boxes list.', 200) },
+    refs: { type: 'array', minItems: 1, maxItems: 12, items: string('Fact ID.', 40) } } } };
 const explanationItems = maxItems => ({ type: 'array', maxItems: maxItems * 3, items: { type: 'object', additionalProperties: false,
   required: ['text', 'refs'], properties: { text: string('One plain sentence.', 600),
     refs: { type: 'array', minItems: 1, maxItems: 12, items: string('Fact ID.', 40) } } } });
@@ -93,8 +97,8 @@ const TOOLS = new Map(Object.entries({
     { branch: ref }, getForecast),
   get_level_facts: tool('Read the facts of the map level the user asked you to explain. The key comes from the request in your chat.',
     { key: explanationKey }, getLevelFacts, ['key']),
-  post_explanation: tool('Publish your explanation of that level to the map: eli5 (1-2 plain sentences first), then sentences, gaps and box role names. Every item cites fact IDs from get_level_facts.',
-    { key: explanationKey, eli5: explanationItems(2), sentences: explanationItems(6), gaps: explanationItems(4),
+  post_explanation: tool('Publish your explanation of that level to the map: eli5 (1-2 plain sentences first), then sentences, gaps, box role names and up to 8 steps through the boxes. Every item cites fact IDs from get_level_facts.',
+    { key: explanationKey, eli5: explanationItems(2), sentences: explanationItems(6), gaps: explanationItems(4), steps: explanationSteps,
       names: { type: 'array', maxItems: 30, items: { type: 'object', additionalProperties: false, required: ['box', 'label', 'refs'],
         properties: { box: string('Box ID from the boxes list.', 200), label: string('Role label, at most 40 characters.', 80),
           refs: { type: 'array', minItems: 1, maxItems: 12, items: string('Fact ID.', 40) } } } } },
@@ -787,7 +791,7 @@ async function postExplanation(context, { key, ...raw }) {
   if (!result.eli5.length) throw new ToolError('Every ELI5 sentence must cite known fact IDs.');
   const file = path.posix.join(EXPLANATION_DIR, key + '.json');
   await writeBranchArtifact(context.root, file, { key, fingerprint: request.fingerprint, postedAt: Date.now(), ...result });
-  const kept = result.eli5.length + result.sentences.length + result.gaps.length + result.names.length;
+  const kept = result.eli5.length + result.sentences.length + result.gaps.length + result.names.length + result.steps.length;
   return { explanation: file, kept, dropped: result.dropped };
 }
 
