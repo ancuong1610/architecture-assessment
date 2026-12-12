@@ -98,3 +98,15 @@ test('sibling names are unique, collisions get a differing file basename', async
   assert.match(n2.get('q').name, / — /);
   assert.equal(new Set(['p', 'q', 'r'].map((id) => n2.get(id).name)).size, 3);
 });
+
+test('parents are named by directory, entry names are for leaves only', async () => {
+  const facts = await collectFacts(copyFixture('pyapp'));
+  const entries = await findEntries(facts);
+  const pkg = [...facts.files.keys()].filter((f) => f.startsWith('pyapp/')).sort();
+  const cli = ['pyapp/cli.py', 'pyapp/decorators.py'];
+  const clusters = [cl('parent', pkg, [cl('cli', cli), cl('rest', pkg.filter((f) => !cli.includes(f)))])];
+  const names = nameClusters(facts, clusters, entries);
+  assert.equal(names.get('parent').name, 'pyapp');
+  assert.match(names.get('parent').description, /^\d+ files · \d+ functions · entry points: .* · most used: /);
+  assert.equal(names.get('cli').name, 'Pyapp entry (cli.py)');
+});

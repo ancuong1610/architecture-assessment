@@ -78,7 +78,9 @@ function nameClusters(facts, clusters, entries) {
     const wholeDir = underDir.length === files.length && underDir.every((f) => fileSet.has(f));
 
     let name;
-    if (here.length) {
+    if (cluster.children.length) {
+      name = dir || 'Root files';
+    } else if (here.length) {
       const e = here[0];
       name = `${humanise(e.name)} entry (${base(e.file)})`;
     } else if (wholeDir || (!members.length && files.every((f) => facts.shallow.has(f)))) {
