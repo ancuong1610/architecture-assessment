@@ -313,6 +313,10 @@ class Inspector(ast.NodeVisitor):
 
     def visit_Call(self, node):
         callee = dotted(node.func)
+        if not callee and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Call) \
+                and isinstance(node.func.value.func, ast.Name) and node.func.value.func.id == "super" \
+                and not node.func.value.args and not node.func.value.keywords:
+            callee = "super()." + node.func.attr
         if callee:
             self.record("calls", node, callee=callee)
             if callee in self.import_calls:
@@ -590,14 +594,51 @@ function appendPython(facts, graph, table, add) {
     return fact.scope.get("")?.get(name);
   }
 
+  // Looks a method up on a project class, then its bases left to right, depth first (cap 12, cycle guard).
+  function findMethod(cls, name, skipOwn, depth, seen = new Set()) {
+    const { fact, declaration } = cls;
+    const id = fact.file + "\0" + declaration.key;
+    if (seen.has(id) || seen.size >= 12) return undefined;
+    seen.add(id);
+    if (!skipOwn) {
+      const own = fact.scope.get(declaration.key)?.get(name);
+      if (own?.symbol && own.declaration?.kind === "method") return own;
+    }
+    const row = (fact.classes ?? []).find(entry => entry.key === declaration.key);
+    for (const base of row?.bases ?? []) {
+      const resolved = resolve(fact, declaration.owner, base, true, depth + 1);
+      if (resolved?.symbol && resolved.declaration?.kind === "class") {
+        const found = findMethod(resolved, name, false, depth, seen);
+        if (found) return found;
+      }
+    }
+    return undefined;
+  }
+
   function resolve(fact, owner, expression, hideSelf = false, depth = 0) {
     if (!expression || depth > 12) return undefined;
     const [head, ...tail] = expression.split(".");
-    if (!hideSelf && (head === "self" || head === "cls") && tail.length) {
+    // Ported from CodeBoarding (MIT) © CodeBoarding contributors — static_analyzer/engine/edge_builder.py, call_graph_builder.py @ 2fbae6b7
+    // (inherited methods, constructor-typed locals, super()).
+    if (!hideSelf && tail.length === 1) {
       const context = fact.definition.get(owner);
-      if (context?.kind === "method" && fact.definition.get(context.owner)?.kind === "class") {
-        const value = fact.scope.get(context.owner)?.get(tail[0]);
-        if (tail.length === 1 && value?.symbol) return value;
+      const classKey = context?.kind === "method" && fact.definition.get(context.owner)?.kind === "class" ? context.owner : null;
+      if (classKey && (head === "self" || head === "cls" || head === "super()")) {
+        const own = { fact, declaration: fact.definition.get(classKey) };
+        const found = findMethod(own, tail[0], head === "super()", depth);
+        if (found) return found;
+      } else if (!classKey && (head === "self" || head === "cls" || head === "super()")) {
+        // not inside a method: fall through to normal lookup
+      } else if (head !== "self" && head !== "cls" && head !== "super()") {
+        const local = lookup(fact, owner, head);
+        const entry = local?.assignment;
+        if (entry && entry.owner === owner && owner) {
+          const cls = resolve(local.fact, entry.owner, entry.factory, true, depth + 1);
+          if (cls?.symbol && cls.declaration?.kind === "class") {
+            const found = findMethod(cls, tail[0], false, depth);
+            if (found) return found;
+          }
+        }
       }
     }
     const value = lookup(fact, owner, head);

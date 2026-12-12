@@ -251,3 +251,20 @@ test("parses only safe project files, without importing or executing Python sour
   assert.ok(graph.nodes.every(node => !["linked.py", "secret.py"].includes(node.file)));
   await assert.rejects(access(path.join(root, "python-ran")), { code: "ENOENT" });
 });
+
+test("Python calls resolve inherited methods, constructor-typed locals and super()", async (t) => {
+  const { cpSync } = require("node:fs");
+  const root = await fixture(t, {});
+  cpSync(path.join(__dirname, "fixtures/native-engine/pyapp"), root, { recursive: true });
+  const input = await analyze(root);
+  const graph = await augment(root, input);
+  const byId = new Map(graph.nodes.map(node => [node.id, node]));
+  const name = id => { const n = byId.get(id); const parent = byId.get(n.parent); return parent?.kind === "class" ? parent.label + "." + n.label : n.label; };
+  const calls = graph.edges.filter(edge => edge.kind === "call").map(edge => [name(edge.source), name(edge.target)]);
+  const has = (from, to) => calls.some(([a, b]) => a === from && b === to);
+  assert.ok(has("Command.run", "BaseCommand.invoke"), "inherited method via self");
+  assert.ok(has("parse", "Context.parse_args"), "constructor-typed local");
+  assert.ok(has("Verbose.invoke", "BaseCommand.invoke"), "super()");
+  assert.ok(!calls.some(([a]) => a === "probe"), "unknown receiver stays unresolved");
+  assert.ok(graph.coverage.unresolvedCalls >= 1);
+});

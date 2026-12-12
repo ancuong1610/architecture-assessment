@@ -13,3 +13,17 @@ class Command(BaseCommand):
 
     def make_context(self):
         return Context()
+
+
+class Verbose(Command):
+    def invoke(self, ctx):
+        return super().invoke(ctx)
+
+
+def parse():
+    x = Context()
+    return x.parse_args()
+
+
+def probe(obj):
+    return obj.thing()
