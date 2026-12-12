@@ -18,7 +18,7 @@ function copyFixture(name) {
 
 test('pyapp: files, shallow files, module symbols and methods', async () => {
   const facts = await collectFacts(copyFixture('pyapp'));
-  assert.equal(facts.files.size, 5);
+  assert.equal(facts.files.size, 6);
   assert.deepEqual([...facts.files.keys()].every(f => f.endsWith('.py')), true);
   assert.deepEqual(facts.notAnalysed.find(n => n.file === 'tool.go'), { file: 'tool.go', reason: 'not analysed: Go' });
   assert.ok(facts.shallow.has('tool.go'));
@@ -66,7 +66,7 @@ test('no Python interpreter: .py files are not analysed and nothing throws', asy
   try {
     const facts = await collectFacts(root, { python: '/nonexistent/python' });
     const py = facts.notAnalysed.filter(n => n.file.endsWith('.py'));
-    assert.equal(py.length, 5);
+    assert.equal(py.length, 6);
     for (const entry of py) assert.equal(entry.reason, 'not analysed: Python interpreter not found');
     assert.equal(facts.files.size, 0);
   } finally {
@@ -83,7 +83,7 @@ test('ignore files: .codeboardingignore and .architecture-assessment/ignore', as
   assert.deepEqual(facts.notAnalysed.find(n => n.file === 'pyapp/decorators.py'),
     { file: 'pyapp/decorators.py', reason: 'ignored' });
   assert.ok(!facts.files.has('pyapp/decorators.py'));
-  assert.equal(facts.files.size, 4);
+  assert.equal(facts.files.size, 5);
 
   fs.rmSync(path.join(root, '.codeboardingignore'));
   fs.mkdirSync(path.join(root, '.architecture-assessment'));
