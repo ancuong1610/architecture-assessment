@@ -123,3 +123,15 @@ test('large package in one folder with no subfolders still gets 5-9 boxes by cal
   const top = clusterFiles(makeFacts(files, { calls }), new Map());
   assert.ok(top.length >= 5 && top.length <= 9, `top level has ${top.length}`);
 });
+
+test('dominant directory splits even when there are already enough units', () => {
+  const files = [];
+  for (let s = 0; s < 5; s++) for (let i = 0; i < 14; i++) files.push(`big/sub${s}/m${String(i).padStart(2, '0')}.py`);
+  for (let d = 0; d < 5; d++) for (let i = 0; i < 6; i++) files.push(`small${d}/m${i}.py`);
+  const top = clusterFiles(makeFacts(files, {}), new Map());
+  assert.ok(top.length >= 5 && top.length <= 9, `top level has ${top.length}`);
+  const inBig = top.filter((c) => c.files.every((f) => f.startsWith('big/')));
+  assert.ok(inBig.length >= 3, `only ${inBig.length} top units come from big/`);
+  assert.ok(!top.some((c) => c.files.length > files.length / 3), 'no unit holds more than a third');
+  assert.deepEqual(leaves(top).flatMap((l) => l.files).sort(), [...files].sort());
+});

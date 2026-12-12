@@ -177,6 +177,13 @@ function frontier(files, adj, { min, max }, cache) {
     if (!pick) break;
     units = [...units.slice(0, pick[1]), ...splitUnit(pick[0], adj, max, cache), ...units.slice(pick[1] + 1)];
   }
+  // A dominant unit (over a third of all files) is opened even when there are enough units.
+  while (units.length < max) {
+    const order = units.map((u, i) => [u, i]).sort((a, b) => b[0].length - a[0].length || byName(a[0][0], b[0][0]));
+    const pick = order.find(([u]) => splitUnit(u, adj, max, cache));
+    if (!pick || pick[0].length * 3 <= files.length) break;
+    units = [...units.slice(0, pick[1]), ...splitUnit(pick[0], adj, max, cache), ...units.slice(pick[1] + 1)];
+  }
   // Too many: fold the smallest unit into the sibling it is most tied to.
   while (units.length > max) {
     let si = 0;
