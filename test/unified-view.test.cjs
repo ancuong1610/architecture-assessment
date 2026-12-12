@@ -2925,3 +2925,14 @@ test('showContradictions without a box opens the project-wide answer', async t =
   view.showContradictions();
   assert.match(container.find('aside')[0].text, /1 document claim contradicted by the code.*the project/);
 });
+
+test('the contradicted card badge receives pointer events like the other card controls', () => {
+  // The card overlay is pointer-events: none, so a control is only clickable when its own rule turns them back on.
+  const css = fs.readFileSync(require.resolve('../media/unified.css'), 'utf8');
+  const clickable = selector => css.split('}').some(rule => {
+    const [selectors, body = ''] = rule.split('{');
+    return selectors.split(',').some(item => item.trim() === selector) && /pointer-events:\s*auto/.test(body);
+  });
+  assert.ok(clickable('.unified-icon'), 'reference control');
+  assert.ok(clickable('button.unified-doc-contradicted'));
+});
