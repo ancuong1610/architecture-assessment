@@ -650,6 +650,7 @@
     let docStructure, docStructureNote, docStructureRevision, overview;
     let imported, runtimeBuild, legendByDefault = false;
     let explainState;
+    let stepTimer;
     let answer;
     // Data journeys (the host's reply per map fingerprint), the one that is open, and the selection to restore on Back.
     const journeyReplies = new Map(), journeyAsked = new Set();
@@ -993,8 +994,31 @@
           redraw();
         },
         cancel: () => { send('unified-explain-cancel'); explainState = undefined; redraw(); },
-        focusFact: highlightFact
+        focusFact: highlightFact,
+        lightSteps, schedule: scheduleStep, clearSteps
       };
+    }
+
+    // Step through: the boxes of the current step get the lit class, every other card the dim class.
+    function lightSteps(ids) {
+      const shown = new Set(graph.nodes.map(node => node.id));
+      const end = id => {
+        for (let node = nodes.get(id); node; node = nodes.get(node.parent)) if (shown.has(node.id)) return node.id;
+      };
+      const lit = new Set((ids ?? []).map(end).filter(Boolean));
+      for (const [id, el] of cards) {
+        el.classList.toggle('unified-step-lit', !!ids && lit.has(id));
+        el.classList.toggle('unified-step-dim', !!ids && !lit.has(id));
+      }
+    }
+    function scheduleStep(action, delay) {
+      clearTimeout(stepTimer);
+      stepTimer = action ? setTimeout(() => { stepTimer = undefined; action(); }, delay) : undefined;
+    }
+    function clearSteps() {
+      clearTimeout(stepTimer);
+      stepTimer = undefined;
+      lightSteps(undefined);
     }
 
     function highlightFact(fact) {
@@ -1687,6 +1711,7 @@
         renderExplainBar();
         const currentDocStructureRevision = docStructureRevision;
         for (const el of cards.values()) el.classList.remove('unified-explain-hit');
+        clearSteps();
         renderUnifiedInspector(panel, { model, intent, explain: explainView(), answer,
           dismissAnswer: () => { answer = undefined; refresh(); }, intentError, intentNote, nodes, graph, selected: primary,
           scope, openScope, roleNames: roleLabels(),
@@ -1996,6 +2021,7 @@
         answer = undefined;
         explainState = undefined;
         explainResults.clear();
+        clearSteps();
         activeJourney = journeySaved = undefined;
         mode = 'focused';
         const missing = message.type === 'unified-missing';
@@ -2156,26 +2182,106 @@
     if (explain.stale) block.append(element('p', 'unified-panel-note unified-explain-stale',
       'The map changed after this summary was written. Explain again to refresh it.'));
     if (result.eli5?.length) {
-      const short = element('p', 'unified-explain-eli5', 'In short: ');
+      const short = element('p', 'unified-explain-eli5');
       const shortFact = factFor();
       for (const item of result.eli5) {
         short.append(element('span', '', item.text + ' '));
         refs(short, item.refs, shortFact);
       }
-      block.append(short, shortFact);
+      block.append(element('h4', 'unified-doc-heading', 'Answer'), short, shortFact);
     }
     if (!result.sentences.length) block.append(element('p', 'unified-panel-note', 'No supported statements were returned.'));
+    else block.append(element('h4', 'unified-doc-heading', 'Why'));
+    const why = element('ol', 'unified-explain-why');
     for (const sentence of result.sentences) {
-      const paragraph = element('p', 'unified-explain-sentence', sentence.text);
+      const item = element('li', 'unified-explain-sentence', sentence.text + ' ');
       const detail = factFor();
-      refs(paragraph, sentence.refs, detail);
-      block.append(paragraph, detail);
+      refs(item, sentence.refs, detail);
+      item.append(detail);
+      why.append(item);
+    }
+    if (result.sentences.length) block.append(why);
+    const steps = Array.isArray(result.steps) ? result.steps : [];
+    let current = -1;
+    if (steps.length) {
+      const group = element('div', 'unified-explain-steps');
+      group.setAttribute('role', 'group');
+      group.setAttribute('aria-label', 'Step through the answer');
+      const counter = element('span', 'unified-explain-counter', `0 / ${steps.length}`);
+      const text = element('div', 'unified-explain-step-text');
+      text.setAttribute('aria-live', 'polite');
+      const stepFact = factFor();
+      const chips = steps.map((step, index) => {
+        const chip = button(String(index + 1), () => go(index), 'unified-panel-link unified-explain-chip');
+        chip.setAttribute('aria-label', `Go to step ${index + 1}`);
+        return chip;
+      });
+      const previous = button('◀ Prev', () => go(current - 1), 'button unified-explain-prev');
+      const next = button('Next ▶', () => go(current + 1), 'button unified-explain-next');
+      previous.setAttribute('aria-label', 'Previous step');
+      next.setAttribute('aria-label', 'Next step');
+      const play = button('Play', () => playing ? stop() : start(), 'button unified-explain-play');
+      play.setAttribute('aria-label', 'Play steps');
+      let playing = false;
+      const stop = () => {
+        playing = false;
+        explain.schedule();
+        play.textContent = 'Play';
+        play.setAttribute('aria-label', 'Play steps');
+        if (current >= 0) explain.lightSteps(steps[current].boxes);
+      };
+      const tick = () => {
+        if (current + 1 >= steps.length) return stop();
+        go(current + 1, true);
+        if (current + 1 >= steps.length) stop();
+        else explain.schedule(tick, 2500);
+      };
+      const start = () => {
+        if (current + 1 >= steps.length) current = -1;
+        playing = true;
+        play.textContent = 'Stop';
+        play.setAttribute('aria-label', 'Stop steps');
+        go(current + 1, true);
+        explain.schedule(tick, 2500);
+      };
+      function go(index, keepPlaying = false) {
+        if (index < 0 || index >= steps.length) return;
+        if (playing && !keepPlaying) stop();
+        current = index;
+        const step = steps[index];
+        counter.textContent = `${index + 1} / ${steps.length}`;
+        previous.disabled = index === 0;
+        next.disabled = index === steps.length - 1;
+        chips.forEach((chip, at) => {
+          chip.setAttribute('aria-current', String(at === index));
+          chip.classList.toggle('unified-explain-chip-current', at === index);
+        });
+        text.replaceChildren(element('span', 'unified-explain-step-sentence', step.text + ' '));
+        stepFact.hidden = true;
+        refs(text, step.refs, stepFact);
+        text.append(stepFact);
+        explain.lightSteps(step.boxes);
+      }
+      previous.disabled = true;
+      text.append(element('span', 'unified-panel-note', 'Press Next to walk through the boxes one by one.'));
+      group.addEventListener('keydown', event => {
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+        event.preventDefault?.();
+        go(current + (event.key === 'ArrowRight' ? 1 : -1));
+      });
+      const controls = element('div', 'unified-explain-bar');
+      controls.append(previous, next, play, counter);
+      const chipRow = element('div', 'unified-explain-chips');
+      chipRow.append(...chips);
+      group.append(element('h4', 'unified-doc-heading', `Step through · ${steps.length} ${steps.length === 1 ? 'step' : 'steps'}`),
+        controls, chipRow, text);
+      block.append(group);
     }
     if (result.gaps.length) {
-      block.append(element('h4', 'unified-doc-heading', 'Not established by the evidence:'));
-      const list = element('ul', 'unified-doc-list');
+      block.append(element('h4', 'unified-doc-heading', 'What the facts do not show'));
+      const list = element('ul', 'unified-explain-check');
       for (const gap of result.gaps) {
-        const item = element('li', 'unified-doc-claim', gap.text);
+        const item = element('li', 'unified-doc-claim', '☐ ' + gap.text + ' ');
         const detail = factFor();
         refs(item, gap.refs, detail);
         item.append(detail);
@@ -2183,6 +2289,19 @@
       }
       block.append(list);
     }
+    const ask = button('Copy question for your agent', () => {
+      const step = steps[current];
+      const lines = [`Alpha Architecture: question about the map level "${result.level?.title ?? 'this level'}".`,
+        `Request key: ${result.requestKey ?? result.key ?? ''}`,
+        ...(step ? [`Step: ${step.text}`, `Boxes: ${step.boxes.join(', ')}`, `Fact IDs: ${step.refs.join(', ')}`] : []),
+        'Answer using get_level_facts and cite fact IDs.'];
+      const clipboard = window.navigator?.clipboard ?? globalThis.navigator?.clipboard;
+      ask.textContent = 'Copied';
+      Promise.resolve(clipboard?.writeText(lines.join('\n'))).catch(() => { ask.textContent = 'Copy failed'; });
+      setTimeout(() => { ask.textContent = 'Copy question for your agent'; }, 2000);
+    }, 'button unified-explain-ask');
+    ask.setAttribute('aria-label', 'Copy question for your agent');
+    block.append(ask);
     if (result.dropped > 0) block.append(element('p', 'unified-panel-note',
       `${result.dropped} unsupported ${result.dropped === 1 ? 'statement was' : 'statements were'} removed.`));
     block.append(element('p', 'unified-panel-note', 'Generated from the facts above; verify before acting.'));

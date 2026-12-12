@@ -1570,14 +1570,15 @@ test('explain this level never runs on its own, asks via the caption button and 
   assert.equal(titles[0], 'Running system summary');
   assert.equal(titles[1], 'AI summary · claude · from 2 facts');
   const summary = panel.find('section')[1];
-  assert.match(summary.text, /The app is the entry point\..*Not established by the evidence:.*Nothing shows it works\./);
+  assert.match(summary.text, /The app is the entry point\..*What the facts do not show.*Nothing shows it works\./);
   assert.match(summary.text, /2 unsupported statements were removed\./);
   view.receive(explainResult(JSON.stringify([null, null, []]), { via: 'agent', engine: 'Claude Code',
     eli5: [{ text: 'One app is where people start.', refs: ['f1'], ai: true }] }));
   const agentSummary = container.find('aside')[0].find('section')[1];
   assert.equal(agentSummary.children[0].textContent, 'AI summary · Claude Code · from 2 facts');
   const short = agentSummary.querySelector('.unified-explain-eli5');
-  assert.match(short.text, /^In short: One app is where people start\./);
+  assert.match(short.text, /^\s*One app is where people start\./);
+  assert.doesNotMatch(short.text, /In short/);
   assert.ok(agentSummary.text.indexOf('One app is where people start') < agentSummary.text.indexOf('The app is the entry point'));
   view.receive({ type: 'unified-explain-status', state: 'timeout', agent: 'Codex', key: JSON.stringify([null, null, []]) });
   assert.match(container.querySelector('.unified-explain-bar').text, /Codex did not answer in time/);
@@ -2771,23 +2772,23 @@ test('an opened citation appears directly under the claim it belongs to, for the
     gaps: [{ text: 'A gap.', refs: ['f3'], ai: true }] }));
   const block = web.container.querySelector('.unified-explain');
   const after = el => el.parentElement.children[el.parentElement.children.indexOf(el) + 1];
-  const factOf = claim => [claim, after(claim)].find(el => el?.classList.contains('unified-explain-fact')) ??
+  const factOf = claim => [after(claim)].find(el => el?.classList.contains('unified-explain-fact')) ??
     claim.querySelector('.unified-explain-fact');
   const [first, second] = block.querySelectorAll('.unified-explain-sentence');
   second.querySelector('.unified-explain-ref').dispatch('click');
-  assert.match(after(second).text, /Fact 2 · Fact text 2/);
-  assert.ok(after(second).classList.contains('unified-explain-fact'));
+  assert.match(factOf(second).text, /Fact 2 · Fact text 2/);
+  assert.ok(factOf(second).classList.contains('unified-explain-fact'));
   assert.equal(factOf(first).hidden, true, 'a claim whose citation is closed shows no fact');
-  assert.ok(byText(after(second), 'src/f2.js:2'), 'the source of the fact sits with the fact');
+  assert.ok(byText(factOf(second), 'src/f2.js:2'), 'the source of the fact sits with the fact');
   // Opening another claim closes the first one and opens its own fact under it.
   const short = block.querySelector('.unified-explain-eli5');
   short.querySelector('.unified-explain-ref').dispatch('click');
-  assert.match(after(short).text, /Fact 1 · Fact text 1/);
-  assert.equal(after(second).hidden, true);
+  assert.match(factOf(short).text, /Fact 1 · Fact text 1/);
+  assert.equal(factOf(second).hidden, true);
   const gap = block.querySelector('.unified-doc-claim');
   gap.querySelector('.unified-explain-ref').dispatch('click');
   assert.match(gap.querySelector('.unified-explain-fact').text, /Fact 3 · Fact text 3/);
-  assert.equal(after(short).hidden, true);
+  assert.equal(factOf(short).hidden, true);
   // Nothing is collected at the bottom of the block any more.
   assert.equal(block.children.filter(el => el.classList.contains('unified-explain-fact') && !el.hidden).length, 0);
 });
@@ -2847,4 +2848,147 @@ test('cards carry their box kind for the accent, and arrows carry their kind for
     const entry = styles.find(item => item.selector === `edge.unified-kind-${kind}`);
     assert.ok(entry && Object.hasOwn(entry.style, 'line-color'), kind);
   }
+});
+
+// One-page answer: Answer, Why, Step through, Check and Ask.
+async function answerPage(t, extra = {}) {
+  const web = webview({ t });
+  const nodes = [box('App'), box('Api'), box('Store')];
+  web.view.receive({ type: 'unified', model: modelFor(nodes), analysisFingerprint: 'a', modelFingerprint: 'm' });
+  await web.settled();
+  const facts = [1, 2, 3].map(i => ({ id: 'f' + i, kind: 'box', text: 'Fact text ' + i, refs: ['App'] }));
+  const steps = [{ text: 'A person opens the App.', boxes: ['App'], refs: ['f1'], ai: true },
+    { text: 'The App calls the Api.', boxes: ['App', 'Api'], refs: ['f1', 'f2'], ai: true },
+    { text: 'The Api reads the Store.', boxes: ['Api', 'Store'], refs: ['f3'], ai: true }];
+  web.view.receive(explainResult(JSON.stringify([null, null, []]), { facts, requestKey: 'k'.repeat(64), steps,
+    eli5: [{ text: 'People use the App.', refs: ['f1'], ai: true }],
+    sentences: [{ text: 'First thing.', refs: ['f1'], ai: true }, { text: 'Second thing.', refs: ['f2'], ai: true }],
+    gaps: [{ text: 'Nothing shows it works.', refs: ['f1'], ai: true }], ...extra }));
+  const page = () => web.container.querySelector('.unified-explain');
+  const classes = () => Object.fromEntries(['App', 'Api', 'Store'].map(id => {
+    const list = currentCard(web.container, id).className.split(' ');
+    return [id, list.includes('unified-step-lit') ? 'lit' : list.includes('unified-step-dim') ? 'dim' : 'none'];
+  }));
+  const control = name => byLabel(page(), name);
+  const counter = () => page().querySelector('.unified-explain-counter').textContent;
+  return { ...web, page, classes, control, counter };
+}
+
+test('the answer page runs Answer, Why, Step through, Check, Ask and keeps proof links', async t => {
+  const web = await answerPage(t);
+  const text = web.page().text;
+  const at = word => text.indexOf(word);
+  assert.ok(at('People use the App.') >= 0 && at('People use the App.') < at('First thing.'));
+  assert.ok(at('First thing.') < at('Step through · 3 steps'));
+  assert.ok(at('Step through · 3 steps') < at('What the facts do not show'));
+  assert.ok(at('What the facts do not show') < at('Copy question for your agent'));
+  assert.doesNotMatch(text, /In short/);
+  const why = web.page().querySelector('.unified-explain-why');
+  assert.equal(why.tag, 'ol');
+  assert.equal(why.find('li').length, 2);
+  assert.equal(why.querySelectorAll('.unified-explain-ref').length, 2);
+  assert.equal(web.page().querySelector('.unified-explain-eli5').querySelectorAll('.unified-explain-ref').length, 1);
+  assert.match(web.page().querySelector('.unified-explain-check').text, /☐ Nothing shows it works\./);
+  assert.equal(web.counter(), '0 / 3');
+});
+
+test('an explanation without steps shows no Step through section', async t => {
+  const web = await answerPage(t, { steps: undefined });
+  assert.doesNotMatch(web.page().text, /Step through/);
+  assert.equal(web.page().querySelector('.unified-explain-counter'), undefined);
+  assert.ok(web.page().text.includes('Copy question for your agent'));
+});
+
+test('Next, Prev and the numbered chips move the step and light only its boxes on the map', async t => {
+  const web = await answerPage(t);
+  assert.deepEqual(web.classes(), { App: 'none', Api: 'none', Store: 'none' });
+  web.control('Next step').dispatch('click');
+  assert.equal(web.counter(), '1 / 3');
+  assert.deepEqual(web.classes(), { App: 'lit', Api: 'dim', Store: 'dim' });
+  assert.match(web.page().querySelector('.unified-explain-step-text').text, /A person opens the App\./);
+  web.control('Next step').dispatch('click');
+  assert.equal(web.counter(), '2 / 3');
+  assert.deepEqual(web.classes(), { App: 'lit', Api: 'lit', Store: 'dim' });
+  assert.equal(web.page().querySelector('.unified-explain-step-text').querySelectorAll('.unified-explain-ref').length, 2);
+  web.control('Previous step').dispatch('click');
+  assert.equal(web.counter(), '1 / 3');
+  web.control('Go to step 3').dispatch('click');
+  assert.equal(web.counter(), '3 / 3');
+  assert.deepEqual(web.classes(), { App: 'dim', Api: 'lit', Store: 'lit' });
+  assert.equal(web.control('Next step').disabled, true);
+  assert.equal(web.page().querySelector('.unified-explain-step-text').getAttribute('aria-live'), 'polite');
+});
+
+test('arrow keys on the step controls move between steps', async t => {
+  const web = await answerPage(t);
+  const group = web.page().querySelector('.unified-explain-steps');
+  let prevented = 0;
+  const key = name => group.dispatch('keydown', { key: name, preventDefault: () => prevented++ });
+  key('ArrowRight'); key('ArrowRight');
+  assert.equal(web.counter(), '2 / 3');
+  key('ArrowLeft');
+  assert.equal(web.counter(), '1 / 3');
+  key('Enter');
+  assert.equal(prevented, 3);
+});
+
+test('Play steps every 2.5 s and stops at the end; Stop, a redraw and a level change clear timer and classes', async t => {
+  const web = await answerPage(t);
+  const tick = () => { const [id, timer] = [...web.timers].find(([, entry]) => entry.delay === 2500); web.timers.delete(id); timer.callback(); };
+  const pending = () => [...web.timers.values()].filter(entry => entry.delay === 2500).length;
+  web.control('Play steps').dispatch('click');
+  assert.equal(web.control('Stop steps').textContent, 'Stop');
+  assert.equal(web.counter(), '1 / 3');
+  assert.equal(pending(), 1);
+  tick();
+  assert.equal(web.counter(), '2 / 3');
+  tick();
+  assert.equal(web.counter(), '3 / 3');
+  assert.equal(pending(), 0, 'it stops at the end');
+  assert.equal(web.control('Play steps').textContent, 'Play');
+  web.control('Play steps').dispatch('click');
+  assert.equal(web.counter(), '1 / 3', 'Play from the end starts over');
+  web.control('Stop steps').dispatch('click');
+  assert.equal(pending(), 0);
+  assert.equal(web.counter(), '1 / 3');
+  assert.deepEqual(web.classes(), { App: 'lit', Api: 'dim', Store: 'dim' });
+  web.control('Play steps').dispatch('click');
+  assert.equal(pending(), 1);
+  currentCard(web.container, 'Api').querySelector('.unified-box-title').dispatch('click');
+  assert.equal(pending(), 0, 'selecting another level of the map stops the timer');
+  assert.deepEqual(web.classes(), { App: 'none', Api: 'none', Store: 'none' });
+  assert.equal(web.page(), undefined);
+});
+
+test('Ask copies a question with the level, request key, current step, box IDs and fact IDs', async t => {
+  const web = await answerPage(t);
+  const copied = [];
+  web.window.navigator = { clipboard: { writeText: async text => copied.push(text) } };
+  web.control('Next step').dispatch('click');
+  web.control('Next step').dispatch('click');
+  const ask = web.control('Copy question for your agent');
+  ask.dispatch('click');
+  await Promise.resolve();
+  assert.equal(copied.length, 1);
+  assert.match(copied[0], /Running system/);
+  assert.ok(copied[0].includes('k'.repeat(64)));
+  assert.match(copied[0], /The App calls the Api\./);
+  assert.match(copied[0], /App, Api/);
+  assert.match(copied[0], /f1, f2/);
+  assert.match(copied[0], /Answer using get_level_facts and cite fact IDs\./);
+  assert.equal(ask.textContent, 'Copied');
+  const [[id, timer]] = [...web.timers].filter(([, entry]) => entry.delay === 2000);
+  assert.ok(id);
+  timer.callback();
+  assert.equal(ask.textContent, 'Copy question for your agent');
+});
+
+test('Ask works before any step is chosen', async t => {
+  const web = await answerPage(t);
+  const copied = [];
+  web.window.navigator = { clipboard: { writeText: async text => copied.push(text) } };
+  web.control('Copy question for your agent').dispatch('click');
+  await Promise.resolve();
+  assert.match(copied[0], /Running system/);
+  assert.doesNotMatch(copied[0], /Step:/);
 });
