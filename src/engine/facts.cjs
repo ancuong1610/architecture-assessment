@@ -18,6 +18,8 @@ const OTHER = new Map([
 ]);
 const IGNORE_FILES = ['.codeboardingignore', '.architecture-assessment/ignore'];
 const WALK_SKIP = new Set(['.git', 'node_modules']);
+// Unambiguous key input for the module pseudo-symbol, so a member named like the module cannot collide.
+const MODULE_KEY = '<module>';
 const PYTHON_MISSING = 'not analysed: Python interpreter not found';
 
 const sha256 = data => crypto.createHash('sha256').update(data).digest('hex');
@@ -170,7 +172,7 @@ async function collectFacts(root, { signal, python } = {}) {
     sources.set(file, lines);
     const module = moduleName(file);
     facts.files.set(file, { file, language, hash: sha256(buffer), lineCount, module });
-    const id = symbolKey(file, module);
+    const id = symbolKey(file, MODULE_KEY);
     facts.symbols.set(id, { id, file, name: module.split('.').pop(), qualifiedName: module, kind: 'module',
       start: 1, end: lineCount, hash: sha256(lines.slice(0, lineCount).join('\n')), owner: null });
   }
@@ -178,7 +180,7 @@ async function collectFacts(root, { signal, python } = {}) {
   // Map analyzer node ids to symbol ids.
   const byNode = new Map();
   for (const node of graph.nodes) if (node.kind === 'file' && facts.files.has(node.file)) {
-    byNode.set(node.id, symbolKey(node.file, facts.files.get(node.file).module));
+    byNode.set(node.id, symbolKey(node.file, MODULE_KEY));
   }
   const nodeById = new Map(graph.nodes.map(n => [n.id, n]));
   const qualified = node => {
@@ -186,10 +188,19 @@ async function collectFacts(root, { signal, python } = {}) {
     for (let n = node; n && ['class', 'function', 'method'].includes(n.kind); n = nodeById.get(n.parent)) parts.unshift(n.label);
     return parts.join('.');
   };
+  const duplicates = new Map();
+  let duplicateCount = 0;
   for (const node of graph.nodes) {
     if (!['class', 'function', 'method'].includes(node.kind) || !facts.files.has(node.file)) continue;
     const qualifiedName = qualified(node);
-    const id = symbolKey(node.file, qualifiedName);
+    let id = symbolKey(node.file, qualifiedName);
+    if (facts.symbols.has(id)) {
+      // Redefinitions, overloads and anonymous members share a qualified name: keep every one, in source order.
+      const seen = (duplicates.get(node.file + '#' + qualifiedName) ?? 1) + 1;
+      duplicates.set(node.file + '#' + qualifiedName, seen);
+      id = symbolKey(node.file, qualifiedName + '#' + seen);
+      duplicateCount++;
+    }
     const lines = sources.get(node.file);
     const start = node.startLine ?? node.line;
     const end = Math.max(node.endLine ?? start, start);
@@ -199,6 +210,8 @@ async function collectFacts(root, { signal, python } = {}) {
       start, end, hash: sha256(lines.slice(start - 1, end).join('\n')),
       owner: nodeById.get(node.parent)?.kind === 'file' ? facts.symbols.has(parent) ? parent : null : parent });
   }
+
+  if (duplicateCount) facts.warnings.push(`${duplicateCount} symbol(s) share a qualified name with another symbol in the same file; later ones are keyed with #2, #3 in source order.`);
 
   for (const edge of graph.edges) {
     const from = byNode.get(edge.source);

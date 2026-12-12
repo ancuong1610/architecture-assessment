@@ -96,3 +96,28 @@ test('ignore files: .codeboardingignore and .architecture-assessment/ignore', as
   assert.equal(facts.files.size, 0);
   assert.equal(facts.totalFiles, facts.files.size + facts.notAnalysed.length);
 });
+
+test('module pseudo-symbol does not collide with a same-named member', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-facts-'));
+  fs.writeFileSync(path.join(root, 'main.py'), 'def main():\n    return 1\n\n\nmain()\n');
+  const facts = await collectFacts(root);
+  const inFile = [...facts.symbols.values()].filter(s => s.file === 'main.py');
+  const module = inFile.filter(s => s.kind === 'module');
+  const fn = inFile.filter(s => s.kind === 'function' && s.name === 'main');
+  assert.equal(module.length, 1);
+  assert.equal(fn.length, 1);
+  assert.notEqual(module[0].id, fn[0].id);
+  assert.ok(facts.calls.some(c => c.from === module[0].id && c.to === fn[0].id));
+  assert.ok(!facts.calls.some(c => c.from === fn[0].id && c.to === fn[0].id));
+});
+
+test('members sharing a qualified name are all kept with distinct ids', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-facts-'));
+  fs.writeFileSync(path.join(root, 'a.py'), 'class A:\n    def f(self):\n        return 1\n\n    def f(self):\n        return 2\n');
+  const facts = await collectFacts(root);
+  const fs_ = [...facts.symbols.values()].filter(s => s.file === 'a.py' && s.qualifiedName === 'A.f');
+  assert.equal(fs_.length, 2);
+  assert.notEqual(fs_[0].id, fs_[1].id);
+  assert.deepEqual(fs_.map(s => s.start).sort((a, b) => a - b), [2, 5]);
+  assert.ok(facts.warnings.some(w => /share a qualified name/.test(w)));
+});
