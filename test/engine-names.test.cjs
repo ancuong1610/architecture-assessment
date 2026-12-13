@@ -153,3 +153,12 @@ test('N1: no class in the anchor file falls back to its most-called function; ti
   // a.py has 3 incoming, b.py has 3: tie, a.py has more symbols.
   assert.equal(nameClusters(facts, [cl('x', ['p/a.py', 'p/b.py']), cl('y', ['p/c.py'])], []).get('x').name, 'G (a.py)');
 });
+
+test('N2: a script entry is named by the module last segment, not the dotted path', () => {
+  const defs = [['backend/scripts/export_openapi.py', 'export', 'function'], ['backend/app.py', 'app', 'function'], ['backend/b.py', 'b', 'function']];
+  const facts = synth(defs, []);
+  const entries = [{ id: 'main:backend/scripts/export_openapi.py:3', kind: 'main', name: 'backend.scripts.export_openapi', file: 'backend/scripts/export_openapi.py', line: 3, symbol: null }];
+  // Leaf made by splitting a flat directory (backend has other files elsewhere), so the entry name stays.
+  const clusters = [cl('a', ['backend/scripts/export_openapi.py', 'backend/b.py']), cl('b', ['backend/app.py'])];
+  assert.equal(nameClusters(facts, clusters, entries).get('a').name, 'Export openapi entry (export_openapi.py)');
+});

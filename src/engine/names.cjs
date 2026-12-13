@@ -117,7 +117,9 @@ function nameClusters(facts, clusters, entries) {
       name = dir || 'Root files';
     } else if (here.length) {
       const e = here[0];
-      name = `${humanise(e.name)} entry (${base(e.file)})`;
+      // A script entry is named by its module's last segment, not by the dotted path.
+      const own = e.kind === 'main' ? e.name.split('.').pop() : e.name;
+      name = `${humanise(own)} entry (${base(e.file)})`;
     } else if (wholeDir || (!members.length && files.every((f) => facts.shallow.has(f)))) {
       name = dir || 'Root files';
     } else if (leafAnchor) {
