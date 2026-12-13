@@ -6,7 +6,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { collectFacts, symbolKey } = require('./facts.cjs');
 const { findEntries, tracePaths } = require('./entries.cjs');
-const { clusterFiles } = require('./cluster.cjs');
+const { placeIncrementally, fileHashes } = require('./incremental.cjs');
 const { buildRelations } = require('./relations.cjs');
 const { nameClusters, cleanBoxName } = require('./names.cjs');
 const { parseAnalysis } = require('../cb-analysis.cjs');
@@ -102,7 +102,7 @@ function levelsOf(clusters, names, entries, relations) {
 }
 
 // Applies names from the hook. A name that is empty, too long, a "+N" list or a copy of a sibling's keeps the
-// deterministic one. Returns how many names were taken and how many dropped.
+// deterministic one. Returns the ids whose names were taken and how many were dropped.
 function applyNames(override, names, levels) {
   const parentOf = new Map();
   const siblings = new Map();
@@ -111,7 +111,7 @@ function applyNames(override, names, levels) {
     if (!siblings.has(c.parent)) siblings.set(c.parent, []);
     siblings.get(c.parent).push(c.id);
   }
-  let applied = 0;
+  const applied = new Set();
   let dropped = 0;
   for (const [id, value] of override) {
     const current = names.get(id);
@@ -120,7 +120,7 @@ function applyNames(override, names, levels) {
       const name = cleanBoxName(value.name);
       const taken = name && (siblings.get(parentOf.get(id)) ?? []).some(other => other !== id &&
         names.get(other).name.toLowerCase() === name.toLowerCase());
-      if (name && !taken) { current.name = name; applied++; } else dropped++;
+      if (name && !taken) { current.name = name; applied.add(id); } else dropped++;
     }
     if (typeof value.description === 'string') current.description = value.description.trim().slice(0, 400);
   }
@@ -167,7 +167,60 @@ function headCommit(root, signal) {
   });
 }
 
-async function runNativeEngine(root, { signal, onProgress, python, outputDir, naming, _compose = compose } = {}) {
+const STATE_FILE = 'boxes-state.json';
+
+// The previous run's boxes, or null when there is none or it cannot be read. A symlinked folder is not read.
+async function readState(dir) {
+  try {
+    if (!(await fs.lstat(dir)).isDirectory()) return null;
+    const file = path.join(dir, STATE_FILE);
+    if (!(await fs.lstat(file)).isFile()) return null;
+    return JSON.parse(await fs.readFile(file, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+// Kept boxes take their stored name, description and naming source over the fresh local ones.
+function keepNames(names, kept, previousBoxes) {
+  const naming = new Map();
+  for (const id of names.keys()) naming.set(id, 'local');
+  for (const id of kept.keys()) {
+    const stored = previousBoxes?.[id];
+    const current = names.get(id);
+    const name = typeof stored?.name === 'string' ? cleanBoxName(stored.name) : '';
+    if (!current || !name) continue;
+    current.name = name;
+    if (typeof stored.description === 'string') current.description = stored.description.trim().slice(0, 400);
+    if (typeof stored.naming === 'string' && stored.naming) naming.set(id, stored.naming);
+  }
+  return naming;
+}
+
+function stateOf(facts, clusters, names, naming) {
+  const hashes = fileHashes(facts);
+  const files = {};
+  const boxes = {};
+  const visit = (list, parent) => {
+    for (const c of list) {
+      const named = names.get(c.id);
+      boxes[c.id] = { files: c.files, parent, name: named.name, description: named.description, naming: naming.get(c.id) ?? 'local' };
+      if (!c.children.length) for (const f of c.files) files[f] = { hash: hashes.get(f) ?? '', box: c.id };
+      visit(c.children, c.id);
+    }
+  };
+  visit(clusters, null);
+  return { version: 1, generator: GENERATOR, files, boxes };
+}
+
+// The run's naming label: the AI source used by most boxes, else 'local'.
+function namingLabel(naming) {
+  const counts = new Map();
+  for (const source of naming.values()) if (source !== 'local') counts.set(source, (counts.get(source) ?? 0) + 1);
+  return [...counts].sort((a, b) => b[1] - a[1] || byName(a[0], b[0]))[0]?.[0] ?? 'local';
+}
+
+async function runNativeEngine(root, { signal, onProgress, python, outputDir, naming, full = false, _compose = compose } = {}) {
   const started = Date.now();
   root = path.resolve(root);
   const step = message => { signal?.throwIfAborted(); onProgress?.(message); };
@@ -180,21 +233,28 @@ async function runNativeEngine(root, { signal, onProgress, python, outputDir, na
   const entries = await findEntries(facts);
   const { paths, reach } = tracePaths(facts, entries, { maxDepth: 8 });
   guard();
+  const dir = outputDir ? path.resolve(outputDir) : path.join(root, '.codeboarding');
+  const flowsDir = outputDir ? dir : path.join(root, '.architecture-assessment');
   step('Grouping into boxes');
-  const clusters = clusterFiles(facts, reach);
+  const previous = full ? null : await readState(flowsDir);
+  const placed = placeIncrementally(facts, reach, previous, { generator: GENERATOR, full });
+  const { clusters, kept } = placed;
   guard();
   step('Linking boxes');
   const relations = buildRelations(facts, clusters);
   const names = nameClusters(facts, clusters, entries);
+  const boxNaming = keepNames(names, kept, previous?.boxes);
   const warnings = [];
-  let source = 'local';
-  if (naming) {
-    const levels = levelsOf(clusters, names, entries, relations);
+  // Only boxes that are new on this run go to the namer; kept boxes keep their stored names.
+  const levels = naming ? levelsOf(clusters, names, entries, relations) : [];
+  const fresh = levels.map(level => level.filter(c => !kept.has(c.id))).filter(level => level.length);
+  if (fresh.length) {
     try {
-      const override = await naming(levels);
-      const { applied, dropped } = applyNames(override instanceof Map ? override : new Map(), names, levels);
+      const override = await naming(fresh);
+      const map = new Map([...(override instanceof Map ? override : [])].filter(([id]) => !kept.has(id)));
+      const { applied, dropped } = applyNames(map, names, levels);
       if (dropped) warnings.push(`AI naming: ${dropped} ${dropped === 1 ? 'name was' : 'names were'} not usable, so local names stay.`);
-      if (applied && typeof override.source === 'string') source = override.source;
+      if (typeof override?.source === 'string') for (const id of applied) boxNaming.set(id, override.source);
     } catch (error) {
       signal?.throwIfAborted();
       warnings.push(`AI naming failed: ${error?.message ?? error}. Local names are used.`);
@@ -203,7 +263,7 @@ async function runNativeEngine(root, { signal, onProgress, python, outputDir, na
   guard();
   step('Writing the map');
   const analysis = _compose({ facts, clusters, relations, names });
-  analysis.metadata.naming = source;
+  analysis.metadata.naming = namingLabel(boxNaming);
   if (warnings.length) analysis.metadata.warnings = warnings;
   const flows = {
     entries: entries.map(({ id, kind, name, file, line }) => ({ id, kind, name, file, line })),
@@ -211,21 +271,23 @@ async function runNativeEngine(root, { signal, onProgress, python, outputDir, na
   };
   const health = computeHealth(facts, clusters, entries, await readHealthConfig(root));
   const healthFile = { ...health, commit: await headCommit(root, signal), generatedAt: new Date().toISOString() };
-  const dir = outputDir ? path.resolve(outputDir) : path.join(root, '.codeboarding');
-  const flowsDir = outputDir ? dir : path.join(root, '.architecture-assessment');
+  const state = stateOf(facts, clusters, names, boxNaming);
   await writeAtomic([
     { dir, name: 'analysis.json', text: JSON.stringify(analysis, null, 2) + '\n', validate: true,
       owned: outputDir ? undefined : { root, name: '.codeboarding' } },
     { dir: flowsDir, name: 'flows.json', text: JSON.stringify(flows, null, 2) + '\n',
       owned: outputDir ? undefined : { root, name: '.architecture-assessment' } },
     { dir: flowsDir, name: 'health.json', text: JSON.stringify(healthFile, null, 2) + '\n',
+      owned: outputDir ? undefined : { root, name: '.architecture-assessment' } },
+    { dir: flowsDir, name: STATE_FILE, text: JSON.stringify(state, null, 2) + '\n',
       owned: outputDir ? undefined : { root, name: '.architecture-assessment' } }
   ], signal);
   const stats = {
     ms: Date.now() - started, files: facts.files.size + facts.shallow.size,
     boxes: [...names.keys()].length, edges: analysis.edges.length, unresolvedCalls: facts.unresolvedCalls
   };
-  return { analysis, flows, health: healthFile, stats, warnings };
+  const update = { rebuilt: placed.rebuilt, reason: placed.reason ?? null, ...placed.changed, kept: kept.size };
+  return { analysis, flows, health: healthFile, stats, warnings, update };
 }
 
 module.exports = { runNativeEngine, GENERATOR };

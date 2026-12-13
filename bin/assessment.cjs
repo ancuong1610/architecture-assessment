@@ -130,7 +130,8 @@ async function runModel(directory, options) {
 async function runStructure(directory, options) {
   if (!directory) throw new Error('Pass a repository folder.');
   const json = options.includes('--json');
-  const unexpected = options.find(option => option !== '--json');
+  const full = options.includes('--full');
+  const unexpected = options.find(option => option !== '--json' && option !== '--full');
   if (unexpected) throw new Error('Unexpected structure option: ' + unexpected);
   const root = await fs.realpath(directory);
   if (!(await fs.stat(root)).isDirectory()) throw new Error('Select a repository directory.');
@@ -140,8 +141,8 @@ async function runStructure(directory, options) {
   process.once('SIGINT', cancel);
   process.once('SIGTERM', cancel);
   try {
-    const { stats, health } = await runNativeEngine(root, { signal: controller.signal, onProgress: status => process.stderr.write(status + '\n') });
-    if (json) print({ generator: GENERATOR, stats, health: health.score });
+    const { stats, health, update } = await runNativeEngine(root, { full, signal: controller.signal, onProgress: status => process.stderr.write(status + '\n') });
+    if (json) print({ generator: GENERATOR, stats, health: health.score, update });
     else process.stdout.write(`${GENERATOR}: ${stats.boxes} boxes, ${stats.files} files, ${stats.edges} edges, ` +
       `${stats.unresolvedCalls} unresolved calls, ${stats.ms} ms, Health ${health.score}\n`);
   } finally {
@@ -223,7 +224,7 @@ async function main(args) {
     process.stdout.write('architecture-assessment snapshot [folder] [--base ref] [--python path] [--codeboarding analysis.json | --revision sha [--parent sha]]\n' +
       'architecture-assessment intent <folder> --claims <file.json> [--python path]\n' +
       'architecture-assessment extract <folder> [--engine codex|claude] [--executable path] [--model m] [--docs a.md,b.md | --max-docs n (default 15)] [--per-document|--single-call] [--max-claims n (1..1000, default 400)] [--concurrency n (1..4, default 3)] [--timeout seconds (default 600)] [--output file] [--dry-run]\n' +
-      'architecture-assessment structure <folder> [--json]\n' +
+      'architecture-assessment structure <folder> [--json] [--full]\n' +
       'architecture-assessment health [folder] [--format markdown|json]\n' +
       'architecture-assessment model <repo> [--engine codex|claude] [--executable path] [--no-llm] [--dry-run]\n' +
       'architecture-assessment review [folder] [--base ref] [--format markdown|json] [--python path]\n' +

@@ -270,4 +270,4 @@ function clusterFiles(facts, reach, { min = 5, max = 9, leafMax = 12 } = {}) {
   return foldEmptyLeaves(frontier(all, adj, opts, cache).map((u) => node(u, adj, opts, cache)), hasCode);
 }
 
-module.exports = { clusterFiles, foldEmptyLeaves };
+module.exports = { clusterFiles, foldEmptyLeaves, buildWeights, clusterId };

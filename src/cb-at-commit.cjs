@@ -13,9 +13,10 @@ const CACHE_FILE = /^[a-f0-9]{64}\.json$/;
 const HEALTH_FILE = /^[a-f0-9]{64}\.health\.json$/;
 const inFlight = new Map();
 
-// The default runner: the same native engine as the workspace map, run on the materialized commit.
+// The default runner: the same native engine as the workspace map, run on the materialized commit. History frames
+// are always a full analysis, never an iterative update.
 function nativeRunner(temp, { signal, outputDir, onProgress, python }) {
-  return runNativeEngine(temp, { signal, outputDir, onProgress, python });
+  return runNativeEngine(temp, { signal, outputDir, onProgress, python, full: true });
 }
 
 // Keep staging and home paths out of messages that reach the UI.
