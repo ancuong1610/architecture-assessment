@@ -26,6 +26,8 @@ const { HEALTH_VERSION } = require('./engine/health.cjs');
 const ANALYSIS_PATH = '.codeboarding/analysis.json';
 const STATE_PATH = '.architecture-assessment/boxes-state.json';
 const UPDATE_DELAY_MS = 2000;
+// The source files the engine analyses; saving anything else cannot change the map.
+const ENGINE_SOURCE = /\.(?:py|[cm]?[jt]sx?)$/i;
 const MAX_MODEL_BYTES = 8 * 1024 * 1024;
 const DOCUMENT_SAMPLE_SIZE = 20;
 const SOURCE_HASH = /^[a-f0-9]{16}$/;
@@ -136,7 +138,8 @@ const engineNames = { claude: 'Claude', codex: 'Codex' };
 const digest = value => createHash('sha256').update(JSON.stringify(value) ?? '').digest('hex').slice(0, 16);
 
 function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOptions, initialComparison, globalState, workspaceState, runEngine,
-  storageDirectory, askAgent = defaultAskAgent, runNative = runNativeEngine, isVisible = () => true }) {
+  storageDirectory, askAgent = defaultAskAgent, runNative = runNativeEngine, isVisible = () => true,
+  isBusy = () => false, log = message => console.error(message) }) {
   let ready = false;
   let disposed = false;
   let revision = 0;
@@ -343,13 +346,14 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
   }
 
   // Update on save: only for the working tree's own map (never a comparison or an imported file), only while the tab is shown.
-  const updateWanted = () => !disposed && !comparison && !imported && !initialComparison && isVisible() &&
+  const updateWanted = () => !disposed && !comparison && !imported && !initialComparison && isVisible() && !isBusy() &&
     vscode.workspace.getConfiguration('architectureAssessment').get('updateOnSave', true) !== false;
 
   // Only a map Alpha's native engine wrote is refreshed here; a CodeBoarding file is never overwritten by a save.
   async function hasNativeMap() {
     const generator = source?.analysis?.metadata?.generator;
-    if (typeof generator === 'string') return generator.startsWith('alpha-native@');
+    if (source?.analysis) return typeof generator === 'string' && generator.startsWith('alpha-native@');
+    // No analysis loaded yet: a state file left by an earlier native run decides.
     return !!await localStat(root, STATE_PATH).catch(() => null);
   }
 
@@ -362,7 +366,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
 
   function scheduleUpdate() {
     if (!updateWanted()) return;
-    if (updateRunning || nativeRun) {
+    if (updateRunning) {
       updateQueued = true;
       return;
     }
@@ -372,10 +376,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
 
   async function runUpdate() {
     if (!updateWanted() || updateRunning) return;
-    if (nativeRun) {
-      updateQueued = true;
-      return;
-    }
+    if (nativeRun) return scheduleUpdate(); // the tab's own first run is still going: look again in 2 s
     updateRunning = true;
     try {
       if (!await hasNativeMap()) return;
@@ -386,13 +387,14 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
       const text = updateText(run?.update);
       if (text) post({ type: 'unified-update-status', text });
       schedule(true);
-    } catch {
+    } catch (error) {
       // A failed background update leaves the current map as it is.
+      if (!disposed && !nativeAbort.signal.aborted) log(`Map update after save failed. ${error?.message ?? error}`);
     } finally {
       updateRunning = false;
       if (updateQueued && !disposed) {
         updateQueued = false;
-        runUpdate();
+        scheduleUpdate();
       }
     }
   }
@@ -402,7 +404,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     const evidenceChanged = !head?.commit && (head?.workspaceVerified ?? !imported) && evidenceSourcePath(file);
     if (evidenceChanged && comparison) comparison.needsEvidence = true;
     if (evidenceChanged || hasClaims) schedule(false);
-    scheduleUpdate();
+    if (ENGINE_SOURCE.test(file)) scheduleUpdate();
   }
 
   async function reload(reveal = false) {

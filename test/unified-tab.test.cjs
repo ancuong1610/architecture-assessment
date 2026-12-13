@@ -1123,15 +1123,17 @@ test('working-tree head uses the live health.json', async t => {
 
 // Update on save: timers are faked; real file reads between steps are awaited with setImmediate.
 async function settle(check) {
-  for (let i = 0; i < 200 && !check(); i++) await new Promise(resolve => setImmediate(resolve));
+  for (const end = Date.now() + 2000; Date.now() < end && !check();) await new Promise(resolve => setImmediate(resolve));
 }
 
-async function saveFixture(t, runNative) {
+const nativeAnalysis = { ...analysis, metadata: { ...analysis.metadata, generator: 'alpha-native@x' } };
+
+async function saveFixture(t, runNative, extra = {}) {
   const calls = [];
-  const context = await fixture(t, undefined, undefined, undefined, {
+  const context = await fixture(t, undefined, undefined, undefined, { ...extra,
     runNative: async (root, options) => { calls.push(options); return runNative ? runNative(calls.length) : { update: { rebuilt: false, added: ['a'], changed: ['b'], deleted: [], kept: 4 } }; }
   });
-  await context.write(analysisPath, analysis);
+  await context.write(analysisPath, nativeAnalysis);
   await context.write('.architecture-assessment/boxes-state.json', '{}');
   await context.ready();
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -1183,7 +1185,7 @@ test('no update while the tab is hidden or the setting is off', async t => {
   let visible = false;
   const calls = [];
   const context = await fixture(t, undefined, undefined, undefined, { isVisible: () => visible, runNative: async (r, o) => { calls.push(o); } });
-  await context.write(analysisPath, analysis);
+  await context.write(analysisPath, nativeAnalysis);
   await context.write('.architecture-assessment/boxes-state.json', '{}');
   await context.ready();
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -1211,6 +1213,8 @@ test('a save during a run queues exactly one follow-up run', async t => {
   for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.length, 1);
   release();
+  for (let i = 0; i < 40; i++) await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(2000);
   await settle(() => calls.length > 1);
   for (let i = 0; i < 40; i++) await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.length, 2);
@@ -1237,4 +1241,118 @@ test('a CodeBoarding analysis is never overwritten on save', async t => {
   t.mock.timers.tick(5000);
   for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.length, 0);
+});
+
+test('an analysis without a generator counts as CodeBoarding even with a boxes-state file', async t => {
+  const calls = [];
+  const context = await fixture(t, undefined, undefined, undefined, { runNative: async (r, o) => { calls.push(o); } });
+  await context.write(analysisPath, analysis);
+  await context.write('.architecture-assessment/boxes-state.json', '{}');
+  await context.ready();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  context.tab.sourceChanged('src/a.js');
+  t.mock.timers.tick(5000);
+  for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 0);
+});
+
+test('a save during the initial run leaves no queued flag behind', async t => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const calls = [];
+  const holder = {};
+  const context = await fixture(t, undefined, undefined, undefined, { runNative: async (r, o) => {
+    calls.push(o);
+    if (calls.length === 1) {
+      await gate;
+      await holder.write(analysisPath, nativeAnalysis);
+      await holder.write('.architecture-assessment/boxes-state.json', '{}');
+    }
+  } });
+  holder.write = context.write;
+  const started = context.ready(); // no analysis yet: the tab's own native run starts and waits on the gate
+  await settle(() => calls.length);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  context.tab.sourceChanged('src/a.js');
+  release();
+  await started;
+  context.tab.sourceChanged('src/b.js');
+  t.mock.timers.tick(2000);
+  await settle(() => calls.length > 1);
+  for (let i = 0; i < 40; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 2);
+});
+
+test('a queued follow-up waits 2 s after the last save', async t => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const { tab, calls } = await saveFixture(t, n => n === 1 ? gate.then(() => ({})) : {});
+  tab.sourceChanged('src/a.js');
+  t.mock.timers.tick(2000);
+  await settle(() => calls.length);
+  tab.sourceChanged('src/b.js');
+  release();
+  for (let i = 0; i < 40; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 1);
+  t.mock.timers.tick(1900);
+  for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 1);
+  t.mock.timers.tick(100);
+  await settle(() => calls.length > 1);
+  assert.equal(calls.length, 2);
+});
+
+test('the map reloads after an update', async t => {
+  const { tab, messages } = await saveFixture(t);
+  const count = () => messages.filter(m => m.type === 'unified').length;
+  tab.sourceChanged('src/a.js');
+  // The save itself refreshes the evidence after 100 ms; let that settle so only the update's own reload is counted.
+  t.mock.timers.tick(100);
+  await settle(() => count() > 1);
+  const before = count();
+  t.mock.timers.tick(1900);
+  await settle(() => messages.some(m => m.type === 'unified-update-status'));
+  t.mock.timers.tick(100);
+  await settle(() => count() > before);
+  assert.ok(count() > before);
+});
+
+test('no save update while an explicit Analyze run is in progress', async t => {
+  let busy = true;
+  const { tab, calls } = await saveFixture(t, undefined, { isBusy: () => busy });
+  tab.sourceChanged('src/a.js');
+  t.mock.timers.tick(5000);
+  for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 0);
+  busy = false;
+  tab.sourceChanged('src/a.js');
+  t.mock.timers.tick(2000);
+  await settle(() => calls.length);
+  assert.equal(calls.length, 1);
+});
+
+test('only code files trigger an update on save', async t => {
+  const { tab, calls } = await saveFixture(t);
+  for (const file of ['README.md', 'package.json', 'package-lock.json', 'notes.txt']) tab.sourceChanged(file);
+  t.mock.timers.tick(5000);
+  for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 0);
+  for (const file of ['a.py', 'a.ts', 'a.tsx', 'a.jsx', 'a.mjs']) {
+    tab.sourceChanged(file);
+    t.mock.timers.tick(2000);
+    await settle(() => calls.length);
+    assert.equal(calls.length, 1, file);
+    calls.length = 0;
+  }
+});
+
+test('a failed background update is logged, not shown', async t => {
+  const logged = [];
+  const { tab, warnings } = await saveFixture(t, () => { throw new Error('python missing'); }, { log: line => logged.push(line) });
+  tab.sourceChanged('src/a.js');
+  t.mock.timers.tick(2000);
+  await settle(() => logged.length);
+  assert.equal(logged.length, 1);
+  assert.match(logged[0], /python missing/);
+  assert.deepEqual(warnings, []);
 });

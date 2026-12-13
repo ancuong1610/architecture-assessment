@@ -31,6 +31,14 @@ const selectionOwners = new Map();
 const systemBuilds = new Set();
 const ANALYZE_CODEBOARDING = 'architectureAssessment.analyzeCodeBoarding';
 const codeboardingRuns = new Map();
+let codeboardingOutput;
+function outputChannel(context) {
+  if (!codeboardingOutput) {
+    codeboardingOutput = vscode.window.createOutputChannel('Alpha Architecture: CodeBoarding');
+    context.subscriptions.push(codeboardingOutput);
+  }
+  return codeboardingOutput;
+}
 
 const unifiedTabs = new Map();
 
@@ -625,7 +633,8 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
   gitFocusWatcher?.onDidCreate(gitFocusChanged);
   gitFocusWatcher?.onDidChange(gitFocusChanged);
   const unifiedTab = unified ? createUnifiedTab({ vscode, root, post: message => panel.webview.postMessage(message),
-    engineOptions, initialComparison, isVisible: () => panel.visible, globalState: context.globalState, workspaceState: context.workspaceState,
+    engineOptions, initialComparison, isVisible: () => panel.visible, isBusy: () => codeboardingRuns.has(root),
+    log: line => outputChannel(context).appendLine(`[${path.basename(root)}] ${line}`), globalState: context.globalState, workspaceState: context.workspaceState,
     storageDirectory: context.globalStorageUri?.fsPath,
     onTourSeen: () => Promise.allSettled([...unifiedTabs.keys()].map(tab => tab.notifyTourSeen())),
     onAnalyze: () => vscode.commands.executeCommand(ANALYZE_CODEBOARDING, folder) }) : undefined;
@@ -999,14 +1008,7 @@ function activateFull(context) {
     entry.show();
     context.subscriptions.push(entry);
   }
-  let codeboardingOutput;
-  function output() {
-    if (!codeboardingOutput) {
-      codeboardingOutput = vscode.window.createOutputChannel('Alpha Architecture: CodeBoarding');
-      context.subscriptions.push(codeboardingOutput);
-    }
-    return codeboardingOutput;
-  }
+  const output = () => outputChannel(context);
   startAgentLink(context);
   context.subscriptions.push(
     { dispose() { for (const controller of codeboardingRuns.values()) controller.abort(); } },
