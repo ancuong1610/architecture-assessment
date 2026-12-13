@@ -404,8 +404,21 @@ class Inspector(ast.NodeVisitor):
                                 router=router, prefix=option(node, "prefix", ""))
         self.generic_visit(node)
 
+def reference_names(tree):
+    # Names only, for a file past the fact budget: identifiers, attribute names and name-like strings.
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            names.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            names.add(node.attr)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and len(node.value) <= 200 and node.value.isidentifier():
+            names.add(node.value)
+    return sorted(names)
+
 rows = []
 for file, encoded in json.load(sys.stdin):
+    tree = None
     try:
         tree = ast.parse(base64.b64decode(encoded), filename=file)
         inspector = Inspector(tree)
@@ -446,7 +459,12 @@ for file, encoded in json.load(sys.stdin):
     except (SyntaxError, ValueError, RecursionError):
         rows.append(dict(file=file, error=True))
     except OverflowError:
-        rows.append(dict(file=file, error=True, truncated=True))
+        row = dict(file=file, error=True, truncated=True)
+        try:
+            row["names"] = reference_names(tree)
+        except RecursionError:
+            pass
+        rows.append(row)
 json.dump(rows, sys.stdout)
 `;
 
@@ -1578,6 +1596,8 @@ async function augment(directory, input, pythonOptions = {}) {
   const references = [];
   const defaultExports = [];
   for (const fact of pythonFacts) {
+    // A file past the fact budget has no facts, but its names still count as references (tests use the code).
+    if (fact.error && Array.isArray(fact.names)) references.push({ file: fact.file, names: fact.names, decorated: [] });
     if (fact.error) continue;
     const isInit = /(?:^|\/)__init__\.py$/.test(fact.file);
     const used = new Set(fact.used);

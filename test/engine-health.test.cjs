@@ -384,3 +384,15 @@ test('H3: identifiers in files outside the map (tests, docs) and string literals
   }
   assert.ok(flagged.includes('lib/core.py:Box.truly_unused') && flagged.includes('web/api.ts:trulyUnused'), flagged.join(','));
 });
+
+test('H3: a file over the Python fact budget still lends its names as references', async () => {
+  const calls = Array.from({ length: 16000 }, (_, i) => `    box.helper_${i % 7}()\n`).join('');
+  const flagged = await realHealth({
+    'lib/__init__.py': '',
+    'lib/core.py': 'class Box:\n    def bump_version(self):\n        return 1\n\n    def truly_unused(self):\n        return 3\n',
+    'lib/use.py': 'from lib.core import Box\n\nBox()\n',
+    'tests/test_big.py': `from lib.core import Box\n\ndef test_many():\n    box = Box()\n${calls}    box.bump_version()\n`
+  });
+  assert.ok(!flagged.includes('lib/core.py:Box.bump_version'), flagged.join(','));
+  assert.ok(flagged.includes('lib/core.py:Box.truly_unused'), flagged.join(','));
+});
