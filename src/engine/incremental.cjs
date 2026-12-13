@@ -28,9 +28,32 @@ function codeFilesOf(facts) {
   return code;
 }
 
+const MAX_STATE_DEPTH = 32;
+const plain = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+const isText = value => typeof value === 'string';
+
+// A state is used only when every entry has the shape this engine writes and no parent chain is deeper than
+// MAX_STATE_DEPTH (or loops), so a damaged file can neither throw nor recurse without end. Anything else: a full run.
 function validState(state) {
-  return Boolean(state && typeof state === 'object' && state.version === 1 && typeof state.generator === 'string'
-    && state.files && typeof state.files === 'object' && state.boxes && typeof state.boxes === 'object');
+  if (!plain(state) || state.version !== 1 || !isText(state.generator) || !plain(state.files) || !plain(state.boxes)) return false;
+  for (const entry of Object.values(state.files)) if (!plain(entry) || !isText(entry.hash) || !isText(entry.box)) return false;
+  for (const box of Object.values(state.boxes)) {
+    if (!plain(box) || !Array.isArray(box.files) || !box.files.every(isText) || !(box.parent == null || isText(box.parent))) return false;
+  }
+  const depth = new Map();
+  for (const start of Object.keys(state.boxes)) {
+    const chain = [];
+    let id = start;
+    while (id != null && !depth.has(id) && Object.hasOwn(state.boxes, id)) {
+      chain.push(id);
+      if (chain.length > MAX_STATE_DEPTH) return false;
+      id = state.boxes[id].parent;
+    }
+    let level = id != null && depth.has(id) ? depth.get(id) : 0;
+    for (const node of chain.reverse()) depth.set(node, ++level);
+    if (level > MAX_STATE_DEPTH) return false;
+  }
+  return true;
 }
 
 function detectChanges(hashes, state) {
@@ -125,8 +148,7 @@ function previousTree(state) {
   }
   // A parent loop in a damaged state leaves boxes out of reach: such a state is not used.
   let reached = 0;
-  const count = list => { for (const n of list) { reached++; count(n.children); } };
-  count(roots);
+  for (const stack = [...roots]; stack.length;) { reached++; stack.push(...stack.pop().children); }
   return reached === nodes.size ? { nodes, roots } : null;
 }
 
@@ -141,7 +163,9 @@ function newTopBox(files, facts, reach) {
   return sub.length === 1 ? sub[0] : { id: clusterId(files), files, children: sub };
 }
 
-function placeIncrementally(facts, reach, previousState, { codeFiles = codeFilesOf(facts), generator, full = false } = {}) {
+// `seedBoxes` (id -> {files, name, ...}) stands in for the state's boxes when there is no usable state, so a map
+// written before boxes-state.json existed keeps its box names by the same Jaccard rule.
+function placeIncrementally(facts, reach, previousState, { codeFiles = codeFilesOf(facts), generator, full = false, seedBoxes } = {}) {
   const hashes = fileHashes(facts);
   const none = { added: [], changed: [], deleted: [] }; // no usable previous map: nothing to compare with
   const hasCode = f => codeFiles.has(f);
@@ -151,8 +175,9 @@ function placeIncrementally(facts, reach, previousState, { codeFiles = codeFiles
     return { clusters, kept, rebuilt: true, reason, changed };
   };
   if (full) return rebuild('full rebuild requested', none);
-  if (!validState(previousState)) return rebuild('no previous map', none);
-  if (generator && previousState.generator !== generator) return rebuild('engine updated', none);
+  // Only an explicit full run drops stored names; every other rebuild keeps boxes that barely moved.
+  if (!validState(previousState)) return rebuild('no previous map', none, plain(seedBoxes) ? seedBoxes : undefined);
+  if (generator && previousState.generator !== generator) return rebuild('engine updated', none, previousState.boxes);
 
   const changes = detectChanges(hashes, previousState);
   // The share counts code files. Whether a deleted file held code is not known, so every deleted file counts.
@@ -163,7 +188,7 @@ function placeIncrementally(facts, reach, previousState, { codeFiles = codeFiles
   if (!total || touched > REBUILD_SHARE * total) return rebuild('many files changed', changes, previousState.boxes);
 
   const tree = previousTree(previousState);
-  if (!tree) return rebuild('no previous map', none);
+  if (!tree) return rebuild('no previous map', none, previousState.boxes);
   const { nodes, roots } = tree;
   const isLeaf = id => nodes.get(id)?.children.length === 0;
   const changedSet = new Set(changes.changed);
@@ -252,4 +277,4 @@ function placeIncrementally(facts, reach, previousState, { codeFiles = codeFiles
   return { clusters, kept, rebuilt: false, changed: changes };
 }
 
-module.exports = { placeIncrementally, fileHashes };
+module.exports = { placeIncrementally, fileHashes, validState };

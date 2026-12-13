@@ -246,10 +246,10 @@ test('a state file over 8 MB is not read: the map is rebuilt', async () => {
   const state = await readState(root);
   state.padding = 'x'.repeat(8 * 1024 * 1024);
   await fs.writeFile(stateFile(root), JSON.stringify(state));
-  const { update, analysis } = await runNativeEngine(root);
+  const { update } = await runNativeEngine(root);
   assert.equal(update.rebuilt, true);
   assert.equal(update.reason, 'no previous map');
-  assert.ok(boxes(analysis).every(b => !b.name.startsWith('Part ')));
+  assert.ok(!(await readState(root)).padding, 'the oversized state was replaced');
 });
 
 test('a full run with a namer names every box even when a state file exists', async () => {
@@ -359,10 +359,58 @@ test('generator change rebuilds with reason "engine updated"', async () => {
   const state = await readState(root);
   state.generator = 'alpha-native@0.0.0';
   await fs.writeFile(stateFile(root), JSON.stringify(state));
+  const first = boxes(JSON.parse(await fs.readFile(path.join(root, '.codeboarding', 'analysis.json'), 'utf8')));
   const { update, analysis } = await runNativeEngine(root);
   assert.equal(update.rebuilt, true);
   assert.equal(update.reason, 'engine updated');
-  assert.ok(boxes(analysis).every(b => !b.name.startsWith('Part ')), 'old names are not carried over');
+  assert.deepEqual(boxes(analysis), first, 'AI names survive an engine update');
+  assert.equal(update.kept, first.length);
+  assert.equal(analysis.metadata.naming, 'ai:test');
+});
+
+test('no state file beside a native analysis.json: the rebuild keeps its box names (map from before this state existed)', async () => {
+  const root = await fixture();
+  const first = await runNativeEngine(root, { naming: aiNaming });
+  await fs.rm(stateFile(root));
+  const { update, analysis } = await runNativeEngine(root);
+  assert.equal(update.reason, 'no previous map');
+  assert.deepEqual(boxes(analysis), boxes(first.analysis));
+  assert.equal(update.kept, boxes(first.analysis).length);
+  assert.equal(analysis.metadata.naming, 'ai:test');
+  assert.ok(Object.values((await readState(root)).boxes).every(b => b.naming === 'ai:test'));
+});
+
+test('no state file beside a CodeBoarding analysis.json: nothing is taken from it', async () => {
+  const root = await fixture();
+  const first = await runNativeEngine(root, { naming: aiNaming });
+  await fs.rm(stateFile(root));
+  const foreign = { ...first.analysis, metadata: { ...first.analysis.metadata, generator: 'codeboarding@1' } };
+  await fs.writeFile(path.join(root, '.codeboarding', 'analysis.json'), JSON.stringify(foreign));
+  const { update, analysis } = await runNativeEngine(root);
+  assert.equal(update.reason, 'no previous map');
+  assert.equal(update.kept, 0);
+  assert.ok(boxes(analysis).every(b => !b.name.startsWith('Part ')));
+});
+
+test('a state file of the wrong shape or with a very deep parent chain is not used: a full run, no throw', async () => {
+  const root = await fixture();
+  await runNativeEngine(root);
+  const good = await readState(root);
+  const shapes = [
+    { ...good, boxes: { x: { files: 'app/alpha/m0.py', parent: null } } },
+    { ...good, files: { 'app/alpha/m0.py': { hash: 5, box: [] } } },
+    { ...good, boxes: [] },
+    { ...good, boxes: { ...good.boxes, y: { files: [1, 2], parent: 7 } } }
+  ];
+  const chain = {};
+  for (let i = 0; i < 20000; i++) chain[`b${i}`] = { files: [], parent: i ? `b${i - 1}` : null };
+  shapes.push({ ...good, boxes: { ...good.boxes, ...chain } });
+  for (const shape of shapes) {
+    await fs.writeFile(stateFile(root), JSON.stringify(shape));
+    const { update } = await runNativeEngine(root);
+    assert.equal(update.rebuilt, true, JSON.stringify(shape).slice(0, 80));
+    assert.equal(update.reason, 'no previous map');
+  }
 });
 
 test('--full ignores the state', async () => {

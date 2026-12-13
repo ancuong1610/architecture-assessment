@@ -7,7 +7,7 @@ const { constants: fsConstants } = require('node:fs');
 const path = require('node:path');
 const { collectFacts, symbolKey } = require('./facts.cjs');
 const { findEntries, tracePaths } = require('./entries.cjs');
-const { placeIncrementally, fileHashes } = require('./incremental.cjs');
+const { placeIncrementally, fileHashes, validState } = require('./incremental.cjs');
 const { buildRelations } = require('./relations.cjs');
 const { nameClusters, cleanBoxName } = require('./names.cjs');
 const { parseAnalysis } = require('../cb-analysis.cjs');
@@ -190,22 +190,56 @@ function headCommit(root, signal) {
 const STATE_FILE = 'boxes-state.json';
 
 const STATE_MAX_BYTES = 8 * 1024 * 1024;
+const ANALYSIS_MAX_BYTES = 64 * 1024 * 1024;
 
-// The previous run's boxes, or null when there is none, it cannot be read or it is over 8 MB. A symlinked folder
-// or file is not followed.
-async function readState(dir) {
+// Parsed JSON of a file in `dir`, or null when there is none, it cannot be read or it is over `maxBytes`.
+// A symlinked folder or file is not followed.
+async function readJsonIn(dir, name, maxBytes) {
   let handle;
   try {
     if (!(await fs.lstat(dir)).isDirectory()) return null;
-    handle = await fs.open(path.join(dir, STATE_FILE), fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    handle = await fs.open(path.join(dir, name), fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
     const stat = await handle.stat();
-    if (!stat.isFile() || stat.size > STATE_MAX_BYTES) return null;
+    if (!stat.isFile() || stat.size > maxBytes) return null;
     return JSON.parse(await handle.readFile('utf8'));
   } catch {
     return null;
   } finally {
     await handle?.close();
   }
+}
+
+// The previous run's boxes, or null when there is none, it cannot be read or it is over 8 MB.
+const readState = dir => readJsonIn(dir, STATE_FILE, STATE_MAX_BYTES);
+
+// Boxes of a native analysis.json written without a state file (before the state existed): id, files, name,
+// description and the map's naming source, in the state's shape. Null for a missing or non-native analysis.
+async function seedBoxes(dir) {
+  const analysis = await readJsonIn(dir, 'analysis.json', ANALYSIS_MAX_BYTES);
+  const generator = analysis?.metadata?.generator;
+  if (typeof generator !== 'string' || !generator.startsWith('alpha-native@')) return null;
+  const fileOf = new Map();
+  for (const [file, entry] of Object.entries(analysis.files && typeof analysis.files === 'object' ? analysis.files : {})) {
+    for (const row of Object.values(entry?.methods && typeof entry.methods === 'object' ? entry.methods : {})) {
+      if (Array.isArray(row) && typeof row[4] === 'string') fileOf.set(row[4], file);
+    }
+  }
+  const naming = typeof analysis.metadata.naming === 'string' && analysis.metadata.naming ? analysis.metadata.naming : 'local';
+  const boxes = {};
+  const visit = (list, depth) => {
+    if (!Array.isArray(list) || depth > 32) return [];
+    const all = [];
+    for (const c of list) {
+      if (!c || typeof c.component_id !== 'string') continue;
+      const own = Array.isArray(c.file_methods) ? c.file_methods.map(id => fileOf.get(id)).filter(Boolean) : [];
+      const files = [...new Set([...own, ...visit(c.components, depth + 1)])].sort(byName);
+      boxes[c.component_id] = { files, name: c.name, description: c.description, naming };
+      all.push(...files);
+    }
+    return all;
+  };
+  visit(analysis.components, 0);
+  return boxes;
 }
 
 // Kept boxes take their stored name, description and naming source over the fresh local ones.
@@ -263,14 +297,17 @@ async function runNativeEngine(root, { signal, onProgress, python, outputDir, na
   const dir = outputDir ? path.resolve(outputDir) : path.join(root, '.codeboarding');
   const flowsDir = outputDir ? dir : path.join(root, '.architecture-assessment');
   step('Grouping into boxes');
-  const previous = full ? null : await readState(flowsDir);
-  const placed = placeIncrementally(facts, reach, previous, { generator: GENERATOR, full });
+  const stored = full ? null : await readState(flowsDir);
+  const previous = validState(stored) ? stored : null;
+  // No usable state: a native analysis.json from before the state existed still gives its box names.
+  const seeded = full || previous ? undefined : await seedBoxes(dir);
+  const placed = placeIncrementally(facts, reach, previous, { generator: GENERATOR, full, seedBoxes: seeded ?? undefined });
   const { clusters, kept } = placed;
   guard();
   step('Linking boxes');
   const relations = buildRelations(facts, clusters);
   const names = nameClusters(facts, clusters, entries);
-  const boxNaming = keepNames(names, kept, previous?.boxes);
+  const boxNaming = keepNames(names, kept, previous?.boxes ?? seeded);
   const warnings = [];
   // Only boxes that are new on this run go to the namer; kept boxes keep their stored names.
   const levels = naming ? levelsOf(clusters, names, entries, relations) : [];
