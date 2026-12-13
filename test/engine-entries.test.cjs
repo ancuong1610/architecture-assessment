@@ -169,16 +169,16 @@ test('library without other entries: public API from re-exports becomes api entr
   assert.ok(p.steps.some(s => s.file === 'src/lib/ctx.py'));
 });
 
-test('api entries: a literal __all__ (already export entries) wins over re-exports', async () => {
+test('api entries: a literal __all__ wins over re-exports and replaces export entries', async () => {
   const root = tempRepo({
     ...LIB,
     'src/lib/__init__.py': LIB['src/lib/__init__.py'] + 'from .ctx import Context\n__all__ = ["make", "Context"]\n'
   });
   const entries = await findEntries(await collectFacts(root));
   const api = entries.filter(e => e.kind === 'api');
-  // __all__ names are already export entries: api entries neither duplicate them nor add the other re-exports.
-  assert.deepEqual(api, []);
-  assert.deepEqual(entries.filter(e => e.kind === 'export').map(e => e.name).sort(), ['Context', 'make']);
+  // __all__ names become api entries and replace their export entries (no duplicates).
+  assert.deepEqual(api.map(e => e.name).sort(), ['Context', 'make']);
+  assert.equal(entries.filter(e => e.kind === 'export').length, 0);
 });
 
 test('api entries are skipped when another entry lies inside the package, and never replace entries', async () => {
@@ -217,4 +217,14 @@ test('api entries: a class without main/__call__/invoke/run is itself the entry'
   const root = tempRepo({ 'p/__init__.py': 'from .m import Box as Box\n', 'p/m.py': 'class Box:\n    def put(self):\n        return 1\n' });
   const api = (await findEntries(await collectFacts(root))).filter(e => e.kind === 'api');
   assert.deepEqual(api.map(e => [e.name, e.line]), [['Box', 1]]);
+});
+
+test('JS barrel: export * from a relative file adds that file\'s direct exports', async () => {
+  const root = gitRepo({
+    'package.json': '{"name":"b","main":"src/index.js"}',
+    'src/index.js': 'export * from "./a.js";\nexport function top() { return 1; }\n',
+    'src/a.js': 'export function fromA() { return 1; }\nexport class KlassA {}\n'
+  });
+  const api = (await findEntries(await collectFacts(root))).filter(e => e.kind === 'api');
+  assert.deepEqual(api.map(e => e.name).sort(), ['KlassA', 'fromA', 'top']);
 });

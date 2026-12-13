@@ -200,7 +200,9 @@ async function findEntries(facts) {
     }
   }
 
-  entries.push(...await apiEntries(facts, index, cache, entries));
+  const api = await apiEntries(facts, index, cache, entries);
+  entries.push(...api.out);
+  for (let i = entries.length - 1; i >= 0; i--) if (entries[i].kind === 'export' && api.replaced.has(entries[i].symbol)) entries.splice(i, 1);
   const seen = new Set();
   return entries.filter(e => !seen.has(e.id) && seen.add(e.id));
 }
@@ -208,6 +210,7 @@ async function findEntries(facts) {
 // --- library public API ---------------------------------------------------------
 
 const API_CAP = 40;
+const DIRECT_EXPORT = /^export\s+(?:default\s+)?(?:async\s+)?(?:function\*?|class|const|let|var)\s+([A-Za-z_$][\w$]*)/gm;
 const API_METHODS = ['main', '__call__', 'invoke', 'run'];
 const JS_RESOLVE = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '/index.ts', '/index.js'];
 
@@ -266,7 +269,6 @@ async function apiEntries(facts, index, cache, entries) {
   const weight = callWeights(facts);
   const candidates = []; // { key (package), name, symbol }
   const inside = dir => entries.some(e => e.kind !== 'export' && (e.file.startsWith(dir) || facts.symbols.get(e.symbol)?.file.startsWith(dir)));
-  const taken = new Set(entries.filter(e => e.kind === 'export').map(e => e.symbol));
 
   // Python: a top-level package is a directory with __init__.py whose parent has none.
   for (const file of [...facts.files.keys()].sort(byName)) {
@@ -310,7 +312,13 @@ async function apiEntries(facts, index, cache, entries) {
       if (!main) continue;
       const lines = (await readLines(facts, cache, main)).join('\n');
       const names = [];
-      for (const m of lines.matchAll(/^export\s+(?:default\s+)?(?:async\s+)?(?:function\*?|class|const|let|var)\s+([A-Za-z_$][\w$]*)/gm)) names.push({ name: m[1], file: main });
+      for (const m of lines.matchAll(DIRECT_EXPORT)) names.push({ name: m[1], file: main });
+      for (const m of lines.matchAll(/^export\s*\*\s*from\s*['"](\.[^'"]*)['"]/gm)) {
+        const from = fileOf(main, m[1]);
+        if (!from) continue;
+        const inner = (await readLines(facts, cache, from)).join('\n');
+        for (const x of inner.matchAll(DIRECT_EXPORT)) names.push({ name: x[1], file: from });
+      }
       for (const m of lines.matchAll(/^export\s*\{([^}]*)\}(?:\s*from\s*['"]([^'"]+)['"])?/gm)) {
         const from = m[2]?.startsWith('.') ? fileOf(main, m[2]) : m[2] ? null : main;
         if (!from) continue;
@@ -327,16 +335,19 @@ async function apiEntries(facts, index, cache, entries) {
   }
 
   const out = [];
+  const replaced = new Set(); // symbols whose export entry an api entry supersedes
   const byPackage = new Map();
   for (const c of candidates) {
     if (!byPackage.has(c.key)) byPackage.set(c.key, new Map());
     if (!byPackage.get(c.key).has(c.symbol.id)) byPackage.get(c.key).set(c.symbol.id, c);
   }
   for (const key of [...byPackage.keys()].sort(byName)) {
-    const ranked = [...byPackage.get(key).values()].filter(c => !taken.has(c.symbol.id))
+    const ranked = [...byPackage.get(key).values()]
       .sort((a, b) => (weight.get(b.symbol.id) ?? 0) - (weight.get(a.symbol.id) ?? 0) || byName(a.name, b.name));
     let count = 0;
     for (const c of ranked) {
+      if (count >= API_CAP) break;
+      replaced.add(c.symbol.id);
       for (const t of apiTargets(facts, c.symbol)) {
         if (count >= API_CAP) break;
         count++;
@@ -345,7 +356,7 @@ async function apiEntries(facts, index, cache, entries) {
       }
     }
   }
-  return out;
+  return { out, replaced };
 }
 
 // --- call paths ---------------------------------------------------------------
