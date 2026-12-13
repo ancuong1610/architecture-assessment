@@ -407,3 +407,21 @@ test("python: __all__ extended by +=, + and .extend counts as using the listed n
   const unused = await unusedOf(t, { "a.py": "from m import a, b, c, d, e\n__all__ = ['a'] + ['b']\n__all__ += ['c']\n__all__.extend(['d'])\n" });
   assert.deepEqual(unused.map(u => u.name), ["e"]);
 });
+
+test("python: a string annotation in one file does not break later files or return annotations", async t => {
+  const system = "/usr/bin/python3";
+  if (!require("node:fs").existsSync(system)) return t.skip("no system python3");
+  const root = await fixture(t, {
+    "a.py": "def f(x: \"Y\") -> int:\n    return 1\n\ndef g() -> str:\n    return ''\n",
+    "b.py": "def h() -> int:\n    return 2\n",
+    "c.py": "def k(z: \"Q\") -> int:\n    return 3\n",
+  });
+  const graph = await augment(root, await analyze(root), { python: system });
+  const labels = graph.nodes.filter(n => n.kind === "function").map(n => n.label).sort();
+  assert.deepEqual(labels, ["f", "g", "h", "k"]);
+  assert.equal(graph.coverage.pythonFiles, 3);
+  assert.ok(!graph.warnings.some(w => /did not finish|not analysed/i.test(w)), graph.warnings.join("|"));
+  const facts = await require("../src/engine/facts.cjs").collectFacts(root, { python: system });
+  assert.deepEqual([...facts.files.keys()].sort(), ["a.py", "b.py", "c.py"]);
+  assert.ok(!facts.notAnalysed.some(n => /^not analysed/.test(n.reason)));
+});

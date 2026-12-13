@@ -433,9 +433,9 @@ for file, encoded in json.load(sys.stdin):
                   and node.func.attr in ("extend", "append")):
                 used.update(item for arg in node.args for item in strings(arg))
         for annotation in annotations:
-            for text in strings(annotation):
+            for annotation_text in strings(annotation):
                 try:
-                    used.update(item.id for item in ast.walk(ast.parse(text.strip(), mode="eval")) if isinstance(item, ast.Name))
+                    used.update(item.id for item in ast.walk(ast.parse(annotation_text.strip(), mode="eval")) if isinstance(item, ast.Name))
                 except (SyntaxError, ValueError, RecursionError):
                     pass
         rows.append(dict(file=file, used=sorted(used), **inspector.output))
