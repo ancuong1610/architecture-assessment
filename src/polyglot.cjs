@@ -1302,15 +1302,44 @@ function scriptImportedNames(file, text) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const out = [];
   for (const node of source.statements) {
+    if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
+      // A barrel re-export takes the named symbols (or all of them with `export *`) from the other file.
+      const at = source.getLineAndCharacterOfPosition(node.moduleSpecifier.getStart(source)).line + 1;
+      if (node.exportClause && ts.isNamedExports(node.exportClause)) {
+        for (const item of node.exportClause.elements) out.push({ file, line: at, name: item.propertyName?.text ?? item.name.text });
+      } else if (!node.exportClause) out.push({ file, line: at, name: "*" });
+      continue;
+    }
     if (!ts.isImportDeclaration(node) || !ts.isStringLiteralLike(node.moduleSpecifier) || !node.importClause) continue;
     const line = source.getLineAndCharacterOfPosition(node.moduleSpecifier.getStart(source)).line + 1;
     const clause = node.importClause;
-    if (clause.name) out.push({ file, line, name: clause.name.text });
+    if (clause.name) out.push({ file, line, name: "default" });
     if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
       for (const item of clause.namedBindings.elements) out.push({ file, line, name: item.propertyName?.text ?? item.name.text });
     }
   }
   return out;
+}
+
+// Identifiers a script file reads (anything but a declaration's own name or a property name), and the name
+// its default export carries when it has one. Names only, no source text.
+function scriptReferences(file, text) {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const names = new Set();
+  let defaultExport = null;
+  const declares = (parent, node) => parent.name === node && (ts.isFunctionDeclaration(parent) || ts.isClassDeclaration(parent) ||
+    ts.isVariableDeclaration(parent) || ts.isMethodDeclaration(parent) || ts.isPropertyDeclaration(parent) || ts.isParameter(parent));
+  const walk = node => {
+    if (ts.isImportDeclaration(node)) return;
+    if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name &&
+      node.modifiers?.some(m => m.kind === ts.SyntaxKind.DefaultKeyword)) defaultExport = node.name.text;
+    if (ts.isExportAssignment(node) && !node.isExportEquals && ts.isIdentifier(node.expression)) defaultExport = node.expression.text;
+    if (ts.isIdentifier(node) && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) &&
+      !declares(node.parent, node)) names.add(node.text);
+    ts.forEachChild(node, walk);
+  };
+  walk(source);
+  return { names: [...names].sort(), defaultExport };
 }
 
 function normalizeRoute(route) {
@@ -1529,6 +1558,8 @@ async function augment(directory, input, pythonOptions = {}) {
 
   const unusedImports = [];
   const importedNames = [];
+  const references = [];
+  const defaultExports = [];
   for (const fact of pythonFacts) {
     if (fact.error || /(?:^|\/)__init__\.py$/.test(fact.file)) continue;
     const used = new Set(fact.used);
@@ -1537,6 +1568,7 @@ async function augment(directory, input, pythonOptions = {}) {
       const module = ".".repeat(entry.level ?? 0) + (entry.module ?? "");
       unusedImports.push({ file: fact.file, line: entry.line, name: entry.alias, module });
     }
+    references.push({ file: fact.file, names: [...fact.used].sort() });
     for (const entry of fact.imports) {
       if (entry.name && entry.name !== "*") importedNames.push({ file: fact.file, line: entry.line, name: entry.name });
     }
@@ -1549,7 +1581,12 @@ async function augment(directory, input, pythonOptions = {}) {
     scriptBytes += text.length;
     unusedImports.push(...unusedScriptImports(node.file, text.toString("utf8")));
     importedNames.push(...scriptImportedNames(node.file, text.toString("utf8")));
+    const refs = scriptReferences(node.file, text.toString("utf8"));
+    references.push({ file: node.file, names: refs.names });
+    if (refs.defaultExport) defaultExports.push({ file: node.file, name: refs.defaultExport });
   }
+  graph.references = references;
+  graph.defaultExports = defaultExports;
   graph.importedNames = importedNames.sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line);
   graph.unusedImports = unusedImports.sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line);
 

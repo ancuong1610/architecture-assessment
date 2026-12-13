@@ -194,7 +194,7 @@ test('importedNames: names each import statement takes, matched to the resolved 
   const facts = await collectFacts(dir);
   const got = facts.importedNames.map((n) => `${n.fromFile}>${n.toFile}:${n.name}`).sort();
   assert.ok(got.includes('app/root.tsx>app/comp.tsx:Widget'), got.join('\n'));
-  assert.ok(got.includes('app/root.tsx>app/comp.tsx:Home'), got.join('\n'));
+  assert.ok(got.includes('app/root.tsx>app/comp.tsx:default'), got.join('\n'));
   assert.ok(got.includes('app/main.py>app/util.py:helper'), got.join('\n'));
   assert.ok(!got.some((g) => g.endsWith(':Spare')));
 });

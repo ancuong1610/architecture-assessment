@@ -23,7 +23,9 @@ function synth({ files, fns = [], calls = [], imports = [], unusedImports = [], 
   return {
     facts: { files: f, symbols, notAnalysed, unusedImports,
       calls: calls.map(([ff, fn, tf, tn, line = 1]) => ({ from: id(ff, fn), to: id(tf, tn), file: ff, line })),
-      imports: imports.map(([fromFile, toFile, line = 1]) => ({ fromFile, toFile, line })) },
+      // every file counts as imported by some outside file, so only the symbol rules decide
+      imports: [...imports.map(([fromFile, toFile, line = 1]) => ({ fromFile, toFile, line })),
+        ...Object.keys(files).map((toFile) => ({ fromFile: '~outside', toFile, line: 1 }))] },
     id
   };
 }
@@ -218,4 +220,57 @@ test('H3 with the real extractor: a symbol imported by name in another file is u
   assert.ok(!flagged.includes('app/util.py:helper'), flagged.join(','));
   assert.ok(flagged.includes('app/comp.tsx:Spare'), flagged.join(','));
   assert.ok(flagged.includes('app/util.py:spare'), flagged.join(','));
+});
+
+async function realHealth(files) {
+  const { collectFacts } = require('../src/engine/facts.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-health-rule-'));
+  for (const [name, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+    fs.writeFileSync(path.join(dir, name), text);
+  }
+  const r = computeHealth(await collectFacts(dir), [], [], DEFAULTS);
+  return Object.values(r.files).flatMap((f) => f.findings).filter((x) => x.check === 'H3').map((x) => `${x.file}:${x.symbol}`).sort();
+}
+
+test('H3 rule 1: a file nobody imports is loaded by convention, its symbols are not flagged', async () => {
+  const flagged = await realHealth({
+    'app/routes/page.tsx': 'export default function Page() { return null; }\nexport function meta() { return []; }\n',
+    'app/lib.ts': 'export function used() { return 1; }\n',
+    'app/entry.ts': 'import { used } from "./lib";\nexport const x = used();\n',
+    'cli/run.py': 'def go():\n    return 1\n'
+  });
+  assert.deepEqual(flagged, []);
+});
+
+test('H3 rule 2: a same-file reference (JSX, object value, Python name) counts as use', async () => {
+  const flagged = await realHealth({
+    'app/comp.tsx': 'function Helper() { return null; }\nfunction Tag() { return null; }\nfunction Gone() { return null; }\nexport const routes = { Component: Helper };\nexport const view = () => <Tag />;\n',
+    'app/root.tsx': 'import { routes } from "./comp";\nexport const r = routes;\n',
+    'pkg/util.py': 'def helper():\n    return 1\n\ndef gone():\n    return 2\n\nREF = [helper]\n',
+    'pkg/main.py': 'from pkg.util import REF\n\nprint(REF)\n'
+  });
+  assert.ok(!flagged.includes('app/comp.tsx:Helper') && !flagged.includes('app/comp.tsx:Tag'), flagged.join(','));
+  assert.ok(!flagged.includes('pkg/util.py:helper'), flagged.join(','));
+  assert.ok(flagged.includes('app/comp.tsx:Gone') && flagged.includes('pkg/util.py:gone'), flagged.join(','));
+});
+
+test('H3 rule 3: a default import resolves to the default export whatever its local name', async () => {
+  const flagged = await realHealth({
+    'app/comp.tsx': 'export default function Page() { return null; }\nexport function Other() { return null; }\n',
+    'app/root.tsx': 'import Anything from "./comp";\nexport const r = Anything;\n'
+  });
+  assert.ok(!flagged.includes('app/comp.tsx:Page'), flagged.join(','));
+  assert.ok(flagged.includes('app/comp.tsx:Other'), flagged.join(','));
+});
+
+test('H3: a barrel re-export (`export { X } from`, `export *`) counts as an import of the name', async () => {
+  const flagged = await realHealth({
+    'lib/a.ts': 'export function named() { return 1; }\nexport function other() { return 2; }\n',
+    'lib/b.ts': 'export function viaStar() { return 1; }\n',
+    'lib/index.ts': 'export { named } from "./a";\nexport * from "./b";\n',
+    'app/use.ts': 'import { named, viaStar } from "../lib/index";\nexport const v = [named, viaStar];\n'
+  });
+  assert.ok(!flagged.includes('lib/a.ts:named') && !flagged.includes('lib/b.ts:viaStar'), flagged.join(','));
+  assert.ok(flagged.includes('lib/a.ts:other'), flagged.join(','));
 });

@@ -148,7 +148,7 @@ async function collectFacts(root, { signal, python } = {}) {
   const facts = {
     root, files: new Map(), shallow: new Map(), symbols: new Map(), calls: [], imports: [], routes: [],
     unresolvedCalls: graph.coverage?.unresolvedCalls ?? 0, notAnalysed: [], totalFiles: all.length,
-    unusedImports: [], importedNames: [], warnings: [...(graph.warnings ?? [])]
+    unusedImports: [], importedNames: [], references: new Map(), defaultExports: new Map(), warnings: [...(graph.warnings ?? [])]
   };
 
   const sources = new Map(); // file -> lines
@@ -257,6 +257,8 @@ async function collectFacts(root, { signal, python } = {}) {
       if (!seenNames.has(key)) { seenNames.add(key); facts.importedNames.push({ fromFile: item.file, toFile, name: item.name }); }
     }
   }
+  for (const r of graph.references ?? []) if (facts.files.has(r.file)) facts.references.set(r.file, new Set(r.names));
+  for (const d of graph.defaultExports ?? []) if (facts.files.has(d.file)) facts.defaultExports.set(d.file, d.name);
   facts.unusedImports = (graph.unusedImports ?? []).filter(item => facts.files.has(item.file)).map(item => ({ ...item }));
   facts.notAnalysed.sort((a, b) => byName(a.file, b.file));
   return facts;

@@ -191,6 +191,7 @@ function possiblyUnused(facts, entries, ignored, out) {
     calledFrom.get(c.to).add(c.from);
   }
   const imported = new Set((facts.importedNames ?? []).map(n => `${n.toFile}\0${n.name}`));
+  const importedFiles = new Set(facts.imports.map(i => i.toFile));
   const byQualifiedName = new Map();
   for (const s of facts.symbols.values()) if (s.kind === 'class') byQualifiedName.set(s.qualifiedName || s.name, s);
   for (const s of facts.symbols.values()) if (s.kind === 'method') byQualifiedName.set(s.qualifiedName, s);
@@ -202,7 +203,10 @@ function possiblyUnused(facts, entries, ignored, out) {
     if (/^__.*__$/.test(s.name) || /^(test_|Test)/.test(s.name)) continue;
     const owner = s.owner ? facts.symbols.get(s.owner) : null;
     if (owner && (owner.kind === 'function' || owner.kind === 'method')) continue; // nested function: only its parent can call it
-    if (imported.has(`${s.file}\0${s.name}`)) continue; // another file imports it by name (JSX and references leave no call fact)
+    if (!importedFiles.has(s.file)) continue; // nobody imports the file: loaded by convention (route modules, pages, scripts)
+    if (imported.has(`${s.file}\0${s.name}`) || imported.has(`${s.file}\0*`)) continue; // `export *` re-exports everything
+    if (facts.defaultExports?.get(s.file) === s.name && imported.has(`${s.file}\0default`)) continue;
+    if (s.kind !== 'method' && facts.references?.get(s.file)?.has(s.name)) continue; // read somewhere in its own file // another file imports it by name (JSX and references leave no call fact)
     if (s.kind === 'method' && overridesBase(s, facts, byQualifiedName)) continue;
     const callers = [...(calledFrom.get(s.id) ?? [])].filter(id => id !== s.id);
     // Public functions and classes are used when another file calls them; private names and methods when anything else does.
