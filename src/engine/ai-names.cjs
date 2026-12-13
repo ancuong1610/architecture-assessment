@@ -128,7 +128,9 @@ function aiNamingHook({ vscode, root, storageDirectory, engine, executable, sign
       `Call get_naming_facts with {"key":"${key}"}.`,
       'Then call post_box_names with the same key: one {id, name, description} per box, names of 2-5 words, at most 60 characters, unique among siblings. Use only those facts.'
     ].join('\n');
-    const linked = await askAgent({ vscode, root, storageDirectory, packet, signal, onWaiting,
+    // askAgent sees the connection the modal named, never a fresher one; an agent that appears later gets nothing.
+    const frozen = agent ? link : { connected: false, client: null };
+    const linked = await askAgent({ vscode, root, storageDirectory, packet, signal, onWaiting, connected: async () => frozen,
       prepare: () => writeNamingRequest(root, { key, ...request }),
       read: async () => {
         const posted = await readBoxNames(root, key);
@@ -140,6 +142,7 @@ function aiNamingHook({ vscode, root, storageDirectory, engine, executable, sign
     let via;
     let source;
     if (linked.via === 'agent') {
+      if (!agent || linked.agent !== agent.name) throw new Error(`${linked.agent} was not the agent named in the consent prompt, so its names are ignored.`);
       if (!linked.result) throw new Error(`${linked.agent} did not post names in time.`);
       names = linked.result; via = 'agent'; source = 'ai:' + slug(linked.agent);
     } else {

@@ -94,7 +94,9 @@ test('with consent the agent link answers first and the result carries via and s
     await writeBoxNames(root, key, { key, postedAt: Date.now(), names: [{ id: 'a', name: 'Core', description: 'The core.' }, { id: 'zz', name: 'Ghost' }] });
     return { via: 'agent', agent: 'Claude Code', result: await read() };
   } });
-  const hook = aiNamingHook({ vscode: h.vscode, root, storageDirectory: '/s', engine: 'claude', executable: '/bin/claude', askAgent: h.askAgent, run: h.run });
+  h.vscode.extensions = { getExtension: () => ({}) };
+  const hook = aiNamingHook({ vscode: h.vscode, root, storageDirectory: '/s', engine: 'claude', executable: '/bin/claude', askAgent: h.askAgent, run: h.run,
+    connected: async () => ({ connected: true, client: 'claude' }) });
   const names = await hook(small);
   assert.deepEqual([...names], [['a', { name: 'Core', description: 'The core.' }]]);
   assert.equal(names.via, 'agent');
@@ -121,8 +123,9 @@ test('when no agent takes the request the CLI runs once, behind the same consent
 
 test('an agent that never answers or a missing CLI throws, so the engine keeps local names with a warning', async t => {
   const timeout = harness({ answer: 'Name boxes', linked: async () => ({ via: 'agent', agent: 'Claude Code', result: undefined }), runResult: assert.fail });
+  timeout.vscode.extensions = { getExtension: () => ({}) };
   await assert.rejects(aiNamingHook({ vscode: timeout.vscode, root: '/x', storageDirectory: '/s', engine: 'claude', executable: '/c',
-    askAgent: timeout.askAgent, run: timeout.run })(small), /did not post names/);
+    connected: async () => ({ connected: true, client: 'claude' }), askAgent: timeout.askAgent, run: timeout.run })(small), /did not post names/);
   const missing = harness({ answer: 'Name boxes', linked: async () => ({ via: 'unavailable' }), runResult: assert.fail });
   await assert.rejects(aiNamingHook({ vscode: missing.vscode, root: '/x', storageDirectory: '/s', engine: 'claude', executable: undefined,
     askAgent: missing.askAgent, run: missing.run })(small), /CLI was not found/);
@@ -177,4 +180,40 @@ test('the consent modal names the destination that receives the request: the con
 
 test('writeBoxNames rejects a malformed key', async () => {
   await assert.rejects(writeBoxNames('/x', '../evil', { names: [] }), /Invalid naming key/);
+});
+
+test('the facts go only to the destination the modal named, even if the connection changes afterwards', async () => {
+  const { askAgent: realAskAgent } = require('../src/agent-request.cjs');
+  const extensions = { getExtension: () => ({}) };
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'engine-ai-frozen-')));
+  const scenario = async states => {
+    const attached = [];
+    let calls = 0;
+    const connected = async () => states[Math.min(calls++, states.length - 1)];
+    const h = harness({ answer: 'Name boxes', runResult: { names: [{ id: 'a', name: 'Runner' }] }, linked: async () => assert.fail('replaced below') });
+    h.vscode.extensions = extensions;
+    const hook = aiNamingHook({ vscode: h.vscode, root, storageDirectory: '/s', engine: 'claude', executable: '/bin/claude', connected,
+      askAgent: options => realAskAgent({ ...options, timeoutMs: 1, sleep: async () => {},
+        attach: async (_vscode, _packet, _storage, { target }) => { attached.push(target.name); return true; } }),
+      run: h.run });
+    await hook(small).catch(() => {});
+    return { attached, warnings: h.calls.warnings.map(w => w.message), cli: h.calls.cli.length };
+  };
+  // Nothing connected at the modal, an agent appears afterwards: no attach, the CLI named in the modal runs.
+  const appeared = await scenario([{ connected: false, client: null }, { connected: true, client: 'claude' }]);
+  assert.deepEqual(appeared.attached, []);
+  assert.match(appeared.warnings[0], /^Name boxes with Claude\?/);
+  // Codex at the modal, Claude Code afterwards: only Codex may receive the request.
+  const switched = await scenario([{ connected: true, client: 'codex' }, { connected: true, client: 'claude' }]);
+  assert.deepEqual(switched.attached, ['Codex']);
+  assert.match(switched.warnings[0], /^Name boxes with Codex\?/);
+});
+
+test('an answer from an agent other than the named one is refused', async () => {
+  const h = harness({ answer: 'Name boxes', runResult: assert.fail,
+    linked: async () => ({ via: 'agent', agent: 'Claude Code', result: new Map([['a', { name: 'Core' }]]) }) });
+  h.vscode.extensions = { getExtension: () => ({}) };
+  const hook = aiNamingHook({ vscode: h.vscode, root: '/x', storageDirectory: '/s', engine: 'claude', executable: '/bin/claude',
+    connected: async () => ({ connected: true, client: 'codex' }), askAgent: h.askAgent, run: h.run });
+  await assert.rejects(hook(small), /not the agent named/);
 });
