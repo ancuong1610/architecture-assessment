@@ -119,6 +119,14 @@ function gitRepo(files) {
   return root;
 }
 
+test('a package.json that is null or has a non-object bin does not abort the run', async () => {
+  for (const manifest of ['null', '[]', '{"bin":null}', '{"bin":42}']) {
+    const root = gitRepo({ 'package.json': manifest, 'a.js': 'exports.a = () => 1;\n' });
+    const entries = await findEntries(await collectFacts(root));
+    assert.ok(Array.isArray(entries), manifest);
+  }
+});
+
 test('an oversized manifest is ignored', async () => {
   const manifest = '{"name":"x","bin":{"tool":"cli.js"}}' + ' '.repeat(800_000);
   const root = gitRepo({ 'package.json': manifest, 'cli.js': 'console.log(1);\n' });

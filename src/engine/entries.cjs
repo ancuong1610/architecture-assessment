@@ -118,7 +118,9 @@ async function packageBins(facts) {
   if (!text) return [];
   let pkg;
   try { pkg = JSON.parse(text); } catch { return []; }
-  const bins = typeof pkg.bin === 'string' ? { [pkg.name ?? path.basename(facts.root)]: pkg.bin } : pkg.bin ?? {};
+  if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) return [];
+  const bins = typeof pkg.bin === 'string' ? { [pkg.name ?? path.basename(facts.root)]: pkg.bin } :
+    pkg.bin && typeof pkg.bin === 'object' && !Array.isArray(pkg.bin) ? pkg.bin : {};
   return Object.entries(bins).filter(([, target]) => typeof target === 'string').map(([name, target]) => ({
     name, file: path.posix.normalize(target.replace(/\\/g, '/')).replace(/^\.\//, ''),
     manifestLine: lineOf(text, JSON.stringify(name))
