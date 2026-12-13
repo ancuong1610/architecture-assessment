@@ -1,0 +1,188 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { computeHealth, readHealthConfig, HEALTH_VERSION } = require('../src/engine/health.cjs');
+
+const DEFAULTS = { functionSizeMax: 150, functionSizeCritical: 300, maxCyclesReported: 50, ignore: [] };
+const cl = (id, files, children = []) => ({ id, files, children });
+
+// Synthetic facts: files = {path: lineCount}; fns = [{file, name, start, end, kind?, owner?, bases?}]
+function synth({ files, fns = [], calls = [], imports = [], unusedImports = [], notAnalysed = [] }) {
+  const f = new Map(Object.entries(files).map(([p, lineCount]) => [p, { file: p, language: p.endsWith('.py') ? 'python' : 'javascript', lineCount }]));
+  const symbols = new Map();
+  for (const s of fns) {
+    const id = `${s.file}::${s.qualifiedName ?? s.name}`;
+    symbols.set(id, { id, file: s.file, name: s.name, qualifiedName: s.qualifiedName ?? s.name, kind: s.kind ?? 'function',
+      start: s.start ?? 1, end: s.end ?? 5, owner: s.owner ?? null, ...(s.bases ? { bases: s.bases } : {}) });
+  }
+  const id = (file, name) => `${file}::${name}`;
+  return {
+    facts: { files: f, symbols, notAnalysed, unusedImports,
+      calls: calls.map(([ff, fn, tf, tn, line = 1]) => ({ from: id(ff, fn), to: id(tf, tn), file: ff, line })),
+      imports: imports.map(([fromFile, toFile, line = 1]) => ({ fromFile, toFile, line })) },
+    id
+  };
+}
+
+test('H1: a 151-line function is a warning, a 301-line one critical, 150 lines is fine', () => {
+  const { facts } = synth({ files: { 'a.py': 900 }, fns: [
+    { file: 'a.py', name: 'ok', start: 1, end: 150 },
+    { file: 'a.py', name: 'warn', start: 200, end: 350 },
+    { file: 'a.py', name: 'big', start: 400, end: 700 },
+    { file: 'a.py', name: 'huge', start: 100, end: 400 }
+  ] });
+  // ok=150 lines, warn=151, big=301, huge=301
+  const r = computeHealth(facts, [], [], DEFAULTS);
+  const h1 = r.files['a.py'].findings.filter((x) => x.check === 'H1');
+  assert.deepEqual(h1.map((x) => [x.symbol, x.severity]).sort(), [['big', 'critical'], ['huge', 'critical'], ['warn', 'warning']]);
+  assert.equal(r.counts.long, 3);
+  assert.equal(r.version, HEALTH_VERSION);
+  assert.ok(h1.every((x) => x.file === 'a.py' && x.line > 0 && x.text));
+});
+
+test('H2: package cycle a → b → a is reported once as "a → b → a"; at most maxCyclesReported', () => {
+  const { facts } = synth({
+    files: { 'a/x.py': 10, 'a/y.py': 10, 'b/z.py': 10 },
+    imports: [['a/x.py', 'b/z.py', 3], ['a/y.py', 'b/z.py', 4], ['b/z.py', 'a/x.py', 5], ['a/x.py', 'a/y.py', 6]]
+  });
+  const r = computeHealth(facts, [], [], DEFAULTS);
+  assert.deepEqual(r.cycles, ['a → b → a']);
+  assert.equal(r.counts.cycles, 1);
+  const f = Object.values(r.files).flatMap((x) => x.findings).filter((x) => x.check === 'H2');
+  assert.equal(f.length, 1);
+
+  // many two-package cycles are capped
+  const files = {}; const imports = [];
+  for (let i = 0; i < 30; i++) {
+    const p = `p${String(i).padStart(2, '0')}`, q = `q${String(i).padStart(2, '0')}`;
+    files[`${p}/m.py`] = 5; files[`${q}/m.py`] = 5;
+    imports.push([`${p}/m.py`, `${q}/m.py`], [`${q}/m.py`, `${p}/m.py`]);
+  }
+  const capped = computeHealth(synth({ files, imports }).facts, [], [], { ...DEFAULTS, maxCyclesReported: 10 });
+  assert.equal(capped.cycles.length, 10);
+  assert.equal(capped.counts.cycles, 10);
+  const again = computeHealth(synth({ files, imports }).facts, [], [], { ...DEFAULTS, maxCyclesReported: 10 });
+  assert.deepEqual(again.cycles, capped.cycles);
+});
+
+test('H3: a public function with no caller from another file is possibly unused, with the caveat text', () => {
+  const { facts } = synth({
+    files: { 'a.py': 20, 'b.py': 20 },
+    fns: [{ file: 'a.py', name: 'lonely' }, { file: 'a.py', name: 'used' }, { file: 'a.py', name: '_helper' },
+      { file: 'a.py', name: 'selfonly' }, { file: 'b.py', name: 'caller' }],
+    calls: [['b.py', 'caller', 'a.py', 'used'], ['a.py', 'selfonly', 'a.py', 'selfonly'], ['a.py', 'used', 'a.py', '_helper']]
+  });
+  const r = computeHealth(facts, [], [], DEFAULTS);
+  const h3 = r.files['a.py'].findings.filter((x) => x.check === 'H3').map((x) => x.symbol).sort();
+  assert.deepEqual(h3, ['lonely', 'selfonly']);
+  for (const x of r.files['a.py'].findings.filter((y) => y.check === 'H3')) {
+    assert.ok(x.text.endsWith(' — possibly unused (no static caller found; dynamic calls are not seen)'), x.text);
+    assert.equal(x.severity, 'warning');
+  }
+  assert.equal(r.counts.unused, 3); // lonely, selfonly, and caller in b.py
+});
+
+test('framework-called symbols are not flagged', () => {
+  const { facts, id } = synth({
+    files: { 'app.py': 80, 'ui.jsx': 30, 'main.jsx': 10, 'tests/test_app.py': 20, 'conftest.py': 10 },
+    fns: [
+      { file: 'app.py', name: 'handler' }, { file: 'app.py', name: 'cli_cmd' }, { file: 'app.py', name: 'run' },
+      { file: 'app.py', name: 'deco' }, { file: 'app.py', name: 'api_fn' }, { file: 'app.py', name: 'exported' },
+      { file: 'app.py', name: 'Base', kind: 'class' },
+      { file: 'app.py', name: 'Child', kind: 'class', bases: ['Base'] },
+      { file: 'app.py', name: 'Plain', kind: 'class' },
+      { file: 'app.py', name: 'hook', qualifiedName: 'Base.hook', kind: 'method', owner: 'app.py::Base' },
+      { file: 'app.py', name: 'hook', qualifiedName: 'Child.hook', kind: 'method', owner: 'app.py::Child' },
+      { file: 'app.py', name: 'run', qualifiedName: 'Ext.run', kind: 'method', owner: 'app.py::Ext' },
+      { file: 'app.py', name: 'Ext', kind: 'class', bases: ['threading.Thread'] },
+      { file: 'app.py', name: '__init__', qualifiedName: 'Plain.__init__', kind: 'method', owner: 'app.py::Plain' },
+      { file: 'ui.jsx', name: 'Button' },
+      { file: 'main.jsx', name: 'render' },
+      { file: 'tests/test_app.py', name: 'helper' }, { file: 'conftest.py', name: 'fixture_x' }
+    ],
+    calls: [['main.jsx', 'render', 'ui.jsx', 'Button']]
+  });
+  const E = (kind, name, symbolName) => ({ id: `e-${name}`, kind, name, file: 'app.py', line: 1, symbol: id('app.py', symbolName) });
+  const entries = [E('route', 'GET /', 'handler'), E('cli', 'cmd', 'cli_cmd'), E('main', 'main', 'run'),
+    E('decorator', 'deco', 'deco'), E('api', 'api', 'api_fn'), E('export', 'exported', 'exported')];
+  const r = computeHealth(facts, [], entries, DEFAULTS);
+  const h3 = Object.values(r.files).flatMap((x) => x.findings).filter((x) => x.check === 'H3');
+  // Only render (nobody calls it) and Plain / Base.hook are legitimately flagged candidates; nothing framework-called.
+  const flagged = h3.map((x) => `${x.file}:${x.symbol}`).sort();
+  for (const bad of ['app.py:handler', 'app.py:cli_cmd', 'app.py:run', 'app.py:deco', 'app.py:api_fn', 'app.py:exported',
+    'app.py:Child.hook', 'app.py:Ext.run', 'app.py:Plain.__init__', 'ui.jsx:Button', 'tests/test_app.py:helper', 'conftest.py:fixture_x']) {
+    assert.ok(!flagged.includes(bad), `${bad} wrongly flagged: ${flagged}`);
+  }
+  assert.ok(flagged.includes('main.jsx:render'), flagged.join(','));
+});
+
+test('H4: unusedImports become H4 warnings', () => {
+  const { facts } = synth({ files: { 'a.py': 10 }, unusedImports: [{ file: 'a.py', line: 2, name: 'os', module: 'os' }] });
+  const r = computeHealth(facts, [], [], DEFAULTS);
+  const [f] = r.files['a.py'].findings;
+  assert.equal(f.check, 'H4'); assert.equal(f.line, 2); assert.equal(f.severity, 'warning');
+  assert.match(f.text, /os/);
+  assert.equal(r.counts.imports, 1);
+});
+
+test('.healthignore patterns and health-config.json overrides apply; invalid config falls back to defaults', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-health-'));
+  assert.deepEqual(await readHealthConfig(dir), DEFAULTS);
+  fs.writeFileSync(path.join(dir, '.healthignore'), '# comment\n\nvendor/*\n*/gen_*.py\n');
+  fs.mkdirSync(path.join(dir, '.architecture-assessment'));
+  const cfg = path.join(dir, '.architecture-assessment', 'health-config.json');
+  fs.writeFileSync(cfg, JSON.stringify({ functionSizeMax: 80, maxCyclesReported: 5000 }));
+  const c = await readHealthConfig(dir);
+  assert.equal(c.functionSizeMax, 80);
+  assert.equal(c.maxCyclesReported, 200);
+  assert.deepEqual(c.ignore, ['vendor/*', '*/gen_*.py']);
+  fs.writeFileSync(cfg, JSON.stringify({ functionSizeMax: 5 }));
+  assert.equal((await readHealthConfig(dir)).functionSizeMax, 50);
+  fs.writeFileSync(cfg, '{not json');
+  assert.deepEqual((await readHealthConfig(dir)).functionSizeMax, 150);
+  fs.writeFileSync(cfg, JSON.stringify({ functionSizeMax: 'lots' }));
+  assert.equal((await readHealthConfig(dir)).functionSizeMax, 150);
+
+  const { facts } = synth({ files: { 'vendor/v.py': 500, 'pkg/gen_x.py': 500, 'pkg/real.py': 500 },
+    fns: ['vendor/v.py', 'pkg/gen_x.py', 'pkg/real.py'].map((file) => ({ file, name: 'f', start: 1, end: 400 })) });
+  const r = computeHealth(facts, [], [], { ...DEFAULTS, ignore: ['vendor/*', '*/gen_*.py'] });
+  assert.deepEqual(Object.keys(r.files), ['pkg/real.py']);
+});
+
+test('scores: a file with no findings scores 100; critical lowers more than warning; box and map scores are size-weighted; same input gives the same report', () => {
+  const { facts } = synth({
+    files: { 'a/clean.py': 100, 'a/warn.py': 100, 'b/crit.py': 300 },
+    fns: [{ file: 'a/warn.py', name: 'w', start: 1, end: 200 }, { file: 'b/crit.py', name: 'c', start: 1, end: 310 }],
+    calls: [['a/clean.py', 'x', 'a/warn.py', 'w'], ['a/clean.py', 'x', 'b/crit.py', 'c']]
+  });
+  facts.symbols.set('a/clean.py::x', { id: 'a/clean.py::x', file: 'a/clean.py', name: 'x', qualifiedName: 'x', kind: 'function', start: 1, end: 3, owner: null });
+  const clusters = [cl('A', ['a/clean.py', 'a/warn.py']), cl('B', ['b/crit.py'])];
+  const r = computeHealth(facts, clusters, [], DEFAULTS);
+  assert.equal(r.files['a/clean.py'].score, 100 - 10); // x itself has no caller: one H3
+  assert.equal(r.files['a/warn.py'].score, 90);
+  assert.equal(r.files['b/crit.py'].score, 75);
+  assert.ok(r.files['b/crit.py'].score < r.files['a/warn.py'].score);
+  // A: (90*100 + 90*100) / 200 ; B: 75 ; map: (90*200 + 75*300) / 500 = 81
+  assert.equal(r.boxes.A.score, 90);
+  assert.equal(r.boxes.B.score, 75);
+  assert.equal(r.score, 81);
+  assert.deepEqual(r.boxes.B.counts, { long: 1, cycles: 0, unused: 0, imports: 0 });
+  const clean = computeHealth(synth({ files: { 'z.py': 10 } }).facts, [], [], DEFAULTS);
+  assert.equal(clean.files['z.py'].score, 100);
+  assert.equal(clean.score, 100);
+  assert.equal(JSON.stringify(computeHealth(facts, clusters, [], DEFAULTS)), JSON.stringify(r));
+});
+
+test('skips unparsed files and says so', () => {
+  const { facts } = synth({ files: { 'ok.py': 10 }, notAnalysed: [
+    { file: 'bad.py', reason: 'not analysed: Python parse failure' },
+    { file: 'docs/x.md', reason: 'docs or examples' },
+    { file: 'a.py', reason: 'not analysed: Python interpreter not found' }] });
+  const r = computeHealth(facts, [], [], DEFAULTS);
+  assert.deepEqual(r.skipped, ['a.py', 'bad.py']);
+  assert.ok(r.files['ok.py']);
+});
