@@ -1567,9 +1567,10 @@ async function augment(directory, input, pythonOptions = {}) {
   const references = [];
   const defaultExports = [];
   for (const fact of pythonFacts) {
-    if (fact.error || /(?:^|\/)__init__\.py$/.test(fact.file)) continue;
+    if (fact.error) continue;
+    const isInit = /(?:^|\/)__init__\.py$/.test(fact.file);
     const used = new Set(fact.used);
-    for (const entry of fact.imports) {
+    for (const entry of isInit ? [] : fact.imports) {
       if (!entry.alias || entry.alias === "*" || entry.module === "__future__" || used.has(entry.alias)) continue;
       const module = ".".repeat(entry.level ?? 0) + (entry.module ?? "");
       unusedImports.push({ file: fact.file, line: entry.line, name: entry.alias, module });

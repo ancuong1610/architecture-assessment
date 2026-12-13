@@ -297,3 +297,34 @@ test('H3 round 3 rule 2: a name used as attribute or property anywhere in analys
   assert.ok(!flagged.includes('repo/ports.py:Repo.get_ancestors') && !flagged.includes('web/api.ts:loadAll'), flagged.join(','));
   assert.ok(flagged.includes('repo/ports.py:Repo.never_called') && flagged.includes('web/api.ts:lonely'), flagged.join(','));
 });
+
+test('H3 round 4 rule 1: names a Python package __init__ re-exports count as imported', async () => {
+  const flagged = await realHealth({
+    'pkg/__init__.py': '',
+    'pkg/sub/__init__.py': 'from .mod import thing as thing\n',
+    'pkg/sub/mod.py': 'def thing():\n    return 1\n\ndef other():\n    return 2\n'
+
+  });
+  assert.ok(!flagged.includes('pkg/sub/mod.py:thing'), flagged.join(','));
+  assert.ok(flagged.includes('pkg/sub/mod.py:other'), flagged.join(','));
+});
+
+test('H3 round 4 rule 2: public API of a package root is not flagged; private and non-API files still are', async () => {
+  const flagged = await realHealth({
+    'lib/__init__.py': 'from .core import Context\n',
+    'lib/core.py': 'from .util import used_one\n\nclass Context:\n    def forward(self):\n        return used_one()\n\n    def _hidden(self):\n        return 1\n\ndef helper_pub():\n    return 1\n\ndef _priv():\n    return 2\n',
+    'lib/util.py': 'def used_one():\n    return 1\n\ndef lonely():\n    return 2\n'
+  });
+  for (const ok of ['lib/core.py:Context', 'lib/core.py:Context.forward', 'lib/core.py:helper_pub']) assert.ok(!flagged.includes(ok), `${ok} in ${flagged}`);
+  assert.ok(flagged.includes('lib/util.py:lonely'), flagged.join(','));
+  assert.ok(flagged.includes('lib/core.py:_priv'), flagged.join(','));
+});
+
+test('H3 round 4 rule 3: file and container protocol methods are called by Python itself', async () => {
+  const flagged = await realHealth({
+    'io/stream.py': 'class Wrapper:\n    def writelines(self, lines):\n        return None\n\n    def seekable(self):\n        return False\n\n    def custom_unused(self):\n        return 1\n',
+    'io/use.py': 'from io.stream import Wrapper\n\nWrapper\n'
+  });
+  assert.ok(!flagged.includes('io/stream.py:Wrapper.writelines') && !flagged.includes('io/stream.py:Wrapper.seekable'), flagged.join(','));
+  assert.ok(flagged.includes('io/stream.py:Wrapper.custom_unused'), flagged.join(','));
+});

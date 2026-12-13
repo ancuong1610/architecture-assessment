@@ -16,6 +16,9 @@ const path = require('node:path');
 const HEALTH_VERSION = 1;
 const DEFAULT_CONFIG = Object.freeze({ functionSizeMax: 150, functionSizeCritical: 300, maxCyclesReported: 50 });
 const UNUSED_CAVEAT = ' — possibly unused (no static caller found; dynamic calls are not seen)';
+// Methods that Python itself, or a caller holding any file-like or container object, invokes by name.
+const PROTOCOL_METHODS = new Set(['read', 'write', 'writelines', 'readline', 'readlines', 'seek', 'seekable', 'tell', 'flush', 'close',
+  'fileno', 'isatty', 'readable', 'writable']);
 const TEST_FILE = /(^|\/)(tests?|__tests__|spec)\/|(^|\/)test_[^/]*$|(^|\/)conftest\.py$|_test\.[a-z]+$|\.(test|spec)\.[a-z]+$/;
 
 const byName = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -193,6 +196,13 @@ function possiblyUnused(facts, entries, ignored, out) {
   const imported = new Set((facts.importedNames ?? []).map(n => `${n.toFile}\0${n.name}`));
   const referencedAnywhere = new Set();
   for (const names of facts.references?.values() ?? []) for (const n of names) referencedAnywhere.add(n);
+  // The package's public API: files a top-level Python package's __init__ re-exports from, and files of api entries.
+  const apiFiles = new Set(entries.filter(e => e.kind === 'api').map(e => facts.symbols.get(e.symbol)?.file ?? e.file));
+  for (const imp of facts.imports) {
+    if (path.posix.basename(imp.fromFile) !== '__init__.py' || imp.toFile === imp.fromFile) continue;
+    const dir = path.posix.dirname(imp.fromFile), parent = path.posix.dirname(dir);
+    if (dir !== '.' && !facts.files.has(parent === '.' ? '__init__.py' : `${parent}/__init__.py`)) apiFiles.add(imp.toFile);
+  }
   const importedFiles = new Set(facts.imports.map(i => i.toFile));
   const byQualifiedName = new Map();
   for (const s of facts.symbols.values()) if (s.kind === 'class') byQualifiedName.set(s.qualifiedName || s.name, s);
@@ -210,6 +220,8 @@ function possiblyUnused(facts, entries, ignored, out) {
     if (facts.defaultExports?.get(s.file) === s.name && imported.has(`${s.file}\0default`)) continue;
     if (facts.decorated?.get(s.file)?.has(s.start)) continue; // registered by decorator (routes, fixtures, caches)
     if (referencedAnywhere.has(s.name)) continue; // named as identifier, attribute or property somewhere in analysed code // another file imports it by name (JSX and references leave no call fact)
+    if (s.kind === 'method' && PROTOCOL_METHODS.has(s.name)) continue;
+    if (apiFiles.has(s.file) && !s.name.startsWith('_') && (s.kind !== 'method' || (owner && !owner.name.startsWith('_')))) continue; // public API
     if (s.kind === 'method' && overridesBase(s, facts, byQualifiedName)) continue;
     const callers = [...(calledFrom.get(s.id) ?? [])].filter(id => id !== s.id);
     // Public functions and classes are used when another file calls them; private names and methods when anything else does.
