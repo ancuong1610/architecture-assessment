@@ -155,7 +155,8 @@ async function analyzeCodeBoarding(context, selectedFolder, output) {
           storageDirectory: context.globalStorageUri?.fsPath,
           onWaiting: target => progress.report({ message: `Waiting for ${target.name} to name the boxes` }),
           onRunning: () => progress.report({ message: 'Naming the boxes' }) }) : undefined;
-        const run = await runNativeEngine(root, { signal, python: config.get('pythonExecutable', '') || undefined, naming,
+        // An explicit Analyze is a full run, so the naming choice (AI or local) applies to every box.
+        const run = await runNativeEngine(root, { signal, python: config.get('pythonExecutable', '') || undefined, naming, full: true,
           onProgress: message => progress.report({ message }) });
         published = true;
         for (const warning of run?.warnings ?? []) {

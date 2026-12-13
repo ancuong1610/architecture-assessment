@@ -3,6 +3,7 @@
 
 const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
+const { constants: fsConstants } = require('node:fs');
 const path = require('node:path');
 const { collectFacts, symbolKey } = require('./facts.cjs');
 const { findEntries, tracePaths } = require('./entries.cjs');
@@ -169,15 +170,22 @@ function headCommit(root, signal) {
 
 const STATE_FILE = 'boxes-state.json';
 
-// The previous run's boxes, or null when there is none or it cannot be read. A symlinked folder is not read.
+const STATE_MAX_BYTES = 8 * 1024 * 1024;
+
+// The previous run's boxes, or null when there is none, it cannot be read or it is over 8 MB. A symlinked folder
+// or file is not followed.
 async function readState(dir) {
+  let handle;
   try {
     if (!(await fs.lstat(dir)).isDirectory()) return null;
-    const file = path.join(dir, STATE_FILE);
-    if (!(await fs.lstat(file)).isFile()) return null;
-    return JSON.parse(await fs.readFile(file, 'utf8'));
+    handle = await fs.open(path.join(dir, STATE_FILE), fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > STATE_MAX_BYTES) return null;
+    return JSON.parse(await handle.readFile('utf8'));
   } catch {
     return null;
+  } finally {
+    await handle?.close();
   }
 }
 

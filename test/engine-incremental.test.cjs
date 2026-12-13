@@ -120,6 +120,99 @@ test('a changed file that no longer connects to its box moves to the box it call
   assert.equal(boxOf(after, 'app/gamma/m2.py'), boxOf(after, 'app/gamma/m0.py'));
 });
 
+test('two changed files in one box that still import each other both stay, whatever their order', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'engine-incr-'));
+  const files = { 'app/__init__.py': '' };
+  for (const p of PACKAGES) {
+    files[`app/${p}/__init__.py`] = '';
+    files[`app/${p}/a.py`] = `from app.${p} import b\n\ndef ${p}_a(x):\n    return b.${p}_b(x)\n`;
+    files[`app/${p}/b.py`] = `def ${p}_b(x):\n    return x\n`;
+    files[`app/${p}/c.py`] = `def ${p}_c(x):\n    return x\n`;
+    files[`app/${p}/d.py`] = `from app.${p} import c\n\ndef ${p}_d(x):\n    return c.${p}_c(x)\n`;
+  }
+  await put(root, files);
+  await runNativeEngine(root);
+  const before = await readState(root);
+  // gamma/a sorts first; its only link inside gamma is to gamma/b, which changes too.
+  await put(root, {
+    'app/gamma/a.py': 'from app.gamma import b\nfrom app.beta import c\n\ndef gamma_a(x):\n    return b.gamma_b(x) + c.beta_c(x)\n',
+    'app/gamma/b.py': 'def gamma_b(x):\n    return x + 2\n'
+  });
+  const { update } = await runNativeEngine(root);
+  assert.deepEqual(update.changed, ['app/gamma/a.py', 'app/gamma/b.py']);
+  const after = await readState(root);
+  for (const f of ['app/gamma/a.py', 'app/gamma/b.py', 'app/gamma/c.py', 'app/beta/c.py']) {
+    assert.equal(boxOf(after, f), boxOf(before, f), f);
+  }
+  assert.equal(update.kept, Object.keys(before.boxes).length);
+});
+
+test('the 25 % rebuild share counts code files only', async () => {
+  // 21 code files (5 packages x 4 modules + main) and 6 empty package markers.
+  const root = await fixture();
+  await runNativeEngine(root);
+  // 5 of 21 code files (24 %) plus 6 code-free markers: not a rebuild.
+  const touch = async (files, text) => { for (const f of files) await fs.appendFile(path.join(root, f), text); };
+  await touch(['app/alpha/m0.py', 'app/alpha/m1.py', 'app/alpha/m2.py', 'app/alpha/m3.py', 'app/beta/m0.py'], '\nVALUE = 1\n');
+  await touch(['app/__init__.py', ...PACKAGES.map(p => `app/${p}/__init__.py`)], '# marker\n');
+  const quiet = await runNativeEngine(root);
+  assert.equal(quiet.update.rebuilt, false);
+  assert.equal(quiet.update.changed.length, 11);
+  // 6 of 21 code files (29 %), though only 22 % of all 27 files: a rebuild.
+  await touch(['app/gamma/m0.py', 'app/gamma/m1.py', 'app/gamma/m2.py', 'app/gamma/m3.py', 'app/delta/m0.py', 'app/delta/m1.py'], '\nVALUE = 2\n');
+  const loud = await runNativeEngine(root);
+  assert.equal(loud.update.rebuilt, true);
+  assert.equal(loud.update.reason, 'many files changed');
+});
+
+test('a "many files changed" rebuild still keeps the ids and names of boxes that barely moved', async () => {
+  const root = await fixture();
+  const first = await runNativeEngine(root, { naming: aiNaming });
+  for (const pkg of ['alpha', 'beta']) for (let i = 0; i < 4; i++) {
+    await fs.appendFile(path.join(root, `app/${pkg}/m${i}.py`), '\n# touched\nVALUE = 1\n');
+  }
+  const { update, analysis } = await runNativeEngine(root);
+  assert.equal(update.reason, 'many files changed');
+  assert.deepEqual(boxes(analysis), boxes(first.analysis));
+  assert.equal(update.kept, boxes(first.analysis).length);
+});
+
+test('a symlinked state file is not followed and is replaced by a regular file', async () => {
+  const root = await fixture();
+  await runNativeEngine(root);
+  const elsewhere = await fs.mkdtemp(path.join(os.tmpdir(), 'engine-incr-link-'));
+  await fs.copyFile(stateFile(root), path.join(elsewhere, 'boxes-state.json'));
+  const outside = await fs.readFile(path.join(elsewhere, 'boxes-state.json'), 'utf8');
+  await fs.rm(stateFile(root));
+  await fs.symlink(path.join(elsewhere, 'boxes-state.json'), stateFile(root));
+  const { update } = await runNativeEngine(root);
+  assert.equal(update.rebuilt, true);
+  assert.equal(update.reason, 'no previous map');
+  assert.ok((await fs.lstat(stateFile(root))).isFile());
+  assert.equal(await fs.readFile(path.join(elsewhere, 'boxes-state.json'), 'utf8'), outside);
+});
+
+test('a state file over 8 MB is not read: the map is rebuilt', async () => {
+  const root = await fixture();
+  await runNativeEngine(root, { naming: aiNaming });
+  const state = await readState(root);
+  state.padding = 'x'.repeat(8 * 1024 * 1024);
+  await fs.writeFile(stateFile(root), JSON.stringify(state));
+  const { update, analysis } = await runNativeEngine(root);
+  assert.equal(update.rebuilt, true);
+  assert.equal(update.reason, 'no previous map');
+  assert.ok(boxes(analysis).every(b => !b.name.startsWith('Part ')));
+});
+
+test('a full run with a namer names every box even when a state file exists', async () => {
+  const root = await fixture();
+  await runNativeEngine(root);
+  let received;
+  const { analysis } = await runNativeEngine(root, { full: true, naming: async levels => { received = levels.flat(); return aiNaming(levels); } });
+  assert.equal(received.length, boxes(analysis).length);
+  assert.equal(analysis.metadata.naming, 'ai:test');
+});
+
 test('deleted folder removes its boxes', async () => {
   const root = await fixture();
   await runNativeEngine(root);

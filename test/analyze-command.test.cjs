@@ -16,7 +16,7 @@ async function host(t) {
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const commands = new Map();
   const state = { runs: [], errors: [], notices: [], warnings: [], titles: [], progress: [], logs: [], answer: 'Replace', fail: undefined,
-    picks: [], pick: 'Local names (no AI)', consent: 'Name boxes', agent: 0, cli: [], naming: [], hookWarnings: [] };
+    picks: [], pick: 'Local names (no AI)', consent: 'Name boxes', agent: 0, cli: [], naming: [], hookWarnings: [], full: [] };
   const disposable = { dispose() {} };
   const vscode = {
     ProgressLocation: { Notification: 15 },
@@ -57,6 +57,7 @@ async function host(t) {
     }
     if (id === './engine/index.cjs') return { GENERATOR: 'alpha-native@9.9.9', runNativeEngine: async (directory, options) => {
       state.runs.push([directory, typeof options.signal?.aborted, typeof options.naming]);
+      state.full.push(options.full);
       options.onProgress('Reading code');
       if (state.fail) throw new Error(state.fail);
       let override;
@@ -173,4 +174,15 @@ test('declining the AI consent falls back to local names with nothing sent', asy
   assert.equal(state.cli.length, 0);
   assert.equal(state.naming[0], undefined);
   assert.deepEqual(state.notices, [['Structure analysis complete.', 'Open map']]);
+});
+
+test('an explicit Analyze is a full run, so the naming choice applies to every box (AI or local)', async t => {
+  const { root, state, analyze } = await host(t);
+  await fs.mkdir(path.join(root, '.architecture-assessment'), { recursive: true });
+  await fs.writeFile(path.join(root, '.architecture-assessment', 'boxes-state.json'), '{"version":1}');
+  await analyze();
+  state.pick = 'Name boxes with AI';
+  await analyze();
+  assert.deepEqual(state.full, [true, true]);
+  assert.equal(state.naming.length, 1, 'the namer was called on the AI run');
 });

@@ -153,8 +153,11 @@ function placeIncrementally(facts, reach, previousState, { codeFiles = codeFiles
   if (generator && previousState.generator !== generator) return rebuild('engine updated', none);
 
   const changes = detectChanges(hashes, previousState);
-  const total = Math.max(hashes.size, Object.keys(previousState.files).length);
-  const touched = changes.added.length + changes.changed.length + changes.deleted.length;
+  // The share counts code files. Whether a deleted file held code is not known, so every deleted file counts.
+  const currentCode = [...hashes.keys()].filter(hasCode).length;
+  const addedCode = changes.added.filter(hasCode).length;
+  const total = Math.max(currentCode, currentCode - addedCode + changes.deleted.length);
+  const touched = addedCode + changes.changed.filter(hasCode).length + changes.deleted.length;
   if (!total || touched > REBUILD_SHARE * total) return rebuild('many files changed', changes, previousState.boxes);
 
   const tree = previousTree(previousState);
@@ -192,18 +195,31 @@ function placeIncrementally(facts, reach, previousState, { codeFiles = codeFiles
   // Ties: the file's previous leaf, the leaf sharing the longest folder path, the larger leaf, then path order.
   const adj = buildWeights(facts, reach, new Set(hashes.keys()));
   const leaves = [...nodes.values()].filter(n => n.children.length === 0);
-  const weightTo = (row, leaf) => leaf.files.reduce((sum, f) => sum + (row.get(f) ?? 0), 0);
+  const weightTo = (row, files) => files.reduce((sum, f) => sum + (row.get(f) ?? 0), 0);
+  // "Still linked" is judged against the leaf's full previous membership (unchanged and changed files alike),
+  // decided for every changed file before any file moves, so the result does not depend on file order.
+  const previousMembers = new Map();
+  for (const [file, entry] of Object.entries(previousState.files)) {
+    if (!hashes.has(file) || !isLeaf(entry?.box)) continue;
+    if (!previousMembers.has(entry.box)) previousMembers.set(entry.box, []);
+    previousMembers.get(entry.box).push(file);
+  }
+  const stays = toPlace.filter(file => {
+    if (inNewBox.has(file) || !changedSet.has(file)) return false;
+    const box = previousState.files[file]?.box;
+    return isLeaf(box) && weightTo(adj.get(file) ?? new Map(), previousMembers.get(box) ?? []) > 0;
+  });
+  for (const file of stays) nodes.get(previousState.files[file].box).files.push(file);
+  const staying = new Set(stays);
   for (const file of toPlace) {
-    if (inNewBox.has(file)) continue;
+    if (inNewBox.has(file) || staying.has(file)) continue;
     const previous = changedSet.has(file) ? previousState.files[file]?.box : undefined;
     const row = adj.get(file) ?? new Map();
-    const home = previous !== undefined ? nodes.get(previous) : undefined;
-    if (home && home.children.length === 0 && weightTo(row, home) > 0) { home.files.push(file); continue; }
     let best = null;
     for (const leaf of leaves) {
       if (!leaf.files.length && leaf.id !== previous) continue;
       const key = {
-        weight: weightTo(row, leaf),
+        weight: weightTo(row, leaf.files),
         own: leaf.id === previous ? 1 : 0,
         depth: sharedDepth(leaf.id === previous ? [...leaf.files, file] : leaf.files, file),
         size: leaf.files.length,
