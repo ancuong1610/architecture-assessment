@@ -874,14 +874,15 @@ function flowLevel(analysis, flows, { boxId, file } = {}) {
       if (id && info.has(id) && !starts.includes(id)) starts.push(id);
     }
   }
-  // Without entries: the roots (no caller inside the level, at least one call made), most calls first. Only when every
-  // node sits in a cycle: the most-called nodes.
+  // Without entries: at most 3 roots (no caller inside the level, at least one call made), most calls first; what
+  // their trace does not reach goes to "N more". Only when every node sits in a cycle: the 3 most-called nodes.
   const callsMade = id => [...(out.get(id)?.values() ?? [])].reduce((sum, call) => sum + call.count, 0);
   const calledInside = new Set([...out.values()].flatMap(calls => [...calls.keys()]).filter(id => info.get(id).kind !== 'stub'));
   let startedFrom = starts.length ? 'entries' : 'roots';
   if (!starts.length) {
     starts.push(...inScope.filter(node => !calledInside.has(node.id) && callsMade(node.id) > 0)
-      .sort((a, b) => callsMade(b.id) - callsMade(a.id) || byId(a.title, b.title) || byId(a.id, b.id)).map(node => node.id));
+      .sort((a, b) => callsMade(b.id) - callsMade(a.id) || byId(a.title, b.title) || byId(a.id, b.id))
+      .slice(0, FLOW_FALLBACK_STARTS).map(node => node.id));
   }
   if (!starts.length) {
     startedFrom = 'most-called';
@@ -925,8 +926,12 @@ function flowLevel(analysis, flows, { boxId, file } = {}) {
       edges.push({ from: node.id, to, label, ...(back && { back: true }) });
     }
   }
-  const unreached = inScope.filter(node => !order.has(node.id)).sort((a, b) => byId(a.file, b.file) || a.line - b.line)
+  let unreached = inScope.filter(node => !order.has(node.id)).sort((a, b) => byId(a.file, b.file) || a.line - b.line)
     .map(({ id, title, file: path, line }) => ({ id, title, file: path, line }));
+  if (startedFrom === 'roots') {
+    overflow.push(...unreached.map(node => ({ ...node, kind: info.get(node.id).kind })));
+    unreached = [];
+  }
   return { nodes, edges, unreached, more: overflow.length, overflow, startedFrom };
 }
 

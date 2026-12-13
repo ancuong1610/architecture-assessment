@@ -718,7 +718,8 @@ test('without entry points a level starts at its roots by calls made, and at the
     ['q/b.py#b', 'q/d.py#d', 2]]), null, { boxId: 'q' });
   assert.equal(roots.startedFrom, 'roots');
   assert.deepEqual(roots.nodes.filter(node => node.depth === 0).map(node => node.title), ['b.py', 'a.py']);
-  assert.deepEqual(roots.unreached.map(node => node.title), ['e.py'], 'a file that neither calls nor is called is listed');
+  assert.deepEqual(roots.unreached, []);
+  assert.deepEqual(roots.overflow.map(node => node.title), ['e.py'], 'a file that neither calls nor is called is in "N more"');
   const ring = flowLevel(flowAnalysis(files, leaves, [['q/a.py#a', 'q/b.py#b', 1], ['q/b.py#b', 'q/a.py#a', 1],
     ['q/c.py#c', 'q/a.py#a', 1], ['q/a.py#a', 'q/c.py#c', 2]]), null, { boxId: 'q' });
   assert.equal(ring.startedFrom, 'most-called');
@@ -754,4 +755,28 @@ test('a CodeBoarding level with 15 boxes shows 12 and groups the rest as N more'
   assert.equal(capLevels(capped, { max: 12 }).more.length, 0, 'nothing more to group');
   const small = composeUnified({ analysis: parseAnalysis({ ...doc, components: doc.components.slice(0, 3) }) });
   assert.equal(capLevels(small, { max: 12 }), small, 'a level within the cap is returned as is');
+});
+
+test('without entry points a flow starts at most 3 roots, numbers their helpers as steps, and puts the rest in "N more"', () => {
+  const files = {};
+  const calls = [];
+  for (let r = 0; r < 6; r++) {
+    files[`w/r${r}.py`] = { [`r${r}`]: fn(1, 5) };
+    for (const h of ['a', 'b']) {
+      files[`w/h${r}${h}.py`] = { [`h${r}${h}`]: fn(1, 3) };
+      calls.push([`w/r${r}.py#r${r}`, `w/h${r}${h}.py#h${r}${h}`, h === 'a' ? 2 : 3]);
+    }
+  }
+  // r4 also calls a helper of r5, so it makes the most calls and is chosen first.
+  calls.push(['w/r4.py#r4', 'w/h5a.py#h5a', 4]);
+  const leaves = { w: ['W', Object.keys(files).map(file => file + '#' + Object.keys(files[file])[0])] };
+  const level = flowLevel(flowAnalysis(files, leaves, calls), null, { boxId: 'w' });
+  assert.equal(level.startedFrom, 'roots');
+  const roots = level.nodes.filter(node => node.depth === 0).map(node => node.title);
+  assert.deepEqual(roots, ['r4.py', 'r0.py', 'r1.py']);
+  assert.deepEqual(level.nodes.map(node => [node.title, node.step]), [['r4.py', 1], ['r0.py', 2], ['r1.py', 3],
+    ['h4a.py', 4], ['h4b.py', 5], ['h5a.py', 6], ['h0a.py', 7], ['h0b.py', 8], ['h1a.py', 9], ['h1b.py', 10]]);
+  assert.equal(level.more, 8);
+  assert.deepEqual(level.overflow.map(node => node.title).sort(), ['h2a.py', 'h2b.py', 'h3a.py', 'h3b.py', 'h5b.py', 'r2.py', 'r3.py', 'r5.py']);
+  assert.deepEqual(level.unreached, [], 'not reached from the chosen roots: counted in "N more"');
 });
