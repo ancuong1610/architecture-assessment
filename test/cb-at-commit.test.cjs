@@ -5,7 +5,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
-const { analysisAt } = require('../src/cb-at-commit.cjs');
+const { analysisAt, healthAt } = require('../src/cb-at-commit.cjs');
 const { cpSync } = require('node:fs');
 const { GENERATOR } = require('../src/engine/index.cjs');
 const { parseAnalysis } = require('../src/cb-analysis.cjs');
@@ -88,13 +88,15 @@ test('the default runner is the native engine: a commit of the pyapp fixture par
   assert.equal(first.metadata.generator, GENERATOR);
   assert.ok(first.components.size > 0);
   assert.ok(progress.includes('Reading code'));
-  const cached = await cacheEntries(root);
+  const entries = await cacheEntries(root);
+  const cached = entries.filter(name => !name.endsWith('.health.json'));
   assert.equal(cached.length, 1);
+  assert.equal(entries.length - cached.length, 1, 'the same run cached the health report');
   const stored = parseAnalysis(await fs.readFile(path.join(root, '.architecture-assessment/cb', cached[0]), 'utf8'));
   assert.equal(stored.metadata.generator, GENERATOR);
   const again = await analysisAt(root, commit);
   assert.deepEqual([...again.components.keys()], [...first.components.keys()]);
-  assert.equal((await cacheEntries(root)).length, 1);
+  assert.equal((await cacheEntries(root)).length, 2);
 });
 
 test('the native engine compares the Git fixture on the unified map', { timeout: 180000 }, async t => {
@@ -140,4 +142,61 @@ test('cache directory symlink is rejected before engine invocation', async t => 
   await fs.mkdir(parent);
   await fs.symlink(root, path.join(parent, 'cb'));
   await assert.rejects(analysisAt(root, commits.main, { runEngine: () => assert.fail('unsafe cache ran engine') }), /regular directory/);
+});
+
+function healthReport(marker, version = 1) {
+  return { version, score: marker, counts: {}, boxes: {}, files: {}, cycles: [], skipped: [], commit: null, generatedAt: 'now' };
+}
+
+async function writeBoth(outputDir, marker, version) {
+  await writeAnalysis(outputDir);
+  await fs.writeFile(path.join(outputDir, 'health.json'), JSON.stringify(healthReport(marker, version)));
+}
+
+test('healthAt returns the report of that commit, not the working tree', async t => {
+  const { root, commits } = await createCompareRepo(t);
+  const runEngine = async (temp, { outputDir }) => {
+    // The score depends on the committed bytes, so a working-tree read would differ.
+    const text = await fs.readFile(path.join(temp, 'backend/src/cct/api/bookings.py'), 'utf8');
+    await writeBoth(outputDir, text.length);
+  };
+  const committed = (await localGit(root, ['show', `${commits.a}:backend/src/cct/api/bookings.py`])).length;
+  await fs.writeFile(path.join(root, 'backend/src/cct/api/bookings.py'), '# edited in the working tree\n');
+  const report = await healthAt(root, commits.a, { runEngine });
+  assert.equal(report.score, committed);
+  assert.equal(report.version, 1);
+});
+
+test('a second healthAt call reuses the cache (runner called once)', async t => {
+  const { root, commits } = await createCompareRepo(t);
+  let runs = 0;
+  const runEngine = async (_, { outputDir }) => { runs++; await writeBoth(outputDir, 42); };
+  const first = await healthAt(root, commits.a, { runEngine });
+  const second = await healthAt(root, commits.a, { runEngine: () => assert.fail('cache hit ran engine') });
+  assert.equal(runs, 1);
+  assert.deepEqual(second, first);
+  // The same run also filled the analysis cache.
+  await analysisAt(root, commits.a, { runEngine: () => assert.fail('analysis was not cached by the health run') });
+  assert.ok((await cacheEntries(root)).some(name => name.endsWith('.health.json')));
+});
+
+test('a changed HEALTH_VERSION does not reuse an older cache', async t => {
+  const { root, commits } = await createCompareRepo(t);
+  let runs = 0;
+  const health = require('../src/engine/health.cjs');
+  const original = health.HEALTH_VERSION;
+  const runEngine = async (_, { outputDir }) => { runs++; await writeBoth(outputDir, runs, health.HEALTH_VERSION); };
+  await healthAt(root, commits.a, { runEngine });
+  delete require.cache[require.resolve('../src/cb-at-commit.cjs')];
+  health.HEALTH_VERSION = original + 1;
+  t.after(() => { health.HEALTH_VERSION = original; });
+  const { healthAt: bumped } = require('../src/cb-at-commit.cjs');
+  const report = await bumped(root, commits.a, { runEngine });
+  assert.equal(runs, 2);
+  assert.equal(report.score, 2);
+});
+
+test('healthAt fails clearly when the engine wrote no health report', async t => {
+  const { root, commits } = await createCompareRepo(t);
+  await assert.rejects(healthAt(root, commits.a, { runEngine: async (_, { outputDir }) => writeAnalysis(outputDir) }), /health/i);
 });

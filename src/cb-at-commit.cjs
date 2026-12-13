@@ -7,8 +7,10 @@ const { materializeTree, git } = require('./snapshot.cjs');
 const { GIT_OPTIONS } = require('./architecture-history.cjs');
 const { parseAnalysis, readAnalysis, readAnalysisText } = require('./cb-analysis.cjs');
 const { runNativeEngine, GENERATOR } = require('./engine/index.cjs');
+const { HEALTH_VERSION } = require('./engine/health.cjs');
 const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const CACHE_FILE = /^[a-f0-9]{64}\.json$/;
+const HEALTH_FILE = /^[a-f0-9]{64}\.health\.json$/;
 const inFlight = new Map();
 
 // The default runner: the same native engine as the workspace map, run on the materialized commit.
@@ -74,14 +76,37 @@ async function readCached(file) {
   }
 }
 
-async function build(root, commit, cache, file, { runEngine, signal, onProgress, python }) {
+function parseHealth(text) {
+  const report = JSON.parse(text);
+  if (!report || typeof report !== 'object' || report.version !== HEALTH_VERSION) {
+    throw new Error('The health report from the engine is missing or has an unexpected version.');
+  }
+  return report;
+}
+
+async function readCachedHealth(file) {
+  try {
+    const report = parseHealth(await fs.readFile(file, 'utf8'));
+    const now = new Date();
+    await fs.lutimes(file, now, now).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    return report;
+  } catch (error) {
+    if (!['ENOENT', 'ELOOP', 'EISDIR'].includes(error.code) && !(error instanceof SyntaxError) &&
+        !error.message.startsWith('The health report')) throw error;
+    return null;
+  }
+}
+
+// One engine run on the materialized commit fills both caches; `kind` picks what the caller gets back.
+async function build(root, commit, cache, files, kind, { runEngine, signal, onProgress, python }) {
   signal.throwIfAborted();
-  const cached = await readCached(file);
+  const cached = kind === 'health' ? await readCachedHealth(files.health) : await readCached(files.analysis);
   signal.throwIfAborted();
   if (cached) return cached;
   const top = (await git(root, ['rev-parse', '--show-toplevel'], { ...GIT_OPTIONS, signal })).replace(/\r?\n$/, '');
   const staging = await privateStaging(top);
   const publication = path.join(cache, `.analysis-${randomUUID()}.tmp`);
+  const healthPublication = path.join(cache, `.health-${randomUUID()}.tmp`);
   try {
     await materializeTree(root, commit, { ...GIT_OPTIONS, signal }, async temp => {
       signal.throwIfAborted();
@@ -91,19 +116,29 @@ async function build(root, commit, cache, file, { runEngine, signal, onProgress,
     signal.throwIfAborted();
     const contents = await readAnalysisText(path.join(staging, 'analysis.json'));
     const parsed = parseAnalysis(contents);
+    const healthText = await fs.readFile(path.join(staging, 'health.json'), 'utf8').catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    // Injected runners may write only the analysis; the native engine always writes both.
+    const health = healthText === null ? null : parseHealth(healthText);
+    if (kind === 'health' && !health) throw new Error('The engine did not write a health report for this commit.');
     await directory(cache);
     await fs.writeFile(publication, contents, { flag: 'wx', mode: 0o600 });
+    if (health) await fs.writeFile(healthPublication, healthText, { flag: 'wx', mode: 0o600 });
     signal.throwIfAborted();
-    await fs.rename(publication, file);
+    await fs.rename(publication, files.analysis);
+    if (health) await fs.rename(healthPublication, files.health);
     await prune(cache);
-    return parsed;
+    return kind === 'health' ? health : parsed;
   } catch (error) {
     signal.throwIfAborted();
-    throw new Error(scrub(error.message, staging, publication));
+    throw new Error(scrub(error.message, staging, publication, healthPublication));
   } finally {
-    const cleanup = await Promise.allSettled([fs.rm(staging, { recursive: true, force: true }), fs.rm(publication, { force: true })]);
+    const cleanup = await Promise.allSettled([fs.rm(staging, { recursive: true, force: true }),
+      fs.rm(publication, { force: true }), fs.rm(healthPublication, { force: true })]);
     const failure = cleanup.find(result => result.status === 'rejected');
-    if (failure) throw new Error(scrub(failure.reason.message, staging, publication));
+    if (failure) throw new Error(scrub(failure.reason.message, staging, publication, healthPublication));
   }
 }
 
@@ -134,7 +169,7 @@ function subscribe(work, signal, onProgress) {
   });
 }
 
-async function analysisAt(root, commit, { runEngine = nativeRunner, signal, onProgress, python } = {}) {
+async function atCommit(kind, root, commit, { runEngine = nativeRunner, signal, onProgress, python } = {}) {
   signal?.throwIfAborted();
   root = await fs.realpath(root);
   if (typeof commit !== 'string' || !OID.test(commit.toLowerCase())) throw new Error('Use a full Git commit ID.');
@@ -152,8 +187,10 @@ async function analysisAt(root, commit, { runEngine = nativeRunner, signal, onPr
   // A new engine version can group differently, so it never reuses an older analysis.
   const revision = runEngine === nativeRunner ? GENERATOR : 'injected-runner';
   const key = createHash('sha256').update(JSON.stringify([commit, revision])).digest('hex');
+  const healthKey = createHash('sha256').update(JSON.stringify([commit, revision, HEALTH_VERSION])).digest('hex');
   const cache = await cacheDirectory(root);
-  const file = path.join(cache, key + '.json');
+  const files = { analysis: path.join(cache, key + '.json'), health: path.join(cache, healthKey + '.health.json') };
+  const file = kind + ':' + files[kind];
   let work = inFlight.get(file);
   while (work?.controller.signal.aborted) {
     await work.promise.catch(() => {});
@@ -168,13 +205,16 @@ async function analysisAt(root, commit, { runEngine = nativeRunner, signal, onPr
         try { subscriber.onProgress?.(line); } catch { /* Progress cannot interrupt shared work. */ }
       }
     };
-    const promise = build(root, commit, cache, file, { runEngine, signal: controller.signal,
+    const promise = build(root, commit, cache, files, kind, { runEngine, signal: controller.signal,
       onProgress: notify, python }).finally(() => inFlight.delete(file));
     work = { controller, subscribers, promise };
     inFlight.set(file, work);
   }
   return subscribe(work, signal, onProgress);
 }
+
+const analysisAt = (root, commit, options) => atCommit('analysis', root, commit, options);
+const healthAt = (root, commit, options) => atCommit('health', root, commit, options);
 
 async function removeEmpty(folder) {
   await fs.rmdir(folder).catch(error => {
@@ -183,12 +223,17 @@ async function removeEmpty(folder) {
 }
 
 async function prune(cache) {
+  await pruneKind(cache, name => CACHE_FILE.test(name), true);
+  await pruneKind(cache, name => HEALTH_FILE.test(name), false);
+}
+
+async function pruneKind(cache, matches, legacyFolders) {
   const entries = [];
   for (const item of await fs.readdir(cache, { withFileTypes: true })) {
     // Older releases stored analyses in commit-named directories.
-    const folder = item.isDirectory() && OID.test(item.name) ? path.join(cache, item.name) : null;
+    const folder = legacyFolders && item.isDirectory() && OID.test(item.name) ? path.join(cache, item.name) : null;
     const file = folder ? path.join(folder, 'analysis.json') : path.join(cache, item.name);
-    if (!folder && (!item.isFile() || !CACHE_FILE.test(item.name))) continue;
+    if (!folder && (!item.isFile() || !matches(item.name))) continue;
     const stat = await fs.lstat(file).catch(error => { if (error.code !== 'ENOENT') throw error; });
     if (stat?.isFile()) entries.push({ file, folder, time: stat.mtimeMs });
     else if (!stat && folder) await removeEmpty(folder);
@@ -200,4 +245,4 @@ async function prune(cache) {
     if (entry.folder) await removeEmpty(entry.folder);
   }
 }
-module.exports = { analysisAt };
+module.exports = { analysisAt, healthAt };
