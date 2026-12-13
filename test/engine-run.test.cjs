@@ -166,3 +166,52 @@ test('CLI structure prints stats and the generator', async () => {
   assert.equal(plain.status, 0, plain.stderr);
   assert.ok(plain.stdout.includes(GENERATOR));
 });
+
+test('naming guard: empty, over-long, "+N" and sibling-duplicate names are dropped, the deterministic name stays', async () => {
+  const root = await copyOfPyapp();
+  const base = (await runNativeEngine(root, { outputDir: path.join(root, 'out0') })).analysis;
+  const [a, b, c] = base.components.map(x => x.component_id);
+  const [nameA, nameB, nameC] = base.components.map(x => x.name);
+  const pick = async naming => (await runNativeEngine(root, { outputDir: path.join(root, 'out-' + Math.random()), naming })).analysis;
+  // Each bad name is dropped on its own.
+  for (const bad of ['', '   ', 'x'.repeat(61), 'Helpers +2 files', 'Helpers + 3', nameB]) {
+    const analysis = await pick(async () => new Map([[a, { name: bad, description: 'kept description' }]]));
+    assert.equal(analysis.components[0].name, nameA, JSON.stringify(bad));
+    assert.equal(analysis.components[0].description, 'kept description');
+  }
+  // Exactly 60 characters is fine, and a name that duplicates a sibling's new name is dropped.
+  const sixty = 'y'.repeat(60);
+  const analysis = await pick(async () => new Map([[a, { name: sixty }], [b, { name: sixty }], [c, { name: 'Services' }]]));
+  assert.deepEqual(analysis.components.map(x => x.name), [sixty, nameB, 'Services']);
+  assert.equal(analysis.metadata.naming, 'local', 'no source given: not labelled as AI');
+});
+
+test('naming guard: a hook that throws or rejects still completes with deterministic names and a warning', async () => {
+  const root = await copyOfPyapp();
+  const base = (await runNativeEngine(root, { outputDir: path.join(root, 'out0') })).analysis;
+  for (const naming of [async () => { throw new Error('model offline'); }, () => { throw new Error('sync boom'); }]) {
+    const outputDir = path.join(root, 'out-' + Math.random());
+    const result = await runNativeEngine(root, { outputDir, naming });
+    assert.deepEqual(result.analysis.components.map(x => x.name), base.components.map(x => x.name));
+    assert.match(result.warnings[0], /AI naming failed: (model offline|sync boom)/);
+    assert.deepEqual(result.analysis.metadata.warnings, result.warnings);
+    assert.equal(result.analysis.metadata.naming, 'local');
+    assert.equal(parseAnalysis(await fs.readFile(path.join(outputDir, 'analysis.json'), 'utf8')).undeclared, 0);
+  }
+  // Cancelling still rejects the whole run.
+  const controller = new AbortController();
+  await assert.rejects(runNativeEngine(root, { outputDir: path.join(root, 'out-abort'), signal: controller.signal,
+    naming: async () => { controller.abort(); throw new Error('late'); } }), { name: 'AbortError' });
+});
+
+test('naming hook receives key entities, entry names and relation labels; an AI source label is recorded', async () => {
+  const root = await copyOfPyapp();
+  let levels;
+  const { analysis } = await runNativeEngine(root, { outputDir: path.join(root, 'out'),
+    naming: async received => { levels = received; const map = new Map([[received[0][0].id, { name: 'Core logic' }]]); map.source = 'ai:claude'; return map; } });
+  const [first] = levels[0];
+  assert.ok(first.keyEntities.length >= 1 && first.keyEntities[0].qualifiedName && first.keyEntities[0].file);
+  assert.ok(levels[0].some(c => c.entries.length >= 1), 'an entry box lists its entry names');
+  assert.ok(levels[0].some(c => c.relations.length >= 1 && c.relations.every(r => r.label && r.to)));
+  assert.equal(analysis.metadata.naming, 'ai:claude');
+});

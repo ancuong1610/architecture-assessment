@@ -71,6 +71,7 @@ test('Open Map handles model builds, selection, file updates, the latest turn an
       },
       showOpenDialog: () => [{ fsPath: path.join(root, 'analysis.json'), scheme: 'file' }],
       showErrorMessage: message => errors.push(message),
+      showQuickPick: items => items[0],
       showInformationMessage: message => { notices.push(message); return informationAction; },
       showWarningMessage: (message, options, ...buttons) => {
         if (!options?.modal) return errors.push(message);

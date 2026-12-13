@@ -147,4 +147,12 @@ function nameClusters(facts, clusters, entries) {
   return result;
 }
 
-module.exports = { nameClusters, humanise };
+const NAME_LIMIT = 60;
+// A box title worth showing: not empty, at most 60 characters, no "+N" file list, no control characters.
+function cleanBoxName(value) {
+  if (typeof value !== 'string') return '';
+  const name = value.replace(/\s+/g, ' ').trim();
+  return name && [...name].length <= NAME_LIMIT && !/\+\s*\d/.test(name) && !/[\p{Cc}\p{Cf}]/u.test(name) ? name : '';
+}
+
+module.exports = { nameClusters, humanise, cleanBoxName, NAME_LIMIT };

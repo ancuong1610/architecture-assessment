@@ -111,8 +111,9 @@ const EXPLAIN_IDS = 500;
 // Where the structure came from: our native engine stamps its version, anything else is a CodeBoarding file.
 function provenance(metadata) {
   const generator = metadata?.generator;
-  return typeof generator === 'string' && generator.startsWith('alpha-native@') ?
+  const source = typeof generator === 'string' && generator.startsWith('alpha-native@') ?
     'Alpha native ' + generator.slice('alpha-native@'.length) : 'CodeBoarding';
+  return typeof metadata?.naming === 'string' && metadata.naming !== 'local' ? source + ' · names by AI' : source;
 }
 const engineNames = { claude: 'Claude', codex: 'Codex' };
 const digest = value => createHash('sha256').update(JSON.stringify(value) ?? '').digest('hex').slice(0, 16);

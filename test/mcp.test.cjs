@@ -482,7 +482,7 @@ test('serve exchanges MCP messages with a real client and advertises available t
   const { result: list } = await server.request('tools/list');
   assert.deepEqual(list.tools.map(tool => tool.name), [
     'get_overview', 'get_component', 'get_element', 'get_dependencies', 'get_changes', 'get_intent', 'get_view_state', 'focus_view', 'highlight',
-    'compare_branches', 'post_branch_summary', 'get_forecast', 'get_level_facts', 'post_explanation'
+    'compare_branches', 'post_branch_summary', 'get_forecast', 'get_level_facts', 'post_explanation', 'get_naming_facts', 'post_box_names'
   ]);
   assert.ok(list.tools.every(tool => tool.description && tool.inputSchema.type === 'object'));
 
@@ -942,4 +942,41 @@ test('get_forecast only reads: stored forecast, stale after a new commit, and a 
   const moved = await server.call('get_forecast', { branch });
   assert.equal(moved.stale, true);
   assert.equal(moved.head, commits.c);
+});
+
+const { writeNamingRequest, namingKey, NAMING_DIR, readBoxNames } = require('../src/engine/ai-names.cjs');
+
+async function namingRequest(root) {
+  const request = { facts: [{ id: 'n1', kind: 'box', text: 'Box "Alpha"; files: a.py', refs: ['a'] },
+    { id: 'n2', kind: 'box', text: 'Box "Beta"; files: b.py', refs: ['b'] }],
+  boxes: [{ id: 'a', title: 'Alpha', parent: null }, { id: 'b', title: 'Beta', parent: null }] };
+  const key = namingKey(request);
+  await writeNamingRequest(root, { key, ...request });
+  return key;
+}
+
+test('an agent reads the naming facts by key and posts box names; unusable names are dropped', async t => {
+  const { root } = await unifiedWorkspace(t);
+  const server = client(t, root);
+  const key = await namingRequest(root);
+  const early = await server.call('post_box_names', { key, names: [{ id: 'a', name: 'Core' }] }, true);
+  assert.equal(early.error, 'Call get_naming_facts first.');
+  const facts = await server.call('get_naming_facts', { key });
+  assert.deepEqual(facts.facts.map(fact => fact.id), ['n1', 'n2']);
+  assert.deepEqual(facts.boxes.map(box => box.id), ['a', 'b']);
+  assert.ok(facts.instructions.length > 0);
+  const posted = await server.call('post_box_names', { key, names: [{ id: 'a', name: 'Billing core', description: 'Bills.' },
+    { id: 'b', name: 'Files +2' }, { id: 'ghost', name: 'Ghost' }] });
+  assert.deepEqual({ kept: posted.kept, dropped: posted.dropped }, { kept: 1, dropped: 2 });
+  const saved = JSON.parse(fs.readFileSync(path.join(root, NAMING_DIR, key + '.json'), 'utf8'));
+  assert.equal(saved.key, key);
+  assert.deepEqual(saved.names, [{ id: 'a', name: 'Billing core', description: 'Bills.' }]);
+  assert.equal((await readBoxNames(root, key)).names.length, 1);
+  const none = await server.call('post_box_names', { key, names: [{ id: 'b', name: 'x'.repeat(61) }] }, true);
+  assert.match(none.error, /No name is usable/);
+  const missing = await server.call('get_naming_facts', { key: 'b'.repeat(64) }, true);
+  assert.match(missing.error, /No naming request/);
+  const other = await server.call('post_box_names', { key: 'b'.repeat(64), names: [{ id: 'a', name: 'Core' }] }, true);
+  assert.equal(other.error, 'Call get_naming_facts first.');
+  await server.close();
 });

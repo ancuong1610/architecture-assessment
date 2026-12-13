@@ -17,6 +17,7 @@ const { createGitTab } = require('./git-tab.cjs');
 const { createUnifiedTab } = require('./unified-tab.cjs');
 const { branchComparison } = require('./unified-compare.cjs');
 const { runNativeEngine, GENERATOR } = require('./engine/index.cjs');
+const { aiNamingHook } = require('./engine/ai-names.cjs');
 const agentLink = require('./agent-link.cjs');
 const { GIT_FOCUS_FILE } = require('./branch-summary.cjs');
 const { askArchitecture } = require('./codex-view.cjs');
@@ -132,18 +133,35 @@ async function analyzeCodeBoarding(context, selectedFolder, output) {
       if (approval !== 'Replace') return;
     }
     if (controller.signal.aborted) return;
+    // Local, rule-based names are the default. AI names need this choice and then a consent modal before anything is sent.
+    const picked = await vscode.window.showQuickPick([
+      { label: 'Local names (no AI)', description: 'Rule-based; nothing leaves this machine' },
+      { label: 'Name boxes with AI', description: 'Asks again before sending box, file and function names' }],
+    { placeHolder: 'How should the boxes be named?' });
+    if (!picked) return;
+    const withAi = picked.label === 'Name boxes with AI';
+    const { engine, executable: found } = withAi ? await selectEngine(vscode, folder.uri) : {};
+    const executable = withAi ? found ?? config.get(engine === 'claude' ? 'claudeExecutable' : 'codexExecutable', engine) : undefined;
     await vscode.window.withProgress({
       location: vscode.ProgressLocation.Notification,
-      title: 'Analyzing structure (local, no AI)',
+      title: withAi ? 'Analyzing structure' : 'Analyzing structure (local, no AI)',
       cancellable: true
     }, async (progress, token) => {
       const cancellation = token.onCancellationRequested(() => controller.abort());
       try {
         if (token.isCancellationRequested) controller.abort();
         const { signal } = controller;
-        await runNativeEngine(root, { signal, python: config.get('pythonExecutable', '') || undefined,
+        const naming = withAi ? aiNamingHook({ vscode, root, signal, engine, executable,
+          storageDirectory: context.globalStorageUri?.fsPath,
+          onWaiting: target => progress.report({ message: `Waiting for ${target.name} to name the boxes` }),
+          onRunning: () => progress.report({ message: 'Naming the boxes' }) }) : undefined;
+        const run = await runNativeEngine(root, { signal, python: config.get('pythonExecutable', '') || undefined, naming,
           onProgress: message => progress.report({ message }) });
         published = true;
+        for (const warning of run?.warnings ?? []) {
+          output().appendLine(`[${folder.name ?? path.basename(root)}] ${warning}`);
+          vscode.window.showInformationMessage(warning);
+        }
         try {
           if (!signal.aborted && !await localStat(root, MODEL_PATH)) {
             progress.report({ message: 'Building the running-system layer' });

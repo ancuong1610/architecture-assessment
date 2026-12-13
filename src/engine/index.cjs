@@ -8,7 +8,7 @@ const { collectFacts, symbolKey } = require('./facts.cjs');
 const { findEntries, tracePaths } = require('./entries.cjs');
 const { clusterFiles } = require('./cluster.cjs');
 const { buildRelations } = require('./relations.cjs');
-const { nameClusters } = require('./names.cjs');
+const { nameClusters, cleanBoxName } = require('./names.cjs');
 const { parseAnalysis } = require('../cb-analysis.cjs');
 
 const GENERATOR = 'alpha-native@' + require('../../package.json').version;
@@ -74,17 +74,54 @@ function compose({ facts, clusters, relations, names }) {
   };
 }
 
-function levelsOf(clusters, names) {
+const LIST_LIMIT = 6;
+
+// The clusters by depth with their deterministic names and the facts a namer may use: key symbols, entry
+// names and the labels of the arrows leaving each box. Names, paths and labels only; never source text.
+function levelsOf(clusters, names, entries, relations) {
   const levels = [];
   const visit = (list, depth, parent) => {
+    const scope = parent === null ? relations.rootRelations : relations.scoped.get(parent) ?? [];
     for (const c of list) {
-      (levels[depth] ??= []).push({ id: c.id, parent, files: c.files, name: names.get(c.id).name,
-        description: names.get(c.id).description });
+      const named = names.get(c.id);
+      const fileSet = new Set(c.files);
+      (levels[depth] ??= []).push({
+        id: c.id, parent, files: c.files, name: named.name, description: named.description,
+        keyEntities: named.keyEntities.map(e => ({ qualifiedName: e.qualified_name, file: e.reference_file })),
+        entries: [...new Set(entries.filter(e => e.kind !== 'export' && fileSet.has(e.file)).map(e => e.name))].slice(0, LIST_LIMIT),
+        relations: scope.filter(r => r.src_id === c.id).map(r => ({ to: r.dst_id, label: r.relation })).slice(0, LIST_LIMIT)
+      });
       visit(c.children, depth + 1, c.id);
     }
   };
   visit(clusters, 0, null);
   return levels;
+}
+
+// Applies names from the hook. A name that is empty, too long, a "+N" list or a copy of a sibling's keeps the
+// deterministic one. Returns how many names were taken and how many dropped.
+function applyNames(override, names, levels) {
+  const parentOf = new Map();
+  const siblings = new Map();
+  for (const level of levels) for (const c of level) {
+    parentOf.set(c.id, c.parent);
+    if (!siblings.has(c.parent)) siblings.set(c.parent, []);
+    siblings.get(c.parent).push(c.id);
+  }
+  let applied = 0;
+  let dropped = 0;
+  for (const [id, value] of override) {
+    const current = names.get(id);
+    if (!current || !value || typeof value !== 'object') continue;
+    if (value.name !== undefined) {
+      const name = cleanBoxName(value.name);
+      const taken = name && (siblings.get(parentOf.get(id)) ?? []).some(other => other !== id &&
+        names.get(other).name.toLowerCase() === name.toLowerCase());
+      if (name && !taken) { current.name = name; applied++; } else dropped++;
+    }
+    if (typeof value.description === 'string') current.description = value.description.trim().slice(0, 400);
+  }
+  return { applied, dropped };
 }
 
 async function writeAtomic(targets, signal) {
@@ -124,18 +161,25 @@ async function runNativeEngine(root, { signal, onProgress, python, outputDir, na
   step('Linking boxes');
   const relations = buildRelations(facts, clusters);
   const names = nameClusters(facts, clusters, entries);
+  const warnings = [];
+  let source = 'local';
   if (naming) {
-    const override = await naming(levelsOf(clusters, names));
-    for (const [id, value] of override ?? []) {
-      const current = names.get(id);
-      if (!current || !value) continue;
-      if (typeof value.name === 'string' && value.name) current.name = value.name;
-      if (typeof value.description === 'string') current.description = value.description;
+    const levels = levelsOf(clusters, names, entries, relations);
+    try {
+      const override = await naming(levels);
+      const { applied, dropped } = applyNames(override instanceof Map ? override : new Map(), names, levels);
+      if (dropped) warnings.push(`AI naming: ${dropped} ${dropped === 1 ? 'name was' : 'names were'} not usable, so local names stay.`);
+      if (applied && typeof override.source === 'string') source = override.source;
+    } catch (error) {
+      signal?.throwIfAborted();
+      warnings.push(`AI naming failed: ${error?.message ?? error}. Local names are used.`);
     }
   }
   guard();
   step('Writing the map');
   const analysis = _compose({ facts, clusters, relations, names });
+  analysis.metadata.naming = source;
+  if (warnings.length) analysis.metadata.warnings = warnings;
   const flows = {
     entries: entries.map(({ id, kind, name, file, line }) => ({ id, kind, name, file, line })),
     paths: paths.map(({ entry, steps }) => ({ entry: entry?.id ?? entry, steps: steps.map(({ symbol, file, line, label }) => ({ symbol, file, line, label })) }))
@@ -150,7 +194,7 @@ async function runNativeEngine(root, { signal, onProgress, python, outputDir, na
     ms: Date.now() - started, files: facts.files.size + facts.shallow.size,
     boxes: [...names.keys()].length, edges: analysis.edges.length, unresolvedCalls: facts.unresolvedCalls
   };
-  return { analysis, flows, stats };
+  return { analysis, flows, stats, warnings };
 }
 
 module.exports = { runNativeEngine, GENERATOR };

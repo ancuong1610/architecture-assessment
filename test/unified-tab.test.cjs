@@ -1057,3 +1057,11 @@ test('the automatic native run receives the configured Python interpreter', asyn
   await fx.ready();
   assert.equal(received, '/opt/py/python3');
 });
+
+test('provenance appends the AI naming mark only when names came from AI', () => {
+  const { provenance } = require('../src/unified-tab.cjs');
+  assert.equal(provenance({ generator: 'alpha-native@0.13.0', naming: 'local' }), 'Alpha native 0.13.0');
+  assert.equal(provenance({ generator: 'alpha-native@0.13.0' }), 'Alpha native 0.13.0');
+  assert.equal(provenance({ generator: 'alpha-native@0.13.0', naming: 'ai:claude' }), 'Alpha native 0.13.0 · names by AI');
+  assert.equal(provenance({ generator: 'codeboarding' }), 'CodeBoarding');
+});

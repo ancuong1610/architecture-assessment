@@ -21,6 +21,7 @@ const { latestForecast } = require('./forecast.cjs');
 const { localGit } = require('./architecture-history.cjs');
 const { heartbeatFile } = require('./agent-link.cjs');
 const { validateExplanation, readExplainRequest, explainInstructions, EXPLANATION_DIR } = require('./level-explain.cjs');
+const { validateNames, readNamingRequest, writeBoxNames, namingInstructions, NAMING_DIR } = require('./engine/ai-names.cjs');
 
 const LIMIT = 200;
 const DETAIL_LIMIT = 12;
@@ -102,7 +103,13 @@ const TOOLS = new Map(Object.entries({
       names: { type: 'array', maxItems: 30, items: { type: 'object', additionalProperties: false, required: ['box', 'label', 'refs'],
         properties: { box: string('Box ID from the boxes list.', 200), label: string('Role label, at most 40 characters.', 80),
           refs: { type: 'array', minItems: 1, maxItems: 12, items: string('Fact ID.', 40) } } } } },
-    postExplanation, ['key', 'eli5'])
+    postExplanation, ['key', 'eli5']),
+  get_naming_facts: tool('Read the facts of the boxes the user asked you to name after a structure analysis. The key comes from the request in your chat. Names, paths, entry names and arrow labels only; no source code.',
+    { key: explanationKey }, getNamingFacts, ['key']),
+  post_box_names: tool('Publish names for the boxes of get_naming_facts: one {id, name, description} per box, a name of 2-5 words and at most 60 characters, unique among siblings.',
+    { key: explanationKey, names: { type: 'array', minItems: 1, maxItems: 200, items: { type: 'object', additionalProperties: false,
+      required: ['id', 'name'], properties: { id: string('Box ID from the boxes list.', 200), name: string('Box name, at most 60 characters.', 120),
+        description: string('One sentence about what the box is for.', 400) } } } }, postBoxNames, ['key', 'names'])
 }));
 
 class ToolError extends Error {
@@ -791,6 +798,26 @@ async function postExplanation(context, { key, ...raw }) {
   await writeBranchArtifact(context.root, file, { key, fingerprint: request.fingerprint, postedAt: Date.now(), ...result });
   const kept = result.eli5.length + result.sentences.length + result.gaps.length + result.names.length + result.steps.length;
   return { explanation: file, kept, dropped: result.dropped };
+}
+
+async function getNamingFacts(context, { key }) {
+  const request = await readNamingRequest(context.root, key);
+  if (!request) throw new ToolError('No naming request for this key. Run Analyze and choose AI names first.');
+  context.session.lastNamingFacts = key;
+  return { key, boxes: request.boxes ?? [], facts: (request.facts ?? []).map(({ id, kind, text }) => ({ id, kind, text })),
+    instructions: namingInstructions };
+}
+
+async function postBoxNames(context, { key, names }) {
+  if (context.session.lastNamingFacts !== key) throw new ToolError('Call get_naming_facts first.');
+  const request = await readNamingRequest(context.root, key);
+  if (!request) throw new ToolError('The naming request is gone. Run Analyze again.');
+  const kept = validateNames(names, request.boxes ?? []);
+  if (!kept.size) throw new ToolError('No name is usable: use box IDs from the list, at most 60 characters, no "+N", unique among siblings.');
+  const file = path.posix.join(NAMING_DIR, key + '.json');
+  await writeBoxNames(context.root, key, { key, postedAt: Date.now(),
+    names: [...kept].map(([id, value]) => ({ id, ...value })) });
+  return { names: file, kept: kept.size, dropped: names.length - kept.size };
 }
 
 async function highlight(context, { nodes, note }) {
