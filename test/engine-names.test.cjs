@@ -267,10 +267,10 @@ test('Q8: a leaf owning 2-3 whole directories is named by them, relative to thei
   const leaf = ['backend/scripts/export_openapi.py', 'backend/scripts/seed_data.py', 'backend/seed/data/x.py', 'backend/seed/loader.py'];
   const names = nameClusters(facts, [cl('s', leaf), cl('a', ['backend/src/app.py'])],
     [main('backend/scripts/export_openapi.py'), main('backend/scripts/seed_data.py')]);
-  assert.equal(names.get('s').name, 'backend/scripts + seed');
+  assert.equal(names.get('s').name, 'backend/scripts & seed');
   // Nested under a "backend" parent the name is relative to it.
   const nested = nameClusters(facts, [cl('b', [...leaf, 'backend/src/app.py'], [cl('s', leaf), cl('a', ['backend/src/app.py'])])], []);
-  assert.equal(nested.get('s').name, 'scripts + seed');
+  assert.equal(nested.get('s').name, 'scripts & seed');
 });
 
 test('Q8: a directory only partly in the leaf does not count as owned', () => {
@@ -318,4 +318,27 @@ test('Q12: a child whose directory equals its parent\'s is the "(other)" remaind
   const names = nameClusters(facts, [parent], []);
   assert.notEqual(names.get('r').name, names.get('p').name);
   assert.equal(names.get('r').name, 'app (other)');
+});
+
+test('Neon#4: a shallow leaf with a folded code-free file is still named by its folder', () => {
+  const facts = synth([['src/x.py', 'x', 'function']], [], ['go/main.go']);
+  facts.files.set('go/empty.py', {});
+  facts.shallow.set('go/util.go', {});
+  const names = nameClusters(facts, [cl('g', ['go/empty.py', 'go/main.go']), cl('u', ['go/util.go']), cl('s', ['src/x.py'])], []);
+  // Both leaves live in go/, so the suffix tells them apart by a file with content, never the empty one.
+  assert.equal(names.get('g').name, 'go — main.go');
+});
+
+test('Neon#5: owned-folder names use "&", stay within 60 characters, and never look like "+N"', () => {
+  const dirs = ['migrations/01_init', 'migrations/02_seed'];
+  const defs = [...dirs.map((d) => [`${d}/m.py`, 'up', 'function']), ['migrations/03_x/m.py', 'up', 'function'], ['app/a.py', 'a', 'function']];
+  const facts = synth(defs, []);
+  const n = nameClusters(facts, [cl('m', dirs.map((d) => `${d}/m.py`)), cl('x', ['migrations/03_x/m.py']), cl('a', ['app/a.py'])], []).get('m').name;
+  assert.equal(n, 'migrations/01_init & 02_seed');
+  const long = ['backend/services/authentication', 'backend/services/authorization', 'backend/services/notifications'];
+  const f2 = synth([...long.map((d) => [`${d}/s.py`, 's', 'function']), ['app/a.py', 'a', 'function']], []);
+  f2.symbols.set('backend/services/other/o.py#o', { id: 'backend/services/other/o.py#o', file: 'backend/services/other/o.py', name: 'o', qualifiedName: 'o', kind: 'function', start: 1, end: 2, owner: null });
+  f2.files.set('backend/services/other/o.py', {});
+  const n2 = nameClusters(f2, [cl('m', long.map((d) => `${d}/s.py`)), cl('o', ['backend/services/other/o.py']), cl('a', ['app/a.py'])], []).get('m').name;
+  assert.ok([...n2].length <= 60, n2);
 });

@@ -173,3 +173,31 @@ test('Q11: a code-free file joins the sibling nearest its own level on a tie, ke
   const target = out.find((c) => c.files.includes('web/vite.config.ts'));
   assert.deepEqual(target.files, ['web/app/root.tsx', 'web/vite.config.ts']);
 });
+
+test('Neon#1: a subtree with no code collapses to a leaf and folds at the parent level', () => {
+  const { foldEmptyLeaves } = require('../src/engine/cluster.cjs');
+  const leaf = (files) => ({ id: files.join(','), files, children: [] });
+  const empty = { id: 'e', files: ['p/e/a.json', 'p/e/b.json'], children: [leaf(['p/e/a.json']), leaf(['p/e/b.json'])] };
+  const out = foldEmptyLeaves([empty, leaf(['p/x.py'])], (f) => f === 'p/x.py');
+  assert.equal(out.length, 1);
+  assert.deepEqual(out[0].files, ['p/e/a.json', 'p/e/b.json', 'p/x.py']);
+});
+
+test('Neon#2: tiny repos fold code-free files too', () => {
+  const facts = makeFacts(['pkg/a.py', 'pkg/b.py']);
+  facts.files.set('pkg/__init__.py', { file: 'pkg/__init__.py' });
+  const out = clusterFiles(facts, new Map());
+  assert.ok(!out.some((c) => c.files.length === 1 && c.files[0] === 'pkg/__init__.py'));
+});
+
+test('Neon#3: a root-level code-free file prefers a root-level sibling on a tie', () => {
+  const { foldEmptyLeaves } = require('../src/engine/cluster.cjs');
+  const leaf = (files) => ({ id: files.join(','), files, children: [] });
+  const out = foldEmptyLeaves([leaf(['vite.config.ts']), leaf(['index.ts']), leaf(['routes/a.ts', 'routes/b.ts', 'routes/c.ts'])], (f) => f !== 'vite.config.ts');
+  assert.deepEqual(out.find((c) => c.files.includes('vite.config.ts')).files, ['index.ts', 'vite.config.ts']);
+});
+
+test('Neon#6: a cluster with no files does not throw', () => {
+  const { foldEmptyLeaves } = require('../src/engine/cluster.cjs');
+  assert.doesNotThrow(() => foldEmptyLeaves([{ id: 'e', files: [], children: [] }, { id: 'a', files: ['a.py'], children: [] }, { id: 'b', files: ['b/b.py'], children: [] }], () => true));
+});

@@ -170,7 +170,14 @@ function nameClusters(facts, clusters, entries) {
     };
 
     const leafAnchor = pickAnchor(files) ?? anchor;
-    const owned = cluster.children.length || (wholeDir && dir) ? null : ownedDirs();
+    // Owned folders name the box only while the name stays short enough to read.
+    const ownedList = cluster.children.length || (wholeDir && dir) ? null : ownedDirs();
+    const ownedName = ownedList && (() => {
+      const common = commonDir(ownedList.map((d) => d + '/x'));
+      const rel = ownedList.map((d) => (common ? d.slice(common.length + 1) : d));
+      return common ? `${common}/${rel.join(' & ')}` : rel.join(' & ');
+    })();
+    const owned = ownedName && [...ownedName].length <= NAME_LIMIT ? ownedList : null;
     const entryFiles = new Set(here.map((e) => e.file));
     const entryKinds = new Set(here.map((e) => e.kind));
     let name;
@@ -185,7 +192,7 @@ function nameClusters(facts, clusters, entries) {
       // A few whole directories (scripts + seed data): named by them, relative to their common parent.
       const common = commonDir(owned.map((d) => d + '/x'));
       const rel = owned.map((d) => (common ? d.slice(common.length + 1) : d));
-      name = common ? `${common}/${rel.join(' + ')}` : rel.join(' + ');
+      name = common ? `${common}/${rel.join(' & ')}` : rel.join(' & ');
       pathName = name;
     } else if (here.length && entryFiles.size === 1 && entryKinds.size === 1 && new Set(here.map((e) => e.name)).size > 1) {
       // Several entries of one kind in one file: the file and the kind, not the first entry.
@@ -198,7 +205,7 @@ function nameClusters(facts, clusters, entries) {
       // A script entry is named by its module's last segment, not by the dotted path.
       const own = e.kind === 'main' ? e.name.split('.').pop() : e.name;
       name = `${humanise(own)} entry (${base(e.file)})`;
-    } else if (wholeDir || (!members.length && files.every((f) => facts.shallow.has(f)))) {
+    } else if (wholeDir || (!members.length && named.every((f) => facts.shallow.has(f)))) {
       name = dir || 'Root files';
     } else if (leafAnchor && leafAnchor.kind === 'class') {
       isDir = false;
@@ -209,7 +216,7 @@ function nameClusters(facts, clusters, entries) {
       name = fileTitle(leafAnchor.file);
     } else {
       isDir = false;
-      name = `${humanise(base(files[0]).replace(/\.[^.]*$/, ''))} (${base(files[0])})`;
+      name = fileTitle(named[0]);
     }
 
     const functions = members.filter((s) => s.kind === 'function' || s.kind === 'method').length;
@@ -268,7 +275,8 @@ function nameClusters(facts, clusters, entries) {
       if (group.length < 2) continue;
       const baseSets = group.map((c) => new Set(c.files.map(base)));
       group.forEach((c, i) => {
-        const sorted = [...c.files].sort(byName);
+        // Files with content first: an empty __init__.py says nothing about the box.
+        const sorted = [...c.files].sort((x, y) => hasContent(y) - hasContent(x) || byName(x, y));
         const others = baseSets.filter((_, j) => j !== i);
         const pick = sorted.find((f) => others.every((s) => !s.has(base(f))));
         const entry = result.get(c.id);

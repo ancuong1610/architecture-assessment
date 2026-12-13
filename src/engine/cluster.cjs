@@ -221,6 +221,7 @@ function node(unit, adj, opts, cache) {
 
 // Shared leading directory segments between a file and any file of a cluster.
 function sharedDepth(cluster, file) {
+  if (!file) return 0;
   const want = dirOf(file).split('/');
   let best = 0;
   for (const f of cluster.files) {
@@ -236,15 +237,16 @@ function sharedDepth(cluster, file) {
 // sibling leaf that shares most of its path. A parent left with one child becomes a leaf.
 function foldEmptyLeaves(clusters, hasCode) {
   let list = clusters.map((c) => {
-    const children = foldEmptyLeaves(c.children, hasCode);
+    // A subtree with no code at all is one code-free leaf, so it can fold at this level.
+    const children = c.files.some(hasCode) ? foldEmptyLeaves(c.children, hasCode) : [];
     return { ...c, children: children.length > 1 ? children : [] };
   });
   for (;;) {
-    const empty = list.find((c) => !c.children.length && !c.files.some(hasCode));
+    const empty = list.find((c) => !c.children.length && c.files.length && !c.files.some(hasCode));
     const targets = list.filter((c) => c !== empty && !c.children.length && c.files.some(hasCode));
     if (!empty || !targets.length) break;
     // Most shared path; on a tie the sibling nearest the file's own level, so deeper folders stay whole.
-    const depth = (c) => Math.min(...c.files.map((f) => dirOf(f).split('/').length));
+    const depth = (c) => Math.min(...c.files.map((f) => (dirOf(f) ? dirOf(f).split('/').length : 0)));
     const target = targets.sort((a, b) => sharedDepth(b, empty.files[0]) - sharedDepth(a, empty.files[0])
       || depth(a) - depth(b) || b.files.length - a.files.length || byName(a.id, b.id))[0];
     const files = [...target.files, ...empty.files].sort(byName);
@@ -258,13 +260,13 @@ function foldEmptyLeaves(clusters, hasCode) {
 function clusterFiles(facts, reach, { min = 5, max = 9, leafMax = 12 } = {}) {
   const all = [...facts.files.keys(), ...facts.shallow.keys()].sort(byName);
   if (all.length === 0) return [];
-  if (all.length < min) return all.map((f) => ({ id: clusterId([f]), files: [f], children: [] }));
-  const adj = buildWeights(facts, reach ?? new Map(), new Set(all));
-  const opts = { min, max, leafMax };
-  const cache = new Map();
   const codeFiles = new Set();
   for (const sym of facts.symbols.values()) if (sym.kind !== 'module') codeFiles.add(sym.file);
   const hasCode = (f) => facts.shallow.has(f) || codeFiles.has(f);
+  if (all.length < min) return foldEmptyLeaves(all.map((f) => ({ id: clusterId([f]), files: [f], children: [] })), hasCode);
+  const adj = buildWeights(facts, reach ?? new Map(), new Set(all));
+  const opts = { min, max, leafMax };
+  const cache = new Map();
   return foldEmptyLeaves(frontier(all, adj, opts, cache).map((u) => node(u, adj, opts, cache)), hasCode);
 }
 
