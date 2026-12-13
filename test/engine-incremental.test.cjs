@@ -402,3 +402,31 @@ test('a broken state file is ignored and the map is rebuilt', async () => {
   assert.equal(update.reason, 'no previous map');
   await readState(root);
 });
+
+test('a native map that grows past 12 top boxes through iterative updates shows 12 and groups the rest as N more', async () => {
+  const { composeUnified, capLevels } = require('../src/unified-model.cjs');
+  const root = await fixture();
+  // Enough code that a few new folders stay under the 25 % rebuild share.
+  const many = {};
+  for (let i = 0; i < 40; i++) many[`app/zeta/z${i}.py`] = `def z${i}(x):\n    return x\n`;
+  await put(root, many);
+  const first = await runNativeEngine(root);
+  const before = first.analysis.components.length;
+  assert.ok(before <= 9);
+  let top = before;
+  for (let n = 0; top <= 12; n++) {
+    const files = {};
+    for (let k = 0; k < 3; k++) files[`new${n}/f${k}.py`] = `def new${n}_${k}(x):\n    return x\n`;
+    await put(root, files);
+    const run = await runNativeEngine(root);
+    assert.equal(run.update.rebuilt, false, `update ${n} stays iterative`);
+    top = run.analysis.components.length;
+  }
+  assert.ok(top > 12, `${top} top-level boxes`);
+  const { analysis } = await runNativeEngine(root);
+  const unified = composeUnified({ analysis: parseAnalysis(analysis) });
+  const capped = capLevels(unified);
+  assert.equal(capped.nodes.filter(node => node.parent === null).length, 12);
+  assert.deepEqual(capped.more.map(group => [group.parent, group.boxes.length]), [[null, top - 12]]);
+  assert.ok(unified.nodes.every(node => !/\+\d/.test(node.title)));
+});

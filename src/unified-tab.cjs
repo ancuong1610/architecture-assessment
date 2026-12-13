@@ -83,12 +83,13 @@ const MAX_CALL_GRAPH_BYTES = 8 * 1024 * 1024;
 const shortText = (value, max = 4096) => typeof value === 'string' && value.length > 0 && value.length <= max;
 const lineNumber = value => Number.isSafeInteger(value) && value >= 1;
 
-// The engine's entry points and traced call paths. Missing, malformed, another format or a symlink is just "no flows".
+// The engine's entry points and traced call paths (format version 1). Missing, malformed, another or no version, or a
+// symlink is just "no flows".
 async function loadFlows(root) {
   try {
     const file = await localFile(root, FLOWS_PATH);
     const flows = file && await readJson(file, MAX_FLOWS_BYTES);
-    if (!flows || typeof flows !== 'object' || Array.isArray(flows) || (flows.version !== undefined && flows.version !== 1) ||
+    if (!flows || typeof flows !== 'object' || Array.isArray(flows) || flows.version !== 1 ||
         !Array.isArray(flows.entries) || !Array.isArray(flows.paths)) return null;
     const entries = flows.entries.filter(entry => entry && shortText(entry.id) && shortText(entry.file) && lineNumber(entry.line))
       .map(({ id, kind, name, file, line }) => ({ id, kind: shortText(kind, 40) ? kind : 'entry', name: shortText(name, 1000) ? name : id, file, line }));
@@ -362,7 +363,9 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     if (disposed || current !== revision) return;
     const health = imported ? null : await loadHealth(root);
     if (disposed || current !== revision) return;
-    const loaded = imported ? null : await loadFlows(root);
+    // Only the native engine writes flows.json beside its own analysis; any other structure gets no flow levels.
+    const native = typeof analysis.metadata?.generator === 'string' && analysis.metadata.generator.startsWith('alpha-native@');
+    const loaded = imported || !native ? null : await loadFlows(root);
     if (disposed || current !== revision) return;
     const callGraph = loaded ? callGraphOf(analysis, loaded.calls) : null;
     const flows = callGraph ? { entries: loaded.entries, paths: loaded.paths } : null;

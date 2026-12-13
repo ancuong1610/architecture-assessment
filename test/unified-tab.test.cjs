@@ -1359,22 +1359,25 @@ test('a failed background update is logged, not shown', async t => {
 
 test('the working-tree map carries flows.json and the call graph, and sends null when flows are missing, malformed, another version or a symlink', async t => {
   const flowsPath = '.architecture-assessment/flows.json';
-  const flows = { entries: [{ id: 'route:api/routes.js:8', kind: 'route', name: 'GET /', file: 'api/routes.js', line: 8 }],
+  const flows = { version: 1, entries: [{ id: 'route:api/routes.js:8', kind: 'route', name: 'GET /', file: 'api/routes.js', line: 8 }],
     paths: [{ entry: 'route:api/routes.js:8', steps: [{ symbol: 'route', file: 'api/routes.js', line: 8, label: 'route' }] }] };
   const { tab, write, messages, root } = await fixture(t);
-  await write(analysisPath, analysis);
+  const native = { ...analysis, metadata: { ...analysis.metadata, generator: 'alpha-native@0.13.0' } };
+  await write(analysisPath, native);
   await tab.receive({ type: 'unified-ready' });
   assert.equal(messages.at(-1).flows, null, 'no file');
   assert.equal(messages.at(-1).callGraph, null, 'no call graph without flows');
   // Calls inside one box join the call graph once; unknown symbols are dropped.
   await write(flowsPath, { ...flows, calls: [['a', 'b', 2], ['outer', 'inner', 3], ['a', 'nowhere', 4], ['bad']] });
   await tab.reload();
-  assert.deepEqual(messages.at(-1).flows, flows);
+  const { version, ...sent } = flows;
+  assert.deepEqual(messages.at(-1).flows, sent);
   const graph = messages.at(-1).callGraph;
   assert.deepEqual(graph.methods.find(row => row[0] === 'route'), ['route', 'route', 'api/routes.js', 8, 15, 'FUNCTION']);
   assert.deepEqual(graph.edges.filter(row => row[0] === 'outer'), [['outer', 'inner', 8]]);
   assert.deepEqual(graph.edges.filter(row => row[0] === 'a'), [['a', 'b', 2]]);
-  for (const [bad, why] of [['{ not json', 'malformed'], [{ ...flows, version: 2 }, 'another version'], [{ entries: {} , paths: [] }, 'wrong shape']]) {
+  for (const [bad, why] of [['{ not json', 'malformed'], [{ ...flows, version: 2 }, 'another version'], [sent, 'no version'],
+    [{ version: 1, entries: {}, paths: [] }, 'wrong shape']]) {
     await write(flowsPath, bad);
     await tab.reload();
     assert.equal(messages.at(-1).flows, null, why);
@@ -1383,4 +1386,11 @@ test('the working-tree map carries flows.json and the call graph, and sends null
   await fs.symlink(path.join(root, analysisPath), path.join(root, flowsPath));
   await tab.reload();
   assert.equal(messages.at(-1).flows, null, 'a symlink is not read');
+  // A structure from another generator (CodeBoarding) never uses flows.json, even a valid one left from a native run.
+  await fs.rm(path.join(root, flowsPath));
+  await write(flowsPath, flows);
+  await write(analysisPath, analysis);
+  await tab.reload();
+  assert.equal(messages.at(-1).flows, null, 'not a native analysis');
+  assert.equal(messages.at(-1).callGraph, null);
 });

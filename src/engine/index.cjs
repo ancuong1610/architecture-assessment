@@ -15,6 +15,7 @@ const { ensureAssessmentIgnored } = require('../repository-hygiene.cjs');
 const { computeHealth, readHealthConfig } = require('./health.cjs');
 const { execFile } = require('node:child_process');
 
+const FLOWS_VERSION = 1;
 const GENERATOR = 'alpha-native@' + require('../../package.json').version;
 const KINDS = new Map([['function', 'FUNCTION'], ['method', 'METHOD'], ['class', 'CLASS'], ['module', 'MODULE']]);
 const byName = (a, b) => (a < b ? -1 : Number(a > b));
@@ -292,6 +293,7 @@ async function runNativeEngine(root, { signal, onProgress, python, outputDir, na
   analysis.metadata.naming = namingLabel(boxNaming);
   if (warnings.length) analysis.metadata.warnings = warnings;
   const flows = {
+    version: FLOWS_VERSION,
     entries: entries.map(({ id, kind, name, file, line }) => ({ id, kind, name, file, line })),
     paths: paths.map(({ entry, steps }) => ({ entry: entry?.id ?? entry, steps: steps.map(({ symbol, file, line, label }) => ({ symbol, file, line, label })) })),
     calls: callsInsideBoxes(facts, clusters)

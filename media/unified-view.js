@@ -716,6 +716,8 @@
     let compareHealth = null;
     // File and symbol levels below a leaf box: the engine's entry points, the analysis call graph, the open level and its pick.
     let flows = null, callGraph = null, flowData, flowAt, flowPick;
+    // The scoped model with each box level cut to 12 boxes (the rest listed as "N more"); rebuilt when scope or selection changes.
+    let drawnModel, drawnFrom, drawnKeep;
     let model, structureSource, scoped, status, compareStatus, activeEdge, hoveredEdge, scope, elk, cy;
     let nodes = new Map();
     let intent, intentError, intentNote, comparisonId, comparisonKind, focusBinding, boxDocumentCounts = {}, contradiction;
@@ -1353,15 +1355,17 @@
       for (const node of path) crumbs.append(element('span', 'unified-crumb-divider', '›'), button(titles.get(node.id) ?? node.title, back(node), 'unified-crumb'));
       if (flowAt.file) crumbs.append(element('span', 'unified-crumb-divider', '›'), button(fileName, () => {}, 'unified-crumb'));
       crumbs.lastElementChild.setAttribute('aria-current', 'location');
-      const from = level.startedFrom === 'entries' ? 'its entry points' : flowAt.file ? 'its most-called parts' : 'its most-called files';
+      const from = level.startedFrom === 'entries' ? 'its entry points' : level.startedFrom === 'roots' ? 'the parts nothing here calls' :
+        flowAt.file ? 'its most-called parts' : 'its most-called files';
       caption.textContent = (flowAt.file ? `Classes and functions of ${fileName}` : `Files of ${titles.get(box.id) ?? box.title}`) +
         ` in call order from ${from} · numbered steps; dashed boxes are calls into other ${flowAt.file ? 'files or boxes' : 'boxes'}.`;
       caption.title = caption.textContent;
 
       // Arrow modes, references and Explain describe box levels; the flow has its own arrows.
       menu.disabled = references.disabled = true;
+      for (const control of zoomButtons.children) control.disabled = true;
       explainBar.hidden = true;
-      viewCounts.boxes.textContent = String(level.nodes.length + level.more);
+      viewCounts.boxes.textContent = String([...level.nodes, ...level.overflow].filter(node => node.kind !== 'stub').length);
       viewCounts.arrows.textContent = String(level.edges.length);
       healthToggle.hidden = !health;
       healthToggle.setAttribute('aria-pressed', String(!!healthOn));
@@ -1458,7 +1462,8 @@
       if (!node) {
         const el = section(flowAt.file ? `Inside ${flowAt.file.split('/').at(-1)}` : `Files of ${titles.get(box.id) ?? box.title}`);
         add(el, 'p', 'unified-panel-note', `${level.nodes.filter(item => item.kind !== 'stub').length} shown in call order` +
-          (level.startedFrom === 'entries' ? ', starting at the entry points.' : ', starting at the most-called ones (no entry point here).') +
+          (level.startedFrom === 'entries' ? ', starting at the entry points.' : level.startedFrom === 'roots' ?
+            ', starting at the ones nothing here calls (no entry point here).' : ', starting at the most-called ones (no entry point here).') +
           ' Click one for its place in the code.');
         if (level.more) {
           const more = add(el, 'div', 'unified-panel-group');
@@ -2072,12 +2077,19 @@
         flowArea.replaceChildren();
         canvas.hidden = overlay.hidden = false;
         menu.disabled = false;
+        for (const control of zoomButtons.children) control.disabled = false;
         explainBar.hidden = false;
         cardsDirty = true;
       }
       const primary = [...picked].at(-1);
       if (picked.size || scope) ensureJourneys();
-      graph = mapGraph(scoped, { expanded, selected: primary, selectedIds: [...picked], mode, references: showReferences },
+      const keepKey = JSON.stringify([...picked].sort());
+      if (drawnFrom !== scoped || drawnKeep !== keepKey) {
+        drawnModel = UnifiedModel.capLevels ? UnifiedModel.capLevels(scoped, { keep: [...picked] }) : scoped;
+        drawnFrom = scoped;
+        drawnKeep = keepKey;
+      }
+      graph = mapGraph(drawnModel, { expanded, selected: primary, selectedIds: [...picked], mode, references: showReferences },
         UnifiedModel.visibleGraph);
       references.disabled = mode === 'all' || mode === 'changes';
       references.setAttribute('aria-pressed', String(references.disabled || showReferences));
@@ -2115,7 +2127,7 @@
           scope, openScope, roleNames: roleLabels(),
           journeys: journeyReply(), journey: activeJourney, openJourney, closeJourney,
           edgeSelection: activeEdge, select, selectEdge, docStructure, docStructureNote,
-          runtimeBuild, overview, health, compareHealth,
+          runtimeBuild, overview, health, compareHealth, moreBoxes: drawnModel.more ?? [],
           openCode: (file, line, side) => send('unified-open-code', evidencePayload(file, line, side, currentComparisonId)),
           openDocStructure: (file, line) => send('unified-open-doc-structure',
             { file, line, docStructureRevision: currentDocStructureRevision }),
@@ -2179,9 +2191,9 @@
         [id, measuredCardSize(format, probe.getBoundingClientRect())]));
       // Use every visible connection so edge mode and selection leave positions alone.
       const expansion = JSON.stringify([...expanded].sort());
-      if (layoutModel !== scoped || layoutExpansion !== expansion) {
-        layoutGraph = mapGraph(scoped, { expanded, mode: 'all', layout: true }, UnifiedModel.visibleGraph);
-        layoutModel = scoped;
+      if (layoutModel !== drawnModel || layoutExpansion !== expansion) {
+        layoutGraph = mapGraph(drawnModel, { expanded, mode: 'all', layout: true }, UnifiedModel.visibleGraph);
+        layoutModel = drawnModel;
         layoutExpansion = expansion;
       }
       packingRatio = hasIndependentRoots(layoutGraph) ? canvasAspectRatio() : undefined;
@@ -2778,7 +2790,7 @@
   function renderUnifiedInspector(panel, { model, intent, intentError, intentNote, nodes, graph, selected, edgeSelection, select,
     selectEdge, openCode, openDocument, extractClaims, runtimeBuild, docStructure, docStructureNote, openDocStructure,
     overview = model.overview, explain, scope, openScope, answer, dismissAnswer, contradiction, closeContradiction, roleNames = new Map(),
-    journeys, journey, openJourney, closeJourney, health, compareHealth }) {
+    journeys, journey, openJourney, closeJourney, health, compareHealth, moreBoxes = [] }) {
     panel.replaceChildren();
     const add = (parent, tag, cls, text) => { const el = element(tag, cls, text); parent.append(el); return el; };
     const heading = (parent, title) => add(parent, 'h3', 'unified-panel-heading', title);
@@ -2819,6 +2831,18 @@
         add(list, 'span', 'unified-panel-label', 'Boxes in this answer ');
         for (const id of named) list.append(button(titles.get(id) ?? id, () => select(id), 'unified-panel-link'));
       }
+    }
+    // Box levels draw at most 12 boxes; the rest of each level is listed here and opens on click.
+    for (const { parent, boxes } of moreBoxes) {
+      const holder = add(panel, 'section', 'unified-panel-section unified-more-boxes');
+      const where = parent && nodes.get(parent) ? `in ${nodes.get(parent).title}` : 'on this level';
+      add(holder, 'h3', 'unified-panel-heading', `${boxes.length} more ${where}`);
+      const list = add(holder, 'ul', 'unified-doc-list');
+      capped(list, boxes, (item, host) => {
+        const row = add(host, 'li', '');
+        row.append(button(item.title, () => select(item.id), 'unified-panel-link'));
+        add(row, 'span', 'unified-doc-meta', ` · ${item.files} ${item.files === 1 ? 'file' : 'files'}`);
+      }, 20);
     }
     const path = id => {
       const result = [], seen = new Set();

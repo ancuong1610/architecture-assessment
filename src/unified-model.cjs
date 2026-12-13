@@ -92,11 +92,11 @@ function renameByStems(node) {
   prefix = prefix.slice(0, Math.max(prefix.lastIndexOf('_'), prefix.lastIndexOf('-')) + 1);
   const usePrefix = prefix.length >= 4 && ranked.every(stem => stem.length > prefix.length);
   const labels = usePrefix ? ranked.map(stem => stem.slice(prefix.length)) : ranked;
+  // The first three names only: a title never carries "+N" (the description lists every file).
   const shown = labels.slice(0, 3).join(', ');
-  const rest = labels.length > 3 ? ` +${labels.length - 3}` : '';
   const original = node.title;
   node.analysisTitle = original;
-  node.title = usePrefix ? `${prefix.slice(0, -1)}: ${shown}${rest}` : shown + rest;
+  node.title = usePrefix ? `${prefix.slice(0, -1)}: ${shown}` : shown;
   if (!node.description?.trim()) {
     node.description = `The analysis named this group after ${named[0].split('/').at(-1)}; it holds ${node.files.length} files: ` +
       listFiles(node.files.map(file => file.split('/').at(-1)), () => undefined) + '.';
@@ -740,6 +740,36 @@ function visibleGraph(unified, { expanded = [], selected, selectedIds = selected
   return { nodes: displayed, edges };
 }
 
+// Each box level shows at most `max` boxes: the biggest (by files), kept boxes (a selection and its parents) first.
+// The rest leave the drawn model with everything inside them and are listed per level in `more`.
+const LEVEL_MAX = 12;
+function capLevels(unified, { max = LEVEL_MAX, keep = [] } = {}) {
+  const byKey = new Map(unified.nodes.map(node => [node.id, node]));
+  const kept = new Set();
+  for (const id of keep) for (let node = byKey.get(id); node && !kept.has(node.id); node = byKey.get(node.parent)) kept.add(node.id);
+  const levels = new Map();
+  for (const node of unified.nodes) {
+    const parent = byKey.has(node.parent) ? node.parent : null;
+    if (!levels.has(parent)) levels.set(parent, []);
+    levels.get(parent).push(node);
+  }
+  const hidden = new Set();
+  const more = [];
+  for (const [parent, members] of levels) {
+    if (members.length <= max) continue;
+    const ranked = [...members].sort((a, b) => Number(kept.has(b.id)) - Number(kept.has(a.id)) ||
+      (b.files?.length ?? 0) - (a.files?.length ?? 0) || String(a.title).localeCompare(String(b.title)) || a.id.localeCompare(b.id));
+    const rest = ranked.slice(max);
+    for (const node of rest) hidden.add(node.id);
+    more.push({ parent, boxes: rest.map(node => ({ id: node.id, title: node.title, files: node.files?.length ?? 0 })) });
+  }
+  if (!hidden.size) return unified.more?.length ? { ...unified, more: [] } : unified;
+  const gone = id => { for (let node = byKey.get(id); node; node = byKey.get(node.parent)) if (hidden.has(node.id)) return true; return false; };
+  const nodes = unified.nodes.filter(node => !gone(node.id))
+    .map(node => node.children?.some(id => hidden.has(id)) ? { ...node, children: node.children.filter(id => !hidden.has(id)) } : node);
+  return { ...unified, nodes, more: more.sort((a, b) => String(a.parent ?? '').localeCompare(String(b.parent ?? ''))) };
+}
+
 // --- file and symbol levels: call flows below a leaf box ---------------------------------------
 const FLOW_DRAWN_MAX = 12;
 const FLOW_FALLBACK_STARTS = 3;
@@ -816,8 +846,9 @@ function flowLevel(analysis, flows, { boxId, file } = {}) {
     if (!to || to === from) continue;
     if (!out.has(from)) out.set(from, new Map());
     const calls = out.get(from);
-    if (!calls.has(to)) calls.set(to, { line: Infinity, names: new Map() });
+    if (!calls.has(to)) calls.set(to, { line: Infinity, names: new Map(), count: 0 });
     const call = calls.get(to);
+    call.count++;
     const line = Math.min(...edge.sites.map(site => site.line), Infinity);
     call.line = Math.min(call.line, line);
     const name = target?.type === 'MODULE' ? baseName(target.file) : target?.qualifiedName ?? edge.to.id;
@@ -843,8 +874,17 @@ function flowLevel(analysis, flows, { boxId, file } = {}) {
       if (id && info.has(id) && !starts.includes(id)) starts.push(id);
     }
   }
-  const startedFrom = starts.length ? 'entries' : 'most-called';
+  // Without entries: the roots (no caller inside the level, at least one call made), most calls first. Only when every
+  // node sits in a cycle: the most-called nodes.
+  const callsMade = id => [...(out.get(id)?.values() ?? [])].reduce((sum, call) => sum + call.count, 0);
+  const calledInside = new Set([...out.values()].flatMap(calls => [...calls.keys()]).filter(id => info.get(id).kind !== 'stub'));
+  let startedFrom = starts.length ? 'entries' : 'roots';
   if (!starts.length) {
+    starts.push(...inScope.filter(node => !calledInside.has(node.id) && callsMade(node.id) > 0)
+      .sort((a, b) => callsMade(b.id) - callsMade(a.id) || byId(a.title, b.title) || byId(a.id, b.id)).map(node => node.id));
+  }
+  if (!starts.length) {
+    startedFrom = 'most-called';
     starts.push(...inScope.sort((a, b) => (incoming.get(b.id) ?? 0) - (incoming.get(a.id) ?? 0) || byId(a.title, b.title) ||
       byId(a.id, b.id)).slice(0, FLOW_FALLBACK_STARTS).map(node => node.id));
   }
@@ -859,8 +899,18 @@ function flowLevel(analysis, flows, { boxId, file } = {}) {
     const calls = [...(out.get(node.id) ?? [])].sort(([a, x], [b, y]) => x.line - y.line || byId(a, b));
     for (const [to] of calls) if (!order.has(to)) place(to, node.depth + 1);
   }
+  const reachCache = new Map();
+  const reaches = (from, target) => {
+    if (!reachCache.has(from)) {
+      const seen = new Set([from]);
+      const queue = [from];
+      while (queue.length) for (const next of (out.get(queue.shift()) ?? new Map()).keys()) if (!seen.has(next)) { seen.add(next); queue.push(next); }
+      reachCache.set(from, seen);
+    }
+    return reachCache.get(from).has(target);
+  };
   const drawn = placed.slice(0, FLOW_DRAWN_MAX);
-  const overflow = placed.slice(FLOW_DRAWN_MAX).map(({ id, title, file: path, line }) => ({ id, title, file: path, line }));
+  const overflow = placed.slice(FLOW_DRAWN_MAX).map(({ id, title, kind, file: path, line }) => ({ id, title, kind, file: path, line }));
   let step = 0;
   const nodes = drawn.map(node => node.kind === 'stub' ? node : { ...node, step: ++step });
   const shown = new Set(nodes.map(node => node.id));
@@ -870,7 +920,8 @@ function flowLevel(analysis, flows, { boxId, file } = {}) {
       if (!shown.has(to)) continue;
       const names = [...call.names].sort(([a, x], [b, y]) => x - y || byId(a, b)).map(([name]) => name);
       const label = names[0] + (names.length > 1 ? ` +${names.length - 1} more` : '');
-      const back = info.get(to).kind !== 'stub' && order.get(to) <= order.get(node.id);
+      // A back edge returns to an earlier node and closes a cycle (its target can reach its caller); drawn once per cycle.
+      const back = info.get(to).kind !== 'stub' && order.get(to) <= order.get(node.id) && reaches(to, node.id);
       edges.push({ from: node.id, to, label, ...(back && { back: true }) });
     }
   }
@@ -902,6 +953,6 @@ function flowSource(unified, callGraph) {
 }
 
 const api = { composeUnified, parseManifest, visibleGraph, rankComponentFiles, isNamedTest, testDirectory, testSupportFile, evidenceOnlyFile,
-  flowLevel, flowSource };
+  flowLevel, flowSource, capLevels, LEVEL_MAX };
 if (typeof module === 'object' && module.exports) module.exports = api;
 else globalThis.UnifiedModel = api;

@@ -327,6 +327,7 @@ test('flows.json lists the calls that stay inside one box, which analysis.json e
   const leafOf = new Map();
   const visit = list => { for (const c of list) { if (c.components.length) visit(c.components); else for (const id of c.file_methods) leafOf.set(id, c.component_id); } };
   visit(analysis.components);
+  assert.equal(flows.version, 1);
   assert.ok(Array.isArray(flows.calls) && flows.calls.length > 0);
   const crossing = new Set(analysis.edges.map(([from, to]) => from + '\n' + to));
   for (const [from, to, line] of flows.calls) {

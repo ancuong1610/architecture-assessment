@@ -412,7 +412,7 @@ test('a group named after one of several files is renamed after its files, and a
     'scripts/rebuild.py': 'g', 'scripts/seed/loader.py': 'h', 'scripts/seed/schema.py': 'i',
     'whole/whole.py': 'j', 'whole/other.py': 'k' });
   const node = id => unified.nodes.find(item => item.id === id);
-  assert.equal(node('cb:1').title, 'orders, organisations, persons +1');
+  assert.equal(node('cb:1').title, 'orders, organisations, persons', 'never "+N" in a title');
   assert.equal(node('cb:1').analysisTitle, 'Organisations');
   assert.match(node('cb:1').description, /^The analysis named this group after organisations\.py; it holds 4 files: /);
   assert.equal(node('cb:2').title, 'export: openapi, travel_agent_graph');
@@ -635,9 +635,10 @@ test('file level of a leaf starts at its entries and numbers steps in call order
   const label = (from, to) => level.edges.find(edge => edge.from === 'file:' + from && edge.to === to)?.label;
   assert.equal(label('svc/api.py', 'file:svc/core.py'), 'Engine.run');
   assert.equal(label('svc/core.py', 'file:svc/store.py'), 'save');
-  // Without entries inside the leaf, the most-called files start the flow.
+  // Without entries inside the leaf, the flow starts at its roots: files no file of the leaf calls (util.py calls nothing).
   const fallback = flowLevel(flowAnalysis(serviceFiles, serviceLeaves, serviceCalls), null, { boxId: 'svc' });
-  assert.deepEqual(fallback.nodes.filter(node => node.depth === 0).map(node => node.title), ['core.py', 'store.py', 'api.py']);
+  assert.equal(fallback.startedFrom, 'roots');
+  assert.deepEqual(fallback.nodes.filter(node => node.depth === 0).map(node => node.title), ['api.py']);
 });
 
 test('calls leaving the leaf end in one stub per target box', () => {
@@ -694,4 +695,63 @@ test('more than 12 nodes → 12 drawn and "N more"', () => {
   assert.deepEqual(level.nodes.map(node => node.step), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
   assert.equal(level.edges.find(edge => edge.from === 'file:big/f00.py').label, 'run +2 more');
   assert.ok(level.edges.every(edge => level.nodes.some(node => node.id === edge.to)), 'edges only between drawn nodes');
+});
+
+test('a call back to an earlier node is a back edge only when it closes a cycle', () => {
+  const files = { 'p/a.py': { a: fn(1, 3) }, 'p/b.py': { b: fn(1, 3) }, 'p/c.py': { c: fn(1, 3) } };
+  const leaves = { p: ['P', ['p/a.py#a', 'p/b.py#b', 'p/c.py#c']] };
+  const flows = { entries: [{ id: 'main:p/a.py:1', kind: 'main', name: 'main', file: 'p/a.py', line: 1 }], paths: [] };
+  const diamond = flowLevel(flowAnalysis(files, leaves, [['p/a.py#a', 'p/b.py#b', 1], ['p/a.py#a', 'p/c.py#c', 2],
+    ['p/c.py#c', 'p/b.py#b', 1]]), flows, { boxId: 'p' });
+  assert.equal(diamond.edges.length, 3);
+  assert.deepEqual(diamond.edges.filter(edge => edge.back), [], 'C to B reaches an earlier node but closes no cycle');
+  const cycle = flowLevel(flowAnalysis(files, leaves, [['p/a.py#a', 'p/b.py#b', 1], ['p/b.py#b', 'p/a.py#a', 1]]), flows, { boxId: 'p' });
+  assert.deepEqual(cycle.edges.filter(edge => edge.back).map(edge => [edge.from, edge.to]), [['file:p/b.py', 'file:p/a.py']]);
+});
+
+test('without entry points a level starts at its roots by calls made, and at the most-called only when all is a cycle', () => {
+  const files = { 'q/a.py': { a: fn(1, 3) }, 'q/b.py': { b: fn(1, 3) }, 'q/c.py': { c: fn(1, 3) }, 'q/d.py': { d: fn(1, 3) },
+    'q/e.py': { e: fn(1, 3) } };
+  const leaves = { q: ['Q', Object.keys(files).map(file => file + '#' + Object.keys(files[file])[0])] };
+  // a calls d; b calls c and d; nothing calls a or b; e is alone.
+  const roots = flowLevel(flowAnalysis(files, leaves, [['q/a.py#a', 'q/d.py#d', 1], ['q/b.py#b', 'q/c.py#c', 1],
+    ['q/b.py#b', 'q/d.py#d', 2]]), null, { boxId: 'q' });
+  assert.equal(roots.startedFrom, 'roots');
+  assert.deepEqual(roots.nodes.filter(node => node.depth === 0).map(node => node.title), ['b.py', 'a.py']);
+  assert.deepEqual(roots.unreached.map(node => node.title), ['e.py'], 'a file that neither calls nor is called is listed');
+  const ring = flowLevel(flowAnalysis(files, leaves, [['q/a.py#a', 'q/b.py#b', 1], ['q/b.py#b', 'q/a.py#a', 1],
+    ['q/c.py#c', 'q/a.py#a', 1], ['q/a.py#a', 'q/c.py#c', 2]]), null, { boxId: 'q' });
+  assert.equal(ring.startedFrom, 'most-called');
+  assert.equal(ring.nodes[0].title, 'a.py');
+});
+
+const { capLevels } = require('../src/unified-model.cjs');
+test('a CodeBoarding level with 15 boxes shows 12 and groups the rest as N more', () => {
+  const doc = {
+    metadata: { format_version: 'v1', file_coverage_summary: { total_files: 15, analyzed: 15, not_analyzed: 0 } },
+    files: {}, components: [], components_relations: [], edges: []
+  };
+  for (let i = 0; i < 15; i++) {
+    const file = `pkg${String(i).padStart(2, '0')}/mod.py`;
+    const methods = Object.fromEntries(Array.from({ length: i + 1 }, (_, k) => [`f${k}`, [k + 1, k + 1, 'FUNCTION', '', `${i}-${k}`]]));
+    doc.files[file] = { methods };
+    const extra = i % 2 ? { [`pkg${String(i).padStart(2, '0')}/more.py`]: true } : {};
+    for (const more of Object.keys(extra)) doc.files[more] = { methods: { g: [1, 1, 'FUNCTION', '', `${i}-more`] } };
+    doc.components.push({ component_id: String(i), name: `Box ${i}`, description: '', can_expand: false, key_entities: [],
+      file_methods: [...Object.values(methods).map(row => row[4]), ...(i % 2 ? [`${i}-more`] : [])], components: [], components_relations: [] });
+  }
+  const unified = composeUnified({ analysis: parseAnalysis(doc) });
+  assert.equal(unified.nodes.length, 15);
+  const capped = capLevels(unified, { max: 12 });
+  assert.equal(capped.nodes.length, 12);
+  assert.deepEqual(capped.more.map(group => [group.parent, group.boxes.length]), [[null, 3]]);
+  // Bigger boxes stay; a kept (selected) box is always drawn.
+  assert.ok(capped.more[0].boxes.every(box => box.files <= 1));
+  const kept = capLevels(unified, { max: 12, keep: [capped.more[0].boxes[0].id] });
+  assert.ok(kept.nodes.some(node => node.id === capped.more[0].boxes[0].id));
+  assert.equal(kept.nodes.length, 12);
+  assert.ok(unified.nodes.every(node => !/\+\d/.test(node.title)));
+  assert.equal(capLevels(capped, { max: 12 }).more.length, 0, 'nothing more to group');
+  const small = composeUnified({ analysis: parseAnalysis({ ...doc, components: doc.components.slice(0, 3) }) });
+  assert.equal(capLevels(small, { max: 12 }), small, 'a level within the cap is returned as is');
 });

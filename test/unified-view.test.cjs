@@ -708,8 +708,20 @@ test('budgets each depth by call count, lists weaker neighbours, and keeps every
   const targets = Array.from({ length: 15 }, (_, i) => 'Peer' + String(i).padStart(2, '0'));
   const nodes = [box('Center'), ...targets.map(id => box(id))];
   const relations = targets.map((id, index) => relation('Center', id, ...Array(index + 1).fill('call')));
-  const model = modelFor(nodes, relations, [flow('Center', targets[0])]);
+  // A level draws at most 12 boxes, so the 15 peers sit in two frames opened in place.
+  const framed = [box('Center'), box('G1', targets.slice(0, 8)), box('G2', targets.slice(8)),
+    ...targets.map((id, index) => box(id, [], index < 8 ? 'G1' : 'G2'))];
+  const model = modelFor(framed, relations, [flow('Center', targets[0])]);
   receiveModel(web.view, model);
+  await web.settled();
+  for (const frame of ['G1', 'G2']) {
+    currentCard(web.container, frame).querySelector('.unified-expand').dispatch('click');
+    await web.settled();
+  }
+  // Arrows into the frames cross a level, so show all arrows.
+  const arrows = web.container.find('select')[0];
+  arrows.value = 'all';
+  arrows.dispatch('change');
   await web.settled();
   const { cy, container } = web;
   assert.equal(cy.edges().length, 12);
@@ -1385,9 +1397,10 @@ test('expanding fits only the frame when it exceeds the canvas, and collapse pre
 test('Fit caps title shrinkage and centres the selected box, and scope navigation fits again', async t => {
   const web = webview({ t });
   const { view, container } = web;
-  const nodes = Array.from({ length: 24 }, (_, i) => box('Box ' + i));
+  // At most 12 boxes per level: long titles make the map too large to read at once.
+  const nodes = Array.from({ length: 11 }, (_, i) => ({ ...box('Box ' + i), title: `Box ${i} ` + 'wide '.repeat(30) }));
   nodes.push(box('Scope', ['Child']), box('Child', [], 'Scope'));
-  receiveModel(view, modelFor(nodes, [], nodes.slice(0, 24).map((node, i) => flow(node.id, nodes[i + 1].id))));
+  receiveModel(view, modelFor(nodes, [], nodes.slice(0, 11).map((node, i) => flow(node.id, nodes[i + 1].id))));
   await web.settled();
   assert.equal(web.cy.zoom(), 11 / 14);
   const frame = () => currentCard(container, 'Scope');
@@ -2292,9 +2305,9 @@ test('the whole-map Fit floor is three quarters of the readable zoom; a larger m
 
 test('the Fit hint offers Collapse all when boxes are open, and collapsing fits the map again', async t => {
   const web = webview({ t });
-  const nodes = Array.from({ length: 60 }, (_, i) => box('Box ' + i));
+  const nodes = Array.from({ length: 11 }, (_, i) => ({ ...box('Box ' + i), title: `Box ${i} ` + 'wide '.repeat(30) }));
   nodes.push(box('Scope', ['Child']), box('Child', [], 'Scope'));
-  receiveModel(web.view, modelFor(nodes, [], nodes.slice(1, 60).map((node, i) => flow(nodes[i].id, node.id))));
+  receiveModel(web.view, modelFor(nodes, [], nodes.slice(1, 11).map((node, i) => flow(nodes[i].id, node.id))));
   await web.settled();
   currentCard(web.container, 'Scope').querySelector('.unified-expand').dispatch('click');
   await web.settled();
@@ -3457,4 +3470,49 @@ test('the open flow survives a refresh, falls back to the nearest box, and needs
   reopened.view.receive({ ...message, viewState: { expanded: [], scope: null, selected: [], edgeMode: 'focused', showReferences: false,
     flow: { box: 'cb:svc', file: 'svc/core.py' } } });
   assert.deepEqual(crumbTexts(reopened.container), ['Repository', 'App', 'Service', 'core.py']);
+});
+
+test('a box level with 15 boxes draws 12 and lists the other 3 as "3 more" in the inspector', async t => {
+  const web = webview({ t });
+  const nodes = Array.from({ length: 15 }, (_, i) => ({ ...box(`cb:b${String(i).padStart(2, '0')}`), title: `Box ${i}`,
+    files: Array.from({ length: 15 - i }, (_, k) => `b${i}/f${k}.py`) }));
+  web.view.receive({ type: 'unified', model: modelFor(nodes) });
+  await web.settled();
+  const drawn = web.container.querySelector('.unified-overlay').querySelectorAll('.unified-card').map(card => card.dataset.node);
+  assert.equal(drawn.length, 12);
+  assert.ok(!drawn.includes('cb:b14'), 'the smallest boxes are grouped');
+  const panel = web.container.find('aside')[0];
+  assert.match(panel.text, /3 more on this level/);
+  byText(web.container, 'Box 14').dispatch('click');
+  await web.settled();
+  const after = web.container.querySelector('.unified-overlay').querySelectorAll('.unified-card').map(card => card.dataset.node);
+  assert.equal(after.length, 12);
+  assert.ok(after.includes('cb:b14'), 'a selected box is drawn');
+  assert.ok(web.container.find('button').every(item => !/\+\d/.test(item.textContent ?? '')), 'no "+N" in a title');
+});
+
+test('names with markup stay text in the box view and the flow drawing; a flow level disables zoom and counts no stubs', async t => {
+  const web = webview({ t });
+  const evil = '<img src=x onerror=alert(1)>';
+  const model = flowModel();
+  model.nodes.find(node => node.id === 'cb:svc').title = evil;
+  const graph = { ...flowGraph, methods: flowGraph.methods.map(row => row[0] === 'Engine.run' ? [row[0], evil, ...row.slice(2)] : row) };
+  web.view.receive({ type: 'unified', model, flows: flowEntries, callGraph: graph });
+  await web.settled();
+  currentCard(web.container, 'cb:app').querySelector('.unified-expand').dispatch('click');
+  await web.settled();
+  const title = currentCard(web.container, 'cb:svc').querySelector('.unified-box-title');
+  assert.equal(title.textContent, evil);
+  assert.equal(title.innerHTML, undefined, 'set as text, never as markup');
+  byLabel(web.container, `Open the files of ${evil}`).dispatch('click');
+  const label = web.container.querySelector('.unified-flow').querySelectorAll('.unified-flow-label')[0];
+  assert.equal(label.textContent.startsWith('<img src=x onerror'), true);
+  assert.equal(label.innerHTML, undefined);
+  assert.ok(!fs.readFileSync(require.resolve('../media/unified-view.js'), 'utf8').includes('innerHTML'));
+  for (const name of ['Zoom in', 'Zoom out', 'Fit']) assert.equal(byLabel(web.container, name).disabled, true, name);
+  // The drawn files api.py, core.py and store.py count; the Database stub does not.
+  assert.equal(web.container.querySelector('.unified-legend-count').textContent, '3');
+  crumb(web.container, 'App').dispatch('click');
+  await web.settled();
+  for (const name of ['Zoom in', 'Zoom out', 'Fit']) assert.equal(byLabel(web.container, name).disabled, false, name);
 });
