@@ -145,7 +145,7 @@ async function runStructure(directory, options) {
     const { stats, health, update } = await runNativeEngine(root, { full, signal: controller.signal, onProgress: status => process.stderr.write(status + '\n') });
     if (json) print({ generator: GENERATOR, stats, health: health.score, update });
     else process.stdout.write(`${GENERATOR}: ${stats.boxes} boxes, ${stats.files} files, ${stats.edges} edges, ` +
-      `${stats.unresolvedCalls} unresolved calls, ${stats.ms} ms, Health ${health.score}\n`);
+      `${stats.unresolvedCalls} unresolved calls, ${stats.ms} ms, Health ${health.score ?? 'not available'}\n`);
   } finally {
     process.removeListener('SIGINT', cancel);
     process.removeListener('SIGTERM', cancel);
@@ -165,7 +165,7 @@ function healthMarkdown(report) {
   const findings = Object.entries(report.files).flatMap(([file, f]) => f.findings.map(x => ({ file, ...x })))
     .sort((a, b) => (a.severity === 'critical' ? 0 : 1) - (b.severity === 'critical' ? 0 : 1) ||
       (a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line));
-  const lines = [`Health ${report.score} out of 100`,
+  const lines = [report.score === null ? 'Health not available: no file was analysed' : `Health ${report.score} out of 100`,
     `${plural(c.long, 'long function', 'long functions')}, ${plural(c.cycles, 'circular dependency', 'circular dependencies')}, ` +
     `${c.unused} possibly unused, ${plural(c.imports, 'unused import', 'unused imports')}`];
   const reasons = Object.entries(report.skippedReasons ?? {});

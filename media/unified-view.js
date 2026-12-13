@@ -652,16 +652,29 @@
   // Health marks: bands from the score, copy for the level line, and the findings of a set of files grouped by check.
   const HEALTH_GROUPS = [['H1', 'Long functions'], ['H2', 'Package cycles'], ['H3', 'Possibly unused'], ['H4', 'Unused imports']];
   const healthBand = score => score >= 80 ? 'good' : score >= 50 ? 'warn' : 'bad';
+  // A score is a number, or null for a box none of whose files could be analysed.
+  const hasScore = entry => !!entry && (Number.isFinite(entry.score) || entry.score === null);
   const healthBox = (health, nodeId) => {
     const entry = health?.boxes?.[String(nodeId).replace(/^cb:/, '')];
-    return entry && Number.isFinite(entry.score) ? entry : undefined;
+    return hasScore(entry) ? entry : undefined;
   };
-  function healthLine(score, counts = {}) {
+  // Files the report skipped, with the most common reasons: "68 files not analysed (Python interpreter not found)".
+  function skippedPart(report) {
+    const count = Array.isArray(report?.skipped) ? report.skipped.length : 0;
+    if (!count) return '';
+    const reasons = Object.entries(report.skippedReasons && typeof report.skippedReasons === 'object' ? report.skippedReasons : {})
+      .filter(([, n]) => Number.isFinite(n) && n > 0).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, 2)
+      .map(([reason]) => String(reason).replace(/^not analysed: /, ''));
+    return `${count} ${count === 1 ? 'file' : 'files'} not analysed${reasons.length ? ` (${reasons.join(', ')})` : ''}`;
+  }
+  function healthLine(score, counts = {}, report) {
     const part = (n, one, many) => n > 0 ? `${n} ${n === 1 ? one : many}` : '';
-    const parts = [part(counts.long, 'long function', 'long functions'), part(counts.cycles, 'package cycle', 'package cycles'),
-      part(counts.unused, 'possibly unused', 'possibly unused'), part(counts.imports, 'unused import', 'unused imports')]
+    const parts = [part(counts?.long, 'long function', 'long functions'), part(counts?.cycles, 'package cycle', 'package cycles'),
+      part(counts?.unused, 'possibly unused', 'possibly unused'), part(counts?.imports, 'unused import', 'unused imports')]
       .filter(Boolean);
-    return ['Health ' + score, ...(parts.length ? parts : ['no issues found'])].join(' · ');
+    const skipped = skippedPart(report);
+    if (score === null) return ['Health not available', skipped || 'no file was analysed'].join(' · ');
+    return ['Health ' + score, ...(parts.length || skipped ? [...parts, skipped].filter(Boolean) : ['no issues found'])].join(' · ');
   }
 
   // Health of a Git comparison: both sides must have a report, otherwise there is nothing to compare.
@@ -1370,7 +1383,7 @@
       healthToggle.hidden = !health;
       healthToggle.setAttribute('aria-pressed', String(!!healthOn));
       const levelHealth = health && healthOn ? (flowAt.file ? flowFileHealth(flowAt.file) : healthBox(health, box.id)) : undefined;
-      healthSummary.hidden = !(levelHealth && Number.isFinite(levelHealth.score));
+      healthSummary.hidden = !hasScore(levelHealth);
       healthSummary.textContent = healthSummary.hidden ? '' : healthLine(levelHealth.score, levelHealth.counts);
 
       const pick = id => { flowPick = id; drawFlow(true); };
@@ -1792,8 +1805,9 @@
       if (kind) heading.append(element('span', 'unified-kind', kind));
       const boxHealth = healthOn && !measuring ? healthBox(health, node.id) : undefined;
       if (boxHealth) {
-        const dot = element('span', `unified-health-dot unified-health-${healthBand(boxHealth.score)}`);
-        dot.title = 'Health ' + boxHealth.score;
+        const analysed = Number.isFinite(boxHealth.score);
+        const dot = element('span', `unified-health-dot unified-health-${analysed ? healthBand(boxHealth.score) : 'none'}`);
+        dot.title = analysed ? 'Health ' + boxHealth.score : 'Not analysed';
         heading.append(dot);
       }
       text.append(heading);
@@ -2107,8 +2121,9 @@
       healthToggle.setAttribute('aria-pressed', String(!!healthOn));
       const levelHealth = health && healthOn ? (scope ? healthBox(health, scope) : health) : undefined;
       const delta = model.comparison && compareScores(compareHealth);
-      healthSummary.hidden = !(delta || (levelHealth && Number.isFinite(levelHealth.score)));
-      healthSummary.textContent = healthSummary.hidden ? '' : delta ? compareLine(delta) : healthLine(levelHealth.score, levelHealth.counts);
+      healthSummary.hidden = !(delta || hasScore(levelHealth));
+      healthSummary.textContent = healthSummary.hidden ? '' : delta ? compareLine(delta) :
+        healthLine(levelHealth.score, levelHealth.counts, scope ? undefined : levelHealth);
       const shownKinds = legendCounts(graph);
       viewCounts.boxes.textContent = shownKinds.boxes || 'None';
       viewCounts.arrows.textContent = shownKinds.arrows || 'None';
@@ -2902,7 +2917,7 @@
     function healthSection(node) {
       if (!health || typeof health !== 'object') return;
       const own = node ? healthBox(health, node.id) : health;
-      if (!own || !Number.isFinite(own.score)) return;
+      if (!hasScore(own)) return;
       const files = new Set();
       const collect = (item, seen = new Set()) => {
         if (!item || seen.has(item.id)) return;
@@ -2913,7 +2928,7 @@
       if (node) collect(node);
       const findings = (node ? [...files] : Object.keys(health.files ?? {})).flatMap(file => health.files?.[file]?.findings ?? []);
       const el = section('Health');
-      note(el, healthLine(own.score, own.counts));
+      note(el, healthLine(own.score, own.counts, node ? undefined : own));
       for (const [check, title] of HEALTH_GROUPS) {
         const all = findings.filter(item => item.check === check);
         if (!all.length) continue;

@@ -312,3 +312,19 @@ test('--output refuses a symlink', async () => {
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test('a side with no analysed files reads "not available", never "null"', async t => {
+  const { root, base } = await fourBoxRepo(t);
+  await write(root, { 'api/routes.py': 'def list_items():\n    return 2\n' });
+  const head = commit(root, 'head');
+  const engine = fakeEngine();
+  const runEngine = async (temp, options) => {
+    await engine(temp, options);
+    const file = path.join(options.outputDir, 'health.json');
+    const report = JSON.parse(await fs.readFile(file, 'utf8'));
+    await fs.writeFile(file, JSON.stringify({ ...report, score: null }));
+  };
+  const text = await prReport(root, { base, head, runEngine });
+  assert.match(text, /^Health not available \(no file was analysed\)$/m);
+  assert.doesNotMatch(text, /null|NaN/);
+});

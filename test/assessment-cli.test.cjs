@@ -92,3 +92,12 @@ test('cli pr-report prints Markdown, writes --output and needs --base', async ()
   assert.throws(() => run('pr-report', root));
   assert.throws(() => run('pr-report', root, '--base', base, '--bogus', 'x'));
 });
+
+test('cli health on Python code without Python does not claim a score', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'assessment-cli-py-'));
+  await fs.writeFile(path.join(root, 'app.py'), 'def main():\n    return 1\n');
+  const text = runNoPython('health', root);
+  assert.match(text, /^Health not available: no file was analysed/);
+  assert.doesNotMatch(text, /null/);
+  assert.match(runNoPython('structure', root), /Health not available/);
+});

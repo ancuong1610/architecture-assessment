@@ -3297,6 +3297,28 @@ test('inside a box the level line shows that box and the Health toggle hides dot
   assert.equal(byText(off.container, 'Health').getAttribute('aria-pressed'), 'false');
 });
 
+test('a box with no analysed files gets a grey "not analysed" dot, and the level line names the skipped files', async t => {
+  const web = webview({ t });
+  const model = modelFor([box('cb:js'), box('cb:py')]);
+  web.view.receive({ type: 'unified', model, health: healthReport({
+    js: { score: 98, counts: zeroCounts }, py: { score: null, counts: zeroCounts } }, { score: 98,
+    counts: { ...zeroCounts, unused: 1 }, skipped: Array.from({ length: 68 }, (_, i) => `py/f${i}.py`),
+    skippedReasons: { 'not analysed: Python interpreter not found': 68 } }) });
+  await web.settled();
+  const dot = currentCard(web.container, 'cb:py').querySelector('.unified-health-dot');
+  assert.ok(dot.classList.contains('unified-health-none'));
+  assert.equal(dot.title, 'Not analysed');
+  assert.ok(!dot.classList.contains('unified-health-good'));
+  assert.equal(web.container.querySelector('.unified-health-line').textContent,
+    'Health 98 · 1 possibly unused · 68 files not analysed (Python interpreter not found)');
+  web.view.receive({ type: 'unified', model, health: healthReport({ py: { score: null, counts: zeroCounts } }, { score: null,
+    counts: zeroCounts, skipped: ['py/a.py'], skippedReasons: { 'not analysed: Python interpreter not found': 1 } }) });
+  await web.settled();
+  assert.equal(web.container.querySelector('.unified-health-line').textContent,
+    'Health not available · 1 file not analysed (Python interpreter not found)');
+  assert.deepEqual(web.errors, []);
+});
+
 test('without a health report there are no dots, no line and no toggle, and nothing throws', async t => {
   const web = webview({ t });
   web.view.receive({ type: 'unified', model: modelFor([box('cb:a')]), health: null });

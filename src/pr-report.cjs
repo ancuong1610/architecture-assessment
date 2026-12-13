@@ -202,7 +202,9 @@ function render({ baseHealth, headHealth, headAnalysis, headState, changes, rebu
     out.push('');
   }
   if (rebuilt) out.push('The map was rebuilt for this change, so some boxes may be renamed.', '');
-  out.push('## Health', '', `Health ${baseHealth.score} → ${headHealth.score} (${signed(headHealth.score - baseHealth.score)})`);
+  const scored = Number.isFinite(baseHealth.score) && Number.isFinite(headHealth.score);
+  out.push('## Health', '', scored ? `Health ${baseHealth.score} → ${headHealth.score} (${signed(headHealth.score - baseHealth.score)})`
+    : 'Health not available (no file was analysed)');
   const fresh = newFindings(baseHealth, headHealth);
   if (fresh.length) {
     out.push('', `New findings (${Math.min(MAX_FINDINGS, fresh.length)} of ${fresh.length}):`);
