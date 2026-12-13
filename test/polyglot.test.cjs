@@ -374,3 +374,26 @@ test("Python calls resolve from parameter, attribute and return annotations", as
   assert.ok(has("annotated_local", "Ctx.run"), "annotated local");
   assert.ok(!calls.some(([a, b]) => a === "returns" && b === "Other.run"), "union of two classes is not guessed");
 });
+
+async function unusedOf(t, files) {
+  const root = await fixture(t, files);
+  return (await augment(root, await analyze(root))).unusedImports;
+}
+
+test("python: an imported name never used is reported; used, __all__ and re-export names are not", async t => {
+  const unused = await unusedOf(t, { "a.py": "import os\nimport sys\nfrom x import y, z\n__all__ = ['z']\nprint(sys.argv)\n" });
+  assert.deepEqual(unused.map(u => [u.file, u.name, u.line]), [["a.py", "os", 1], ["a.py", "y", 3]]);
+  assert.equal(unused[1].module, "x");
+});
+
+test("python: __init__.py imports are re-exports and never reported", async t => {
+  const unused = await unusedOf(t, { "pkg/__init__.py": "from .m import f\n", "pkg/m.py": "def f():\n    return 1\n" });
+  assert.deepEqual(unused, []);
+});
+
+test("ts: unused named, default and namespace imports are reported; type-only uses, JSX uses and side-effect imports are not", async t => {
+  const unused = await unusedOf(t, {
+    "a.tsx": "import React from 'react';\nimport { A, B } from './b';\nimport * as ns from './c';\nimport type { T } from './t';\nimport './side.css';\nexport const X = (p: T) => <A/>;\n",
+  });
+  assert.deepEqual(unused.map(u => [u.file, u.name]), [["a.tsx", "B"], ["a.tsx", "ns"]]);
+});

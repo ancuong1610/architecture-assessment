@@ -148,7 +148,7 @@ async function collectFacts(root, { signal, python } = {}) {
   const facts = {
     root, files: new Map(), shallow: new Map(), symbols: new Map(), calls: [], imports: [], routes: [],
     unresolvedCalls: graph.coverage?.unresolvedCalls ?? 0, notAnalysed: [], totalFiles: all.length,
-    warnings: [...(graph.warnings ?? [])]
+    unusedImports: [], warnings: [...(graph.warnings ?? [])]
   };
 
   const sources = new Map(); // file -> lines
@@ -243,6 +243,7 @@ async function collectFacts(root, { signal, python } = {}) {
     }
   }
 
+  facts.unusedImports = (graph.unusedImports ?? []).filter(item => facts.files.has(item.file)).map(item => ({ ...item }));
   facts.notAnalysed.sort((a, b) => byName(a.file, b.file));
   return facts;
 }

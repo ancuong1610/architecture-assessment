@@ -172,3 +172,14 @@ test('a Python file that Python skipped is not blamed on a missing interpreter',
   const entry = facts.notAnalysed.find(n => n.file === 'big.py');
   if (entry) assert.notEqual(entry.reason, 'not analysed: Python interpreter not found');
 });
+
+test('facts carry unusedImports only for analysed files', async () => {
+  const root = gitRepo({
+    'a.ts': "import { x } from './b';\nexport const a = 1;\n",
+    'b.ts': 'export const x = 1;\n',
+    'ignored/c.ts': "import { y } from '../b';\n",
+    '.codeboardingignore': 'ignored/\n',
+  });
+  const facts = await collectFacts(root);
+  assert.deepEqual(facts.unusedImports.map(u => [u.file, u.name, u.line, u.module]), [['a.ts', 'x', 1, './b']]);
+});

@@ -410,7 +410,14 @@ for file, encoded in json.load(sys.stdin):
         tree = ast.parse(base64.b64decode(encoded), filename=file)
         inspector = Inspector(tree)
         inspector.visit(tree)
-        rows.append(dict(file=file, **inspector.output))
+        used = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)}
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, (ast.List, ast.Tuple)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                if any(isinstance(item, ast.Name) and item.id == "__all__" for item in targets):
+                    used.update(item.value for item in node.value.elts
+                                if isinstance(item, ast.Constant) and isinstance(item.value, str))
+        rows.append(dict(file=file, used=sorted(used), **inspector.output))
     except (SyntaxError, ValueError, RecursionError):
         rows.append(dict(file=file, error=True))
     except OverflowError:
@@ -1241,6 +1248,33 @@ function scriptFacts(file, text, nodeLines) {
   }) };
 }
 
+// Imported names that nothing in the same file reads. Conservative: a name counts as used
+// if it appears anywhere else in the file, including type positions and JSX tags.
+function unusedScriptImports(file, text) {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const declared = [];
+  const used = new Set();
+  let jsx = false;
+  const walk = node => {
+    if (ts.isImportDeclaration(node)) {
+      const clause = node.importClause;
+      if (!clause || !ts.isStringLiteralLike(node.moduleSpecifier)) return;
+      const entry = (name) => declared.push({ file, line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
+        name, module: node.moduleSpecifier.text });
+      if (clause.name) entry(clause.name.text);
+      if (clause.namedBindings && ts.isNamespaceImport(clause.namedBindings)) entry(clause.namedBindings.name.text);
+      else if (clause.namedBindings) for (const item of clause.namedBindings.elements) entry(item.name.text);
+      return;
+    }
+    if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node) || ts.isJsxFragment(node)) jsx = true;
+    if (ts.isIdentifier(node) && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)) used.add(node.text);
+    ts.forEachChild(node, walk);
+  };
+  walk(source);
+  // The classic JSX runtime reads React without naming it.
+  return declared.filter(item => !used.has(item.name) && !(jsx && item.name === "React"));
+}
+
 function normalizeRoute(route) {
   return route.split(/[?#]/)[0];
 }
@@ -1395,6 +1429,7 @@ async function augment(directory, input, pythonOptions = {}) {
     hash.update(JSON.stringify([file, sources.at(-1)[1]]));
   }
   let endpoints = [];
+  let pythonFacts = [];
   if (sources.length) {
     const { binary, configured } = await interpreter(root, pythonOptions, graph.warnings);
     let facts;
@@ -1422,6 +1457,7 @@ async function augment(directory, input, pythonOptions = {}) {
       graph.warnings.push("Python source analysis requires python3 with the standard library.");
     }
     if (facts) {
+      pythonFacts = facts;
       const parsed = appendPython(facts, graph, table, add);
       endpoints = parsed.endpoints;
       Object.defineProperty(graph, "pythonApi", { value: parsed.api, enumerable: false });
@@ -1452,6 +1488,26 @@ async function augment(directory, input, pythonOptions = {}) {
     graph.coverage.truncated = true;
     graph.warnings.push(`Python analysis skipped ${skipped} source candidate(s) because of file access or size limits.`);
   }
+
+  const unusedImports = [];
+  for (const fact of pythonFacts) {
+    if (fact.error || /(?:^|\/)__init__\.py$/.test(fact.file)) continue;
+    const used = new Set(fact.used);
+    for (const entry of fact.imports) {
+      if (!entry.alias || entry.alias === "*" || entry.module === "__future__" || used.has(entry.alias)) continue;
+      const module = ".".repeat(entry.level ?? 0) + (entry.module ?? "");
+      unusedImports.push({ file: fact.file, line: entry.line, name: entry.alias, module });
+    }
+  }
+  let scriptBytes = 0;
+  for (const node of graph.nodes) {
+    if (node.kind !== "file" || !node.file || !JS_SOURCE.test(node.file) || scriptBytes > LIMIT_SOURCE_BYTES) continue;
+    const text = await source(root, node.file);
+    if (!text) continue;
+    scriptBytes += text.length;
+    unusedImports.push(...unusedScriptImports(node.file, text.toString("utf8")));
+  }
+  graph.unusedImports = unusedImports.sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line);
 
   const workspace = await workspaces(root, files, graph, table, add, hash);
   graph.coverage.workspacePackages = workspace.size;
