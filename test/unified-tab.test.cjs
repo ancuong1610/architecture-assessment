@@ -1095,3 +1095,28 @@ test('the working-tree map carries health.json and sends null when it is missing
   await tab.reload();
   assert.equal(messages.at(-1).health, null, 'a symlink is not read');
 });
+
+const sideReport = score => ({ version: 1, score, counts: { long: 0, cycles: 0, unused: 0, imports: 0 }, boxes: {}, files: {} });
+
+test('a Git comparison sends the health of each side, and a side without a report sends null', async t => {
+  const { tab, ready, messages } = await fixture(t);
+  const parsed = parseAnalysis(analysis);
+  await ready();
+  const side = (label, commit, health) => ({ label, commit, analysis: parsed, ...(health !== undefined && { health }) });
+  await tab.showComparison({ base: side('Base', 'a'.repeat(40), sideReport(80)), head: side('Head', 'b'.repeat(40), sideReport(70)), lines: new Map() });
+  assert.deepEqual(messages.at(-1).health, { base: sideReport(80), head: sideReport(70) });
+  await tab.receive({ type: 'unified-swap' });
+  assert.deepEqual(messages.at(-1).health, { base: sideReport(70), head: sideReport(80) }, 'a swap swaps the reports');
+  await tab.showComparison({ base: side('Base', 'a'.repeat(40)), head: side('Head', 'b'.repeat(40), sideReport(70)), lines: new Map() });
+  assert.deepEqual(messages.at(-1).health, { base: null, head: sideReport(70) });
+});
+
+test('working-tree head uses the live health.json', async t => {
+  const { tab, ready, write, messages } = await fixture(t);
+  const parsed = parseAnalysis(analysis);
+  await write('.architecture-assessment/health.json', sideReport(64));
+  await ready();
+  await tab.showComparison({ base: { label: 'Base', commit: 'a'.repeat(40), analysis: parsed, health: sideReport(80) },
+    head: { label: 'Working tree', analysis: parsed }, lines: new Map() });
+  assert.deepEqual(messages.at(-1).health, { base: sideReport(80), head: sideReport(64) });
+});

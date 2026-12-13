@@ -664,9 +664,26 @@
     return ['Health ' + score, ...(parts.length ? parts : ['no issues found'])].join(' · ');
   }
 
+  // Health of a Git comparison: both sides must have a report, otherwise there is nothing to compare.
+  function compareScores(pair) {
+    const base = pair?.base?.score, head = pair?.head?.score;
+    return Number.isFinite(base) && Number.isFinite(head) ? { base, head } : undefined;
+  }
+  function compareLine({ base, head }) {
+    const change = head - base;
+    return `Health ${base} \u2192 ${head} (${change === 0 ? 'no change' : (change > 0 ? '+' : '\u2212') + Math.abs(change)})`;
+  }
+  // Findings on head that base does not have: same check and file, matched by symbol, else by line.
+  function newFindings(pair, files) {
+    const key = item => [item.check, item.file, item.symbol ? 's:' + item.symbol : 'l:' + item.line].join('\0');
+    const known = new Set(Object.values(pair.base?.files ?? {}).flatMap(entry => entry?.findings ?? []).map(key));
+    return files.flatMap(file => pair.head?.files?.[file]?.findings ?? []).filter(item => !known.has(key(item)));
+  }
+
   function createUnifiedView({ send, redraw, tourSeen = false, rememberTour = () => {}, onSelection = () => {},
     legendOpen, rememberLegend, healthOn = true, rememberHealth = () => {} }) {
     let health = null;
+    let compareHealth = null;
     let model, structureSource, scoped, status, compareStatus, activeEdge, hoveredEdge, scope, elk, cy;
     let nodes = new Map();
     let intent, intentError, intentNote, comparisonId, comparisonKind, focusBinding, boxDocumentCounts = {}, contradiction;
@@ -1779,8 +1796,9 @@
       healthToggle.hidden = !health;
       healthToggle.setAttribute('aria-pressed', String(!!healthOn));
       const levelHealth = health && healthOn ? (scope ? healthBox(health, scope) : health) : undefined;
-      healthSummary.hidden = !(levelHealth && Number.isFinite(levelHealth.score));
-      healthSummary.textContent = healthSummary.hidden ? '' : healthLine(levelHealth.score, levelHealth.counts);
+      const delta = model.comparison && compareScores(compareHealth);
+      healthSummary.hidden = !(delta || (levelHealth && Number.isFinite(levelHealth.score)));
+      healthSummary.textContent = healthSummary.hidden ? '' : delta ? compareLine(delta) : healthLine(levelHealth.score, levelHealth.counts);
       const shownKinds = legendCounts(graph);
       viewCounts.boxes.textContent = shownKinds.boxes || 'None';
       viewCounts.arrows.textContent = shownKinds.arrows || 'None';
@@ -1799,7 +1817,7 @@
           scope, openScope, roleNames: roleLabels(),
           journeys: journeyReply(), journey: activeJourney, openJourney, closeJourney,
           edgeSelection: activeEdge, select, selectEdge, docStructure, docStructureNote,
-          runtimeBuild, overview, health,
+          runtimeBuild, overview, health, compareHealth,
           openCode: (file, line, side) => send('unified-open-code', evidencePayload(file, line, side, currentComparisonId)),
           openDocStructure: (file, line) => send('unified-open-doc-structure',
             { file, line, docStructureRevision: currentDocStructureRevision }),
@@ -2068,7 +2086,9 @@
         if (message.model.comparison && !model?.comparison) mode = 'changes';
         if (!message.model.comparison && mode === 'changes') mode = 'focused';
         model = message.model;
-        health = message.health && typeof message.health === 'object' && !model.comparison ? message.health : null;
+        const sent = message.health && typeof message.health === 'object' ? message.health : null;
+        health = sent && !model.comparison ? sent : null;
+        compareHealth = sent && model.comparison ? sent : null;
         structureSource = typeof message.structureSource === 'string' ? message.structureSource : undefined;
         overview = message.overview ?? model.overview;
         ({ intent, intentError, intentNote, comparisonId, comparisonKind, imported } = message);
@@ -2110,6 +2130,7 @@
       } else if (message.type === 'unified-missing' || message.type === 'unified-error') {
         model = undefined;
         health = null;
+        compareHealth = null;
         structureSource = undefined;
         focusBinding = undefined;
         answer = undefined;
@@ -2423,7 +2444,7 @@
   function renderUnifiedInspector(panel, { model, intent, intentError, intentNote, nodes, graph, selected, edgeSelection, select,
     selectEdge, openCode, openDocument, extractClaims, runtimeBuild, docStructure, docStructureNote, openDocStructure,
     overview = model.overview, explain, scope, openScope, answer, dismissAnswer, contradiction, closeContradiction, roleNames = new Map(),
-    journeys, journey, openJourney, closeJourney, health }) {
+    journeys, journey, openJourney, closeJourney, health, compareHealth }) {
     panel.replaceChildren();
     const add = (parent, tag, cls, text) => { const el = element(tag, cls, text); parent.append(el); return el; };
     const heading = (parent, title) => add(parent, 'h3', 'unified-panel-heading', title);
@@ -2550,6 +2571,30 @@
           note(item, String(finding.text ?? ''));
         });
       }
+    }
+    // Comparison only: what head's files have that base's did not.
+    function newOnHeadSection(node) {
+      if (!model.comparison || !compareScores(compareHealth)) return;
+      const files = new Set();
+      const collect = (item, seen = new Set()) => {
+        if (!item || seen.has(item.id)) return;
+        seen.add(item.id);
+        for (const file of item.files ?? []) files.add(file);
+        for (const child of item.children ?? []) collect(nodes.get(child), seen);
+      };
+      if (node) collect(node);
+      const fresh = newFindings(compareHealth, node ? [...files] : Object.keys(compareHealth.head.files ?? {}));
+      if (!fresh.length) return;
+      const el = section('New on ' + model.comparison.head);
+      const list = add(el, 'ul', 'unified-doc-list');
+      for (const finding of fresh.slice(0, 10)) {
+        const item = add(list, 'li', 'unified-doc-claim');
+        if (finding.file && Number.isSafeInteger(finding.line) && finding.line >= 1) {
+          item.append(button(`${finding.file}:${finding.line}`, () => openCode(finding.file, finding.line, 'head'), 'unified-panel-location'));
+        } else add(item, 'span', 'unified-doc-meta', finding.file || 'Location unavailable');
+        note(item, String(finding.text ?? ''));
+      }
+      if (fresh.length > 10) note(el, `and ${fresh.length - 10} more`);
     }
     const counts = (parent, node) => note(parent, `${countOf(node.files?.length || 0, 'file')} · ${countOf(node.methods?.length || 0, 'method')}`);
     const endpoint = (parent, id, label, titles) => {
@@ -3232,6 +3277,7 @@
       const summary = add(panel, 'div', 'unified-panel-summary');
       if (!scoped) connections(node);
       healthSection(node);
+      newOnHeadSection(node);
       const intentSection = section('Intent · documents');
       const structure = docStructure?.byBox[node.id];
       if (!(structure?.catalog || structure?.readme || structure?.steps?.length || structure?.mentions?.length ||
@@ -3425,6 +3471,7 @@
     }
     heading(panel, 'Repository overview');
     healthSection();
+    newOnHeadSection();
     longNote(panel, model.description || 'The analysis recorded no repository description. Analyze the repository again to refresh it.', 40);
     if (model.fromDocs && model.descriptionSource) {
       const { file, line } = model.descriptionSource;

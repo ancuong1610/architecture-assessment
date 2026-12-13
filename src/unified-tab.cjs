@@ -401,10 +401,19 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     if (updated !== selected) Object.assign(selected, updated, { needsEvidence: false });
     const { reveal } = selected;
     selected.reveal = false;
-    // Task 6 adds base and head health for comparisons.
-    await publish({ type: 'unified', model, reveal, imported: !!imported, health: null, comparisonId: selected.id,
+    const health = await comparisonHealth(selected.inputs);
+    if (disposed || current !== revision || selected !== comparison) return;
+    selected.health = health;
+    await publish({ type: 'unified', model, reveal, imported: !!imported, health, comparisonId: selected.id,
       comparisonKind: selected.lines === undefined ? 'file' : 'git', ...documents,
       overview: unifiedOverview(model, documents.intent, documents.docStructure) }, current);
+  }
+
+  // Health of both sides for a Git comparison; a working-tree head reads the live report. Anything else has none.
+  async function comparisonHealth({ base, head, lines }) {
+    if (lines === undefined) return null;
+    const report = async side => side.health !== undefined ? side.health : side.commit ? null : loadHealth(root);
+    return { base: (await report(base)) ?? null, head: (await report(head)) ?? null };
   }
 
   async function buildComparison(sides, signal) {
@@ -715,7 +724,8 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     if (message?.type === 'unified-swap' && comparison && !selectionRun) {
       const { base, head, lines } = comparison.inputs;
       try {
-        return await showComparison({ base: head, head: base, lines: reverseComparisonLines(lines) });
+        return await showComparison({ base: { ...head, health: comparison.health?.head }, head: { ...base, health: comparison.health?.base },
+          lines: reverseComparisonLines(lines) });
       } catch (error) {
         return compareStatus('error', error.message);
       }

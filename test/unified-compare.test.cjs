@@ -215,6 +215,7 @@ test('branch comparison keeps no-runtime and failed commit builds independent of
     onProgress: message => messages.push(message),
     runEngine: async (root, { outputDir, onProgress }) => {
       onProgress('Scanning ' + root);
+      await fs.writeFile(path.join(outputDir, 'health.json'), JSON.stringify({ version: 1, score: 100, boxes: {}, files: {} }));
       await fs.writeFile(path.join(outputDir, 'analysis.json'), JSON.stringify(fixture));
     }
   });
@@ -248,4 +249,21 @@ test('safeModeLoss counts normal-map arrows that safe-mode analysis of the same 
   assert.equal(composeComparison(base, { ...base }).comparison.safeModeLoss, null);
   assert.equal(composeComparison({ ...base, commit: undefined }, { ...base }, undefined,
     { normal: { analysis: parseAnalysis(data) } }).comparison.safeModeLoss, null);
+});
+
+test('branchComparison carries each side\'s health report and a missing one becomes null without failing the compare', async t => {
+  const { root, commits } = await createCompareRepo(t);
+  const report = score => ({ version: 1, score, counts: {}, boxes: {}, files: {}, cycles: [], skipped: [], commit: null, generatedAt: 'now' });
+  const run = withHealth => async (_, { outputDir }) => {
+    await fs.writeFile(path.join(outputDir, 'analysis.json'), JSON.stringify(fixture));
+    if (withHealth) await fs.writeFile(path.join(outputDir, 'health.json'), JSON.stringify(report(77)));
+  };
+  const both = await branchComparison(root, { base: commits.main, head: commits.a }, { runEngine: run(true) });
+  assert.equal(both.base.health.score, 77);
+  assert.equal(both.head.health.score, 77);
+  await fs.rm(path.join(root, '.architecture-assessment'), { recursive: true });
+  const none = await branchComparison(root, { base: commits.main, head: commits.a }, { runEngine: run(false) });
+  assert.equal(none.base.health, null);
+  assert.equal(none.head.health, null);
+  assert.ok(none.base.analysis, 'the comparison itself still works');
 });

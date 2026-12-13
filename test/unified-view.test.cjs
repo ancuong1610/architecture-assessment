@@ -3315,3 +3315,48 @@ test('the inspector lists a box findings grouped by check and opens file:line', 
   const none = inspector({ selected: 'cb:api', health: null });
   assert.ok(!none.querySelectorAll('.unified-panel-heading').some(item => item.textContent === 'Health'));
 });
+
+const reportWith = (score, findings, extra = {}) => ({ version: 1, score, counts: zeroCounts, boxes: {},
+  files: { 'src/api.js': { score, findings } }, ...extra });
+const found = (check, line, text, symbol) => ({ check, severity: 'warn', file: 'src/api.js', line, text, ...(symbol && { symbol }) });
+
+test('compare shows base → head score and sign', async t => {
+  const web = webview({ t });
+  const model = { ...modelFor([box('cb:a')]), comparison: { base: 'main', head: 'feature' } };
+  const line = () => web.container.querySelector('.unified-health-line');
+  const send = (base, head) => web.view.receive({ type: 'unified', model, comparisonId: 1, comparisonKind: 'git', health: { base, head } });
+  send(reportWith(82, []), reportWith(76, []));
+  await web.settled();
+  assert.equal(line().hidden, false);
+  assert.equal(line().textContent, 'Health 82 → 76 (\u22126)');
+  send(reportWith(70, []), reportWith(75, []));
+  await web.settled();
+  assert.equal(line().textContent, 'Health 70 → 75 (+5)');
+  send(reportWith(70, []), reportWith(70, []));
+  await web.settled();
+  assert.equal(line().textContent, 'Health 70 → 70 (no change)');
+  send(null, reportWith(70, []));
+  await web.settled();
+  assert.equal(line().hidden, true, 'no delta when a side has no report');
+});
+
+test('new findings are only those absent on base', () => {
+  const base = reportWith(80, [found('H1', 10, 'old long', 'handle'), found('H4', 3, 'os unused')]);
+  const head = reportWith(70, [found('H1', 55, 'old long moved', 'handle'), found('H4', 3, 'os unused'),
+    found('H1', 90, 'new long', 'build'), found('H4', 7, 'json unused')]);
+  const panel = inspector({ selected: 'cb:api', model: { nodes: [{ id: 'cb:api', title: 'API', files: ['src/api.js'] }], comparison: { base: 'main', head: 'feature' } },
+    compareHealth: { base, head } });
+  assert.ok(panel.querySelectorAll('.unified-panel-heading').some(item => item.textContent === 'New on feature'));
+  assert.match(panel.text, /new long/);
+  assert.match(panel.text, /json unused/);
+  assert.doesNotMatch(panel.text, /old long/);
+  assert.doesNotMatch(panel.text, /os unused/);
+  const many = reportWith(40, Array.from({ length: 13 }, (_, index) => found('H4', 100 + index, 'extra ' + index)));
+  const capped = inspector({ selected: 'cb:api', model: { nodes: [{ id: 'cb:api', title: 'API', files: ['src/api.js'] }], comparison: { base: 'main', head: 'feature' } },
+    compareHealth: { base: reportWith(90, []), head: many } });
+  assert.equal(capped.querySelectorAll('.unified-doc-claim').length, 10);
+  assert.match(capped.text, /and 3 more/);
+  const missing = inspector({ selected: 'cb:api', model: { nodes: [{ id: 'cb:api', title: 'API', files: ['src/api.js'] }], comparison: { base: 'main', head: 'feature' } },
+    compareHealth: { base: null, head: many } });
+  assert.ok(!missing.querySelectorAll('.unified-panel-heading').some(item => /^New on/.test(item.textContent)));
+});
