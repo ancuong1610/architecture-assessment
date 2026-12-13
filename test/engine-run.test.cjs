@@ -286,3 +286,36 @@ test('the default output is written with an ignore file for the assessment folde
   await runNativeEngine(root);
   assert.ok((await fs.readFile(path.join(root, '.architecture-assessment', '.gitignore'), 'utf8')).length > 0);
 });
+
+test('runNativeEngine writes health.json beside flows.json and returns it', async () => {
+  const root = await copyOfPyapp();
+  const { health } = await runNativeEngine(root);
+  const dir = path.join(root, '.architecture-assessment');
+  const written = await read(path.join(dir, 'health.json'));
+  assert.ok(await fs.stat(path.join(dir, 'flows.json')));
+  assert.equal(written.version, health.version);
+  assert.equal(written.score, health.score);
+  assert.deepEqual(written.counts, health.counts);
+  assert.ok('commit' in written);
+  assert.ok(!Number.isNaN(Date.parse(written.generatedAt)));
+  const out = await temp();
+  await runNativeEngine(root, { outputDir: out });
+  assert.ok(await fs.stat(path.join(out, 'health.json')));
+  assert.ok(await fs.stat(path.join(out, 'flows.json')));
+});
+
+test('health.json holds no source text', async () => {
+  const root = await copyOfPyapp();
+  await runNativeEngine(root);
+  const text = await fs.readFile(path.join(root, '.architecture-assessment', 'health.json'), 'utf8');
+  const report = JSON.parse(text);
+  const findings = Object.values(report.files).flatMap(f => f.findings);
+  const lines = [];
+  for (const file of Object.keys(report.files)) {
+    for (const line of (await fs.readFile(path.join(root, file), 'utf8').catch(() => '')).split('\n')) {
+      if (line.trim().length >= 12) lines.push(line.trim());
+    }
+  }
+  for (const f of findings) for (const line of lines) assert.ok(!f.text.includes(line), `${f.text} contains source line`);
+  for (const line of lines) assert.ok(!text.includes(JSON.stringify(line).slice(1, -1)), 'source line in health.json');
+});

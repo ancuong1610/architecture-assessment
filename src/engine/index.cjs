@@ -11,6 +11,8 @@ const { buildRelations } = require('./relations.cjs');
 const { nameClusters, cleanBoxName } = require('./names.cjs');
 const { parseAnalysis } = require('../cb-analysis.cjs');
 const { ensureAssessmentIgnored } = require('../repository-hygiene.cjs');
+const { computeHealth, readHealthConfig } = require('./health.cjs');
+const { execFile } = require('node:child_process');
 
 const GENERATOR = 'alpha-native@' + require('../../package.json').version;
 const KINDS = new Map([['function', 'FUNCTION'], ['method', 'METHOD'], ['class', 'CLASS'], ['module', 'MODULE']]);
@@ -156,6 +158,15 @@ async function writeAtomic(targets, signal) {
   }
 }
 
+// HEAD commit id, or null when the folder is not a git repository (or git is missing).
+function headCommit(root, signal) {
+  return new Promise(resolve => {
+    execFile('git', ['rev-parse', '--verify', 'HEAD'], { cwd: root, timeout: 5000, signal, windowsHide: true,
+      env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' } },
+    (error, out) => resolve(error ? null : (out.trim() || null)));
+  });
+}
+
 async function runNativeEngine(root, { signal, onProgress, python, outputDir, naming, _compose = compose } = {}) {
   const started = Date.now();
   root = path.resolve(root);
@@ -198,19 +209,23 @@ async function runNativeEngine(root, { signal, onProgress, python, outputDir, na
     entries: entries.map(({ id, kind, name, file, line }) => ({ id, kind, name, file, line })),
     paths: paths.map(({ entry, steps }) => ({ entry: entry?.id ?? entry, steps: steps.map(({ symbol, file, line, label }) => ({ symbol, file, line, label })) }))
   };
+  const health = computeHealth(facts, clusters, entries, await readHealthConfig(root));
+  const healthFile = { ...health, commit: await headCommit(root, signal), generatedAt: new Date().toISOString() };
   const dir = outputDir ? path.resolve(outputDir) : path.join(root, '.codeboarding');
   const flowsDir = outputDir ? dir : path.join(root, '.architecture-assessment');
   await writeAtomic([
     { dir, name: 'analysis.json', text: JSON.stringify(analysis, null, 2) + '\n', validate: true,
       owned: outputDir ? undefined : { root, name: '.codeboarding' } },
     { dir: flowsDir, name: 'flows.json', text: JSON.stringify(flows, null, 2) + '\n',
+      owned: outputDir ? undefined : { root, name: '.architecture-assessment' } },
+    { dir: flowsDir, name: 'health.json', text: JSON.stringify(healthFile, null, 2) + '\n',
       owned: outputDir ? undefined : { root, name: '.architecture-assessment' } }
   ], signal);
   const stats = {
     ms: Date.now() - started, files: facts.files.size + facts.shallow.size,
     boxes: [...names.keys()].length, edges: analysis.edges.length, unresolvedCalls: facts.unresolvedCalls
   };
-  return { analysis, flows, stats, warnings };
+  return { analysis, flows, health: healthFile, stats, warnings };
 }
 
 module.exports = { runNativeEngine, GENERATOR };

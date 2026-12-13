@@ -140,10 +140,49 @@ async function runStructure(directory, options) {
   process.once('SIGINT', cancel);
   process.once('SIGTERM', cancel);
   try {
-    const { stats } = await runNativeEngine(root, { signal: controller.signal, onProgress: status => process.stderr.write(status + '\n') });
-    if (json) print({ generator: GENERATOR, stats });
+    const { stats, health } = await runNativeEngine(root, { signal: controller.signal, onProgress: status => process.stderr.write(status + '\n') });
+    if (json) print({ generator: GENERATOR, stats, health: health.score });
     else process.stdout.write(`${GENERATOR}: ${stats.boxes} boxes, ${stats.files} files, ${stats.edges} edges, ` +
-      `${stats.unresolvedCalls} unresolved calls, ${stats.ms} ms\n`);
+      `${stats.unresolvedCalls} unresolved calls, ${stats.ms} ms, Health ${health.score}\n`);
+  } finally {
+    process.removeListener('SIGINT', cancel);
+    process.removeListener('SIGTERM', cancel);
+  }
+}
+
+function healthMarkdown(report) {
+  const c = report.counts;
+  const findings = Object.entries(report.files).flatMap(([file, f]) => f.findings.map(x => ({ file, ...x })))
+    .sort((a, b) => (a.severity === 'critical' ? 0 : 1) - (b.severity === 'critical' ? 0 : 1) ||
+      (a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line));
+  const lines = [`Health ${report.score} out of 100`,
+    `${c.long} long functions, ${c.cycles} circular dependencies, ${c.unused} possibly unused, ${c.imports} unused imports`];
+  if (report.skipped?.length) lines.push(`Skipped (could not be read): ${report.skipped.length} files`);
+  if (findings.length) lines.push('', `Top ${Math.min(20, findings.length)} of ${findings.length} findings:`);
+  for (const f of findings.slice(0, 20)) lines.push(`- ${f.file}:${f.line} ${f.text}`);
+  return lines.join('\n') + '\n';
+}
+
+async function runHealth(directory, options) {
+  if (!directory) throw new Error('Pass a repository folder.');
+  let format = 'markdown';
+  for (let index = 0; index < options.length; index += 2) {
+    if (options[index] !== '--format' || !['markdown', 'json'].includes(options[index + 1])) {
+      throw new Error('Use health [folder] [--format markdown|json].');
+    }
+    format = options[index + 1];
+  }
+  const root = await fs.realpath(directory);
+  if (!(await fs.stat(root)).isDirectory()) throw new Error('Select a repository directory.');
+  const { runNativeEngine } = require('../src/engine/index.cjs');
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  process.once('SIGINT', cancel);
+  process.once('SIGTERM', cancel);
+  try {
+    const { health } = await runNativeEngine(root, { signal: controller.signal });
+    if (format === 'json') print(health);
+    else process.stdout.write(healthMarkdown(health));
   } finally {
     process.removeListener('SIGINT', cancel);
     process.removeListener('SIGTERM', cancel);
@@ -169,6 +208,7 @@ async function main(args) {
       'architecture-assessment intent <folder> --claims <file.json> [--python path]\n' +
       'architecture-assessment extract <folder> [--engine codex|claude] [--executable path] [--model m] [--docs a.md,b.md | --max-docs n (default 15)] [--per-document|--single-call] [--max-claims n (1..1000, default 400)] [--concurrency n (1..4, default 3)] [--timeout seconds (default 600)] [--output file] [--dry-run]\n' +
       'architecture-assessment structure <folder> [--json]\n' +
+      'architecture-assessment health [folder] [--format markdown|json]\n' +
       'architecture-assessment model <repo> [--engine codex|claude] [--executable path] [--no-llm] [--dry-run]\n' +
       'architecture-assessment review [folder] [--base ref] [--format markdown|json] [--python path]\n' +
       'architecture-assessment render <analysis.json> --output-dir <parent-folder> [--format md|html|mdx|rst] [--executable path]\n' +
@@ -181,6 +221,7 @@ async function main(args) {
   if (command === 'extract') return runExtract(directory, options);
   if (command === 'model') return runModel(directory, options);
   if (command === 'structure') return runStructure(directory, options);
+  if (command === 'health') return runHealth(directory ?? '.', options);
   if (!['snapshot', 'focus', 'upstream', 'review', 'render', 'intent'].includes(command)) {
     throw new Error('Unknown command. Run architecture-assessment --help.');
   }
