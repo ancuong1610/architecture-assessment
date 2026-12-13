@@ -46,6 +46,40 @@ function nameClusters(facts, clusters, entries) {
   const classSize = new Map();
   for (const s of facts.symbols.values()) if (s.owner) classSize.set(s.owner, (classSize.get(s.owner) ?? 0) + 1);
 
+  // Calls that come from another file, per file and per target. A method's calls count for its class too.
+  const fileIncoming = new Map();
+  const targetIncoming = new Map();
+  for (const call of facts.calls) {
+    const to = facts.symbols.get(call.to);
+    const from = facts.symbols.get(call.from);
+    if (!to || !from || from.file === to.file) continue;
+    fileIncoming.set(to.file, (fileIncoming.get(to.file) ?? 0) + 1);
+    targetIncoming.set(to.id, (targetIncoming.get(to.id) ?? 0) + 1);
+    const owner = to.owner ? facts.symbols.get(to.owner) : null;
+    if (owner?.kind === 'class') targetIncoming.set(owner.id, (targetIncoming.get(owner.id) ?? 0) + 1);
+  }
+  const symbolsOfFile = new Map();
+  for (const s of facts.symbols.values()) {
+    if (s.kind === 'module') continue;
+    if (!symbolsOfFile.has(s.file)) symbolsOfFile.set(s.file, []);
+    symbolsOfFile.get(s.file).push(s);
+  }
+  // The anchor: the file with the most outside calls, in it the most-called class, else the most-called function.
+  const pickAnchor = (files) => {
+    const withSymbols = files.filter((f) => symbolsOfFile.has(f));
+    if (!withSymbols.length) return null;
+    const file = [...withSymbols].sort((a, b) =>
+      (fileIncoming.get(b) ?? 0) - (fileIncoming.get(a) ?? 0)
+      || symbolsOfFile.get(b).length - symbolsOfFile.get(a).length
+      || byName(a, b))[0];
+    const inFile = symbolsOfFile.get(file);
+    const order = (a, b) => (targetIncoming.get(b.id) ?? 0) - (targetIncoming.get(a.id) ?? 0)
+      || (classSize.get(b.id) ?? 0) - (classSize.get(a.id) ?? 0) || byName(a.qualifiedName, b.qualifiedName);
+    const classes = inFile.filter((s) => s.kind === 'class').sort(order);
+    const functions = inFile.filter((s) => s.kind === 'function' || s.kind === 'method').sort(order);
+    return classes[0] ?? functions[0] ?? [...inFile].sort(order)[0];
+  };
+
   const result = new Map();
   const nameOne = (cluster) => {
     const fileSet = new Set(cluster.files);
@@ -77,6 +111,7 @@ function nameClusters(facts, clusters, entries) {
     const underDir = allFiles.filter((f) => (dir ? f.startsWith(dir + '/') : true));
     const wholeDir = underDir.length === files.length && underDir.every((f) => fileSet.has(f));
 
+    const leafAnchor = pickAnchor(files) ?? anchor;
     let name;
     if (cluster.children.length) {
       name = dir || 'Root files';
@@ -85,8 +120,8 @@ function nameClusters(facts, clusters, entries) {
       name = `${humanise(e.name)} entry (${base(e.file)})`;
     } else if (wholeDir || (!members.length && files.every((f) => facts.shallow.has(f)))) {
       name = dir || 'Root files';
-    } else if (anchor) {
-      name = `${humanise(anchor.name)} (${base(anchor.file)})`;
+    } else if (leafAnchor) {
+      name = `${humanise(leafAnchor.name)} (${base(leafAnchor.file)})`;
     } else {
       name = `${humanise(base(files[0]).replace(/\.[^.]*$/, ''))} (${base(files[0])})`;
     }

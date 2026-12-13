@@ -26,9 +26,9 @@ async function pyapp() {
   const entries = await findEntries(facts);
   // Hand-made grouping: core.py apart from cli.py, so Command is called from outside.
   const clusters = [
-    cl('core', ['pyapp/core.py', 'pyapp/context.py']),
+    cl('core', ['pyapp/core.py']),
     cl('cli', ['pyapp/cli.py', 'pyapp/decorators.py']),
-    cl('boot', ['pyapp/__init__.py', 'pyapp/__main__.py'])
+    cl('boot', ['pyapp/__init__.py', 'pyapp/__main__.py', 'pyapp/context.py'])
   ];
   return { facts, entries, clusters, names: nameClusters(facts, clusters, entries) };
 }
@@ -109,4 +109,47 @@ test('parents are named by directory, entry names are for leaves only', async ()
   assert.equal(names.get('parent').name, 'pyapp');
   assert.match(names.get('parent').description, /^\d+ files · \d+ functions · entry points: .* · most used: /);
   assert.equal(names.get('cli').name, 'Pyapp entry (cli.py)');
+});
+
+// --- Task 11a: naming tuning -------------------------------------------------
+
+function synth(symbolDefs, calls, shallow = []) {
+  const symbols = new Map();
+  const files = new Map();
+  for (const [file, name, kind, owner] of symbolDefs) {
+    files.set(file, {});
+    const id = `${file}#${owner ? owner + '.' : ''}${name}`;
+    symbols.set(id, { id, file, name, qualifiedName: `${owner ? owner + '.' : ''}${name}`, kind, start: 1, end: 5, owner: owner ? `${file}#${owner}` : null });
+  }
+  return {
+    files, shallow: new Map(shallow.map((f) => [f, {}])), symbols, imports: [],
+    calls: calls.map(([from, to]) => ({ from, to, file: 'x', line: 1 }))
+  };
+}
+
+test('N1: leaf anchor is the most-called file, then its most-called class (methods count for the class)', () => {
+  const defs = [
+    ['pkg/core.py', 'Command', 'class'], ['pkg/core.py', 'invoke', 'method', 'Command'], ['pkg/core.py', 'parse', 'method', 'Command'],
+    ['pkg/core.py', 'Other', 'class'],
+    ['pkg/globals.py', 'resolve_color', 'function'],
+    ['pkg/caller.py', 'run', 'function'], ['other/z.py', 'zz', 'function']
+  ];
+  const calls = [
+    ['pkg/caller.py#run', 'pkg/core.py#Command.invoke'], ['pkg/caller.py#run', 'pkg/core.py#Command.invoke'],
+    ['pkg/caller.py#run', 'pkg/core.py#Command.parse'], ['pkg/caller.py#run', 'pkg/core.py#Command'],
+    ['other/z.py#zz', 'pkg/core.py#Command.parse'],
+    ['pkg/caller.py#run', 'pkg/globals.py#resolve_color'], ['other/z.py#zz', 'pkg/globals.py#resolve_color'],
+    ['pkg/core.py#Command.invoke', 'pkg/core.py#Other'] // inside the same file: not counted
+  ];
+  const facts = synth(defs, calls);
+  const clusters = [cl('a', ['pkg/core.py', 'pkg/globals.py']), cl('b', ['pkg/caller.py', 'other/z.py'])];
+  assert.equal(nameClusters(facts, clusters, []).get('a').name, 'Command (core.py)');
+});
+
+test('N1: no class in the anchor file falls back to its most-called function; ties go to symbol count then path', () => {
+  const defs = [['p/a.py', 'f', 'function'], ['p/a.py', 'g', 'function'], ['p/b.py', 'h', 'function'], ['p/c.py', 'run', 'function']];
+  const calls = [['p/c.py#run', 'p/a.py#g'], ['p/c.py#run', 'p/a.py#g'], ['p/c.py#run', 'p/a.py#f'], ['p/c.py#run', 'p/b.py#h'], ['p/c.py#run', 'p/b.py#h'], ['p/c.py#run', 'p/b.py#h']];
+  const facts = synth(defs, calls);
+  // a.py has 3 incoming, b.py has 3: tie, a.py has more symbols.
+  assert.equal(nameClusters(facts, [cl('x', ['p/a.py', 'p/b.py']), cl('y', ['p/c.py'])], []).get('x').name, 'G (a.py)');
 });
