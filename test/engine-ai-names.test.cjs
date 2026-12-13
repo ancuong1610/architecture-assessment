@@ -153,3 +153,24 @@ test('end to end: accepted AI names land in the map and metadata.naming says so'
   assert.ok(!seen.includes(SENTINEL));
   assert.match(namingKey({ a: 1 }), /^[a-f0-9]{64}$/);
 });
+
+test('the consent modal names the destination that receives the request: the connected agent, else the CLI', async () => {
+  // Codex is the connected agent, so the modal names Codex even though the configured CLI engine is Claude.
+  const h = harness({ answer: 'Name boxes', runResult: assert.fail, linked: async () => ({ via: 'agent', agent: 'Codex', result: new Map([['a', { name: 'Core' }]]) }) });
+  h.vscode.extensions = { getExtension: id => (id === 'openai.chatgpt' ? {} : undefined) };
+  const hook = aiNamingHook({ vscode: h.vscode, root: '/x', storageDirectory: '/s', engine: 'claude', executable: '/bin/claude',
+    connected: async () => ({ connected: true, client: 'codex' }), askAgent: h.askAgent, run: h.run });
+  await hook(small);
+  assert.match(h.calls.warnings[0].message, /^Name boxes with Codex\?/);
+  assert.equal(h.calls.cli.length, 0);
+
+  // Agent link claimed by the modal but unavailable at request time: the CLI needs its own consent, naming the CLI.
+  const fallback = harness({ answer: 'Name boxes', linked: async () => ({ via: 'unavailable' }), runResult: { names: [{ id: 'a', name: 'Runner' }] } });
+  fallback.vscode.extensions = { getExtension: id => (id === 'openai.chatgpt' ? {} : undefined) };
+  const second = aiNamingHook({ vscode: fallback.vscode, root: '/x', storageDirectory: '/s', engine: 'claude', executable: '/bin/claude',
+    connected: async () => ({ connected: true, client: 'codex' }), askAgent: fallback.askAgent, run: fallback.run });
+  await second(small);
+  assert.equal(fallback.calls.warnings.length, 2);
+  assert.match(fallback.calls.warnings[0].message, /^Name boxes with Codex\?/);
+  assert.match(fallback.calls.warnings[1].message, /^Name boxes with Claude\?/);
+});

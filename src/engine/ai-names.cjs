@@ -7,6 +7,8 @@ const path = require('node:path');
 const { cleanBoxName } = require('./names.cjs');
 const { writeBranchArtifact, readBranchArtifact } = require('../branch-summary.cjs');
 const { askAgent: defaultAskAgent } = require('../agent-request.cjs');
+const { agentConnected } = require('../agent-link.cjs');
+const { chatTargets } = require('../harness-bridge.cjs');
 const { runEngine: defaultRunEngine } = require('../extract.cjs');
 
 const NAMING_DIR = '.architecture-assessment/naming';
@@ -102,15 +104,18 @@ const slug = text => String(text).toLowerCase().replace(/[^a-z0-9]+/g, '-').repl
 // `via` ('agent' | 'cli') and `source` ('ai:<engine>'), or undefined when the user declines or nothing can answer;
 // a failing request throws, and the engine keeps local names with a warning.
 function aiNamingHook({ vscode, root, storageDirectory, engine, executable, signal, askAgent = defaultAskAgent,
-  run = defaultRunEngine, onWaiting, onRunning }) {
+  run = defaultRunEngine, onWaiting, onRunning, connected = agentConnected }) {
   return async levels => {
     const request = namingFacts(levels);
     if (!request.facts.length) return undefined;
     const prompt = namingPrompt(request);
-    const label = engineNames[engine] ?? engine;
-    const answer = await vscode.window.showWarningMessage(`Name boxes with ${label}? Sends ${request.facts.length} facts ` +
-      '(box, file and function names, entry points, arrow labels). No source code.', { modal: true }, 'Name boxes');
-    if (answer !== 'Name boxes') return undefined;
+    // Decide the destination first, so the modal names exactly what receives the request.
+    const consent = async label => await vscode.window.showWarningMessage(`Name boxes with ${label}? Sends ${request.facts.length} facts ` +
+      '(box, file and function names, entry points, arrow labels). No source code.', { modal: true }, 'Name boxes') === 'Name boxes';
+    const link = storageDirectory ? await connected(root).catch(() => ({ connected: false })) : { connected: false };
+    const agent = link.connected ? chatTargets(vscode, link.client)[0] : undefined;
+    const cliLabel = engineNames[engine] ?? engine;
+    if (!await consent(agent?.name ?? cliLabel)) return undefined;
     signal?.throwIfAborted();
     const key = namingKey(request);
     const startedAt = Date.now();
@@ -135,6 +140,8 @@ function aiNamingHook({ vscode, root, storageDirectory, engine, executable, sign
       if (!linked.result) throw new Error(`${linked.agent} did not post names in time.`);
       names = linked.result; via = 'agent'; source = 'ai:' + slug(linked.agent);
     } else {
+      // The agent that was named became unavailable: the CLI is a different destination and needs its own consent.
+      if (agent && !await consent(cliLabel)) return undefined;
       if (!executable) throw new Error(`The ${engine} CLI was not found. Install it or set architectureAssessment.${engine}Executable.`);
       onRunning?.();
       const reply = await run(engine, prompt, { executable, signal, schema: NAMES_SCHEMA });
