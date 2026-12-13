@@ -190,6 +190,7 @@ function possiblyUnused(facts, entries, ignored, out) {
     if (!calledFrom.has(c.to)) calledFrom.set(c.to, new Set());
     calledFrom.get(c.to).add(c.from);
   }
+  const imported = new Set((facts.importedNames ?? []).map(n => `${n.toFile}\0${n.name}`));
   const byQualifiedName = new Map();
   for (const s of facts.symbols.values()) if (s.kind === 'class') byQualifiedName.set(s.qualifiedName || s.name, s);
   for (const s of facts.symbols.values()) if (s.kind === 'method') byQualifiedName.set(s.qualifiedName, s);
@@ -199,11 +200,13 @@ function possiblyUnused(facts, entries, ignored, out) {
     if (!facts.files.has(s.file) || TEST_FILE.test(s.file) || ignored(s.file, s.qualifiedName)) continue;
     if (entrySymbols.has(s.id)) continue;
     if (/^__.*__$/.test(s.name) || /^(test_|Test)/.test(s.name)) continue;
+    const owner = s.owner ? facts.symbols.get(s.owner) : null;
+    if (owner && (owner.kind === 'function' || owner.kind === 'method')) continue; // nested function: only its parent can call it
+    if (imported.has(`${s.file}\0${s.name}`)) continue; // another file imports it by name (JSX and references leave no call fact)
     if (s.kind === 'method' && overridesBase(s, facts, byQualifiedName)) continue;
     const callers = [...(calledFrom.get(s.id) ?? [])].filter(id => id !== s.id);
-    const isPrivate = s.name.startsWith('_');
-    // Public names are used when another file calls them; private ones when anything else does.
-    const used = isPrivate ? callers.length > 0 : callers.some(id => facts.symbols.get(id)?.file !== s.file);
+    // Public functions and classes are used when another file calls them; private names and methods when anything else does.
+    const used = s.name.startsWith('_') || s.kind === 'method' ? callers.length > 0 : callers.some(id => facts.symbols.get(id)?.file !== s.file);
     if (used) continue;
     const name = s.qualifiedName || s.name;
     pushFinding(out, { check: 'H3', severity: 'warning', file: s.file, line: s.start, symbol: name, text: `${name}${UNUSED_CAVEAT}` });

@@ -148,7 +148,7 @@ async function collectFacts(root, { signal, python } = {}) {
   const facts = {
     root, files: new Map(), shallow: new Map(), symbols: new Map(), calls: [], imports: [], routes: [],
     unresolvedCalls: graph.coverage?.unresolvedCalls ?? 0, notAnalysed: [], totalFiles: all.length,
-    unusedImports: [], warnings: [...(graph.warnings ?? [])]
+    unusedImports: [], importedNames: [], warnings: [...(graph.warnings ?? [])]
   };
 
   const sources = new Map(); // file -> lines
@@ -243,6 +243,20 @@ async function collectFacts(root, { signal, python } = {}) {
     }
   }
 
+  // Which names each import edge takes: match the extractor's import statements to edges by file and line.
+  const edgesAt = new Map();
+  for (const imp of facts.imports) {
+    const key = `${imp.fromFile}\0${imp.line}`;
+    if (!edgesAt.has(key)) edgesAt.set(key, []);
+    edgesAt.get(key).push(imp.toFile);
+  }
+  const seenNames = new Set();
+  for (const item of graph.importedNames ?? []) {
+    for (const toFile of edgesAt.get(`${item.file}\0${item.line}`) ?? []) {
+      const key = `${item.file}\0${toFile}\0${item.name}`;
+      if (!seenNames.has(key)) { seenNames.add(key); facts.importedNames.push({ fromFile: item.file, toFile, name: item.name }); }
+    }
+  }
   facts.unusedImports = (graph.unusedImports ?? []).filter(item => facts.files.has(item.file)).map(item => ({ ...item }));
   facts.notAnalysed.sort((a, b) => byName(a.file, b.file));
   return facts;

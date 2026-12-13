@@ -88,7 +88,7 @@ test('H3: a public function with no caller from another file is possibly unused,
 
 test('framework-called symbols are not flagged', () => {
   const { facts, id } = synth({
-    files: { 'app.py': 80, 'ui.jsx': 30, 'main.jsx': 10, 'tests/test_app.py': 20, 'conftest.py': 10 },
+    files: { 'app.py': 80, 'main.jsx': 10, 'tests/test_app.py': 20, 'conftest.py': 10 },
     fns: [
       { file: 'app.py', name: 'handler' }, { file: 'app.py', name: 'cli_cmd' }, { file: 'app.py', name: 'run' },
       { file: 'app.py', name: 'deco' }, { file: 'app.py', name: 'api_fn' }, { file: 'app.py', name: 'exported' },
@@ -100,11 +100,10 @@ test('framework-called symbols are not flagged', () => {
       { file: 'app.py', name: 'run', qualifiedName: 'Ext.run', kind: 'method', owner: 'app.py::Ext' },
       { file: 'app.py', name: 'Ext', kind: 'class', bases: ['threading.Thread'] },
       { file: 'app.py', name: '__init__', qualifiedName: 'Plain.__init__', kind: 'method', owner: 'app.py::Plain' },
-      { file: 'ui.jsx', name: 'Button' },
       { file: 'main.jsx', name: 'render' },
       { file: 'tests/test_app.py', name: 'helper' }, { file: 'conftest.py', name: 'fixture_x' }
     ],
-    calls: [['main.jsx', 'render', 'ui.jsx', 'Button']]
+    calls: []
   });
   const E = (kind, name, symbolName) => ({ id: `e-${name}`, kind, name, file: 'app.py', line: 1, symbol: id('app.py', symbolName) });
   const entries = [E('route', 'GET /', 'handler'), E('cli', 'cmd', 'cli_cmd'), E('main', 'main', 'run'),
@@ -114,7 +113,7 @@ test('framework-called symbols are not flagged', () => {
   // Only render (nobody calls it) and Plain / Base.hook are legitimately flagged candidates; nothing framework-called.
   const flagged = h3.map((x) => `${x.file}:${x.symbol}`).sort();
   for (const bad of ['app.py:handler', 'app.py:cli_cmd', 'app.py:run', 'app.py:deco', 'app.py:api_fn', 'app.py:exported',
-    'app.py:Child.hook', 'app.py:Ext.run', 'app.py:Plain.__init__', 'ui.jsx:Button', 'tests/test_app.py:helper', 'conftest.py:fixture_x']) {
+    'app.py:Child.hook', 'app.py:Ext.run', 'app.py:Plain.__init__', 'tests/test_app.py:helper', 'conftest.py:fixture_x']) {
     assert.ok(!flagged.includes(bad), `${bad} wrongly flagged: ${flagged}`);
   }
   assert.ok(flagged.includes('main.jsx:render'), flagged.join(','));
@@ -185,4 +184,38 @@ test('skips unparsed files and says so', () => {
   const r = computeHealth(facts, [], [], DEFAULTS);
   assert.deepEqual(r.skipped, ['a.py', 'bad.py']);
   assert.ok(r.files['ok.py']);
+});
+
+test('nested functions are never flagged; a method called by a sibling in its own file is used', () => {
+  const { facts } = synth({
+    files: { 'a.py': 50 },
+    fns: [
+      { file: 'a.py', name: 'Advisor', kind: 'class' },
+      { file: 'a.py', name: 'ask', qualifiedName: 'Advisor.ask', kind: 'method', owner: 'a.py::Advisor' },
+      { file: 'a.py', name: 'reset', qualifiedName: 'Advisor.reset', kind: 'method', owner: 'a.py::Advisor' },
+      { file: 'a.py', name: 'processLine', qualifiedName: 'Advisor.ask.processLine', kind: 'function', owner: 'a.py::Advisor.ask' },
+      { file: 'a.py', name: 'orphan', qualifiedName: 'Advisor.orphan', kind: 'method', owner: 'a.py::Advisor' }
+    ],
+    calls: [['a.py', 'Advisor.ask', 'a.py', 'Advisor.ask.processLine'], ['a.py', 'Advisor.ask', 'a.py', 'Advisor.reset']]
+  });
+  const r = computeHealth(facts, [], [], DEFAULTS);
+  const flagged = r.files['a.py'].findings.filter((x) => x.check === 'H3').map((x) => x.symbol).sort();
+  assert.deepEqual(flagged, ['Advisor', 'Advisor.ask', 'Advisor.orphan']);
+});
+
+test('H3 with the real extractor: a symbol imported by name in another file is used (JSX, references, Python)', async () => {
+  const { collectFacts } = require('../src/engine/facts.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-health-real-'));
+  fs.mkdirSync(path.join(dir, 'app'));
+  fs.writeFileSync(path.join(dir, 'app', 'comp.tsx'), 'export function Widget() { return null; }\nexport function Spare() { return null; }\n');
+  fs.writeFileSync(path.join(dir, 'app', 'root.tsx'), 'import { Widget } from "./comp";\nexport const App = () => <Widget />;\nexport const routes = { Component: Widget };\n');
+  fs.writeFileSync(path.join(dir, 'app', 'util.py'), 'def helper():\n    return 1\n\ndef spare():\n    return 2\n');
+  fs.writeFileSync(path.join(dir, 'app', 'main.py'), 'from app.util import helper\n\nREF = helper\n');
+  const facts = await collectFacts(dir);
+  const r = computeHealth(facts, [], [], DEFAULTS);
+  const flagged = Object.values(r.files).flatMap((f) => f.findings).filter((x) => x.check === 'H3').map((x) => `${x.file}:${x.symbol}`);
+  assert.ok(!flagged.includes('app/comp.tsx:Widget'), flagged.join(','));
+  assert.ok(!flagged.includes('app/util.py:helper'), flagged.join(','));
+  assert.ok(flagged.includes('app/comp.tsx:Spare'), flagged.join(','));
+  assert.ok(flagged.includes('app/util.py:spare'), flagged.join(','));
 });

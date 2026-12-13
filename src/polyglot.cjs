@@ -1296,6 +1296,23 @@ function unusedScriptImports(file, text) {
   return declared.filter(item => !used.has(item.name) && !(jsx && item.name === "React"));
 }
 
+// Names each import statement takes from a module: [{file, line, name}], line as in the import edge
+// (the module specifier's line). A default import is recorded under its local name.
+function scriptImportedNames(file, text) {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const out = [];
+  for (const node of source.statements) {
+    if (!ts.isImportDeclaration(node) || !ts.isStringLiteralLike(node.moduleSpecifier) || !node.importClause) continue;
+    const line = source.getLineAndCharacterOfPosition(node.moduleSpecifier.getStart(source)).line + 1;
+    const clause = node.importClause;
+    if (clause.name) out.push({ file, line, name: clause.name.text });
+    if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+      for (const item of clause.namedBindings.elements) out.push({ file, line, name: item.propertyName?.text ?? item.name.text });
+    }
+  }
+  return out;
+}
+
 function normalizeRoute(route) {
   return route.split(/[?#]/)[0];
 }
@@ -1511,6 +1528,7 @@ async function augment(directory, input, pythonOptions = {}) {
   }
 
   const unusedImports = [];
+  const importedNames = [];
   for (const fact of pythonFacts) {
     if (fact.error || /(?:^|\/)__init__\.py$/.test(fact.file)) continue;
     const used = new Set(fact.used);
@@ -1518,6 +1536,9 @@ async function augment(directory, input, pythonOptions = {}) {
       if (!entry.alias || entry.alias === "*" || entry.module === "__future__" || used.has(entry.alias)) continue;
       const module = ".".repeat(entry.level ?? 0) + (entry.module ?? "");
       unusedImports.push({ file: fact.file, line: entry.line, name: entry.alias, module });
+    }
+    for (const entry of fact.imports) {
+      if (entry.name && entry.name !== "*") importedNames.push({ file: fact.file, line: entry.line, name: entry.name });
     }
   }
   let scriptBytes = 0;
@@ -1527,7 +1548,9 @@ async function augment(directory, input, pythonOptions = {}) {
     if (!text) continue;
     scriptBytes += text.length;
     unusedImports.push(...unusedScriptImports(node.file, text.toString("utf8")));
+    importedNames.push(...scriptImportedNames(node.file, text.toString("utf8")));
   }
+  graph.importedNames = importedNames.sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line);
   graph.unusedImports = unusedImports.sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line);
 
   const workspace = await workspaces(root, files, graph, table, add, hash);

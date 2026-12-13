@@ -183,3 +183,18 @@ test('facts carry unusedImports only for analysed files', async () => {
   const facts = await collectFacts(root);
   assert.deepEqual(facts.unusedImports.map(u => [u.file, u.name, u.line, u.module]), [['a.ts', 'x', 1, './b']]);
 });
+
+test('importedNames: names each import statement takes, matched to the resolved file', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-imported-'));
+  fs.mkdirSync(path.join(dir, 'app'));
+  fs.writeFileSync(path.join(dir, 'app', 'comp.tsx'), 'export function Widget() { return null; }\nexport default function Page() { return null; }\nexport function Spare() { return null; }\n');
+  fs.writeFileSync(path.join(dir, 'app', 'root.tsx'), 'import Home, { Widget as W } from "./comp";\nexport const routes = { Component: W, Home };\n');
+  fs.writeFileSync(path.join(dir, 'app', 'util.py'), 'def helper():\n    return 1\n\ndef spare():\n    return 2\n');
+  fs.writeFileSync(path.join(dir, 'app', 'main.py'), 'from app.util import helper as h\n\nREF = h\n');
+  const facts = await collectFacts(dir);
+  const got = facts.importedNames.map((n) => `${n.fromFile}>${n.toFile}:${n.name}`).sort();
+  assert.ok(got.includes('app/root.tsx>app/comp.tsx:Widget'), got.join('\n'));
+  assert.ok(got.includes('app/root.tsx>app/comp.tsx:Home'), got.join('\n'));
+  assert.ok(got.includes('app/main.py>app/util.py:helper'), got.join('\n'));
+  assert.ok(!got.some((g) => g.endsWith(':Spare')));
+});
