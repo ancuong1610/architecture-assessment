@@ -164,3 +164,11 @@ test('an oversized shallow file counts as one line', async () => {
   const facts = await collectFacts(root);
   assert.equal(facts.shallow.get('big.go')?.lineCount, 1);
 });
+
+test('a Python file that Python skipped is not blamed on a missing interpreter', async () => {
+  const root = gitRepo({ 'a.py': 'def a():\n    return 1\n', 'big.py': '# pad\n'.repeat(200_000) + 'def b():\n    return 2\n' });
+  const facts = await collectFacts(root);
+  if (!facts.files.has('a.py')) return; // no Python on this machine: nothing to prove
+  const entry = facts.notAnalysed.find(n => n.file === 'big.py');
+  if (entry) assert.notEqual(entry.reason, 'not analysed: Python interpreter not found');
+});

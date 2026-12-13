@@ -172,7 +172,7 @@ async function collectFacts(root, { signal, python } = {}) {
       continue;
     }
     if (!fileNodes.has(file)) {
-      facts.notAnalysed.push({ file, reason: language === 'python' ? PYTHON_MISSING : 'not analysed: not parsed' });
+      facts.notAnalysed.push({ file, reason: language === 'python' && !graph.coverage?.pythonVersion ? PYTHON_MISSING : 'not analysed: not parsed' });
       continue;
     }
     if (failed.has(file)) { facts.notAnalysed.push({ file, reason: 'not analysed: Python parse failure' }); continue; }
