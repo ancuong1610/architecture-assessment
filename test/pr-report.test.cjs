@@ -6,7 +6,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const { prReport, mermaidBlock, mermaidText, markdownText, MARKER } = require('../src/pr-report.cjs');
 const { parseAnalysis } = require('../src/cb-analysis.cjs');
 
@@ -57,7 +57,7 @@ function fakeEngine({ names = {}, links = [], seededRuns = [] } = {}) {
         files[rel] = { hash: crypto.createHash('sha1').update(text).digest('hex'), box: id };
         boxes[id] ??= { files: [], parent: null, name: names[top] ?? top, description: '', naming: 'local' };
         boxes[id].files.push(rel);
-        const findings = [...text.matchAll(/def (\w+)/g)].map((m, i) => ({ check: 'H1', severity: 'warning', line: i + 1, symbol: m[1], text: `${m[1]} is too long` }));
+        const findings = [...text.matchAll(/def (\w+)/g)].map(m => ({ check: 'H1', severity: 'warning', line: text.slice(0, m.index).split('\n').length, symbol: m[1], text: `${m[1]} is too long` }));
         report.files[rel] = { score: 100, findings };
         report.score -= 10 * findings.length;
       }
@@ -137,9 +137,10 @@ test('Mermaid has at most 15 nodes and valid ids', async t => {
 });
 
 test('titles with quotes, brackets and pipes are escaped', async t => {
-  const hostile = 'A"B]C[D|E`F\\G <i>x</i> (H) {I} #J @octo *k* _l_';
+  const hostile = 'A"B]C[D|E`F\\G <i>x</i> (H) {I} #J @octo *k* _l_ --> Z["end"]\nnext line';
   assert.equal(/["\][|`<>(){}]/.test(mermaidText(hostile)), false);
   assert.equal(mermaidText('a"b'), 'a#34;b');
+  assert.doesNotMatch(mermaidText(hostile), /-->|\n/);
   assert.equal(/[|`<>@*[\]]/.test(markdownText(hostile)), false);
   assert.equal(markdownText('entity_repository.py'), 'entity_repository.py');
   assert.equal(markdownText('_private'), '&#95;private');
@@ -244,4 +245,70 @@ test('with the real engine, a changed file marks its box and the head keeps the 
   assert.match(text, /^\| .* \| 0 \| 1 \| 0 \|$/m);
   assert.match(text, /^Health \d+ → \d+ \(/m);
   assert.doesNotMatch(text, /brand_new_helper\(\)/);
+});
+
+test('with the real engine, a new file in an existing folder lands in the existing box', async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'pr-report-seed-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.cp(FIXTURE, root, { recursive: true });
+  git(root, 'init', '-q', '-b', 'main');
+  const base = commit(root, 'base');
+  await fs.writeFile(path.join(root, 'pyapp', 'added_one.py'), 'def added_one():\n    return 1\n');
+  commit(root, 'head');
+  const text = await prReport(root, { base });
+  const rows = text.split('\n').filter(line => /^\| .* \| \d+ \| \d+ \| \d+ \|$/.test(line));
+  assert.equal(rows.length, 1, text);
+  assert.match(rows[0], /^\| .* \| 1 \| 0 \| 0 \|$/);
+  // The box keeps the name the base run gave it; a fresh box would be named after the new file.
+  assert.doesNotMatch(rows[0], /added/i);
+  assert.doesNotMatch(text, /no longer in the map/);
+});
+
+test('a finding that only moves to another line is not new', async t => {
+  const { root, base } = await fourBoxRepo(t);
+  await write(root, { 'api/routes.py': '# a new comment line\n# and another\ndef list_items():\n    return 1\n' });
+  const head = commit(root, 'head');
+  const text = await prReport(root, { base, head, runEngine: fakeEngine() });
+  assert.doesNotMatch(text, /New findings/);
+  assert.doesNotMatch(text, /list_items/);
+  assert.match(text, /^Health 50 → 50 \(0\)$/m);
+});
+
+test('a map rebuilt for the change says so under the table', async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'pr-report-rebuilt-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.cp(FIXTURE, root, { recursive: true });
+  git(root, 'init', '-q', '-b', 'main');
+  const base = commit(root, 'base');
+  const NOTICE = 'The map was rebuilt for this change, so some boxes may be renamed.';
+  await fs.appendFile(path.join(root, 'pyapp', 'core.py'), '\n# touched\n');
+  const small = commit(root, 'small');
+  assert.doesNotMatch(await prReport(root, { base, head: small }), /rebuilt/);
+  for (const name of ['core.py', 'context.py', 'cli.py', 'decorators.py']) await fs.appendFile(path.join(root, 'pyapp', name), '\n# touched again\n');
+  const big = commit(root, 'big');
+  const lines = (await prReport(root, { base, head: big })).split('\n');
+  const table = lines.findLastIndex(line => /^\| .* \| \d+ \| \d+ \| \d+ \|$/.test(line));
+  assert.equal(lines[table + 1], '');
+  assert.equal(lines[table + 2], NOTICE);
+  assert.equal(lines.filter(line => line === NOTICE).length, 1);
+});
+
+test('--output refuses a symlink', async () => {
+  // Run through the CLI: the check lives there.
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'pr-report-link-')));
+  try {
+    await fs.cp(FIXTURE, root, { recursive: true });
+    git(root, 'init', '-q', '-b', 'main');
+    const base = commit(root, 'base');
+    await fs.appendFile(path.join(root, 'pyapp', 'core.py'), '\ndef extra():\n    return 1\n');
+    commit(root, 'head');
+    const victim = path.join(root, 'victim.txt');
+    await fs.writeFile(victim, 'keep');
+    await fs.symlink(victim, path.join(root, 'out.md'));
+    const run = spawnSync(process.execPath, [path.join(__dirname, '..', 'bin', 'assessment.cjs'), 'pr-report', root, '--base', base, '--output', path.join(root, 'out.md')], { encoding: 'utf8' });
+    assert.notEqual(run.status, 0);
+    assert.equal(await fs.readFile(victim, 'utf8'), 'keep');
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });

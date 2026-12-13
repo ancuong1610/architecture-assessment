@@ -10,6 +10,7 @@ const { analysisAt, healthAt, stateAt } = require('./cb-at-commit.cjs');
 const MARKER = '<!-- alpha-architecture -->';
 const MAX_NODES = 15;
 const MAX_FINDINGS = 10;
+const REBUILD_SHARE = 0.25;
 const NAME_LIMIT = 80;
 const FINDING_LIMIT = 300; // long enough for the closing caveat of a possibly-unused finding
 const byName = (a, b) => (a < b ? -1 : Number(a > b));
@@ -164,6 +165,18 @@ function newFindings(baseHealth, headHealth) {
     byName(a.file, b.file) || a.line - b.line);
 }
 
+// The engine starts from scratch when more than a quarter of the files were added, changed or deleted. States are
+// all a cached run leaves, so the same rule is applied to them.
+function wasRebuilt(baseState, headState) {
+  const before = baseState.files;
+  const after = headState.files;
+  let touched = 0;
+  for (const [file, info] of Object.entries(after)) if (!before[file] || before[file].hash !== info.hash) touched++;
+  for (const file of Object.keys(before)) if (!after[file]) touched++;
+  const total = Math.max(Object.keys(after).length, Object.keys(before).length);
+  return total > 0 && touched > REBUILD_SHARE * total;
+}
+
 function skippedLine(health) {
   const count = health.skipped?.length ?? 0;
   if (!count) return null;
@@ -174,7 +187,7 @@ function skippedLine(health) {
 
 const signed = n => (n > 0 ? `+${n}` : n < 0 ? `-${-n}` : '0');
 
-function render({ baseHealth, headHealth, headAnalysis, headState, changes }) {
+function render({ baseHealth, headHealth, headAnalysis, headState, changes, rebuilt }) {
   const out = [MARKER, '## Architecture changes', ''];
   const diagram = diagramFor(headAnalysis, headState, changes);
   if (diagram) {
@@ -188,6 +201,7 @@ function render({ baseHealth, headHealth, headAnalysis, headState, changes }) {
     }
     out.push('');
   }
+  if (rebuilt) out.push('The map was rebuilt for this change, so some boxes may be renamed.', '');
   out.push('## Health', '', `Health ${baseHealth.score} → ${headHealth.score} (${signed(headHealth.score - baseHealth.score)})`);
   const fresh = newFindings(baseHealth, headHealth);
   if (fresh.length) {
@@ -213,7 +227,8 @@ async function prReport(root, { base, head = 'HEAD', signal, onProgress, python,
   const headHealth = await healthAt(root, headOid, seeded);
   const headState = await stateAt(root, headOid, seeded);
   const files = await changedFiles(root, start, headOid);
-  return render({ baseHealth, headHealth, headAnalysis, headState, changes: boxChanges(baseState, headState, files) });
+  return render({ baseHealth, headHealth, headAnalysis, headState, changes: boxChanges(baseState, headState, files),
+    rebuilt: wasRebuilt(baseState, headState) });
 }
 
 module.exports = { prReport, mermaidBlock, mermaidText, markdownText, MARKER };

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { constants } = require('node:fs');
 const { readJson, snapshot } = require('../src/snapshot.cjs');
 const { historyFrame } = require('../src/architecture-history.cjs');
 const { historyFingerprint, publishFocus } = require('../src/visual-focus.cjs');
@@ -230,8 +231,10 @@ async function runPrReport(directory, options) {
     if (!settings.output) process.stdout.write(markdown);
     else {
       const file = path.resolve(settings.output);
-      if ((await fs.lstat(file).catch(() => null))?.isSymbolicLink()) throw new Error('Choose a regular file for --output, not a symlink.');
-      await fs.writeFile(file, markdown);
+      // O_NOFOLLOW makes the open itself refuse a symlink, with no gap between a check and the write.
+      const handle = await fs.open(file, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0), 0o644)
+        .catch(error => { throw error.code === 'ELOOP' ? new Error('Choose a regular file for --output, not a symlink.') : error; });
+      try { await handle.writeFile(markdown); } finally { await handle.close(); }
       process.stderr.write(`Wrote ${file}\n`);
     }
   } finally {
@@ -242,7 +245,7 @@ async function runPrReport(directory, options) {
 
 async function main(args) {
   const [command, ...options] = args;
-  if (['turn', 'serve', 'model'].includes(command)) {
+  if (['turn', 'serve', 'model', 'pr-report'].includes(command)) {
     // Analysis of local Git objects must not trigger a partial-clone fetch.
     Object.assign(process.env, { GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '', GIT_TERMINAL_PROMPT: '0' });
   }
