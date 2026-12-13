@@ -257,3 +257,16 @@ test('speed guard: 600 Python + 100 TS files with cross-calls finish under 20 s'
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test('content_hash is the 16-char evidence sourceHash of the file text', async () => {
+  const { sourceHash } = require('../src/unified-evidence.cjs');
+  const root = await copyOfPyapp();
+  const { analysis } = await runNativeEngine(root);
+  const parsed = parseAnalysis(await fs.readFile(path.join(root, '.codeboarding', 'analysis.json'), 'utf8'));
+  for (const file of Object.keys(analysis.files)) {
+    if (!analysis.files[file].content_hash) continue;
+    const text = await fs.readFile(path.join(root, file), 'utf8');
+    assert.equal(analysis.files[file].content_hash, sourceHash(text), file);
+    assert.match(parsed.files.get(file).contentHash, /^[a-f0-9]{16}$/, file);
+  }
+});

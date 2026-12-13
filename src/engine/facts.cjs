@@ -6,6 +6,7 @@ const path = require('node:path');
 const { sourceGraph } = require('../snapshot.cjs');
 const { listWorkspaceFiles } = require('../project-tree.cjs');
 const { evidenceOnlyFile } = require('../unified-model.cjs');
+const { sourceHash } = require('../unified-evidence.cjs');
 
 const SUPPORTED = new Map([
   ['.py', 'python'],
@@ -177,7 +178,7 @@ async function collectFacts(root, { signal, python } = {}) {
     const lineCount = lineCountOf(lines);
     sources.set(file, lines);
     const module = moduleName(file);
-    facts.files.set(file, { file, language, hash: sha256(buffer), lineCount, module });
+    facts.files.set(file, { file, language, hash: sourceHash(buffer.toString('utf8')), lineCount, module });
     const id = symbolKey(file, MODULE_KEY);
     facts.symbols.set(id, { id, file, name: module.split('.').pop(), qualifiedName: module, kind: 'module',
       start: 1, end: lineCount, hash: sha256(lines.slice(0, lineCount).join('\n')), owner: null });
