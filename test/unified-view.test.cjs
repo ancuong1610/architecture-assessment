@@ -124,6 +124,7 @@ function webview({ t, tourSeen = true, rememberTour, map = false, layoutError, m
   }
   const document = new InspectorElement('document');
   document.createElement = tag => new InspectorElement(tag);
+  document.createElementNS = (namespace, tag) => new InspectorElement(tag);
   const messages = [];
   const sent = [];
   const selections = [];
@@ -3359,4 +3360,101 @@ test('new findings are only those absent on base', () => {
   const missing = inspector({ selected: 'cb:api', model: { nodes: [{ id: 'cb:api', title: 'API', files: ['src/api.js'] }], comparison: { base: 'main', head: 'feature' } },
     compareHealth: { base: null, head: many } });
   assert.ok(!missing.querySelectorAll('.unified-panel-heading').some(item => /^New on/.test(item.textContent)));
+});
+
+// --- file and symbol levels as call flows -------------------------------------------------------
+const flowMethods = [
+  ['handle', 'handle', 'svc/api.py', 3, 8, 'FUNCTION'],
+  ['Engine', 'Engine', 'svc/core.py', 1, 30, 'CLASS'],
+  ['Engine.run', 'Engine.run', 'svc/core.py', 5, 15, 'METHOD'],
+  ['helper', 'helper', 'svc/core.py', 32, 40, 'FUNCTION'],
+  ['save', 'save', 'svc/store.py', 1, 9, 'FUNCTION'],
+  ['tidy', 'tidy', 'svc/util.py', 1, 4, 'FUNCTION'],
+  ['get', 'get', 'db/repo.py', 1, 5, 'FUNCTION']
+];
+const flowGraph = { methods: flowMethods, edges: [['handle', 'Engine.run', 5], ['Engine.run', 'save', 10], ['Engine.run', 'get', 12],
+  ['Engine.run', 'helper', 13], ['save', 'Engine.run', 4]] };
+const flowEntries = { entries: [{ id: 'route:svc/api.py:3', kind: 'route', name: 'POST /run', file: 'svc/api.py', line: 3 }], paths: [] };
+function flowModel({ withService = true } = {}) {
+  const app = { ...box('cb:app', withService ? ['cb:svc', 'cb:db'] : ['cb:db']), title: 'App',
+    files: ['svc/api.py', 'svc/core.py', 'svc/store.py', 'svc/util.py', 'db/repo.py'] };
+  const svc = { ...box('cb:svc', [], 'cb:app'), title: 'Service', files: ['svc/api.py', 'svc/core.py', 'svc/store.py', 'svc/util.py'],
+    methods: ['handle', 'Engine', 'Engine.run', 'helper', 'save', 'tidy'] };
+  const db = { ...box('cb:db', [], 'cb:app'), title: 'Database', files: ['db/repo.py'], methods: ['get'] };
+  return modelFor(withService ? [app, svc, db] : [app, db]);
+}
+const crumb = (container, text) => container.querySelector('.unified-breadcrumb').find('button').find(item => item.textContent === text);
+const flowNodes = container => container.querySelector('.unified-flow').querySelectorAll('.unified-flow-node')
+  .map(node => [node.querySelector('.unified-flow-title').textContent, node.querySelector('.unified-flow-step')?.textContent]);
+
+test('leaf + opens the file flow, file + opens the symbol flow, breadcrumb goes back', async t => {
+  const web = webview({ t });
+  const health = healthReport({}, { files: { 'svc/core.py': { score: 60,
+    findings: [{ check: 'H1', file: 'svc/core.py', line: 5, text: 'Engine.run has 160 lines' }] } } });
+  web.view.receive({ type: 'unified', model: flowModel(), flows: flowEntries, callGraph: flowGraph, health });
+  await web.settled();
+  currentCard(web.container, 'cb:app').querySelector('.unified-expand').dispatch('click');
+  await web.settled();
+  assert.equal(byLabel(web.container, 'Open the files of App'), undefined, 'a box with parts opens in place as before');
+  byLabel(web.container, 'Open the files of Service').dispatch('click');
+  const area = web.container.querySelector('.unified-flow');
+  assert.equal(area.hidden, false);
+  assert.deepEqual(flowNodes(web.container), [['api.py', '1'], ['core.py', '2'], ['store.py', '3'], ['Database', undefined]]);
+  assert.ok(area.querySelectorAll('.unified-flow-node').at(-1).classList.contains('is-stub'));
+  assert.equal(area.querySelectorAll('.unified-flow-edge').length, 4, 'a call inside one file is not drawn at the file level');
+  assert.equal(area.querySelectorAll('.is-back').length, 1);
+  assert.deepEqual(area.querySelectorAll('.unified-flow-label').map(label => label.textContent),
+    ['Engine.run', 'save', 'get', 'Engine.run']);
+  assert.match(area.querySelector('.unified-flow-unreached').text, /util\.py/);
+  assert.deepEqual(crumbTexts(web.container), ['Repository', 'App', 'Service']);
+  assert.match(web.container.querySelector('.unified-caption').textContent, /Files of Service in call order from its entry points/);
+
+  byLabel(web.container, 'Open the symbols of core.py').dispatch('click');
+  assert.deepEqual(crumbTexts(web.container), ['Repository', 'App', 'Service', 'core.py']);
+  assert.deepEqual(flowNodes(web.container).filter(([, step]) => step).map(([title]) => title).sort(), ['Engine', 'helper']);
+  assert.equal(web.container.querySelector('.unified-health-line').textContent, 'Health 60 · 1 long function');
+  const engine = web.container.querySelector('.unified-flow').querySelectorAll('.unified-flow-node')
+    .find(node => node.querySelector('.unified-flow-title').textContent === 'Engine');
+  engine.querySelector('.unified-flow-title').dispatch('click');
+  const panel = web.container.find('aside')[0];
+  assert.match(panel.text, /svc\/core\.py:1/);
+  assert.match(panel.text, /Engine\.run has 160 lines/);
+
+  crumb(web.container, 'Service').dispatch('click');
+  assert.deepEqual(crumbTexts(web.container), ['Repository', 'App', 'Service']);
+  assert.equal(flowNodes(web.container)[0][0], 'api.py');
+  crumb(web.container, 'App').dispatch('click');
+  await web.settled();
+  assert.equal(web.container.querySelector('.unified-flow').hidden, true);
+  assert.ok(currentCard(web.container, 'cb:svc'), 'back on the box level');
+  assert.deepEqual(web.errors, []);
+});
+
+test('the open flow survives a refresh, falls back to the nearest box, and needs flows', async t => {
+  const web = webview({ t });
+  const message = { type: 'unified', model: flowModel(), flows: flowEntries, callGraph: flowGraph };
+  web.view.receive(message);
+  await web.settled();
+  currentCard(web.container, 'cb:app').querySelector('.unified-expand').dispatch('click');
+  await web.settled();
+  byLabel(web.container, 'Open the files of Service').dispatch('click');
+  byLabel(web.container, 'Open the symbols of core.py').dispatch('click');
+  web.flushTimers();
+  assert.deepEqual({ ...web.sent.filter(item => item.type === 'unified-view-state').at(-1).data.state.flow },
+    { box: 'cb:svc', file: 'svc/core.py' });
+  web.view.receive({ ...message, model: flowModel() });
+  assert.deepEqual(crumbTexts(web.container), ['Repository', 'App', 'Service', 'core.py'], 'same box after a refresh');
+  web.view.receive({ ...message, model: flowModel({ withService: false }) });
+  await web.settled();
+  assert.equal(web.container.querySelector('.unified-flow').hidden, true);
+  assert.deepEqual(web.selections.at(-1), ['cb:app'], 'the nearest existing box is selected');
+  web.view.receive({ type: 'unified', model: flowModel(), flows: null, callGraph: null });
+  await web.settled();
+  assert.equal(byLabel(web.container, 'Open the files of Service'), undefined, 'no flow levels without flows');
+  assert.deepEqual(web.errors, []);
+  // A reopened tab brings the saved flow back.
+  const reopened = webview({ t });
+  reopened.view.receive({ ...message, viewState: { expanded: [], scope: null, selected: [], edgeMode: 'focused', showReferences: false,
+    flow: { box: 'cb:svc', file: 'svc/core.py' } } });
+  assert.deepEqual(crumbTexts(reopened.container), ['Repository', 'App', 'Service', 'core.py']);
 });

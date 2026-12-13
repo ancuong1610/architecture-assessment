@@ -12,6 +12,8 @@ const IMPORT_WEIGHT = 0.5;
 const FLOW_WEIGHT = 0.5;
 // An entry that reaches most of the repo says nothing about which files belong together.
 const FLOW_REACH_CAP = 60;
+// Repository + 7 box levels + file + symbol = 10 levels on the map.
+const MAX_BOX_DEPTH = 7;
 
 const byName = (a, b) => (a < b ? -1 : Number(a > b));
 const dirOf = (file) => (file.includes('/') ? file.slice(0, file.lastIndexOf('/')) : '');
@@ -210,11 +212,11 @@ function frontier(files, adj, { min, max }, cache) {
   return units;
 }
 
-function node(unit, adj, opts, cache) {
+function node(unit, adj, opts, cache, depth = 1) {
   let children = [];
-  if (unit.length > opts.leafMax) {
+  if (unit.length > opts.leafMax && depth < opts.maxDepth) {
     const sub = frontier(unit, adj, opts, cache);
-    if (sub.length > 1) children = sub.map((u) => node(u, adj, opts, cache));
+    if (sub.length > 1) children = sub.map((u) => node(u, adj, opts, cache, depth + 1));
   }
   return { id: clusterId(unit), files: unit, children };
 }
@@ -257,7 +259,7 @@ function foldEmptyLeaves(clusters, hasCode) {
   return list;
 }
 
-function clusterFiles(facts, reach, { min = 5, max = 9, leafMax = 12 } = {}) {
+function clusterFiles(facts, reach, { min = 5, max = 9, leafMax = 12, maxDepth = MAX_BOX_DEPTH } = {}) {
   const all = [...facts.files.keys(), ...facts.shallow.keys()].sort(byName);
   if (all.length === 0) return [];
   const codeFiles = new Set();
@@ -265,9 +267,9 @@ function clusterFiles(facts, reach, { min = 5, max = 9, leafMax = 12 } = {}) {
   const hasCode = (f) => facts.shallow.has(f) || codeFiles.has(f);
   if (all.length < min) return foldEmptyLeaves(all.map((f) => ({ id: clusterId([f]), files: [f], children: [] })), hasCode);
   const adj = buildWeights(facts, reach ?? new Map(), new Set(all));
-  const opts = { min, max, leafMax };
+  const opts = { min, max, leafMax, maxDepth };
   const cache = new Map();
   return foldEmptyLeaves(frontier(all, adj, opts, cache).map((u) => node(u, adj, opts, cache)), hasCode);
 }
 
-module.exports = { clusterFiles, foldEmptyLeaves, buildWeights, clusterId };
+module.exports = { clusterFiles, foldEmptyLeaves, buildWeights, clusterId, MAX_BOX_DEPTH };

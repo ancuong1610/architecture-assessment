@@ -680,10 +680,42 @@
     return files.flatMap(file => pair.head?.files?.[file]?.findings ?? []).filter(item => !known.has(key(item)));
   }
 
+  // File and symbol levels: left-to-right columns by call depth, one row per node in step order.
+  const FLOW_NODE = { width: 220, height: 58, columnGap: 170, rowGap: 30, pad: 20, loop: 30, label: 24 };
+  const HEALTH_COUNT_KEYS = { H1: 'long', H2: 'cycles', H3: 'unused', H4: 'imports' };
+  function flowLayout(level) {
+    const { width: w, height: h, columnGap, rowGap, pad, loop } = FLOW_NODE;
+    const rows = new Map();
+    const positions = new Map();
+    for (const node of level.nodes) {
+      const row = rows.get(node.depth) ?? 0;
+      rows.set(node.depth, row + 1);
+      positions.set(node.id, { x: pad + node.depth * (w + columnGap), y: pad + row * (h + rowGap) });
+    }
+    const columns = Math.max(1, ...[...rows.keys()].map(depth => depth + 1));
+    const tallest = Math.max(1, ...rows.values());
+    const edges = level.edges.map(edge => {
+      const a = positions.get(edge.from), b = positions.get(edge.to);
+      if (!edge.back && b.x > a.x) {
+        const [sx, sy, ex, ey] = [a.x + w, a.y + h / 2, b.x, b.y + h / 2];
+        const cx = (sx + ex) / 2;
+        return { ...edge, path: `M ${sx} ${sy} C ${cx} ${sy}, ${cx} ${ey}, ${ex} ${ey}`, labelAt: { x: cx, y: (sy + ey) / 2 - 5 } };
+      }
+      // Back arrows (and calls within one column) loop under both nodes.
+      const [sx, sy, ex, ey] = [a.x + w * 0.6, a.y + h, b.x + w * 0.4, b.y + h];
+      const dip = Math.max(sy, ey) + loop;
+      return { ...edge, path: `M ${sx} ${sy} C ${sx} ${dip}, ${ex} ${dip}, ${ex} ${ey}`, labelAt: { x: (sx + ex) / 2, y: dip - 4 } };
+    });
+    return { positions, edges, width: pad * 2 + columns * w + (columns - 1) * columnGap,
+      height: pad * 2 + tallest * h + (tallest - 1) * rowGap + loop };
+  }
+
   function createUnifiedView({ send, redraw, tourSeen = false, rememberTour = () => {}, onSelection = () => {},
     legendOpen, rememberLegend, healthOn = true, rememberHealth = () => {} }) {
     let health = null;
     let compareHealth = null;
+    // File and symbol levels below a leaf box: the engine's entry points, the analysis call graph, the open level and its pick.
+    let flows = null, callGraph = null, flowData, flowAt, flowPick;
     let model, structureSource, scoped, status, compareStatus, activeEdge, hoveredEdge, scope, elk, cy;
     let nodes = new Map();
     let intent, intentError, intentNote, comparisonId, comparisonKind, focusBinding, boxDocumentCounts = {}, contradiction;
@@ -859,7 +891,10 @@
     guide.hidden = true;
     guide.setAttribute('aria-label', 'Map tour');
     const tourCopy = element('p');
-    viewport.append(canvas, overlay, measuringArea, state, help);
+    const flowArea = element('div', 'unified-flow');
+    flowArea.hidden = true;
+    flowArea.setAttribute('aria-label', 'Call flow');
+    viewport.append(canvas, overlay, flowArea, measuringArea, state, help);
     board.append(viewport, guide);
     overlay.addEventListener('wheel', event => {
       if (!cy) return;
@@ -1179,7 +1214,7 @@
     }
 
     const viewStateOf = () => ({ expanded: [...expanded], scope: scope ?? null, selected: [...picked], edgeMode: mode,
-      showReferences });
+      showReferences, ...(flowAt && { flow: { ...flowAt } }) });
     const viewStateKey = () => JSON.stringify(viewStateOf());
 
     // Tell the host what the user has open (debounced) so a reload or a narrow re-layout can bring it back.
@@ -1214,12 +1249,22 @@
       }
       if (modes.some(([value]) => value === saved.edgeMode)) mode = saved.edgeMode;
       showReferences = saved.showReferences === true;
+      const flow = saved.flow;
+      if (flow && canFlow(nodes.get(flow.box)) && inScope(flow.box)) {
+        flowAt = typeof flow.file === 'string' && nodes.get(flow.box).files.includes(flow.file) && flowData.files.has(flow.file) ?
+          { box: flow.box, file: flow.file } : { box: flow.box };
+      }
       pendingFit = {};
       if (picked.size) onSelection([...picked]);
     }
 
     function openScope(id) {
-      if (scope === id) return;
+      const leftFlow = !!flowAt;
+      if (leftFlow) closeFlow();
+      if (scope === id) {
+        if (leftFlow) refresh();
+        return;
+      }
       contradiction = undefined;
       activeJourney = journeySaved = undefined;
       scope = id;
@@ -1231,6 +1276,238 @@
       setScoped();
       refresh();
       if (hadSelection) onSelection([]);
+    }
+
+    // A leaf box of analysed code opens one more level: its files as a call flow.
+    function canFlow(node) {
+      return !!flowData && !model?.comparison && !!node && !node.children?.length && node.source === 'codeboarding' &&
+        (node.files?.length ?? 0) > 0;
+    }
+
+    function openFlow(at) {
+      if (!canFlow(nodes.get(at.box))) return;
+      contradiction = undefined;
+      activeJourney = journeySaved = undefined;
+      flowAt = at.file ? { box: at.box, file: at.file } : { box: at.box };
+      flowPick = undefined;
+      refresh();
+    }
+
+    // Leave the flow for the box level that holds `id` (the flow's box when no id is given).
+    function closeFlow(id) {
+      const box = flowAt?.box;
+      flowAt = flowPick = undefined;
+      const target = id ?? box;
+      if (target && nodes.has(target) && !(scope && (target === scope || !isWithin(target, scope)))) {
+        for (let parent = nodes.get(nodes.get(target).parent); parent && parent.id !== scope; parent = nodes.get(parent.parent)) {
+          expanded.add(parent.id);
+        }
+      }
+      pendingFit = {};
+    }
+
+    function flowFileHealth(file, from, to) {
+      const entry = health?.files?.[file];
+      if (!entry || !Number.isFinite(entry.score)) return undefined;
+      const findings = (entry.findings ?? []).filter(item => from === undefined ||
+        (Number.isSafeInteger(item.line) && item.line >= from && item.line <= to));
+      const counts = {};
+      for (const item of findings) if (HEALTH_COUNT_KEYS[item.check]) counts[HEALTH_COUNT_KEYS[item.check]] = (counts[HEALTH_COUNT_KEYS[item.check]] ?? 0) + 1;
+      return { score: entry.score, counts, findings };
+    }
+
+    function drawFlow(updateInspector) {
+      const box = nodes.get(flowAt.box);
+      const level = UnifiedModel.flowLevel(flowData, flows, flowAt.file ? { boxId: box.id, file: flowAt.file } : { boxId: box.id });
+      const layout = flowLayout(level);
+      canvas.hidden = overlay.hidden = true;
+      flowArea.hidden = false;
+      state.hidden = true;
+      const titles = boxTitles([...nodes.values()].filter(node => node.id === box.id || isWithin(box.id, node.id)), nodes);
+      const fileName = flowAt.file?.split('/').at(-1);
+
+      // Breadcrumb: Repository › the box's parents › the box › the file.
+      const path = [];
+      for (let node = box; node; node = nodes.get(node.parent)) path.unshift(node);
+      const back = node => () => {
+        if (node.id === box.id) {
+          if (flowAt.file) openFlow({ box: box.id });
+          return;
+        }
+        closeFlow(node.id);
+        if (scope && (node.id === scope || !isWithin(node.id, scope))) {
+          if (node.id === scope) refresh();
+          else openScope(node.id);
+          return;
+        }
+        expanded.add(node.id);
+        focusBox = node.id;
+        collapseBelow(node.id);
+        if (!flowArea.hidden) refresh();
+      };
+      crumbs.replaceChildren(button('Repository', () => {
+        closeFlow();
+        if (scope) openScope();
+        else collapseAll();
+      }, 'unified-crumb'));
+      for (const node of path) crumbs.append(element('span', 'unified-crumb-divider', '›'), button(titles.get(node.id) ?? node.title, back(node), 'unified-crumb'));
+      if (flowAt.file) crumbs.append(element('span', 'unified-crumb-divider', '›'), button(fileName, () => {}, 'unified-crumb'));
+      crumbs.lastElementChild.setAttribute('aria-current', 'location');
+      const from = level.startedFrom === 'entries' ? 'its entry points' : flowAt.file ? 'its most-called parts' : 'its most-called files';
+      caption.textContent = (flowAt.file ? `Classes and functions of ${fileName}` : `Files of ${titles.get(box.id) ?? box.title}`) +
+        ` in call order from ${from} · numbered steps; dashed boxes are calls into other ${flowAt.file ? 'files or boxes' : 'boxes'}.`;
+      caption.title = caption.textContent;
+
+      // Arrow modes, references and Explain describe box levels; the flow has its own arrows.
+      menu.disabled = references.disabled = true;
+      explainBar.hidden = true;
+      viewCounts.boxes.textContent = String(level.nodes.length + level.more);
+      viewCounts.arrows.textContent = String(level.edges.length);
+      healthToggle.hidden = !health;
+      healthToggle.setAttribute('aria-pressed', String(!!healthOn));
+      const levelHealth = health && healthOn ? (flowAt.file ? flowFileHealth(flowAt.file) : healthBox(health, box.id)) : undefined;
+      healthSummary.hidden = !(levelHealth && Number.isFinite(levelHealth.score));
+      healthSummary.textContent = healthSummary.hidden ? '' : healthLine(levelHealth.score, levelHealth.counts);
+
+      const pick = id => { flowPick = id; drawFlow(true); };
+      const stage = element('div', 'unified-flow-stage');
+      stage.style.width = layout.width + 'px';
+      stage.style.height = layout.height + 'px';
+      const svgNs = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(svgNs, 'svg');
+      svg.classList.add('unified-flow-lines');
+      svg.setAttribute('width', layout.width);
+      svg.setAttribute('height', layout.height);
+      svg.setAttribute('aria-hidden', 'true');
+      const defs = document.createElementNS(svgNs, 'defs');
+      for (const [id, cls] of [['unified-flow-arrow', ''], ['unified-flow-arrow-back', 'unified-flow-head-back']]) {
+        const marker = document.createElementNS(svgNs, 'marker');
+        for (const [name, value] of [['id', id], ['viewBox', '0 0 10 10'], ['refX', '9'], ['refY', '5'], ['markerWidth', '7'],
+          ['markerHeight', '7'], ['orient', 'auto-start-reverse']]) marker.setAttribute(name, value);
+        const head = document.createElementNS(svgNs, 'path');
+        head.setAttribute('d', 'M 0 0 L 10 5 L 0 10 z');
+        head.classList.add('unified-flow-head');
+        if (cls) head.classList.add(cls);
+        marker.append(head);
+        defs.append(marker);
+      }
+      svg.append(defs);
+      for (const edge of layout.edges) {
+        const line = document.createElementNS(svgNs, 'path');
+        line.setAttribute('d', edge.path);
+        line.classList.add('unified-flow-edge');
+        if (edge.back) line.classList.add('is-back');
+        if (flowPick && (edge.from === flowPick || edge.to === flowPick)) line.classList.add('is-active');
+        line.setAttribute('marker-end', `url(#${edge.back ? 'unified-flow-arrow-back' : 'unified-flow-arrow'})`);
+        const label = document.createElementNS(svgNs, 'text');
+        label.classList.add('unified-flow-label');
+        label.setAttribute('x', edge.labelAt.x);
+        label.setAttribute('y', edge.labelAt.y);
+        label.setAttribute('text-anchor', 'middle');
+        const short = edge.label.length > FLOW_NODE.label ? edge.label.slice(0, FLOW_NODE.label - 1) + '…' : edge.label;
+        label.textContent = short;
+        if (short !== edge.label) {
+          const full = document.createElementNS(svgNs, 'title');
+          full.textContent = edge.label;
+          label.append(full);
+        }
+        svg.append(line, label);
+      }
+      stage.append(svg);
+      for (const node of level.nodes) {
+        const at = layout.positions.get(node.id);
+        const stub = node.kind === 'stub';
+        const item = element('div', `unified-flow-node${stub ? ' is-stub' : ''}${node.id === flowPick ? ' is-picked' : ''}`);
+        item.dataset.flowNode = node.id;
+        Object.assign(item.style, { left: at.x + 'px', top: at.y + 'px', width: FLOW_NODE.width + 'px', height: FLOW_NODE.height + 'px' });
+        if (node.step) item.append(element('span', 'unified-flow-step', String(node.step)));
+        const copy = element('div', 'unified-flow-copy');
+        const title = button(node.title, () => pick(node.id), 'unified-flow-title');
+        title.title = node.title;
+        const opensFile = node.kind === 'file' && flowData.files.has(node.file);
+        if (opensFile) title.addEventListener('dblclick', () => openFlow({ box: box.id, file: node.file }));
+        copy.append(title, element('span', 'unified-flow-where', stub ? 'another box' : node.kind === 'file' ? node.file : `line ${node.line}`));
+        item.append(copy);
+        if (opensFile) item.append(icon('+', `Open the symbols of ${node.title}`, () => openFlow({ box: box.id, file: node.file }), 'unified-icon unified-expand'));
+        stage.append(item);
+      }
+      flowArea.replaceChildren(stage);
+      if (!level.nodes.length) flowArea.append(element('p', 'unified-panel-note', 'No calls were recorded here.'));
+      if (level.unreached.length) {
+        const below = element('div', 'unified-flow-unreached');
+        below.append(element('h4', 'unified-doc-heading', `Not reached from ${level.startedFrom === 'entries' ? 'an entry point' : 'the starting points'} (${level.unreached.length})`));
+        const list = element('ul', 'unified-doc-list');
+        capped(list, level.unreached, (node, host) => {
+          const row = element('li');
+          row.append(button(node.title, () => send('unified-open-code', evidencePayload(node.file, node.line, 'head')), 'unified-panel-link'));
+          host.append(row);
+        }, 20);
+        below.append(list);
+        flowArea.append(below);
+      }
+      if (updateInspector) renderFlowInspector(level, box, titles);
+    }
+
+    function renderFlowInspector(level, box, titles) {
+      panel.replaceChildren();
+      const add = (parent, tag, cls, text) => { const el = element(tag, cls, text); parent.append(el); return el; };
+      const section = title => { const el = add(panel, 'section', 'unified-panel-section'); add(el, 'h3', 'unified-panel-heading', title); return el; };
+      const openCode = (file, line) => send('unified-open-code', evidencePayload(file, line, 'head'));
+      const where = (parent, file, line) => parent.append(button(`${file}:${line}`, () => openCode(file, line), 'unified-panel-location'));
+      const node = level.nodes.find(item => item.id === flowPick) ?? level.overflow.find(item => item.id === flowPick);
+      if (!node) {
+        const el = section(flowAt.file ? `Inside ${flowAt.file.split('/').at(-1)}` : `Files of ${titles.get(box.id) ?? box.title}`);
+        add(el, 'p', 'unified-panel-note', `${level.nodes.filter(item => item.kind !== 'stub').length} shown in call order` +
+          (level.startedFrom === 'entries' ? ', starting at the entry points.' : ', starting at the most-called ones (no entry point here).') +
+          ' Click one for its place in the code.');
+        if (level.more) {
+          const more = add(el, 'div', 'unified-panel-group');
+          add(more, 'h4', 'unified-doc-heading', `${level.more} more`);
+          const list = add(more, 'ul', 'unified-doc-list');
+          capped(list, level.overflow, (item, host) => {
+            const row = add(host, 'li', '');
+            row.append(button(item.title, () => openCode(item.file, item.line), 'unified-panel-link'));
+          }, 20);
+        }
+        return;
+      }
+      const el = section(node.title);
+      add(el, 'p', 'unified-panel-note', node.kind === 'stub' ? 'Calls leave here for this box.' :
+        (node.step ? `Step ${node.step} · ` : '') + (node.kind === 'file' ? 'File' : 'Class or function'));
+      if (node.kind === 'stub') {
+        const target = node.id.startsWith('stub:file:') ? undefined : node.id.slice('stub:'.length);
+        if (target && nodes.has(target)) {
+          el.append(button(`Show ${node.title} on the map`, () => { closeFlow(target); select(target); }, 'unified-panel-link'));
+        } else where(el, node.file, node.line);
+      } else where(el, node.file, node.line);
+      if (node.kind === 'file' && flowData.files.has(node.file)) {
+        el.append(button(`Open the symbols of ${node.title}`, () => openFlow({ box: box.id, file: node.file }), 'unified-panel-link'));
+      }
+      const named = id => level.nodes.find(item => item.id === id)?.title ?? id;
+      const calls = level.edges.filter(edge => edge.from === node.id);
+      const callers = level.edges.filter(edge => edge.to === node.id);
+      for (const [title, list, other] of [['Calls', calls, edge => edge.to], ['Called by', callers, edge => edge.from]]) {
+        if (!list.length) continue;
+        const holder = add(el, 'div', 'unified-panel-group');
+        add(holder, 'h4', 'unified-doc-heading', title);
+        const rows = add(holder, 'ul', 'unified-doc-list');
+        for (const edge of list) {
+          const name = named(other(edge));
+          add(rows, 'li', '', (name === edge.label ? name : `${name} · ${edge.label}`) + (edge.back ? ' (back)' : ''));
+        }
+      }
+      if (node.kind === 'stub') return;
+      const method = node.kind === 'symbol' ? flowData.methods.get(node.id.slice('sym:'.length)) : undefined;
+      const own = flowFileHealth(node.file, method?.start, method?.end);
+      if (!own) return;
+      const findings = section('Health');
+      add(findings, 'p', 'unified-panel-note', healthLine(own.score, own.counts));
+      const list = add(findings, 'ul', 'unified-doc-list');
+      capped(list, own.findings, (finding, host) => {
+        const row = add(host, 'li', 'unified-doc-claim');
+        if (Number.isSafeInteger(finding.line) && finding.line >= 1) where(row, finding.file ?? node.file, finding.line);
+        add(row, 'p', 'unified-panel-note', String(finding.text ?? ''));
+      });
     }
 
     // Open the Contradiction answer card for one box, or (no id) for every box. The next selection returns to the box panel.
@@ -1502,7 +1779,10 @@
       title.title = label;
       title.setAttribute('aria-label', [label, changeLabels[node.change?.status], ...badges.map(([badge]) => badge),
         strip.label].filter(Boolean).join(' · '));
-      title.addEventListener('dblclick', () => { if (node.canExpand && !node.expanded) toggle(node.id); });
+      title.addEventListener('dblclick', () => {
+        if (node.canExpand && !node.expanded) toggle(node.id);
+        else if (canFlow(node)) openFlow({ box: node.id });
+      });
       heading.append(title);
       if (kind) heading.append(element('span', 'unified-kind', kind));
       const boxHealth = healthOn && !measuring ? healthBox(health, node.id) : undefined;
@@ -1550,6 +1830,12 @@
           event => { event.stopPropagation(); toggle(node.id); }, 'unified-icon unified-expand');
         expand.setAttribute('aria-expanded', String(node.expanded));
         buttons.append(expand);
+        entry.append(buttons);
+      } else if (canFlow(node)) {
+        // A leaf opens one level more: its files, drawn as a call flow.
+        const buttons = element('div', 'unified-card-tools');
+        buttons.append(icon('+', `Open the files of ${label}`, event => { event?.stopPropagation?.(); openFlow({ box: node.id }); },
+          'unified-icon unified-expand'));
         entry.append(buttons);
       }
       return entry;
@@ -1777,6 +2063,18 @@
     function refresh(updateInspector = true) {
       if (!root.isConnected || !scoped) return;
       publishViewState();
+      if (flowAt) {
+        drawFlow(updateInspector);
+        return;
+      }
+      if (!flowArea.hidden) {
+        flowArea.hidden = true;
+        flowArea.replaceChildren();
+        canvas.hidden = overlay.hidden = false;
+        menu.disabled = false;
+        explainBar.hidden = false;
+        cardsDirty = true;
+      }
       const primary = [...picked].at(-1);
       if (picked.size || scope) ensureJourneys();
       graph = mapGraph(scoped, { expanded, selected: primary, selectedIds: [...picked], mode, references: showReferences },
@@ -1861,12 +2159,12 @@
         [node.id, roles.get(node.id), node.parent, visibleTitles.get(node.id), node.source, node.kind, node.canExpand, node.expanded,
           node.files.length, node.children.length, node.change?.status, boxDocumentCounts[node.id], moduleId(node),
           node.testFiles?.filter(test => test.primary).length, markInputs(node).documented, markInputs(node).outsideRunning,
-          markInputs(node).subtreeTests])]);
+          markInputs(node).subtreeTests, canFlow(node)])]);
       if (measuringKey !== formatKey) {
         measuringKey = formatKey;
         measureResize.disconnect();
         measuringCards = new Map(graph.nodes.map(node => {
-          const format = measureCard({ ...node, title: visibleTitles.get(node.id),
+          const format = measureCard({ ...node, canExpand: node.canExpand || canFlow(node), title: visibleTitles.get(node.id),
             documentCounts: boxDocumentCounts[node.id], moduleId: moduleId(node), role: roles.get(node.id), ...markInputs(node) }, (text, part) => {
             measure.font = fonts[part];
             return measure.measureText(text).width;
@@ -2084,7 +2382,7 @@
           picked.clear();
           expanded.clear();
           focusBox = centreBox = lastToggled = undefined;
-          scope = activeEdge = hoveredEdge = undefined;
+          scope = activeEdge = hoveredEdge = flowAt = flowPick = undefined;
           pendingFit = {};
         }
         if (message.model.comparison && !model?.comparison) mode = 'changes';
@@ -2107,19 +2405,48 @@
         }
         boxDocumentCounts = documentCounts(intent);
         status = undefined;
+        const previousNodes = nodes;
         nodes = new Map(model.nodes.map(node => [node.id, node]));
+        // The nearest box of the last map that this map still has (and that can open, when asked).
+        const nearest = (id, opens = () => true) => {
+          for (let node = previousNodes.get(id); node; node = previousNodes.get(node.parent)) {
+            if (nodes.has(node.id) && opens(nodes.get(node.id))) return node.id;
+          }
+        };
+        const sentFlows = message.flows && typeof message.flows === 'object' && Array.isArray(message.flows.entries) ? message.flows : null;
+        flows = model.comparison ? null : sentFlows;
+        callGraph = flows ? message.callGraph : null;
+        flowData = flows ? UnifiedModel.flowSource?.(model, callGraph) : undefined;
+        let flowFallback;
+        if (flowAt && !canFlow(nodes.get(flowAt.box))) {
+          flowFallback = nearest(flowAt.box);
+          flowAt = flowPick = undefined;
+        } else if (flowAt?.file && !(nodes.get(flowAt.box).files.includes(flowAt.file) && flowData.files.has(flowAt.file))) {
+          flowAt = { box: flowAt.box };
+          flowPick = undefined;
+        }
         // The answer card follows fresh claims; it never outlives its box, its claims or a comparison.
         if (contradiction && (model.comparison ||
             (contradiction.box === undefined ? !Object.values(boxDocumentCounts).some(counts => counts.contradicted) :
               !nodes.has(contradiction.box) || !boxDocumentCounts[contradiction.box]?.contradicted))) contradiction = undefined;
         if (scope && !nodes.get(scope)?.canExpand) {
-          scope = undefined;
+          scope = nearest(scope, node => node.canExpand);
           pendingFit = {};
         }
         for (const id of expanded) if (!nodes.get(id)?.canExpand) expanded.delete(id);
         const lastCount = picked.size;
         for (const id of picked) if (!nodes.has(id) || scope && (id === scope || !isWithin(id, scope))) picked.delete(id);
-        if (picked.size !== lastCount) onSelection([...picked]);
+        if (flowFallback) {
+          // The open flow's box is gone: show the nearest box that is still there.
+          if (scope && (flowFallback === scope || !isWithin(flowFallback, scope))) scope = undefined;
+          for (let parent = nodes.get(nodes.get(flowFallback).parent); parent && parent.id !== scope; parent = nodes.get(parent.parent)) {
+            expanded.add(parent.id);
+          }
+          picked.clear();
+          picked.add(flowFallback);
+          pendingFit = {};
+          onSelection([...picked]);
+        } else if (picked.size !== lastCount) onSelection([...picked]);
         cardsDirty = true;
         if (!viewRestored) {
           viewRestored = true;
@@ -2134,6 +2461,8 @@
       } else if (message.type === 'unified-missing' || message.type === 'unified-error') {
         model = undefined;
         health = null;
+        flows = callGraph = null;
+        flowData = flowAt = flowPick = undefined;
         compareHealth = null;
         structureSource = undefined;
         focusBinding = undefined;
@@ -2161,6 +2490,7 @@
     // Show a box from elsewhere (the Project tab): leave any opened scope, open only the ancestors, select it and fit to it.
     function reveal(id) {
       if (!model || model.comparison || !nodes.has(id)) return false;
+      if (flowAt) closeFlow();
       if (scope) {
         scope = undefined;
         setScoped();

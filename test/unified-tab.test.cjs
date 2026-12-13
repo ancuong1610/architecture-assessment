@@ -1356,3 +1356,31 @@ test('a failed background update is logged, not shown', async t => {
   assert.match(logged[0], /python missing/);
   assert.deepEqual(warnings, []);
 });
+
+test('the working-tree map carries flows.json and the call graph, and sends null when flows are missing, malformed, another version or a symlink', async t => {
+  const flowsPath = '.architecture-assessment/flows.json';
+  const flows = { entries: [{ id: 'route:api/routes.js:8', kind: 'route', name: 'GET /', file: 'api/routes.js', line: 8 }],
+    paths: [{ entry: 'route:api/routes.js:8', steps: [{ symbol: 'route', file: 'api/routes.js', line: 8, label: 'route' }] }] };
+  const { tab, write, messages, root } = await fixture(t);
+  await write(analysisPath, analysis);
+  await tab.receive({ type: 'unified-ready' });
+  assert.equal(messages.at(-1).flows, null, 'no file');
+  assert.equal(messages.at(-1).callGraph, null, 'no call graph without flows');
+  // Calls inside one box join the call graph once; unknown symbols are dropped.
+  await write(flowsPath, { ...flows, calls: [['a', 'b', 2], ['outer', 'inner', 3], ['a', 'nowhere', 4], ['bad']] });
+  await tab.reload();
+  assert.deepEqual(messages.at(-1).flows, flows);
+  const graph = messages.at(-1).callGraph;
+  assert.deepEqual(graph.methods.find(row => row[0] === 'route'), ['route', 'route', 'api/routes.js', 8, 15, 'FUNCTION']);
+  assert.deepEqual(graph.edges.filter(row => row[0] === 'outer'), [['outer', 'inner', 8]]);
+  assert.deepEqual(graph.edges.filter(row => row[0] === 'a'), [['a', 'b', 2]]);
+  for (const [bad, why] of [['{ not json', 'malformed'], [{ ...flows, version: 2 }, 'another version'], [{ entries: {} , paths: [] }, 'wrong shape']]) {
+    await write(flowsPath, bad);
+    await tab.reload();
+    assert.equal(messages.at(-1).flows, null, why);
+  }
+  await fs.rm(path.join(root, flowsPath));
+  await fs.symlink(path.join(root, analysisPath), path.join(root, flowsPath));
+  await tab.reload();
+  assert.equal(messages.at(-1).flows, null, 'a symlink is not read');
+});

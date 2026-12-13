@@ -215,6 +215,66 @@
   pointer-events: none;
 }
 .unified-measuring .unified-card { width: max-content; }
+/* File and symbol levels: an Archify-style call flow, left to right in call order. */
+.unified-flow { position: absolute; inset: 0; z-index: 2; overflow: auto; padding-block-end: 12px; }
+.unified-flow[hidden], .unified-canvas[hidden], .unified-overlay[hidden], .unified-explain-bar[hidden] { display: none; }
+.unified-flow-stage { position: relative; }
+.unified-flow-lines { position: absolute; inset: 0; overflow: visible; pointer-events: none; }
+.unified-flow-edge { fill: none; stroke: var(--unified-edge); stroke-width: 1.5; }
+.unified-flow-edge.is-back { stroke-dasharray: 5 4; }
+.unified-flow-edge.is-active { stroke: var(--unified-accent); stroke-width: 2.25; }
+.unified-flow-head { fill: var(--unified-edge); }
+.unified-flow-label {
+  fill: var(--ink);
+  font: 10.5px var(--mono);
+  paint-order: stroke;
+  stroke: var(--unified-bg);
+  stroke-width: 3px;
+}
+.unified-flow-node {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px 7px 10px;
+  border: 1px solid var(--unified-border);
+  border-radius: 6px;
+  background: var(--unified-card);
+}
+.unified-flow-node.is-stub { border-style: dashed; background: transparent; }
+.unified-flow-node.is-picked { outline: 2px solid var(--unified-accent); outline-offset: 1px; }
+.unified-flow-step {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  border-radius: 10px;
+  background: var(--unified-accent);
+  color: var(--vscode-button-foreground, #fff);
+  font: 600 11px var(--mono);
+}
+.unified-flow-copy { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; }
+.unified-flow-title {
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font-weight: 600;
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.unified-flow-where {
+  overflow: hidden;
+  color: var(--quiet);
+  font: 10.5px var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.unified-flow-unreached { max-width: 760px; margin: 4px 20px 0; }
+
 .unified-canvas { cursor: grab; }
 .unified-canvas:active { cursor: grabbing; }
 .unified-card {

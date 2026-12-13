@@ -77,6 +77,53 @@ async function loadHealth(root) {
   }
 }
 
+const FLOWS_PATH = '.architecture-assessment/flows.json';
+const MAX_FLOWS_BYTES = 8 * 1024 * 1024;
+const MAX_CALL_GRAPH_BYTES = 8 * 1024 * 1024;
+const shortText = (value, max = 4096) => typeof value === 'string' && value.length > 0 && value.length <= max;
+const lineNumber = value => Number.isSafeInteger(value) && value >= 1;
+
+// The engine's entry points and traced call paths. Missing, malformed, another format or a symlink is just "no flows".
+async function loadFlows(root) {
+  try {
+    const file = await localFile(root, FLOWS_PATH);
+    const flows = file && await readJson(file, MAX_FLOWS_BYTES);
+    if (!flows || typeof flows !== 'object' || Array.isArray(flows) || (flows.version !== undefined && flows.version !== 1) ||
+        !Array.isArray(flows.entries) || !Array.isArray(flows.paths)) return null;
+    const entries = flows.entries.filter(entry => entry && shortText(entry.id) && shortText(entry.file) && lineNumber(entry.line))
+      .map(({ id, kind, name, file, line }) => ({ id, kind: shortText(kind, 40) ? kind : 'entry', name: shortText(name, 1000) ? name : id, file, line }));
+    const paths = flows.paths.filter(item => item && shortText(item.entry) && Array.isArray(item.steps)).map(item => ({
+      entry: item.entry,
+      steps: item.steps.filter(step => step && shortText(step.symbol, 1000) && shortText(step.file) && lineNumber(step.line))
+        .map(({ symbol, file, line, label }) => ({ symbol, file, line, ...(shortText(label, 1000) && { label }) }))
+    }));
+    // Calls inside one box (analysis.json keeps only calls between boxes); older files have none.
+    const calls = (Array.isArray(flows.calls) ? flows.calls : []).filter(row => Array.isArray(row) && row.length === 3 &&
+      shortText(row[0], 1000) && shortText(row[1], 1000) && lineNumber(row[2])).map(([from, to, line]) => [from, to, line]);
+    return { entries, paths, calls };
+  } catch {
+    return null;
+  }
+}
+
+// Symbols and calls of the analysis (plus the calls inside boxes from flows.json), for the file and symbol levels the
+// map draws below a leaf box.
+function callGraphOf(analysis, insideCalls = []) {
+  const methods = [...analysis.methods.values()].map(({ id, qualifiedName, file, start, end, type }) =>
+    [id, qualifiedName, file, start, end, type]);
+  const seen = new Set(analysis.edges.map(edge => edge.id));
+  const edges = analysis.edges.map(edge => [edge.from.id, edge.to.id, edge.sites[0]?.line ?? 0]);
+  for (const [from, to, line] of insideCalls) {
+    const key = JSON.stringify([from, to]);
+    if (analysis.methods.has(from) && analysis.methods.has(to) && !seen.has(key)) {
+      seen.add(key);
+      edges.push([from, to, line]);
+    }
+  }
+  const graph = { methods, edges };
+  return Buffer.byteLength(JSON.stringify(graph)) <= MAX_CALL_GRAPH_BYTES ? graph : null;
+}
+
 async function loadAnalysis(root) {
   const file = await localFile(root, ANALYSIS_PATH);
   if (!file) {
@@ -121,10 +168,13 @@ const idList = value => Array.isArray(value) && value.length <= VIEW_STATE_IDS &
 // The map view the reader left: open boxes, level, selection and arrow mode. Anything else is dropped.
 function validViewState(state) {
   if (!state || typeof state !== 'object' || Array.isArray(state)) return;
-  const { expanded, scope, selected, edgeMode, showReferences } = state;
+  const { expanded, scope, selected, edgeMode, showReferences, flow } = state;
   if (!idList(expanded) || !idList(selected) || !(scope === null || (typeof scope === 'string' && scope.length <= 1000)) ||
       typeof edgeMode !== 'string' || edgeMode.length > 40 || typeof showReferences !== 'boolean') return;
-  return { expanded: [...expanded], scope, selected: [...selected], edgeMode, showReferences };
+  // The file or symbol level open below a leaf box, if any.
+  const validFlow = flow && typeof flow === 'object' && shortText(flow.box, 1000) && (flow.file === undefined || shortText(flow.file)) ?
+    { box: flow.box, ...(flow.file !== undefined && { file: flow.file }) } : undefined;
+  return { expanded: [...expanded], scope, selected: [...selected], edgeMode, showReferences, ...(validFlow && { flow: validFlow }) };
 }
 const EXPLAIN_IDS = 500;
 // Where the structure came from: our native engine stamps its version, anything else is a CodeBoarding file.
@@ -312,7 +362,11 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     if (disposed || current !== revision) return;
     const health = imported ? null : await loadHealth(root);
     if (disposed || current !== revision) return;
-    return publish({ type: 'unified', model, imported: !!imported, health, ...documents,
+    const loaded = imported ? null : await loadFlows(root);
+    if (disposed || current !== revision) return;
+    const callGraph = loaded ? callGraphOf(analysis, loaded.calls) : null;
+    const flows = callGraph ? { entries: loaded.entries, paths: loaded.paths } : null;
+    return publish({ type: 'unified', model, imported: !!imported, health, flows, callGraph, ...documents,
       overview: unifiedOverview(model, documents.intent, documents.docStructure), structureSource: provenance(analysis.metadata),
       ...unifiedFingerprints(analysis, stored) }, current, evidence, nextSource);
   }
@@ -892,4 +946,4 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     isLocal: () => !imported && !comparison && !initialComparison };
 }
 
-module.exports = { createUnifiedTab, loadAnalysis, provenance, verifiesWorkspaceImport };
+module.exports = { createUnifiedTab, loadAnalysis, loadFlows, callGraphOf, provenance, verifiesWorkspaceImport };

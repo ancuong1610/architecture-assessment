@@ -584,3 +584,114 @@ test('a stray with no sibling for its folder stays in its component and is flagg
   assert.deepEqual(orders.strays, ['res/ports.py']);
   assert.equal(orders.movedOut, undefined);
 });
+
+// --- file and symbol levels as call flows -------------------------------------------------------
+const { flowLevel } = require('../src/unified-model.cjs');
+// files: { path: { name: [start, end, type] } }; leaves: { id: [title, [method names as 'path#name']] }; calls: [from, to, line].
+function flowAnalysis(files, leaves, calls) {
+  const idOf = (file, name) => file + '#' + name;
+  const doc = {
+    metadata: { format_version: 'v1', file_coverage_summary: { total_files: 0, analyzed: 0, not_analyzed: 0 } },
+    files: Object.fromEntries(Object.entries(files).map(([file, methods]) => [file, { methods: Object.fromEntries(
+      Object.entries(methods).map(([name, [start, end, type]]) => [name, [start, end, type, '', idOf(file, name)]])) }])),
+    components: Object.entries(leaves).map(([id, [name, members]]) => ({ component_id: id, name, description: '',
+      can_expand: false, key_entities: [], file_methods: members, components: [], components_relations: [] })),
+    components_relations: [],
+    edges: calls.map(([from, to, line]) => [from, to, [[line, 0]]])
+  };
+  return parseAnalysis(doc);
+}
+const fn = (start, end) => [start, end, 'FUNCTION'];
+const serviceFiles = {
+  'svc/api.py': { handle: fn(3, 8) },
+  'svc/core.py': { Engine: [1, 30, 'CLASS'], 'Engine.run': [5, 15, 'METHOD'], 'Engine.stop': [16, 20, 'METHOD'], helper: fn(32, 40) },
+  'svc/store.py': { save: fn(1, 9) },
+  'svc/util.py': { tidy: fn(1, 4) },
+  'db/repo.py': { get: fn(1, 5) },
+  'db/models.py': { Model: [1, 9, 'CLASS'] }
+};
+const serviceLeaves = {
+  svc: ['Service', ['svc/api.py#handle', 'svc/core.py#Engine', 'svc/core.py#Engine.run', 'svc/core.py#Engine.stop',
+    'svc/core.py#helper', 'svc/store.py#save', 'svc/util.py#tidy']],
+  db: ['Database', ['db/repo.py#get', 'db/models.py#Model']]
+};
+const serviceCalls = [
+  ['svc/api.py#handle', 'svc/core.py#Engine.run', 5],
+  ['svc/core.py#Engine.run', 'svc/store.py#save', 10],
+  ['svc/core.py#Engine.run', 'db/repo.py#get', 12],
+  ['svc/core.py#Engine.run', 'svc/core.py#helper', 13],
+  ['svc/core.py#Engine.stop', 'svc/core.py#Engine.run', 17],
+  ['svc/core.py#helper', 'svc/store.py#save', 33],
+  ['svc/store.py#save', 'db/models.py#Model', 3],
+  ['svc/store.py#save', 'svc/core.py#helper', 4]
+];
+const serviceFlows = { entries: [{ id: 'route:svc/api.py:3', kind: 'route', name: 'POST /run', file: 'svc/api.py', line: 3 }], paths: [] };
+
+test('file level of a leaf starts at its entries and numbers steps in call order', () => {
+  const level = flowLevel(flowAnalysis(serviceFiles, serviceLeaves, serviceCalls), serviceFlows, { boxId: 'svc' });
+  assert.deepEqual(level.nodes.map(node => [node.title, node.kind, node.step]), [
+    ['api.py', 'file', 1], ['core.py', 'file', 2], ['store.py', 'file', 3], ['Database', 'stub', undefined]]);
+  assert.deepEqual(level.nodes[0], { id: 'file:svc/api.py', title: 'api.py', kind: 'file', file: 'svc/api.py', line: 1, step: 1, depth: 0 });
+  const label = (from, to) => level.edges.find(edge => edge.from === 'file:' + from && edge.to === to)?.label;
+  assert.equal(label('svc/api.py', 'file:svc/core.py'), 'Engine.run');
+  assert.equal(label('svc/core.py', 'file:svc/store.py'), 'save');
+  // Without entries inside the leaf, the most-called files start the flow.
+  const fallback = flowLevel(flowAnalysis(serviceFiles, serviceLeaves, serviceCalls), null, { boxId: 'svc' });
+  assert.deepEqual(fallback.nodes.filter(node => node.depth === 0).map(node => node.title), ['core.py', 'store.py', 'api.py']);
+});
+
+test('calls leaving the leaf end in one stub per target box', () => {
+  const level = flowLevel(flowAnalysis(serviceFiles, serviceLeaves, serviceCalls), serviceFlows, { boxId: 'svc' });
+  const stubs = level.nodes.filter(node => node.kind === 'stub');
+  assert.deepEqual(stubs.map(node => [node.id, node.title]), [['stub:db', 'Database']]);
+  assert.deepEqual(level.edges.filter(edge => edge.to === 'stub:db').map(edge => [edge.from, edge.label]),
+    [['file:svc/core.py', 'get'], ['file:svc/store.py', 'Model']]);
+  // At the symbol level, methods fold into their class; a call to another file of the same box ends in a stub naming that file.
+  const symbols = flowLevel(flowAnalysis(serviceFiles, serviceLeaves, serviceCalls), serviceFlows, { file: 'svc/core.py' });
+  assert.deepEqual(symbols.nodes.filter(node => node.kind === 'symbol').map(node => node.title).sort(), ['Engine', 'helper']);
+  assert.deepEqual(symbols.nodes.filter(node => node.kind === 'stub').map(node => node.title).sort(), ['Database', 'store.py']);
+  assert.ok(!symbols.edges.some(edge => edge.from === edge.to), 'calls inside one class are not drawn');
+  const engineCalls = symbols.edges.filter(edge => edge.from === 'sym:svc/core.py#Engine').map(edge => edge.label).sort();
+  assert.deepEqual(engineCalls, ['get', 'helper', 'save']);
+});
+
+test('cycles draw a back edge once', () => {
+  const level = flowLevel(flowAnalysis(serviceFiles, serviceLeaves, serviceCalls), serviceFlows, { boxId: 'svc' });
+  const back = level.edges.filter(edge => edge.back);
+  assert.deepEqual(back.map(edge => [edge.from, edge.to, edge.label]), [['file:svc/store.py', 'file:svc/core.py', 'helper']]);
+  assert.equal(level.edges.filter(edge => edge.from === 'file:svc/store.py' && edge.to === 'file:svc/core.py').length, 1);
+  assert.ok(!level.edges.some(edge => edge.to.startsWith('stub:') && edge.back), 'stubs are never back edges');
+});
+
+test('unreachable nodes are listed, not drawn', () => {
+  const level = flowLevel(flowAnalysis(serviceFiles, serviceLeaves, serviceCalls), serviceFlows, { boxId: 'svc' });
+  assert.deepEqual(level.unreached, [{ id: 'file:svc/util.py', title: 'util.py', file: 'svc/util.py', line: 1 }]);
+  assert.ok(!level.nodes.some(node => node.file === 'svc/util.py'));
+  assert.equal(level.more, 0);
+});
+
+test('more than 12 nodes → 12 drawn and "N more"', () => {
+  const files = {};
+  const calls = [];
+  for (let i = 0; i < 20; i++) files[`big/f${String(i).padStart(2, '0')}.py`] = { run: fn(1, 5) };
+  const names = Object.keys(files);
+  for (let i = 0; i + 1 < names.length; i++) calls.push([names[i] + '#run', names[i + 1] + '#run', 2]);
+  // Several names called between one pair of nodes: the first name and how many more.
+  files['big/f00.py'].stop = fn(6, 9);
+  files['big/f00.py'].start = fn(10, 12);
+  calls.push(['big/f00.py#run', 'big/f01.py#run', 2]);
+  const leaves = { big: ['Big', names.flatMap(file => Object.keys(files[file]).map(name => file + '#' + name))] };
+  files['big/f01.py'].stop = fn(6, 9);
+  files['big/f01.py'].start = fn(10, 12);
+  leaves.big[1].push('big/f01.py#stop', 'big/f01.py#start');
+  calls.splice(0, 1, ['big/f00.py#run', 'big/f01.py#run', 2], ['big/f00.py#run', 'big/f01.py#stop', 3], ['big/f00.py#run', 'big/f01.py#start', 4]);
+  calls.pop();
+  const flows = { entries: [{ id: 'main:big/f00.py:1', kind: 'main', name: 'main', file: 'big/f00.py', line: 1 }], paths: [] };
+  const level = flowLevel(flowAnalysis(files, leaves, calls), flows, { boxId: 'big' });
+  assert.equal(level.nodes.length, 12);
+  assert.equal(level.more, 8);
+  assert.deepEqual(level.overflow.map(node => node.title), names.slice(12).map(file => file.split('/').at(-1)));
+  assert.deepEqual(level.nodes.map(node => node.step), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  assert.equal(level.edges.find(edge => edge.from === 'file:big/f00.py').label, 'run +2 more');
+  assert.ok(level.edges.every(edge => level.nodes.some(node => node.id === edge.to)), 'edges only between drawn nodes');
+});

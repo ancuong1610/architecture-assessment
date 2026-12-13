@@ -31,6 +31,24 @@ function fileRows(facts, file, symbolsByFile) {
   return methods;
 }
 
+// Calls that stay inside one leaf box: analysis.json edges only keep calls between boxes, and the map's file and
+// symbol levels need these too. One row per symbol pair: [from, to, first call line].
+function callsInsideBoxes(facts, clusters) {
+  const leafOf = new Map();
+  const visit = list => { for (const c of list) { if (c.children.length) visit(c.children); else for (const f of c.files) leafOf.set(f, c.id); } };
+  visit(clusters);
+  const rows = new Map();
+  for (const call of facts.calls) {
+    const from = facts.symbols.get(call.from);
+    const to = facts.symbols.get(call.to);
+    if (!from || !to || call.from === call.to || !leafOf.has(from.file) || leafOf.get(from.file) !== leafOf.get(to.file)) continue;
+    const key = call.from + '\n' + call.to;
+    const line = Math.max(1, call.line | 0);
+    if (!rows.has(key) || line < rows.get(key)[2]) rows.set(key, [call.from, call.to, line]);
+  }
+  return [...rows.values()].sort((a, b) => byName(a[0], b[0]) || byName(a[1], b[1]));
+}
+
 function compose({ facts, clusters, relations, names }) {
   const symbolsByFile = new Map();
   for (const s of facts.symbols.values()) {
@@ -275,7 +293,8 @@ async function runNativeEngine(root, { signal, onProgress, python, outputDir, na
   if (warnings.length) analysis.metadata.warnings = warnings;
   const flows = {
     entries: entries.map(({ id, kind, name, file, line }) => ({ id, kind, name, file, line })),
-    paths: paths.map(({ entry, steps }) => ({ entry: entry?.id ?? entry, steps: steps.map(({ symbol, file, line, label }) => ({ symbol, file, line, label })) }))
+    paths: paths.map(({ entry, steps }) => ({ entry: entry?.id ?? entry, steps: steps.map(({ symbol, file, line, label }) => ({ symbol, file, line, label })) })),
+    calls: callsInsideBoxes(facts, clusters)
   };
   const health = computeHealth(facts, clusters, entries, await readHealthConfig(root));
   const healthFile = { ...health, commit: await headCommit(root, signal), generatedAt: new Date().toISOString() };

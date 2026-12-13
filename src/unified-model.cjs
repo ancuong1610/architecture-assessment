@@ -740,6 +740,168 @@ function visibleGraph(unified, { expanded = [], selected, selectedIds = selected
   return { nodes: displayed, edges };
 }
 
-const api = { composeUnified, parseManifest, visibleGraph, rankComponentFiles, isNamedTest, testDirectory, testSupportFile, evidenceOnlyFile };
+// --- file and symbol levels: call flows below a leaf box ---------------------------------------
+const FLOW_DRAWN_MAX = 12;
+const FLOW_FALLBACK_STARTS = 3;
+const baseName = file => file.split('/').at(-1);
+
+// The level below a leaf box (`boxId`: its files) or inside one file (`file`, of box `boxId` when given: its classes and
+// top-level functions).
+// `analysis` has the parsed v1 shape: components (id -> { title, files, children }), methods, edges and ownerOfMethod.
+// Nodes are laid out in breadth-first call order from the level's entries (flows.json), else from its most-called nodes.
+function flowLevel(analysis, flows, { boxId, file } = {}) {
+  const empty = { nodes: [], edges: [], unreached: [], more: 0, overflow: [], startedFrom: 'most-called' };
+  const methodsOf = path => (analysis.files.get(path)?.methods ?? []).map(id => analysis.methods.get(id)).filter(Boolean);
+  const boxTitle = id => analysis.components.get(id)?.title || 'Another box';
+  let box;
+  let scopeFiles;
+  if (file !== undefined) {
+    if (!analysis.files.has(file)) return empty;
+    scopeFiles = new Set([file]);
+    box = boxId ?? methodsOf(file).map(method => analysis.ownerOfMethod(method.id)).find(Boolean);
+  } else {
+    const component = analysis.components.get(boxId);
+    if (!component) return empty;
+    box = boxId;
+    scopeFiles = new Set(component.files.filter(path => !evidenceOnlyFile(path) && analysis.files.has(path)));
+  }
+
+  // Each method maps to the node that draws it: its file, or at the symbol level its outermost class or function.
+  const nodeOf = new Map();
+  const info = new Map();
+  if (file === undefined) {
+    for (const path of [...scopeFiles].sort(byId)) {
+      const id = 'file:' + path;
+      info.set(id, { id, title: baseName(path), kind: 'file', file: path, line: 1 });
+      for (const method of methodsOf(path)) nodeOf.set(method.id, id);
+    }
+  } else {
+    const symbols = methodsOf(file).filter(method => method.type !== 'MODULE');
+    for (const method of symbols) {
+      const outer = symbols.filter(other => other.start <= method.start && method.end <= other.end)
+        .sort((a, b) => (b.end - b.start) - (a.end - a.start) || a.start - b.start || byId(a.id, b.id))[0];
+      const id = 'sym:' + outer.id;
+      if (!info.has(id)) info.set(id, { id, title: outer.qualifiedName, kind: 'symbol', file, line: outer.start });
+      nodeOf.set(method.id, id);
+    }
+  }
+  if (!info.size) return empty;
+
+  // Calls out of the scope end in one stub per target box (inside the same box at the symbol level: per target file).
+  const stubOf = method => {
+    if (!method?.file) return undefined;
+    const owner = analysis.ownerOfMethod(method.id);
+    if (file !== undefined && owner && owner === box) {
+      return { id: 'stub:file:' + method.file, title: baseName(method.file), kind: 'stub', file: method.file, line: method.start };
+    }
+    if (!owner) return undefined;
+    return { id: 'stub:' + owner, title: boxTitle(owner), kind: 'stub', file: method.file, line: method.start };
+  };
+  const out = new Map();
+  const incoming = new Map();
+  for (const edge of analysis.edges) {
+    // Most-called counts every caller, inside the scope or not.
+    const callee = nodeOf.get(edge.to.id);
+    if (callee && callee !== nodeOf.get(edge.from.id)) incoming.set(callee, (incoming.get(callee) ?? 0) + 1);
+    const from = nodeOf.get(edge.from.id);
+    if (!from) continue;
+    const target = analysis.methods.get(edge.to.id);
+    let to = nodeOf.get(edge.to.id);
+    if (!to && !scopeFiles.has(target?.file)) {
+      const stub = stubOf(target);
+      if (!stub) continue;
+      if (!info.has(stub.id)) info.set(stub.id, stub);
+      to = stub.id;
+    }
+    if (!to || to === from) continue;
+    if (!out.has(from)) out.set(from, new Map());
+    const calls = out.get(from);
+    if (!calls.has(to)) calls.set(to, { line: Infinity, names: new Map() });
+    const call = calls.get(to);
+    const line = Math.min(...edge.sites.map(site => site.line), Infinity);
+    call.line = Math.min(call.line, line);
+    const name = target?.type === 'MODULE' ? baseName(target.file) : target?.qualifiedName ?? edge.to.id;
+    call.names.set(name, Math.min(call.names.get(name) ?? Infinity, line));
+  }
+
+  // Start nodes: entries (and the first step of their paths) inside the scope, else the most-called nodes.
+  const inScope = [...info.values()].filter(node => node.kind !== 'stub');
+  const at = (path, line) => {
+    if (file === undefined) return scopeFiles.has(path) ? 'file:' + path : undefined;
+    if (path !== file) return undefined;
+    const around = inScope.filter(node => {
+      const method = analysis.methods.get(node.id.slice(4));
+      return method.start <= line && line <= method.end;
+    });
+    return around[0]?.id ?? inScope.filter(node => node.line >= line).sort((a, b) => a.line - b.line)[0]?.id;
+  };
+  const starts = [];
+  const pathsByEntry = new Map((flows?.paths ?? []).map(item => [item.entry, item]));
+  for (const entry of flows?.entries ?? []) {
+    const first = pathsByEntry.get(entry.id)?.steps?.[0];
+    for (const id of [at(entry.file, entry.line), first && (nodeOf.get(first.symbol) ?? at(first.file, first.line))]) {
+      if (id && info.has(id) && !starts.includes(id)) starts.push(id);
+    }
+  }
+  const startedFrom = starts.length ? 'entries' : 'most-called';
+  if (!starts.length) {
+    starts.push(...inScope.sort((a, b) => (incoming.get(b.id) ?? 0) - (incoming.get(a.id) ?? 0) || byId(a.title, b.title) ||
+      byId(a.id, b.id)).slice(0, FLOW_FALLBACK_STARTS).map(node => node.id));
+  }
+
+  // Breadth-first in call order (first call line, then name).
+  const order = new Map();
+  const placed = [];
+  const place = (id, depth) => { order.set(id, placed.length); placed.push({ ...info.get(id), depth }); };
+  for (const id of starts) place(id, 0);
+  for (let index = 0; index < placed.length; index++) {
+    const node = placed[index];
+    const calls = [...(out.get(node.id) ?? [])].sort(([a, x], [b, y]) => x.line - y.line || byId(a, b));
+    for (const [to] of calls) if (!order.has(to)) place(to, node.depth + 1);
+  }
+  const drawn = placed.slice(0, FLOW_DRAWN_MAX);
+  const overflow = placed.slice(FLOW_DRAWN_MAX).map(({ id, title, file: path, line }) => ({ id, title, file: path, line }));
+  let step = 0;
+  const nodes = drawn.map(node => node.kind === 'stub' ? node : { ...node, step: ++step });
+  const shown = new Set(nodes.map(node => node.id));
+  const edges = [];
+  for (const node of drawn) {
+    for (const [to, call] of [...(out.get(node.id) ?? [])].sort(([a, x], [b, y]) => x.line - y.line || byId(a, b))) {
+      if (!shown.has(to)) continue;
+      const names = [...call.names].sort(([a, x], [b, y]) => x - y || byId(a, b)).map(([name]) => name);
+      const label = names[0] + (names.length > 1 ? ` +${names.length - 1} more` : '');
+      const back = info.get(to).kind !== 'stub' && order.get(to) <= order.get(node.id);
+      edges.push({ from: node.id, to, label, ...(back && { back: true }) });
+    }
+  }
+  const unreached = inScope.filter(node => !order.has(node.id)).sort((a, b) => byId(a.file, b.file) || a.line - b.line)
+    .map(({ id, title, file: path, line }) => ({ id, title, file: path, line }));
+  return { nodes, edges, unreached, more: overflow.length, overflow, startedFrom };
+}
+
+// The analysis shape flowLevel reads, rebuilt in the view from the map's boxes and the host's call graph
+// ({ methods: [[id, qualifiedName, file, start, end, type]], edges: [[from, to, line]] }). Boxes keep their map ids and titles.
+function flowSource(unified, callGraph) {
+  if (!unified?.nodes || !Array.isArray(callGraph?.methods) || !Array.isArray(callGraph?.edges)) return undefined;
+  const methods = new Map();
+  const files = new Map();
+  for (const [id, qualifiedName, file, start, end, type] of callGraph.methods) {
+    methods.set(id, { id, qualifiedName, file, start, end, type });
+    if (!files.has(file)) files.set(file, { file, methods: [] });
+    files.get(file).methods.push(id);
+  }
+  const edges = callGraph.edges.filter(([from, to]) => methods.has(from) && methods.has(to))
+    .map(([from, to, line]) => ({ from: { id: from }, to: { id: to }, sites: line ? [{ line }] : [] }));
+  const components = new Map();
+  const owners = new Map();
+  for (const node of unified.nodes) {
+    components.set(node.id, { id: node.id, title: node.title, files: node.files ?? [], children: node.children ?? [] });
+    if (!node.children?.length && node.source === 'codeboarding') for (const method of node.methods ?? []) owners.set(method, node.id);
+  }
+  return { files, methods, edges, components, ownerOfMethod: id => owners.get(id) };
+}
+
+const api = { composeUnified, parseManifest, visibleGraph, rankComponentFiles, isNamedTest, testDirectory, testSupportFile, evidenceOnlyFile,
+  flowLevel, flowSource };
 if (typeof module === 'object' && module.exports) module.exports = api;
 else globalThis.UnifiedModel = api;

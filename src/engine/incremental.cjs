@@ -3,7 +3,7 @@
 // Iterative placement: unchanged files keep their previous box, deleted files leave, added or changed files join
 // the box they are most connected to, and a box keeps its id when its files barely moved. Pure: no I/O.
 
-const { clusterFiles, buildWeights, foldEmptyLeaves, clusterId } = require('./cluster.cjs');
+const { clusterFiles, buildWeights, foldEmptyLeaves, clusterId, MAX_BOX_DEPTH } = require('./cluster.cjs');
 
 const REBUILD_SHARE = 0.25;
 const KEEP_JACCARD = 0.8;
@@ -135,7 +135,9 @@ function newTopBox(files, facts, reach) {
   if (files.length <= LEAF_MAX) return { id: clusterId(files), files, children: [] };
   const keep = new Set(files);
   const only = map => new Map([...map].filter(([f]) => keep.has(f)));
-  const sub = clusterFiles({ ...facts, files: only(facts.files), shallow: only(facts.shallow) }, reach);
+  // The new box is itself one level, so its parts get one level less.
+  const sub = clusterFiles({ ...facts, files: only(facts.files), shallow: only(facts.shallow) }, reach,
+    { maxDepth: MAX_BOX_DEPTH - 1 });
   return sub.length === 1 ? sub[0] : { id: clusterId(files), files, children: sub };
 }
 

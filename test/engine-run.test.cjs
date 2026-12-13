@@ -319,3 +319,21 @@ test('health.json holds no source text', async () => {
   for (const f of findings) for (const line of lines) assert.ok(!f.text.includes(line), `${f.text} contains source line`);
   for (const line of lines) assert.ok(!text.includes(JSON.stringify(line).slice(1, -1)), 'source line in health.json');
 });
+
+test('flows.json lists the calls that stay inside one box, which analysis.json edges leave out', async () => {
+  const root = await copyOfPyapp();
+  const { flows, analysis } = await runNativeEngine(root);
+  const ids = new Set(Object.values(analysis.files).flatMap(entry => Object.values(entry.methods).map(row => row[4])));
+  const leafOf = new Map();
+  const visit = list => { for (const c of list) { if (c.components.length) visit(c.components); else for (const id of c.file_methods) leafOf.set(id, c.component_id); } };
+  visit(analysis.components);
+  assert.ok(Array.isArray(flows.calls) && flows.calls.length > 0);
+  const crossing = new Set(analysis.edges.map(([from, to]) => from + '\n' + to));
+  for (const [from, to, line] of flows.calls) {
+    assert.ok(ids.has(from) && ids.has(to), 'both ends are analysis symbols');
+    assert.equal(leafOf.get(from), leafOf.get(to), 'inside one box');
+    assert.ok(!crossing.has(from + '\n' + to));
+    assert.ok(Number.isSafeInteger(line) && line >= 1);
+  }
+  assert.equal(new Set(flows.calls.map(([from, to]) => from + '\n' + to)).size, flows.calls.length, 'one row per pair');
+});

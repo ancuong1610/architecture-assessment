@@ -201,3 +201,22 @@ test('Neon#6: a cluster with no files does not throw', () => {
   const { foldEmptyLeaves } = require('../src/engine/cluster.cjs');
   assert.doesNotThrow(() => foldEmptyLeaves([{ id: 'e', files: [], children: [] }, { id: 'a', files: ['a.py'], children: [] }, { id: 'b', files: ['b/b.py'], children: [] }], () => true));
 });
+
+test('box nesting never exceeds 7 levels', () => {
+  // A long spine of folders, each with four one-file side folders, ending in a wide bottom of 12-file folders.
+  const files = [];
+  let spine = 'r';
+  for (let level = 0; level < 30; level++) {
+    for (let side = 0; side < 4; side++) files.push(`${spine}/s${side}/f.py`);
+    spine += `/d${level}`;
+  }
+  for (let folder = 0; files.length < 3000; folder++) {
+    for (let i = 0; i < 12 && files.length < 3000; i++) files.push(`${spine}/b${String(folder).padStart(3, '0')}/m${i}.py`);
+  }
+  assert.equal(files.length, 3000);
+  const depthOf = (list, depth = 1) => Math.max(0, ...list.map(c => c.children.length ? depthOf(c.children, depth + 1) : depth));
+  const top = clusterFiles(makeFacts(files), new Map());
+  assert.equal(depthOf(top), 7);
+  assert.deepEqual(leaves(top).flatMap((l) => l.files).sort(), [...files].sort());
+  assert.ok(depthOf(clusterFiles(makeFacts(files), new Map(), { maxDepth: 3 })) <= 3);
+});
