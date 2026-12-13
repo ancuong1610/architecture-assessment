@@ -71,3 +71,24 @@ test('cli health names languages without an analyser', async () => {
   const root = await repo();
   assert.match(run('health', root), /Not analysed: 1 file \(no analyser for Go yet\)/);
 });
+
+test('cli pr-report prints Markdown, writes --output and needs --base', async () => {
+  const root = await repo();
+  const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8',
+    env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' } }).trim();
+  git('init', '-q', '-b', 'main');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'base');
+  const base = git('rev-parse', 'HEAD');
+  await fs.appendFile(path.join(root, 'pyapp', 'core.py'), '\n\ndef another_helper():\n    return 2\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'head');
+  const text = run('pr-report', root, '--base', base);
+  assert.equal(text.split('\n')[0], '<!-- alpha-architecture -->');
+  assert.match(text, /^## Health$/m);
+  const output = path.join(root, 'report.md');
+  assert.equal(run('pr-report', root, '--base', base, '--head', 'HEAD', '--output', output), '');
+  assert.equal(await fs.readFile(output, 'utf8'), text);
+  assert.throws(() => run('pr-report', root));
+  assert.throws(() => run('pr-report', root, '--base', base, '--bogus', 'x'));
+});

@@ -5,7 +5,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
-const { analysisAt, healthAt } = require('../src/cb-at-commit.cjs');
+const { analysisAt, healthAt, stateAt } = require('../src/cb-at-commit.cjs');
 const { cpSync } = require('node:fs');
 const { GENERATOR } = require('../src/engine/index.cjs');
 const { parseAnalysis } = require('../src/cb-analysis.cjs');
@@ -89,14 +89,14 @@ test('the default runner is the native engine: a commit of the pyapp fixture par
   assert.ok(first.components.size > 0);
   assert.ok(progress.includes('Reading code'));
   const entries = await cacheEntries(root);
-  const cached = entries.filter(name => !name.endsWith('.health.json'));
+  const cached = entries.filter(name => !name.endsWith('.health.json') && !name.endsWith('.state.json'));
   assert.equal(cached.length, 1);
-  assert.equal(entries.length - cached.length, 1, 'the same run cached the health report');
+  assert.equal(entries.length - cached.length, 2, 'the same run cached the health report and the box state');
   const stored = parseAnalysis(await fs.readFile(path.join(root, '.architecture-assessment/cb', cached[0]), 'utf8'));
   assert.equal(stored.metadata.generator, GENERATOR);
   const again = await analysisAt(root, commit);
   assert.deepEqual([...again.components.keys()], [...first.components.keys()]);
-  assert.equal((await cacheEntries(root)).length, 2);
+  assert.equal((await cacheEntries(root)).length, 3);
 });
 
 test('the native engine compares the Git fixture on the unified map', { timeout: 180000 }, async t => {
@@ -218,4 +218,39 @@ test('a runner that writes only analysis.json still resolves analysisAt', async 
   const { root, commits } = await createCompareRepo(t);
   const parsed = await analysisAt(root, commits.a, { runEngine: async (_, { outputDir }) => writeAnalysis(outputDir) });
   assert.ok(parsed.components.size > 0);
+});
+
+async function writeAll(outputDir, score, state) {
+  await writeBoth(outputDir, score);
+  await fs.writeFile(path.join(outputDir, 'boxes-state.json'), JSON.stringify(state));
+}
+const STATE = { version: 1, generator: 'x', files: { 'a.py': { hash: 'h', box: 'b1' } }, boxes: { b1: { files: ['a.py'], parent: null, name: 'A' } } };
+
+test('stateAt keeps the box state of a commit and reads it back from the cache', async t => {
+  const { root, commits } = await createCompareRepo(t);
+  let runs = 0;
+  const runEngine = async (_, { outputDir }) => { runs++; await writeAll(outputDir, 42, STATE); };
+  assert.deepEqual(await stateAt(root, commits.a, { runEngine }), STATE);
+  assert.deepEqual(await stateAt(root, commits.a, { runEngine: () => assert.fail('cache hit ran engine') }), STATE);
+  await healthAt(root, commits.a, { runEngine: () => assert.fail('health was cached by the state run') });
+  assert.equal(runs, 1);
+  assert.ok((await cacheEntries(root)).some(name => name.endsWith('.state.json')));
+});
+
+test('a seeded run gets the earlier state in its output folder and is cached apart from a full run', async t => {
+  const { root, commits } = await createCompareRepo(t);
+  const seen = [];
+  const runEngine = async (_, { outputDir, seeded }) => {
+    seen.push({ seeded, state: JSON.parse(await fs.readFile(path.join(outputDir, 'boxes-state.json'), 'utf8').catch(() => 'null')) });
+    await writeAll(outputDir, 42, STATE);
+  };
+  await stateAt(root, commits.b, { runEngine });
+  await stateAt(root, commits.b, { runEngine, seed: STATE });
+  await stateAt(root, commits.b, { runEngine: () => assert.fail('seeded result was not cached'), seed: STATE });
+  assert.deepEqual(seen, [{ seeded: false, state: null }, { seeded: true, state: STATE }]);
+});
+
+test('stateAt says so when the engine wrote no box state', async t => {
+  const { root, commits } = await createCompareRepo(t);
+  await assert.rejects(stateAt(root, commits.a, { runEngine: async (_, { outputDir }) => writeBoth(outputDir, 1) }), /did not write a box state/);
 });

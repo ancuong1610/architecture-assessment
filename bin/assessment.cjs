@@ -206,6 +206,40 @@ async function runHealth(directory, options) {
   }
 }
 
+async function runPrReport(directory, options) {
+  const settings = {};
+  for (let index = 0; index < options.length; index += 2) {
+    const [flag, value] = options.slice(index, index + 2);
+    const name = { '--base': 'base', '--head': 'head', '--output': 'output' }[flag];
+    if (!name || !value || value.startsWith('--') || Object.hasOwn(settings, name)) {
+      throw new Error('Use pr-report [folder] --base <ref> [--head <ref>] [--output <file>].');
+    }
+    settings[name] = value;
+  }
+  if (!settings.base) throw new Error('Pass --base <ref>, the commit or branch the pull request starts from.');
+  const root = await fs.realpath(directory);
+  if (!(await fs.stat(root)).isDirectory()) throw new Error('Select a repository directory.');
+  const { prReport } = require('../src/pr-report.cjs');
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  process.once('SIGINT', cancel);
+  process.once('SIGTERM', cancel);
+  try {
+    const markdown = await prReport(root, { base: settings.base, head: settings.head, signal: controller.signal,
+      onProgress: status => process.stderr.write(status + '\n') });
+    if (!settings.output) process.stdout.write(markdown);
+    else {
+      const file = path.resolve(settings.output);
+      if ((await fs.lstat(file).catch(() => null))?.isSymbolicLink()) throw new Error('Choose a regular file for --output, not a symlink.');
+      await fs.writeFile(file, markdown);
+      process.stderr.write(`Wrote ${file}\n`);
+    }
+  } finally {
+    process.removeListener('SIGINT', cancel);
+    process.removeListener('SIGTERM', cancel);
+  }
+}
+
 async function main(args) {
   const [command, ...options] = args;
   if (['turn', 'serve', 'model'].includes(command)) {
@@ -226,6 +260,7 @@ async function main(args) {
       'architecture-assessment extract <folder> [--engine codex|claude] [--executable path] [--model m] [--docs a.md,b.md | --max-docs n (default 15)] [--per-document|--single-call] [--max-claims n (1..1000, default 400)] [--concurrency n (1..4, default 3)] [--timeout seconds (default 600)] [--output file] [--dry-run]\n' +
       'architecture-assessment structure <folder> [--json] [--full]\n' +
       'architecture-assessment health [folder] [--format markdown|json]\n' +
+      'architecture-assessment pr-report [folder] --base <ref> [--head <ref>] [--output <file>]\n' +
       'architecture-assessment model <repo> [--engine codex|claude] [--executable path] [--no-llm] [--dry-run]\n' +
       'architecture-assessment review [folder] [--base ref] [--format markdown|json] [--python path]\n' +
       'architecture-assessment render <analysis.json> --output-dir <parent-folder> [--format md|html|mdx|rst] [--executable path]\n' +
@@ -239,6 +274,7 @@ async function main(args) {
   if (command === 'model') return runModel(directory, options);
   if (command === 'structure') return runStructure(directory, options);
   if (command === 'health') return runHealth(directory ?? '.', options);
+  if (command === 'pr-report') return runPrReport(directory ?? '.', options);
   if (!['snapshot', 'focus', 'upstream', 'review', 'render', 'intent'].includes(command)) {
     throw new Error('Unknown command. Run architecture-assessment --help.');
   }
