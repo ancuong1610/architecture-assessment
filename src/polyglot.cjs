@@ -439,9 +439,10 @@ for file, encoded in json.load(sys.stdin):
                 except (SyntaxError, ValueError, RecursionError):
                     pass
         attrs = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+        literals = {item for item in strings(tree) if len(item) <= 200 and item.isidentifier()}
         decorated = sorted({min([node.lineno] + [item.lineno for item in node.decorator_list]) for node in ast.walk(tree)
                             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.decorator_list})
-        rows.append(dict(file=file, used=sorted(used), attrs=sorted(attrs), decorated=decorated, **inspector.output))
+        rows.append(dict(file=file, used=sorted(used), attrs=sorted(attrs), literals=sorted(literals), decorated=decorated, **inspector.output))
     except (SyntaxError, ValueError, RecursionError):
         rows.append(dict(file=file, error=True))
     except OverflowError:
@@ -1274,8 +1275,7 @@ function scriptFacts(file, text, nodeLines) {
 
 // Imported names that nothing in the same file reads. Conservative: a name counts as used
 // if it appears anywhere else in the file, including type positions and JSX tags.
-function unusedScriptImports(file, text) {
-  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+function unusedScriptImports(file, source) {
   const declared = [];
   const used = new Set();
   let jsx = false;
@@ -1301,8 +1301,7 @@ function unusedScriptImports(file, text) {
 
 // Names each import statement takes from a module: [{file, line, name}], line as in the import edge
 // (the module specifier's line). A default import is recorded under its local name.
-function scriptImportedNames(file, text) {
-  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+function scriptImportedNames(file, source) {
   const out = [];
   for (const node of source.statements) {
     if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
@@ -1324,10 +1323,11 @@ function scriptImportedNames(file, text) {
   return out;
 }
 
-// Identifiers a script file reads (anything but a declaration's own name or a property name), and the name
-// its default export carries when it has one. Names only, no source text.
-function scriptReferences(file, text) {
-  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+// Identifiers a script file reads (anything but a declaration's own name or a property name), string literals that
+// look like a name (lookup tables, `getattr`-style access), and the name its default export carries when it has one.
+// Names only, no source text.
+const NAME_LIKE = /^[A-Za-z_$][\w$]*$/;
+function scriptReferences(file, source) {
   const names = new Set();
   let defaultExport = null;
   const decorated = [];
@@ -1342,10 +1342,18 @@ function scriptReferences(file, text) {
       decorated.push(source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1);
     }
     if (ts.isIdentifier(node) && !declares(node.parent, node)) names.add(node.text); // property-access names count too
+    if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) && node.text.length <= 200 && NAME_LIKE.test(node.text)) names.add(node.text);
     ts.forEachChild(node, walk);
   };
   walk(source);
   return { names: [...names].sort(), defaultExport, decorated };
+}
+
+// The three script collectors over one parse of the file.
+function scriptFileFacts(file, text, parse = (name, body) => ts.createSourceFile(name, body, ts.ScriptTarget.Latest, true)) {
+  const source = parse(file, text);
+  return { unusedImports: unusedScriptImports(file, source), importedNames: scriptImportedNames(file, source),
+    references: scriptReferences(file, source) };
 }
 
 function normalizeRoute(route) {
@@ -1486,14 +1494,17 @@ async function augment(directory, input, pythonOptions = {}) {
   const sources = [];
   let bytes = 0;
   let skipped = 0;
+  let pythonCapped = false; // the file or byte limit cut the Python sources short
   for (const file of files.filter(file => /\.py$/i.test(file))) {
     if (sources.length >= LIMIT_FILES || bytes >= LIMIT_SOURCE_BYTES) {
       skipped++;
+      pythonCapped = true;
       continue;
     }
     const contents = await source(root, file);
     if (!contents || bytes + contents.length > LIMIT_SOURCE_BYTES) {
       skipped++;
+      pythonCapped ||= Boolean(contents);
       continue;
     }
     bytes += contents.length;
@@ -1575,24 +1586,32 @@ async function augment(directory, input, pythonOptions = {}) {
       const module = ".".repeat(entry.level ?? 0) + (entry.module ?? "");
       unusedImports.push({ file: fact.file, line: entry.line, name: entry.alias, module });
     }
-    references.push({ file: fact.file, names: [...new Set([...fact.used, ...(fact.attrs ?? [])])].sort(), decorated: fact.decorated ?? [] });
+    references.push({ file: fact.file, names: [...new Set([...fact.used, ...(fact.attrs ?? []), ...(fact.literals ?? [])])].sort(),
+      decorated: fact.decorated ?? [] });
     for (const entry of fact.imports) {
       if (entry.name && entry.name !== "*") importedNames.push({ file: fact.file, line: entry.line, name: entry.name });
     }
   }
   let scriptBytes = 0;
+  let referencesIncomplete = pythonCapped;
   for (const node of graph.nodes) {
-    if (node.kind !== "file" || !node.file || !JS_SOURCE.test(node.file) || scriptBytes > LIMIT_SOURCE_BYTES) continue;
+    if (node.kind !== "file" || !node.file || !JS_SOURCE.test(node.file)) continue;
+    if (scriptBytes > LIMIT_SOURCE_BYTES) {
+      referencesIncomplete = true; // names used only in the unread files are not seen
+      continue;
+    }
     const text = await source(root, node.file);
     if (!text) continue;
     scriptBytes += text.length;
-    unusedImports.push(...unusedScriptImports(node.file, text.toString("utf8")));
-    importedNames.push(...scriptImportedNames(node.file, text.toString("utf8")));
-    const refs = scriptReferences(node.file, text.toString("utf8"));
+    const collected = scriptFileFacts(node.file, text.toString("utf8"));
+    unusedImports.push(...collected.unusedImports);
+    importedNames.push(...collected.importedNames);
+    const refs = collected.references;
     references.push({ file: node.file, names: refs.names, decorated: refs.decorated });
     if (refs.defaultExport) defaultExports.push({ file: node.file, name: refs.defaultExport });
   }
   graph.references = references;
+  if (referencesIncomplete) graph.referencesIncomplete = true;
   graph.defaultExports = defaultExports;
   graph.importedNames = importedNames.sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line);
   graph.unusedImports = unusedImports.sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line);
@@ -1608,4 +1627,4 @@ async function augment(directory, input, pythonOptions = {}) {
   return graph;
 }
 
-module.exports = { augment, interpreter, pythonJson, readSource };
+module.exports = { augment, interpreter, pythonJson, readSource, scriptFileFacts };

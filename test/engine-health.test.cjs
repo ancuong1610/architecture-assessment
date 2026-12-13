@@ -328,3 +328,59 @@ test('H3 round 4 rule 3: file and container protocol methods are called by Pytho
   assert.ok(!flagged.includes('io/stream.py:Wrapper.writelines') && !flagged.includes('io/stream.py:Wrapper.seekable'), flagged.join(','));
   assert.ok(flagged.includes('io/stream.py:Wrapper.custom_unused'), flagged.join(','));
 });
+
+test('.healthignore: a trailing slash matches the whole directory, a bare name matches any path segment', () => {
+  const { facts } = synth({ files: { 'vendor/v.py': 500, 'vendor/deep/w.py': 500, 'src/build/gen.py': 500, 'src/real.py': 500 },
+    fns: ['vendor/v.py', 'vendor/deep/w.py', 'src/build/gen.py', 'src/real.py'].map((file) => ({ file, name: 'f', start: 1, end: 400 })) });
+  const r = computeHealth(facts, [], [], { ...DEFAULTS, ignore: ['vendor/', 'build/'] });
+  assert.deepEqual(Object.keys(r.files), ['src/real.py']);
+});
+
+test('a box with at least one finding never scores 100; neither does the map', () => {
+  // One H3 in a 1-line file next to a 1000-line clean file rounds to 100 without the cap.
+  const { facts } = synth({ files: { 'a/big.py': 1000, 'a/tiny.py': 1 }, fns: [{ file: 'a/tiny.py', name: 'lonely', start: 1, end: 1 }] });
+  const r = computeHealth(facts, [cl('A', ['a/big.py', 'a/tiny.py'])], [], DEFAULTS);
+  assert.equal(r.counts.unused, 1);
+  assert.equal(r.boxes.A.score, 99);
+  assert.equal(r.score, 99);
+});
+
+test('a box with no analysed files has no score; the report keeps the skipped files and reasons', () => {
+  const { facts } = synth({ files: { 'js/a.js': 10 }, notAnalysed: [
+    { file: 'py/a.py', reason: 'not analysed: Python interpreter not found' },
+    { file: 'py/b.py', reason: 'not analysed: Python interpreter not found' }] });
+  const r = computeHealth(facts, [cl('JS', ['js/a.js']), cl('PY', ['py/a.py', 'py/b.py'])], [], DEFAULTS);
+  assert.equal(r.boxes.PY.score, null);
+  assert.equal(r.boxes.JS.score, 100);
+  assert.deepEqual(r.skippedReasons, { 'not analysed: Python interpreter not found': 2 });
+  const none = computeHealth(synth({ files: {}, notAnalysed: [{ file: 'a.py', reason: 'not analysed: Python interpreter not found' }] }).facts,
+    [cl('PY', ['a.py'])], [], DEFAULTS);
+  assert.equal(none.score, null, 'nothing analysed: no map score');
+  assert.equal(none.boxes.PY.score, null);
+});
+
+test('H3 findings carry a note when the reference scan stopped at its size limit', () => {
+  const { facts } = synth({ files: { 'a.py': 10 }, fns: [{ file: 'a.py', name: 'lonely' }] });
+  assert.ok(!computeHealth(facts, [], [], DEFAULTS).files['a.py'].findings[0].text.includes('not fully scanned'));
+  facts.referencesIncomplete = true;
+  const r = computeHealth(facts, [], [], DEFAULTS);
+  const h3 = r.files['a.py'].findings.find((x) => x.check === 'H3');
+  assert.match(h3.text, /references were not fully scanned/);
+  assert.equal(r.referencesIncomplete, true);
+});
+
+test('H3: identifiers in files outside the map (tests, docs) and string literals equal to a name count as references', async () => {
+  const flagged = await realHealth({
+    'lib/__init__.py': '',
+    'lib/core.py': 'class Box:\n    def by_test(self):\n        return 1\n\n    def by_string(self):\n        return 2\n\n    def truly_unused(self):\n        return 3\n',
+    'lib/use.py': 'from lib.core import Box\n\nNAMES = {"by_string"}\nBox()\n',
+    'tests/test_core.py': 'from lib.core import Box\n\ndef test_it():\n    assert Box().by_test() == 1\n',
+    'web/api.ts': 'export function viaTest() { return 1; }\nexport function viaString() { return 2; }\nexport function trulyUnused() { return 3; }\n',
+    'web/use.ts': 'import "./api";\nexport const names = ["viaString"];\n',
+    'web/api.test.ts': 'import * as api from "./api";\napi.viaTest();\n'
+  });
+  for (const ok of ['lib/core.py:Box.by_test', 'lib/core.py:Box.by_string', 'web/api.ts:viaTest', 'web/api.ts:viaString']) {
+    assert.ok(!flagged.includes(ok), `${ok} in ${flagged}`);
+  }
+  assert.ok(flagged.includes('lib/core.py:Box.truly_unused') && flagged.includes('web/api.ts:trulyUnused'), flagged.join(','));
+});

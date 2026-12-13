@@ -54,3 +54,16 @@ test("the Python collector records response model, status, operation id, error c
   assert.deepEqual(models.find(m => m.label === "Point").decorators, ["dataclass"]);
   assert.equal(Object.keys(graph).includes("pythonApi"), false);
 });
+
+test('a script file is parsed once for its unused imports, imported names and references', () => {
+  const { scriptFileFacts } = require('../src/polyglot.cjs');
+  const ts = require('typescript');
+  let parses = 0;
+  const parse = (name, body) => { parses++; return ts.createSourceFile(name, body, ts.ScriptTarget.Latest, true); };
+  const facts = scriptFileFacts('a.ts', 'import { b, unused } from "./b";\nexport default function main() { return b(); }\nconst table = ["byName"];\n', parse);
+  assert.equal(parses, 1);
+  assert.deepEqual(facts.unusedImports.map(item => item.name), ['unused']);
+  assert.deepEqual(facts.importedNames.map(item => item.name), ['b', 'unused']);
+  assert.ok(facts.references.names.includes('b') && facts.references.names.includes('byName'));
+  assert.equal(facts.references.defaultExport, 'main');
+});

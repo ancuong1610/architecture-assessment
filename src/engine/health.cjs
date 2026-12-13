@@ -7,7 +7,8 @@
 //   H3 possibly unused   no static caller found (warning; always carries the caveat text)
 //   H4 unused import     from facts.unusedImports (warning)
 // Scores: file = max(0, 100 - 10 * warnings - 25 * criticals). A box (cluster) and the whole map are the
-// average of their files' scores weighted by file line count. All scores are rounded integers.
+// average of their files' scores weighted by file line count, at most 99 when they hold a finding, and null when
+// none of their files was analysed. All scores are rounded integers.
 // Bands used by the views: green >= 80, amber 50-79, red < 50.
 
 const fs = require('node:fs/promises');
@@ -16,6 +17,8 @@ const path = require('node:path');
 const HEALTH_VERSION = 1;
 const DEFAULT_CONFIG = Object.freeze({ functionSizeMax: 150, functionSizeCritical: 300, maxCyclesReported: 50 });
 const UNUSED_CAVEAT = ' — possibly unused (no static caller found; dynamic calls are not seen)';
+// The reference scan stops at its size limit: names used only in the unread files are not seen.
+const INCOMPLETE_NOTE = ' (references were not fully scanned: the code is over the 24 MB scan limit)';
 // Methods that Python itself, or a caller holding any file-like or container object, invokes by name.
 const PROTOCOL_METHODS = new Set(['read', 'write', 'writelines', 'readline', 'readlines', 'seek', 'seekable', 'tell', 'flush', 'close',
   'fileno', 'isatty', 'readable', 'writable']);
@@ -54,10 +57,16 @@ async function readHealthConfig(root) {
   return config;
 }
 
-// fnmatch-style glob: * and ? match across slashes.
+// fnmatch-style glob: * and ? match across slashes. As in .gitignore, `dir/` matches everything below that directory,
+// and a pattern without a slash matches at any folder depth.
 function globToRegExp(pattern) {
-  const body = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
-  return new RegExp(`^${body}$`);
+  const glob = text => text.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+  if (pattern.endsWith('/')) {
+    const dir = pattern.replace(/\/+$/, '').replace(/^\/+/, '');
+    return new RegExp(`${dir.includes('/') ? '^' : '(^|/)'}${glob(dir)}/`);
+  }
+  if (!pattern.includes('/')) return new RegExp(`(^|/)${glob(pattern)}$`);
+  return new RegExp(`^${glob(pattern)}$`);
 }
 
 function pushFinding(map, finding) {
@@ -196,6 +205,8 @@ function possiblyUnused(facts, entries, ignored, out) {
   const imported = new Set((facts.importedNames ?? []).map(n => `${n.toFile}\0${n.name}`));
   const referencedAnywhere = new Set();
   for (const names of facts.references?.values() ?? []) for (const n of names) referencedAnywhere.add(n);
+  // Tests and other files kept off the map still use the code: their identifiers and name-like strings count too.
+  for (const n of facts.outsideReferences ?? []) referencedAnywhere.add(n);
   // The package's public API: files a top-level Python package's __init__ re-exports from, and files of api entries.
   const apiFiles = new Set(entries.filter(e => e.kind === 'api').map(e => facts.symbols.get(e.symbol)?.file ?? e.file));
   for (const imp of facts.imports) {
@@ -228,7 +239,8 @@ function possiblyUnused(facts, entries, ignored, out) {
     const used = s.name.startsWith('_') || s.kind === 'method' ? callers.length > 0 : callers.some(id => facts.symbols.get(id)?.file !== s.file);
     if (used) continue;
     const name = s.qualifiedName || s.name;
-    pushFinding(out, { check: 'H3', severity: 'warning', file: s.file, line: s.start, symbol: name, text: `${name}${UNUSED_CAVEAT}` });
+    pushFinding(out, { check: 'H3', severity: 'warning', file: s.file, line: s.start, symbol: name,
+      text: `${name}${UNUSED_CAVEAT}${facts.referencesIncomplete ? INCOMPLETE_NOTE : ''}` });
   }
 }
 
@@ -241,15 +253,20 @@ function unusedImports(facts, ignored, out) {
 
 const fileScore = (findings) => Math.max(0, 100 - findings.reduce((n, f) => n + (f.severity === 'critical' ? 25 : 10), 0));
 
+// Size-weighted score of the analysed files among `paths`; null when none was analysed (nothing to score). A set
+// with any finding shows at most 99, so rounding never turns a finding into a perfect score.
 function weighted(paths, report, facts) {
-  let total = 0, sum = 0;
+  let total = 0, sum = 0, found = false;
   for (const p of paths) {
     const entry = report.files[p];
     if (!entry) continue;
     const w = Math.max(1, facts.files.get(p)?.lineCount ?? 1);
     total += w; sum += w * entry.score;
+    found ||= entry.findings.length > 0;
   }
-  return total ? Math.round(sum / total) : 100;
+  if (!total) return null;
+  const score = Math.round(sum / total);
+  return found ? Math.min(99, score) : score;
 }
 
 function clusterFilesDeep(c) {
@@ -266,13 +283,14 @@ function computeHealth(facts, clusters, entries, config) {
   possiblyUnused(facts, entries ?? [], ignored, findings);
   unusedImports(facts, ignored, findings);
 
-  const report = { version: HEALTH_VERSION, score: 100, counts: emptyCounts(), boxes: {}, files: {}, cycles, skipped: [] };
+  const report = { version: HEALTH_VERSION, score: null, counts: emptyCounts(), boxes: {}, files: {}, cycles, skipped: [] };
   for (const file of [...facts.files.keys()].filter(f => !ignored(f)).sort(byName)) {
     const list = (findings.get(file) ?? []).sort((a, b) => a.line - b.line || byName(a.check, b.check) || byName(a.symbol ?? '', b.symbol ?? ''));
     report.files[file] = { score: fileScore(list), findings: list };
     for (const f of list) report.counts[COUNT_KEY[f.check]]++;
   }
   report.score = weighted(Object.keys(report.files), report, facts);
+  if (facts.referencesIncomplete) report.referencesIncomplete = true;
   const visit = (c) => {
     const files = [...clusterFilesDeep(c)].filter(f => report.files[f]);
     const counts = emptyCounts();
