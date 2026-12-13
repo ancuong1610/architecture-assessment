@@ -74,7 +74,7 @@ test('whole directory clusters are named by path, including parents', async () =
 test('shallow-only cluster is named by its directory path', async () => {
   const facts = { files: new Map(), shallow: new Map([['cmd/main.go', {}], ['cmd/util.go', {}], ['cmd/x/a.go', {}]]), calls: [], imports: [], symbols: new Map() };
   const names = nameClusters(facts, [cl('a', ['cmd/main.go', 'cmd/util.go']), cl('b', ['cmd/x/a.go'])], []);
-  assert.equal(names.get('a').name, 'cmd');
+  assert.equal(names.get('a').name, 'cmd (other)');
   assert.equal(names.get('b').name, 'cmd/x');
   assert.equal(names.get('a').keyEntities[0].reference_start_line, 1);
 });
@@ -107,7 +107,7 @@ test('parents are named by directory, entry names are for leaves only', async ()
   const clusters = [cl('parent', pkg, [cl('cli', cli), cl('rest', pkg.filter((f) => !cli.includes(f)))])];
   const names = nameClusters(facts, clusters, entries);
   assert.equal(names.get('parent').name, 'pyapp');
-  assert.match(names.get('parent').description, /^\d+ files · \d+ functions · entry points: .* · most used: /);
+  assert.match(names.get('parent').description, /^Centres on .+ · \d+ files · \d+ functions · entry points: .* · most used: /);
   assert.equal(names.get('cli').name, 'Pyapp entry (cli.py)');
 });
 
@@ -169,4 +169,42 @@ test('N3: a leaf holding exactly one directory is named by it, not by an entry o
   const entries = [{ id: 'main:backend/scripts/export_openapi.py:3', kind: 'main', name: 'backend.scripts.export_openapi', file: 'backend/scripts/export_openapi.py', line: 3, symbol: null }];
   const names = nameClusters(facts, [cl('s', ['backend/scripts/export_openapi.py']), cl('t', ['backend/app.py'])], entries);
   assert.equal(names.get('s').name, 'backend/scripts');
+});
+
+test('N4a: children named by directory are relative to the parent directory; top level stays full', () => {
+  const files = ['svc/a/x.py', 'svc/a/y.py', 'svc/b/deep/z.py', 'svc/b/w.py', 'svc/top.py', 'svc/top2.py'];
+  const facts = synth(files.map((f) => [f, 'sym', 'function']), []);
+  const clusters = [cl('svc', files, [cl('a', ['svc/a/x.py', 'svc/a/y.py']), cl('b', ['svc/b/deep/z.py', 'svc/b/w.py']), cl('t', ['svc/top.py', 'svc/top2.py'])])];
+  const names = nameClusters(facts, clusters, []);
+  assert.equal(names.get('svc').name, 'svc');
+  assert.equal(names.get('a').name, 'a');
+  assert.equal(names.get('b').name, 'b');
+});
+
+test('N4b: a sibling whose directory contains another sibling is the "(other)" remainder box', () => {
+  const files = ['frontend/i.ts', 'frontend/j.ts', 'frontend/apps/staff/a.ts', 'frontend/apps/staff/b.ts', 'tools/t.py'];
+  const facts = synth(files.map((f) => [f, 'sym', 'function']), []);
+  const clusters = [
+    cl('fe', ['frontend/i.ts', 'frontend/j.ts'], [cl('fi', ['frontend/i.ts']), cl('fj', ['frontend/j.ts'])]),
+    cl('staff', ['frontend/apps/staff/a.ts', 'frontend/apps/staff/b.ts']), cl('tools', ['tools/t.py'])
+  ];
+  const names = nameClusters(facts, clusters, []);
+  assert.equal(names.get('fe').name, 'frontend (other)');
+  assert.equal(names.get('staff').name, 'frontend/apps/staff');
+  assert.equal(names.get('tools').name, 'tools');
+});
+
+test('N4c: directory-named boxes say what they centre on', () => {
+  const defs = [['infra/neo.py', 'Neo4jAdapter', 'class'], ['infra/neo.py', 'run', 'method', 'Neo4jAdapter'], ['infra/u.py', 'u', 'function'], ['app/m.py', 'm', 'function']];
+  const facts = synth(defs, [['app/m.py#m', 'infra/neo.py#Neo4jAdapter.run']]);
+  const names = nameClusters(facts, [cl('i', ['infra/neo.py', 'infra/u.py']), cl('a', ['app/m.py'])], []);
+  assert.equal(names.get('i').name, 'infra');
+  assert.match(names.get('i').description, /^Centres on Neo4jAdapter \(neo\.py\) · 2 files · /);
+});
+
+test('naming is deterministic', () => {
+  const files = ['svc/a/x.py', 'svc/a/y.py', 'svc/b/z.py'];
+  const facts = synth(files.map((f) => [f, 'sym', 'function']), [['svc/a/x.py#sym', 'svc/b/z.py#sym']]);
+  const clusters = [cl('svc', files, [cl('a', files.slice(0, 2)), cl('b', files.slice(2))])];
+  assert.deepEqual([...nameClusters(facts, clusters, [])], [...nameClusters(facts, clusters, [])]);
 });

@@ -81,6 +81,7 @@ function nameClusters(facts, clusters, entries) {
   };
 
   const result = new Map();
+  const dirPaths = new Map();
   const nameOne = (cluster) => {
     const fileSet = new Set(cluster.files);
     const files = [...cluster.files].sort(byName);
@@ -113,12 +114,14 @@ function nameClusters(facts, clusters, entries) {
 
     const leafAnchor = pickAnchor(files) ?? anchor;
     let name;
+    let isDir = true;
     if (cluster.children.length) {
       name = dir || 'Root files';
     } else if (wholeDir && dir) {
       // Exactly one directory (recursively): named by it, not by an entry or anchor.
       name = dir;
     } else if (here.length) {
+      isDir = false;
       const e = here[0];
       // A script entry is named by its module's last segment, not by the dotted path.
       const own = e.kind === 'main' ? e.name.split('.').pop() : e.name;
@@ -126,13 +129,17 @@ function nameClusters(facts, clusters, entries) {
     } else if (wholeDir || (!members.length && files.every((f) => facts.shallow.has(f)))) {
       name = dir || 'Root files';
     } else if (leafAnchor) {
+      isDir = false;
       name = `${humanise(leafAnchor.name)} (${base(leafAnchor.file)})`;
     } else {
+      isDir = false;
       name = `${humanise(base(files[0]).replace(/\.[^.]*$/, ''))} (${base(files[0])})`;
     }
 
     const functions = members.filter((s) => s.kind === 'function' || s.kind === 'method').length;
     let description = `${files.length} files · ${functions} functions`;
+    // A directory box says what it centres on, so the title alone is not all a reader gets.
+    if (isDir && leafAnchor) description = `Centres on ${leafAnchor.name} (${base(leafAnchor.file)}) · ${description}`;
     const entryNames = [...new Set(here.map((e) => e.name))];
     if (entryNames.length) description += ` · entry points: ${entryNames.join(', ')}`;
     if (anchors.length) description += ` · most used: ${anchors.map((s) => s.name).join(', ')}`;
@@ -148,10 +155,27 @@ function nameClusters(facts, clusters, entries) {
       }];
     }
     result.set(cluster.id, { name, description, keyEntities });
+    // Only a name that is a real directory path can be shown relative to its parent.
+    dirPaths.set(cluster.id, isDir && dir ? dir : null);
   };
 
-  const walk = (list) => {
-    for (const c of list) { nameOne(c); walk(c.children); }
+  // Directory-named boxes are shown relative to the parent's directory; a box whose directory holds a sibling's
+  // directory is the "(other)" remainder.
+  const relabel = (list, parentDir) => {
+    const dirs = list.map((c) => dirPaths.get(c.id));
+    list.forEach((c, i) => {
+      const dir = dirs[i];
+      if (!dir) return;
+      const inner = dirs.some((other, j) => j !== i && other && other.startsWith(dir + '/'));
+      const shown = parentDir && dir.startsWith(parentDir + '/') ? dir.slice(parentDir.length + 1) : dir;
+      result.get(c.id).name = inner ? `${shown} (other)` : shown;
+    });
+  };
+
+  const walk = (list, parentDir = '') => {
+    for (const c of list) nameOne(c);
+    relabel(list, parentDir);
+    for (const c of list) walk(c.children, dirPaths.get(c.id) ?? '');
     makeUnique(list);
   };
 
