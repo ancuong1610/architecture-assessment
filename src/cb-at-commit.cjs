@@ -86,13 +86,13 @@ function parseHealth(text) {
 
 async function readCachedHealth(file) {
   try {
-    const report = parseHealth(await fs.readFile(file, 'utf8'));
+    const report = parseHealth(await readAnalysisText(file));
     const now = new Date();
     await fs.lutimes(file, now, now).catch(error => { if (error.code !== 'ENOENT') throw error; });
     return report;
   } catch (error) {
-    if (!['ENOENT', 'ELOOP', 'EISDIR'].includes(error.code) && !(error instanceof SyntaxError) &&
-        !error.message.startsWith('The health report')) throw error;
+    if (!['ENOENT', 'ELOOP', 'EISDIR', 'ERR_ENCODING_INVALID_ENCODED_DATA'].includes(error.code) && !(error instanceof SyntaxError) &&
+        !error.message.startsWith('The health report') && !error.message.startsWith('CodeBoarding analysis:')) throw error;
     return null;
   }
 }
@@ -116,13 +116,19 @@ async function build(root, commit, cache, files, kind, { runEngine, signal, onPr
     signal.throwIfAborted();
     const contents = await readAnalysisText(path.join(staging, 'analysis.json'));
     const parsed = parseAnalysis(contents);
-    const healthText = await fs.readFile(path.join(staging, 'health.json'), 'utf8').catch(error => {
-      if (error.code !== 'ENOENT') throw error;
-      return null;
-    });
-    // Injected runners may write only the analysis; the native engine always writes both.
-    const health = healthText === null ? null : parseHealth(healthText);
-    if (kind === 'health' && !health) throw new Error('The engine did not write a health report for this commit.');
+    // A health problem never breaks the analysis: only healthAt reports it.
+    // Injected runners may write only the analysis; the native engine writes both.
+    let healthText = null;
+    let health = null;
+    let healthProblem = 'The engine did not write a health report for this commit.';
+    try {
+      healthText = await readAnalysisText(path.join(staging, 'health.json'));
+      health = parseHealth(healthText);
+    } catch (error) {
+      healthText = null;
+      if (error.code !== 'ENOENT') healthProblem = `The health report from the engine could not be read: ${error.message}`;
+    }
+    if (kind === 'health' && !health) throw new Error(healthProblem);
     await directory(cache);
     await fs.writeFile(publication, contents, { flag: 'wx', mode: 0o600 });
     if (health) await fs.writeFile(healthPublication, healthText, { flag: 'wx', mode: 0o600 });

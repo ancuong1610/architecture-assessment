@@ -200,3 +200,22 @@ test('healthAt fails clearly when the engine wrote no health report', async t =>
   const { root, commits } = await createCompareRepo(t);
   await assert.rejects(healthAt(root, commits.a, { runEngine: async (_, { outputDir }) => writeAnalysis(outputDir) }), /health/i);
 });
+
+test('a malformed health report never breaks analysisAt; only healthAt reports it', async t => {
+  const { root, commits } = await createCompareRepo(t);
+  const runEngine = async (_, { outputDir }) => {
+    await writeAnalysis(outputDir);
+    await fs.writeFile(path.join(outputDir, 'health.json'), '{ not json');
+  };
+  const parsed = await analysisAt(root, commits.a, { runEngine });
+  assert.ok(parsed.components.size > 0);
+  assert.deepEqual((await cacheEntries(root)).filter(name => name.endsWith('.health.json')), []);
+  await analysisAt(root, commits.a, { runEngine: () => assert.fail('analysis was not cached') });
+  await assert.rejects(healthAt(root, commits.main, { runEngine }), /health report/i);
+});
+
+test('a runner that writes only analysis.json still resolves analysisAt', async t => {
+  const { root, commits } = await createCompareRepo(t);
+  const parsed = await analysisAt(root, commits.a, { runEngine: async (_, { outputDir }) => writeAnalysis(outputDir) });
+  assert.ok(parsed.components.size > 0);
+});
