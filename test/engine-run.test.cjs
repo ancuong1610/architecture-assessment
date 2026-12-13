@@ -270,3 +270,19 @@ test('content_hash is the 16-char evidence sourceHash of the file text', async (
     assert.match(parsed.files.get(file).contentHash, /^[a-f0-9]{16}$/, file);
   }
 });
+
+test('a symlinked .codeboarding or .architecture-assessment is refused and nothing is written outside', async () => {
+  for (const name of ['.codeboarding', '.architecture-assessment']) {
+    const root = await copyOfPyapp();
+    const outside = await temp();
+    await fs.symlink(outside, path.join(root, name));
+    await assert.rejects(runNativeEngine(root), /symlink|inside the repository/i, name);
+    assert.deepEqual(await fs.readdir(outside), [], name);
+  }
+});
+
+test('the default output is written with an ignore file for the assessment folder', async () => {
+  const root = await copyOfPyapp();
+  await runNativeEngine(root);
+  assert.ok((await fs.readFile(path.join(root, '.architecture-assessment', '.gitignore'), 'utf8')).length > 0);
+});

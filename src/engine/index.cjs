@@ -10,6 +10,7 @@ const { clusterFiles } = require('./cluster.cjs');
 const { buildRelations } = require('./relations.cjs');
 const { nameClusters, cleanBoxName } = require('./names.cjs');
 const { parseAnalysis } = require('../cb-analysis.cjs');
+const { ensureAssessmentIgnored } = require('../repository-hygiene.cjs');
 
 const GENERATOR = 'alpha-native@' + require('../../package.json').version;
 const KINDS = new Map([['function', 'FUNCTION'], ['method', 'METHOD'], ['class', 'CLASS'], ['module', 'MODULE']]);
@@ -124,14 +125,27 @@ function applyNames(override, names, levels) {
   return { applied, dropped };
 }
 
+// Repository folders the engine owns must be real directories inside the repository, never symlinks.
+async function ownedDirectory(root, name) {
+  const folder = path.join(root, name);
+  await fs.mkdir(folder).catch(error => { if (error.code !== 'EEXIST') throw error; });
+  if (!(await fs.lstat(folder)).isDirectory() || await fs.realpath(folder) !== path.join(await fs.realpath(root), name)) {
+    throw new Error(`${name} must be a regular directory inside the repository, not a symlink.`);
+  }
+  return folder;
+}
+
 async function writeAtomic(targets, signal) {
   const temps = [];
   try {
-    for (const { dir, name, text, validate } of targets) {
-      await fs.mkdir(dir, { recursive: true });
+    for (const { dir, name, text, validate, owned } of targets) {
+      if (owned) {
+        await ownedDirectory(owned.root, owned.name);
+        if (owned.name === '.architecture-assessment') await ensureAssessmentIgnored(dir);
+      } else await fs.mkdir(dir, { recursive: true });
       const temp = path.join(dir, `.${name.replace(/\.json$/, '')}-${crypto.randomBytes(6).toString('hex')}.tmp`);
       temps.push({ temp, final: path.join(dir, name) });
-      await fs.writeFile(temp, text);
+      await fs.writeFile(temp, text, { flag: 'wx', mode: 0o600 });
       if (validate) parseAnalysis(text);
     }
     signal?.throwIfAborted();
@@ -187,8 +201,10 @@ async function runNativeEngine(root, { signal, onProgress, python, outputDir, na
   const dir = outputDir ? path.resolve(outputDir) : path.join(root, '.codeboarding');
   const flowsDir = outputDir ? dir : path.join(root, '.architecture-assessment');
   await writeAtomic([
-    { dir, name: 'analysis.json', text: JSON.stringify(analysis, null, 2) + '\n', validate: true },
-    { dir: flowsDir, name: 'flows.json', text: JSON.stringify(flows, null, 2) + '\n' }
+    { dir, name: 'analysis.json', text: JSON.stringify(analysis, null, 2) + '\n', validate: true,
+      owned: outputDir ? undefined : { root, name: '.codeboarding' } },
+    { dir: flowsDir, name: 'flows.json', text: JSON.stringify(flows, null, 2) + '\n',
+      owned: outputDir ? undefined : { root, name: '.architecture-assessment' } }
   ], signal);
   const stats = {
     ms: Date.now() - started, files: facts.files.size + facts.shallow.size,
