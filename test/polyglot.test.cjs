@@ -309,6 +309,19 @@ test("Python calls resolve from parameter, attribute and return annotations", as
       "def unknown(c): c.run()",
       "def overloaded(c: Ctx): c.invoke(1)",
       "def generic_base(g: cm.Gen): g.ping()",
+      "def rebound_for(c: Ctx):",
+      "    for c in cmds: c.run()",
+      "async def rebound_async_for(c: Ctx):",
+      "    async for c in cmds: c.run()",
+      "def rebound_with(c: Ctx):",
+      "    with opener() as c: c.run()",
+      "def rebound_except(c: Ctx):",
+      "    try: pass",
+      "    except Exception as c: c.run()",
+      "def rebound_walrus(c: Ctx):",
+      "    if (c := other_thing()): c.run()",
+      "def rebound_comprehension(c: Ctx):",
+      "    return [c.run() for c in items]",
       "def reassigned(c: Ctx):",
       "    c = other_thing()",
       "    c.run()",
@@ -350,7 +363,7 @@ test("Python calls resolve from parameter, attribute and return annotations", as
   assert.ok(has("overloaded", "Ctx.invoke"), "@overload stubs do not hide the implementation");
   assert.ok(has("generic_base", "Base.ping"), "Base[T] resolves to Base");
   assert.ok(has("module_qualified", "Base.ping"), "module-qualified annotation, inherited method");
-  assert.ok(!calls.some(([a]) => ["ambiguous", "unknown", "reassigned"].includes(a)), "no guessing");
+  assert.ok(!calls.some(([a]) => ["ambiguous", "unknown", "reassigned", "rebound_for", "rebound_async_for", "rebound_with", "rebound_except", "rebound_walrus", "rebound_comprehension"].includes(a)), "no guessing");
   assert.ok(has("Holder.declared_call", "Ctx.run"), "class-level attribute annotation");
   assert.ok(has("Holder.built_call", "Ctx.run"), "self.a = Ctx(...)");
   assert.ok(has("Holder.given_call", "Base.ping"), "self.a = annotated parameter");

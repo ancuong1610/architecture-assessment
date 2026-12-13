@@ -146,12 +146,16 @@ test('N1: leaf anchor is the most-called file, then its most-called class (metho
   assert.equal(nameClusters(facts, clusters, []).get('a').name, 'Command (core.py)');
 });
 
-test('N1: no class in the anchor file falls back to its most-called function; ties go to symbol count then path', () => {
-  const defs = [['p/a.py', 'f', 'function'], ['p/a.py', 'g', 'function'], ['p/b.py', 'h', 'function'], ['p/c.py', 'run', 'function']];
-  const calls = [['p/c.py#run', 'p/a.py#g'], ['p/c.py#run', 'p/a.py#g'], ['p/c.py#run', 'p/a.py#f'], ['p/c.py#run', 'p/b.py#h'], ['p/c.py#run', 'p/b.py#h'], ['p/c.py#run', 'p/b.py#h']];
+test('N1: no class in the anchor file falls back to its most-called function; breadth and volume tie, symbol count decides, then path', () => {
+  const defs = [['p/a.py', 'f', 'function'], ['p/a.py', 'g', 'function'], ['p/a.py', 'k', 'function'], ['p/b.py', 'h', 'function'], ['p/b.py', 'i', 'function'], ['p/c.py', 'run', 'function']];
+  const calls = [['p/c.py#run', 'p/a.py#f'], ['p/c.py#run', 'p/a.py#f'], ['p/c.py#run', 'p/a.py#g'], ['p/c.py#run', 'p/b.py#h'], ['p/c.py#run', 'p/b.py#h'], ['p/c.py#run', 'p/b.py#i']];
   const facts = synth(defs, calls);
-  // a.py has 3 incoming, b.py has 3: tie, a.py has more symbols.
-  assert.equal(nameClusters(facts, [cl('x', ['p/a.py', 'p/b.py']), cl('y', ['p/c.py'])], []).get('x').name, 'G (a.py)');
+  // a.py and b.py both have breadth 2 and volume 3; a.py has more symbols (3 vs 2), so it anchors; f is its most-called function.
+  assert.equal(nameClusters(facts, [cl('x', ['p/a.py', 'p/b.py']), cl('y', ['p/c.py'])], []).get('x').name, 'F (a.py)');
+  // Equal symbol counts too: the path decides.
+  const flat = synth([['p/a.py', 'f', 'function'], ['p/b.py', 'h', 'function'], ['p/c.py', 'run', 'function']],
+    [['p/c.py#run', 'p/a.py#f'], ['p/c.py#run', 'p/b.py#h']]);
+  assert.equal(nameClusters(flat, [cl('x', ['p/a.py', 'p/b.py']), cl('y', ['p/c.py'])], []).get('x').name, 'F (a.py)');
 });
 
 test('N2: a script entry is named by the module last segment, not the dotted path', () => {

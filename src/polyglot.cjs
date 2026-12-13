@@ -303,6 +303,36 @@ class Inspector(ast.NodeVisitor):
         if annotation is not None and self.owner:
             self.record("assignments", node, name=target.id, factory=None, prefix="", annotation=text(annotation))
 
+    def rebind(self, target):
+        # for/with/except/walrus/comprehension targets rebind a name: a typed parameter is no longer proven.
+        for item in ast.walk(target):
+            if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Store):
+                self.record("bindings", item, name=item.id)
+
+    def visit_For(self, node):
+        self.rebind(node.target)
+        self.generic_visit(node)
+
+    visit_AsyncFor = visit_For
+
+    def visit_comprehension(self, node):
+        self.rebind(node.target)
+        self.generic_visit(node)
+
+    def visit_withitem(self, node):
+        if node.optional_vars is not None:
+            self.rebind(node.optional_vars)
+        self.generic_visit(node)
+
+    def visit_ExceptHandler(self, node):
+        if node.name:
+            self.record("bindings", node, name=node.name)
+        self.generic_visit(node)
+
+    def visit_NamedExpr(self, node):
+        self.rebind(node.target)
+        self.generic_visit(node)
+
     def visit_Assign(self, node):
         for item in node.targets:
             self.assignment(item, node.value, node)
