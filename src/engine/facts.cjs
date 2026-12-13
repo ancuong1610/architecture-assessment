@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { sourceGraph } = require('../snapshot.cjs');
+const { readSource } = require('../polyglot.cjs');
 const { listWorkspaceFiles } = require('../project-tree.cjs');
 const { evidenceOnlyFile } = require('../unified-model.cjs');
 const { sourceHash } = require('../unified-evidence.cjs');
@@ -120,6 +121,12 @@ async function inventory(root) {
   }
 }
 
+// UTF-8 text of a repository file, or null when it is a symlink, special, oversized or unreadable.
+async function readRepoText(root, file) {
+  const bytes = await readSource(path.join(await fs.realpath(root).catch(() => root), file));
+  return bytes ? bytes.toString('utf8') : null;
+}
+
 // --- facts --------------------------------------------------------------------
 
 function lineCountOf(lines) {
@@ -158,8 +165,8 @@ async function collectFacts(root, { signal, python } = {}) {
       const other = OTHER.get(ext);
       if (!other) { facts.notAnalysed.push({ file, reason: 'not source' }); continue; }
       const reason = 'not analysed: ' + other;
-      let lineCount = 1;
-      try { lineCount = lineCountOf((await fs.readFile(path.join(root, file), 'utf8')).split('\n')); } catch { /* keep 1 */ }
+      const text = await readRepoText(root, file);
+      const lineCount = text === null ? 1 : lineCountOf(text.split('\n'));
       facts.shallow.set(file, { file, language: other, lineCount });
       facts.notAnalysed.push({ file, reason });
       continue;
@@ -240,4 +247,4 @@ async function collectFacts(root, { signal, python } = {}) {
   return facts;
 }
 
-module.exports = { collectFacts, symbolKey };
+module.exports = { collectFacts, symbolKey, readRepoText };

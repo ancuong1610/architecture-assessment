@@ -137,3 +137,30 @@ test('tests, test support, docs and examples are not analysed', async () => {
   for (const f of ['tests/test_core.py', 'examples/demo.py', 'docs/conf.py']) assert.ok(!facts.files.has(f), f);
   assert.equal(facts.totalFiles, facts.files.size + facts.notAnalysed.length);
 });
+
+function gitRepo(files, links = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-facts-git-'));
+  for (const [file, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), text);
+  }
+  for (const [link, target] of Object.entries(links)) fs.symlinkSync(target, path.join(root, link));
+  const git = (...args) => require('node:child_process').spawnSync('git', args, { cwd: root, stdio: 'ignore' });
+  git('init', '-q');
+  git('add', '-A');
+  return root;
+}
+
+test('a tracked symlinked shallow file is not read: lineCount stays 1', async () => {
+  const outside = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'engine-outside-')), 'secret.go');
+  fs.writeFileSync(outside, 'a\nb\nc\nd\ne\n');
+  const root = gitRepo({ 'a.py': 'def a():\n    return 1\n' }, { 'x.go': outside });
+  const facts = await collectFacts(root);
+  assert.equal(facts.shallow.get('x.go')?.lineCount, 1);
+});
+
+test('an oversized shallow file counts as one line', async () => {
+  const root = gitRepo({ 'a.py': 'def a():\n    return 1\n', 'big.go': 'x\n'.repeat(500_000) });
+  const facts = await collectFacts(root);
+  assert.equal(facts.shallow.get('big.go')?.lineCount, 1);
+});

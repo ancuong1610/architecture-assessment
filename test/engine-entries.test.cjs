@@ -110,3 +110,29 @@ test('tracePaths: a call cycle terminates without repeating a symbol', async () 
   assert.equal(new Set(ids).size, ids.length);
   assert.deepEqual(p.steps.map(s => s.label).slice(1), ['a', 'b']);
 });
+
+function gitRepo(files) {
+  const root = tempRepo(files);
+  const git = (...args) => require('node:child_process').spawnSync('git', args, { cwd: root, stdio: 'ignore' });
+  git('init', '-q');
+  git('add', '-A');
+  return root;
+}
+
+test('an oversized manifest is ignored', async () => {
+  const manifest = '{"name":"x","bin":{"tool":"cli.js"}}' + ' '.repeat(800_000);
+  const root = gitRepo({ 'package.json': manifest, 'cli.js': 'console.log(1);\n' });
+  const entries = await findEntries(await collectFacts(root));
+  assert.equal(entries.find(e => e.kind === 'cli'), undefined);
+});
+
+test('a symlinked manifest is ignored', async () => {
+  const outside = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'engine-outside-')), 'package.json');
+  fs.writeFileSync(outside, '{"bin":{"tool":"cli.js"}}');
+  const root = tempRepo({ 'cli.js': 'console.log(1);\n' });
+  fs.symlinkSync(outside, path.join(root, 'package.json'));
+  const git = (...args) => require('node:child_process').spawnSync('git', args, { cwd: root, stdio: 'ignore' });
+  git('init', '-q'); git('add', '-A');
+  const entries = await findEntries(await collectFacts(root));
+  assert.equal(entries.find(e => e.kind === 'cli'), undefined);
+});

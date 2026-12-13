@@ -1,8 +1,7 @@
 'use strict';
 
-const fs = require('node:fs/promises');
 const path = require('node:path');
-const { symbolKey } = require('./facts.cjs');
+const { symbolKey, readRepoText } = require('./facts.cjs');
 
 const MODULE_KEY = '<module>';
 const JS_EXT = /\.(?:[cm]?[jt]sx?)$/;
@@ -15,9 +14,7 @@ const byName = (a, b) => a < b ? -1 : Number(a > b);
 
 async function readLines(facts, cache, file) {
   if (!cache.has(file)) {
-    let lines = [];
-    try { lines = (await fs.readFile(path.join(facts.root, file), 'utf8')).split('\n'); } catch { /* unreadable */ }
-    cache.set(file, lines);
+    cache.set(file, (await readRepoText(facts.root, file))?.split('\n') ?? []);
   }
   return cache.get(file);
 }
@@ -74,9 +71,7 @@ function moduleSymbol(facts, file) {
 
 // --- manifests ----------------------------------------------------------------
 
-async function readText(facts, file) {
-  try { return await fs.readFile(path.join(facts.root, file), 'utf8'); } catch { return null; }
-}
+const readText = (facts, file) => readRepoText(facts.root, file);
 
 function lineOf(text, needle) {
   const at = text.indexOf(needle);
