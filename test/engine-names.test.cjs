@@ -244,3 +244,13 @@ test('N1 fix: an exception recognised through a project base class or its name',
   facts.symbols.get('p/errors.py#Missing').bases = ['BaseProblem'];
   assert.equal(nameClusters(facts, [cl('x', ['p/errors.py', 'p/real.py']), cl('y', ['p/c.py'])], []).get('x').name, 'Worker (real.py)');
 });
+
+test('E4: a leaf with at most 3 api entries is named after the first; a leaf full of them keeps the anchor rule', () => {
+  const defs = [['lib/a.py', 'alpha', 'function'], ['lib/a.py', 'beta', 'function'], ['lib/a.py', 'gamma', 'function'], ['lib/a.py', 'delta', 'function'], ['lib/b.py', 'other', 'function'], ['lib/c.py', 'zed', 'function']];
+  const facts = synth(defs, [['lib/b.py#other', 'lib/a.py#gamma']]);
+  const api = (name) => ({ id: `api:lib/a.py:${name}`, kind: 'api', name, file: 'lib/a.py', line: 1, symbol: `lib/a.py#${name}` });
+  const few = nameClusters(facts, [cl('x', ['lib/a.py', 'lib/b.py'], []), cl('y', ['lib/c.py'])], [api('alpha')]).get('x').name;
+  assert.equal(few, 'Alpha entry (a.py)');
+  const many = nameClusters(facts, [cl('x', ['lib/a.py', 'lib/b.py'], []), cl('y', ['lib/c.py'])], ['alpha', 'beta', 'gamma', 'delta'].map(api)).get('x').name;
+  assert.equal(many, 'Gamma (a.py)');
+});

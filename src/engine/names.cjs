@@ -1,7 +1,7 @@
 'use strict';
 // Deterministic box names: no AI, only entries, incoming calls and directory structure.
 
-const ENTRY_PRIORITY = ['cli', 'route', 'main', 'decorator', 'export'];
+const ENTRY_PRIORITY = ['cli', 'route', 'main', 'decorator', 'export', 'api'];
 const byName = (a, b) => (a < b ? -1 : Number(a > b));
 const base = (file) => file.slice(file.lastIndexOf('/') + 1);
 const dirOf = (file) => (file.includes('/') ? file.slice(0, file.lastIndexOf('/')) : '');
@@ -126,7 +126,9 @@ function nameClusters(facts, clusters, entries) {
       incoming.set(call.to, (incoming.get(call.to) ?? 0) + 1);
     }
     // An export is a public symbol, not a start of flow: it does not make the box an entry box.
-    const here = sortedEntries.filter((e) => e.kind !== 'export' && fileSet.has(e.file));
+    const inLeaf = sortedEntries.filter((e) => e.kind !== 'export' && fileSet.has(e.file));
+    // A leaf full of public-API entries is not named after one of them (the anchor rule applies).
+    const here = inLeaf.filter((e) => e.kind === 'api').length <= 3 ? inLeaf : inLeaf.filter((e) => e.kind !== 'api');
     const entrySymbols = new Map();
     for (const e of here) if (!entrySymbols.has(e.symbol)) entrySymbols.set(e.symbol, entryOrder.get(e.id));
     const size = (s) => classSize.get(s.id) ?? 0;

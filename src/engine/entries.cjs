@@ -200,8 +200,152 @@ async function findEntries(facts) {
     }
   }
 
+  entries.push(...await apiEntries(facts, index, cache, entries));
   const seen = new Set();
   return entries.filter(e => !seen.has(e.id) && seen.add(e.id));
+}
+
+// --- library public API ---------------------------------------------------------
+
+const API_CAP = 40;
+const API_METHODS = ['main', '__call__', 'invoke', 'run'];
+const JS_RESOLVE = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '/index.ts', '/index.js'];
+
+// Names a Python package __init__ makes public: a literal __all__, else what it re-exports with `from .x import a, b`.
+// Returns [{ name, module (relative dotted, '' = the package itself), source }]; level is the leading dots.
+function pythonPublicNames(text) {
+  const all = /^__all__\s*=\s*[\[(]([^\])]*)[\])]/m.exec(text);
+  const imported = [];
+  for (const m of text.matchAll(/^from\s+(\.+)([\w.]*)\s+import\s+(\([^)]*\)|[^\n]*)/gm)) {
+    const body = m[3].replace(/[()]/g, ' ').replace(/#[^\n]*/g, ' ');
+    for (const part of body.split(/[,\n]/)) {
+      const x = /^\s*(\w+)(?:\s+as\s+(\w+))?\s*$/.exec(part);
+      if (x) imported.push({ name: x[2] ?? x[1], source: x[1], level: m[1].length, module: m[2] });
+    }
+  }
+  if (all) {
+    const names = [...all[1].matchAll(/['"]([\w]+)['"]/g)].map(x => x[1]);
+    return names.map(name => imported.find(i => i.name === name) ?? { name, source: name, level: 0, module: '' });
+  }
+  return imported.filter(i => !i.name.startsWith('_'));
+}
+
+function callWeights(facts) {
+  const weight = new Map();
+  const bump = id => weight.set(id, (weight.get(id) ?? 0) + 1);
+  for (const c of facts.calls) {
+    if (!facts.symbols.has(c.from) || !facts.symbols.has(c.to)) continue;
+    for (const id of [c.from, c.to]) {
+      bump(id);
+      const owner = facts.symbols.get(id).owner;
+      if (owner && facts.symbols.get(owner)?.kind === 'class') bump(owner);
+    }
+  }
+  return weight;
+}
+
+// A symbol becomes api entries: a class by its main/__call__/invoke/run methods when it has any, else itself.
+// Overloads and redefinitions share a qualified name: the most connected definition is the implementation.
+function implementation(facts, symbol, weight) {
+  return [...facts.symbols.values()].filter(s => s.file === symbol.file && s.qualifiedName === symbol.qualifiedName && s.kind === symbol.kind)
+    .sort((a, b) => (weight.get(b.id) ?? 0) - (weight.get(a.id) ?? 0) || a.start - b.start)[0] ?? symbol;
+}
+
+function apiTargets(facts, symbol) {
+  if (symbol.kind !== 'class') return [{ symbol, name: symbol.name }];
+  // Overloads and redefinitions share a name: take the definition that calls the most (the implementation).
+  const outgoing = new Map();
+  for (const c of facts.calls) outgoing.set(c.from, (outgoing.get(c.from) ?? 0) + 1);
+  const methods = API_METHODS.map(m => [...facts.symbols.values()].filter(s => s.file === symbol.file && s.kind === 'method' &&
+    s.owner === symbol.id && s.name === m)
+    .sort((a, b) => (outgoing.get(b.id) ?? 0) - (outgoing.get(a.id) ?? 0) || a.start - b.start)[0]).filter(Boolean);
+  return methods.length ? methods.map(s => ({ symbol: s, name: `${symbol.name}.${s.name}` })) : [{ symbol, name: symbol.name }];
+}
+
+async function apiEntries(facts, index, cache, entries) {
+  const weight = callWeights(facts);
+  const candidates = []; // { key (package), name, symbol }
+  const inside = dir => entries.some(e => e.kind !== 'export' && (e.file.startsWith(dir) || facts.symbols.get(e.symbol)?.file.startsWith(dir)));
+  const taken = new Set(entries.filter(e => e.kind === 'export').map(e => e.symbol));
+
+  // Python: a top-level package is a directory with __init__.py whose parent has none.
+  for (const file of [...facts.files.keys()].sort(byName)) {
+    if (path.posix.basename(file) !== '__init__.py') continue;
+    const dir = path.posix.dirname(file);
+    const parent = path.posix.dirname(dir);
+    if (dir === '.' || facts.files.has(parent === '.' ? '__init__.py' : parent + '/__init__.py')) continue;
+    const prefix = dir + '/';
+    if (inside(prefix)) continue;
+    const text = (await readLines(facts, cache, file)).join('\n');
+    for (const pub of pythonPublicNames(text)) {
+      const base = path.posix.join(...Array(Math.max(pub.level - 1, 0)).fill('..'), '.');
+      const target = pub.module ? path.posix.join(dir, base, ...pub.module.split('.')) : path.posix.join(dir, base);
+      let defining = null;
+      for (const f of [target + '.py', target + '/__init__.py', pub.module ? null : file]) if (f && facts.files.has(f)) { defining = f; break; }
+      const symbol = defining ? resolveName(facts, index, defining, pub.source) : resolveName(facts, index, file, pub.source);
+      if (symbol && symbol.kind !== 'module' && symbol.file.startsWith(prefix)) candidates.push({ key: dir, name: pub.name, symbol: implementation(facts, symbol, weight) });
+    }
+  }
+
+  // JS/TS: package.json main / module / exports pointing at a source file.
+  const manifest = await readText(facts, 'package.json');
+  let pkg = null;
+  try { pkg = manifest ? JSON.parse(manifest) : null; } catch { pkg = null; }
+  if (pkg && typeof pkg === 'object' && !Array.isArray(pkg) && !entries.some(e => e.kind !== 'export')) {
+    const found = new Set();
+    const pick = value => {
+      if (typeof value === 'string') found.add(value);
+      else if (value && typeof value === 'object' && !Array.isArray(value)) for (const v of Object.values(value)) pick(v);
+    };
+    pick(pkg.main); pick(pkg.module);
+    pick(pkg.exports && typeof pkg.exports === 'object' && !Array.isArray(pkg.exports) && '.' in pkg.exports ? pkg.exports['.'] : pkg.exports);
+    const fileOf = (from, spec) => {
+      const base = path.posix.normalize(from ? path.posix.join(path.posix.dirname(from), spec) : spec.replace(/\\/g, '/')).replace(/^\.\//, '');
+      const stem = base.replace(/\.[cm]?[jt]sx?$/, '');
+      for (const c of [base, ...JS_RESOLVE.map(x => stem + x), ...JS_RESOLVE.map(x => base + x)]) if (facts.files.has(c) && JS_EXT.test(c)) return c;
+      return null;
+    };
+    for (const spec of [...found].sort(byName)) {
+      const main = fileOf(null, spec);
+      if (!main) continue;
+      const lines = (await readLines(facts, cache, main)).join('\n');
+      const names = [];
+      for (const m of lines.matchAll(/^export\s+(?:default\s+)?(?:async\s+)?(?:function\*?|class|const|let|var)\s+([A-Za-z_$][\w$]*)/gm)) names.push({ name: m[1], file: main });
+      for (const m of lines.matchAll(/^export\s*\{([^}]*)\}(?:\s*from\s*['"]([^'"]+)['"])?/gm)) {
+        const from = m[2]?.startsWith('.') ? fileOf(main, m[2]) : m[2] ? null : main;
+        if (!from) continue;
+        for (const part of m[1].split(',')) {
+          const x = /^\s*([\w$]+)(?:\s+as\s+([\w$]+))?\s*$/.exec(part);
+          if (x) names.push({ name: x[2] ?? x[1], source: x[1], file: from });
+        }
+      }
+      for (const n of names) {
+        const symbol = inFile(facts, index, n.file, n.source ?? n.name);
+        if (symbol && symbol.kind !== 'module') candidates.push({ key: '', name: n.name, symbol: implementation(facts, symbol, weight) });
+      }
+    }
+  }
+
+  const out = [];
+  const byPackage = new Map();
+  for (const c of candidates) {
+    if (!byPackage.has(c.key)) byPackage.set(c.key, new Map());
+    if (!byPackage.get(c.key).has(c.symbol.id)) byPackage.get(c.key).set(c.symbol.id, c);
+  }
+  for (const key of [...byPackage.keys()].sort(byName)) {
+    const ranked = [...byPackage.get(key).values()].filter(c => !taken.has(c.symbol.id))
+      .sort((a, b) => (weight.get(b.symbol.id) ?? 0) - (weight.get(a.symbol.id) ?? 0) || byName(a.name, b.name));
+    let count = 0;
+    for (const c of ranked) {
+      for (const t of apiTargets(facts, c.symbol)) {
+        if (count >= API_CAP) break;
+        count++;
+        const line = await symbolLine(facts, cache, t.symbol);
+        out.push({ id: `api:${t.symbol.file}:${line}`, kind: 'api', name: t.name, file: t.symbol.file, line, symbol: t.symbol.id });
+      }
+    }
+  }
+  return out;
 }
 
 // --- call paths ---------------------------------------------------------------

@@ -144,3 +144,77 @@ test('a symlinked manifest is ignored', async () => {
   const entries = await findEntries(await collectFacts(root));
   assert.equal(entries.find(e => e.kind === 'cli'), undefined);
 });
+
+// --- library public API (api entries) -------------------------------------------
+
+const LIB = {
+  'src/lib/__init__.py': 'from .core import Command as Command\nfrom .core import make as make\nfrom .util import (\n    helper as helper,\n    _private as _private,\n)\n',
+  'src/lib/core.py': 'from .ctx import Context\n\n\nclass Command:\n    def main(self):\n        ctx = self.make_context()\n        return self.invoke(ctx)\n\n    def make_context(self):\n        return Context()\n\n    def invoke(self, ctx):\n        return ctx\n\n\ndef make():\n    return Command()\n',
+  'src/lib/ctx.py': 'class Context:\n    pass\n',
+  'src/lib/util.py': 'def helper():\n    return 1\n\n\ndef _private():\n    return 2\n'
+};
+
+test('library without other entries: public API from re-exports becomes api entries', async () => {
+  const facts = await collectFacts(tempRepo(LIB));
+  const entries = await findEntries(facts);
+  const api = entries.filter(e => e.kind === 'api');
+  assert.deepEqual(api.map(e => e.name).sort(), ['Command.invoke', 'Command.main', 'helper', 'make']);
+  assert.ok(!api.some(e => e.name.startsWith('_')));
+  const main = api.find(e => e.name === 'Command.main');
+  assert.equal(main.symbol, symbolKey('src/lib/core.py', 'Command.main'));
+  assert.equal(main.file, 'src/lib/core.py');
+  assert.equal(main.line, 5);
+  const { paths } = tracePaths(facts, entries);
+  const p = paths.find(x => x.entry === main.id);
+  assert.ok(p.steps.some(s => s.file === 'src/lib/ctx.py'));
+});
+
+test('api entries: a literal __all__ (already export entries) wins over re-exports', async () => {
+  const root = tempRepo({
+    ...LIB,
+    'src/lib/__init__.py': LIB['src/lib/__init__.py'] + 'from .ctx import Context\n__all__ = ["make", "Context"]\n'
+  });
+  const entries = await findEntries(await collectFacts(root));
+  const api = entries.filter(e => e.kind === 'api');
+  // __all__ names are already export entries: api entries neither duplicate them nor add the other re-exports.
+  assert.deepEqual(api, []);
+  assert.deepEqual(entries.filter(e => e.kind === 'export').map(e => e.name).sort(), ['Context', 'make']);
+});
+
+test('api entries are skipped when another entry lies inside the package, and never replace entries', async () => {
+  const root = tempRepo({ ...LIB, 'src/lib/__main__.py': 'from .core import make\n\nif __name__ == "__main__":\n    make()\n' });
+  const entries = await findEntries(await collectFacts(root));
+  assert.ok(entries.some(e => e.kind === 'main'));
+  assert.equal(entries.filter(e => e.kind === 'api').length, 0);
+});
+
+test('api entries are capped at 40 per package, most connected first', async () => {
+  const names = Array.from({ length: 50 }, (_, i) => 'f' + String(i).padStart(2, '0'));
+  const root = tempRepo({
+    'pkg/__init__.py': names.map(n => `from .m import ${n} as ${n}\n`).join(''),
+    'pkg/m.py': names.map(n => `def ${n}():\n    return 1\n`).join('\n\n') + '\n\n\ndef hub():\n    return f49()\n'
+  });
+  const entries = await findEntries(await collectFacts(root));
+  const api = entries.filter(e => e.kind === 'api');
+  assert.equal(api.length, 40);
+  assert.ok(api.some(e => e.name === 'f49'));
+  assert.ok(!api.some(e => e.name === 'f48')); // alphabetically last of the equally connected ones is cut
+});
+
+test('JS package: main in package.json gives api entries from its exports and one export-from hop', async () => {
+  const root = gitRepo({
+    'package.json': '{"name":"jslib","main":"src/index.js"}',
+    'src/index.js': 'export { run } from "./run.js";\nexport function parse(x) { return helper(x); }\nexport class Tool { go() { return 1; } }\nfunction helper(x) { return x; }\n',
+    'src/run.js': 'export function run() { return 1; }\n'
+  });
+  const entries = await findEntries(await collectFacts(root));
+  const api = entries.filter(e => e.kind === 'api');
+  assert.deepEqual(api.map(e => e.name).sort(), ['Tool', 'parse', 'run']);
+  assert.equal(api.find(e => e.name === 'run').file, 'src/run.js');
+});
+
+test('api entries: a class without main/__call__/invoke/run is itself the entry', async () => {
+  const root = tempRepo({ 'p/__init__.py': 'from .m import Box as Box\n', 'p/m.py': 'class Box:\n    def put(self):\n        return 1\n' });
+  const api = (await findEntries(await collectFacts(root))).filter(e => e.kind === 'api');
+  assert.deepEqual(api.map(e => [e.name, e.line]), [['Box', 1]]);
+});
