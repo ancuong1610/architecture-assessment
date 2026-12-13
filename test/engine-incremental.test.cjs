@@ -172,6 +172,29 @@ test('a changed file with no links to its box stays when it shares its folder wi
   assert.deepEqual(boxes(analysis), boxes(first.analysis));
 });
 
+test('the link check sees later changed files: a file without folder-mates stays when it links to one', async () => {
+  const root = await fixture();
+  const first = await runNativeEngine(root);
+  const before = await readState(root);
+  const box = boxOf(before, 'app/__init__.py');
+  assert.equal(box, boxOf(before, 'app/delta/m3.py'), 'app/__init__.py sits in the delta box');
+  assert.ok(!before.boxes[box].files.some(f => f !== 'app/__init__.py' && path.posix.dirname(f) === 'app'), 'no folder-mate');
+  // app/__init__.py sorts first; inside its box it links only to app/delta/m3.py, which changes too.
+  // It calls beta more, so without the link rule (or with an order-dependent one) it would move to beta.
+  await put(root, {
+    'app/__init__.py': 'from app.delta import m3\nfrom app.beta import m0, m1\n\n' +
+      'def other(x):\n    return m3.delta_3(x) + m0.beta_0(x) + m1.beta_1(x)\n',
+    'app/delta/m3.py': 'def delta_3(x):\n    return x + 2\n'
+  });
+  const { update, analysis } = await runNativeEngine(root);
+  assert.equal(update.rebuilt, false);
+  assert.deepEqual(update.changed, ['app/__init__.py', 'app/delta/m3.py']);
+  const after = await readState(root);
+  assert.equal(boxOf(after, 'app/__init__.py'), box);
+  assert.equal(boxOf(after, 'app/delta/m3.py'), box);
+  assert.deepEqual(boxes(analysis), boxes(first.analysis));
+});
+
 test('the 25 % rebuild share counts code files only', async () => {
   // 21 code files (5 packages x 4 modules + main) and 6 empty package markers.
   const root = await fixture();
