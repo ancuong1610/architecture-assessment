@@ -106,18 +106,18 @@ test('a changed file stays in its box while still connected to it, even when it 
   assert.ok(analysis);
 });
 
-test('a changed file that no longer connects to its box moves to the box it calls', async () => {
+test('a changed file with neither links nor a shared folder in its box moves to the box it calls', async () => {
   const root = await fixture();
   await runNativeEngine(root);
-  await put(root, {
-    'app/gamma/m2.py': 'def gamma_2(x):\n    return x\n',
-    'app/gamma/m3.py': 'from app.beta import m0, m1\n\ndef other(x):\n    return m0.beta_0(x) + m1.beta_1(x)\n'
-  });
+  const before = await readState(root);
+  // app/__init__.py was folded into a package box from another folder; now it only calls beta.
+  const home = before.boxes[boxOf(before, 'app/__init__.py')].files;
+  assert.ok(!home.some(f => f !== 'app/__init__.py' && path.posix.dirname(f) === 'app'), 'no folder-mate in its box');
+  await put(root, { 'app/__init__.py': 'from app.beta import m0, m1\n\ndef other(x):\n    return m0.beta_0(x) + m1.beta_1(x)\n' });
   const { update } = await runNativeEngine(root);
   assert.equal(update.rebuilt, false);
   const after = await readState(root);
-  assert.equal(boxOf(after, 'app/gamma/m3.py'), boxOf(after, 'app/beta/m0.py'));
-  assert.equal(boxOf(after, 'app/gamma/m2.py'), boxOf(after, 'app/gamma/m0.py'));
+  assert.equal(boxOf(after, 'app/__init__.py'), boxOf(after, 'app/beta/m0.py'));
 });
 
 test('two changed files in one box that still import each other both stay, whatever their order', async () => {
@@ -145,6 +145,31 @@ test('two changed files in one box that still import each other both stay, whate
     assert.equal(boxOf(after, f), boxOf(before, f), f);
   }
   assert.equal(update.kept, Object.keys(before.boxes).length);
+});
+
+test('a changed file with no links to its box stays when it shares its folder with the box (two-file save)', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'engine-incr-'));
+  const files = { 'app/__init__.py': '' };
+  for (const p of PACKAGES) {
+    files[`app/${p}/__init__.py`] = '';
+    files[`app/${p}/service.py`] = `from app.${p} import repo\n\ndef ${p}_service(x):\n    return repo.${p}_repo(x)\n`;
+    files[`app/${p}/repo.py`] = `def ${p}_repo(x):\n    return x\n`;
+    // Grouped with its box by folder only: nothing in the box calls or imports it.
+    files[`app/${p}/models.py`] = `class ${p[0].toUpperCase() + p.slice(1)}Model:\n    pass\n`;
+  }
+  await put(root, files);
+  const first = await runNativeEngine(root);
+  const before = await readState(root);
+  await put(root, {
+    'app/gamma/service.py': 'from app.gamma import repo\n\ndef gamma_service(x):\n    return repo.gamma_repo(x) + 1\n',
+    'app/gamma/models.py': 'from app.beta import repo\n\nclass GammaModel:\n    def load(self, x):\n        return repo.beta_repo(x)\n'
+  });
+  const { update, analysis } = await runNativeEngine(root);
+  assert.equal(update.rebuilt, false);
+  assert.deepEqual(update.changed, ['app/gamma/models.py', 'app/gamma/service.py']);
+  const after = await readState(root);
+  assert.equal(boxOf(after, 'app/gamma/models.py'), boxOf(before, 'app/gamma/models.py'));
+  assert.deepEqual(boxes(analysis), boxes(first.analysis));
 });
 
 test('the 25 % rebuild share counts code files only', async () => {

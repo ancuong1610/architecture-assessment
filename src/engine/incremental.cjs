@@ -196,7 +196,8 @@ function placeIncrementally(facts, reach, previousState, { codeFiles = codeFiles
   const adj = buildWeights(facts, reach, new Set(hashes.keys()));
   const leaves = [...nodes.values()].filter(n => n.children.length === 0);
   const weightTo = (row, files) => files.reduce((sum, f) => sum + (row.get(f) ?? 0), 0);
-  // "Still linked" is judged against the leaf's full previous membership (unchanged and changed files alike),
+  // A changed file also stays while it shares its exact folder with another previous member of its leaf.
+  // "Still linked" and "same folder" are judged against the leaf's full previous membership (unchanged and changed files alike),
   // decided for every changed file before any file moves, so the result does not depend on file order.
   const previousMembers = new Map();
   for (const [file, entry] of Object.entries(previousState.files)) {
@@ -207,7 +208,10 @@ function placeIncrementally(facts, reach, previousState, { codeFiles = codeFiles
   const stays = toPlace.filter(file => {
     if (inNewBox.has(file) || !changedSet.has(file)) return false;
     const box = previousState.files[file]?.box;
-    return isLeaf(box) && weightTo(adj.get(file) ?? new Map(), previousMembers.get(box) ?? []) > 0;
+    if (!isLeaf(box)) return false;
+    const members = previousMembers.get(box) ?? [];
+    const folder = dirParts(file).join('/');
+    return weightTo(adj.get(file) ?? new Map(), members) > 0 || members.some(f => f !== file && dirParts(f).join('/') === folder);
   });
   for (const file of stays) nodes.get(previousState.files[file].box).files.push(file);
   const staying = new Set(stays);
