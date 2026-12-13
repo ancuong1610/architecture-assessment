@@ -35,6 +35,25 @@ function commonDir(files) {
   return (parts ?? []).join('/');
 }
 
+// The deepest folder holding at least half of the files, else the folder holding the most; null when every file is
+// at the repository root. Names a merged box with no common folder after where most of its code lives.
+function mainDir(files) {
+  const counts = new Map();
+  for (const file of files) {
+    const parts = dirOf(file) ? dirOf(file).split('/') : [];
+    for (let i = 1; i <= parts.length; i++) {
+      const d = parts.slice(0, i).join('/');
+      counts.set(d, (counts.get(d) ?? 0) + 1);
+    }
+  }
+  if (!counts.size) return null;
+  const depth = (d) => d.split('/').length;
+  const half = [...counts].filter(([, n]) => 2 * n >= files.length)
+    .sort((a, b) => depth(b[0]) - depth(a[0]) || b[1] - a[1] || byName(a[0], b[0]));
+  if (half.length) return half[0][0];
+  return [...counts].sort((a, b) => b[1] - a[1] || depth(a[0]) - depth(b[0]) || byName(a[0], b[0]))[0][0];
+}
+
 function nameClusters(facts, clusters, entries) {
   const allFiles = [...facts.files.keys(), ...facts.shallow.keys()];
   const entryRank = (e) => [ENTRY_PRIORITY.indexOf(e.kind), e.id];
@@ -183,8 +202,12 @@ function nameClusters(facts, clusters, entries) {
     let name;
     let isDir = true;
     let pathName = null;
+    let mostly = false;
     if (cluster.children.length) {
-      name = dir || 'Root files';
+      // No common folder: the folder holding most files names it, never a "Root files" child.
+      const main = dir ? null : mainDir(named);
+      name = dir || main || 'Root files';
+      mostly = Boolean(main);
     } else if (wholeDir && dir) {
       // Exactly one directory (recursively): named by it, not by an entry or anchor.
       name = dir;
@@ -239,7 +262,8 @@ function nameClusters(facts, clusters, entries) {
     }
     result.set(cluster.id, { name, description, keyEntities });
     // Only a name that is a real directory path can be shown relative to its parent.
-    dirPaths.set(cluster.id, pathName ?? (isDir && dir ? dir : null));
+    // A folder that holds only most of the box's files is not its path, so children keep their full names.
+    dirPaths.set(cluster.id, mostly ? null : pathName ?? (isDir && dir ? dir : null));
   };
 
   // Directory-named boxes are shown relative to the parent's directory; a box whose directory holds a sibling's

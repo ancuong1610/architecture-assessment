@@ -342,3 +342,21 @@ test('Neon#5: owned-folder names use "&", stay within 60 characters, and never l
   const n2 = nameClusters(f2, [cl('m', long.map((d) => `${d}/s.py`)), cl('o', ['backend/services/other/o.py']), cl('a', ['app/a.py'])], []).get('m').name;
   assert.ok([...n2].length <= 60, n2);
 });
+
+test('a box with children and no common folder is named after the folder holding most of its files, never "Root files"', () => {
+  const files = ['Gruntfile.js', 'setup.py', 'django/contrib/admin/a.py', 'django/contrib/admin/b.py', 'django/contrib/auth/c.py',
+    'django/contrib/auth/d.py', 'django/contrib/e.py', 'django/http/f.py', 'django/http/g.py'];
+  const facts = { files: new Map(), shallow: new Map(files.map((f) => [f, {}])), calls: [], imports: [], symbols: new Map() };
+  const root = files.slice(0, 2);
+  const rest = files.slice(2);
+  const clusters = [cl('top', files, [cl('root', root), cl('rest', rest)])];
+  const names = nameClusters(facts, clusters, []);
+  assert.equal(names.get('top').name, 'django/contrib');
+  assert.equal(names.get('root').name, 'Root files');
+  // Two such siblings stay apart and neither borrows a root file's name.
+  const other = ['README.py', 'django/db/a.py', 'django/db/b.py'];
+  const facts2 = { ...facts, shallow: new Map([...files, ...other].map((f) => [f, {}])) };
+  const two = nameClusters(facts2, [cl('one', files, [cl('r1', root), cl('x1', rest)]), cl('two', other, [cl('r2', ['README.py']), cl('x2', other.slice(1))])], []);
+  assert.equal(two.get('one').name, 'django/contrib');
+  assert.equal(two.get('two').name, 'django/db');
+});
