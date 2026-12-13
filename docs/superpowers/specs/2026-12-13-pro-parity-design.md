@@ -1,4 +1,4 @@
-# Pro parity: health, iterative updates, deep levels, PNG export, PR diagrams in CI
+# Pro parity: health, iterative updates, deep levels, PR diagrams in CI
 
 Date: 2026-12-13. Owner approved the direction in chat ("ok nghe hợp lý"). Builds on branch `feat/native-engine` (native structure engine, `src/engine/`).
 
@@ -17,8 +17,7 @@ Already met by Alpha (no work): every repository, local and unmetered, editor, f
 1. **Health**: find long functions, package cycles and likely unused code; score every file, box and the whole map; show it on the map; track it across branches and commits.
 2. **Iterative updates**: re-running keeps unchanged files in their boxes (and boxes keep their names, AI names included); only added or changed files are placed again. The map can refresh on save without reshuffling.
 3. **Deep levels**: up to 10 levels: repository → boxes → sub-boxes … → file → class / function, with call arrows at each level.
-4. **Export PNG** of the level on screen.
-5. **Pull request diagrams in CI**: a GitHub Action that comments on each PR with a diagram of the changed boxes and the health delta.
+4. **Pull request diagrams in CI**: a GitHub Action that comments on each PR with a diagram of the changed boxes and the health delta.
 
 ## Non-goals
 
@@ -26,12 +25,13 @@ Already met by Alpha (no work): every repository, local and unmetered, editor, f
 - Language servers (LSP). Our engine reads code with the TypeScript compiler and Python `ast`; health uses the same facts.
 - New languages beyond Python and JS/TS (separate project).
 - Metering, accounts, telemetry.
+- Export to PNG (owner dropped it on 2026-12-13).
 
 ## Anti-goals
 
 - The map must not get noisy: health shows as one small mark per box and one summary line per level; details only on click (owner's standing rule: summary first, details on demand).
 - Boxes must not jump around after a small edit.
-- No source code leaves the machine for health, iterative updates, PNG or CI beyond what the user's own CI already holds; the CI comment carries names, counts and the diagram, not code.
+- No source code leaves the machine for health, iterative updates or CI beyond what the user's own CI already holds; the CI comment carries names, counts and the diagram, not code.
 - No guessed findings shown as facts: "unused" is labelled "possibly unused" with the reason it may be wrong (dynamic calls, reflection, framework hooks).
 
 ## Constraints
@@ -49,7 +49,7 @@ Already met by Alpha (no work): every repository, local and unmetered, editor, f
 | B | Re-implement in Node on our engine's facts, porting the MIT rules and thresholds with attribution | No new dependency, consistent with the native engine; unused-code detection is weaker than LSP diagnostics | **Chosen** |
 | C | B plus LSP diagnostics for unused code | Better unused-import precision; needs language servers per language | Rejected (non-goal) |
 
-For CI images: PNG rendering of our DOM map needs a browser, which a CI runner lacks. GitHub renders **Mermaid** in PR comments natively, so CI posts Mermaid; PNG is for the editor. Chosen.
+For CI images: GitHub renders **Mermaid** in PR comments natively and a CI runner has no browser, so CI posts Mermaid. Chosen.
 
 ## Design
 
@@ -89,12 +89,7 @@ Checks, run on the engine's facts after clustering:
 - Each level stays readable: at most 12 boxes shown, the rest grouped as "N more" with a list in the inspector (never "+N" in a box title).
 - Verification includes one public repo of 2,000–5,000 code files to show box nesting deeper than 3 and to measure time.
 
-### 4. Export PNG
-
-- Toolbar button "Export PNG": the visible level (boxes, arrows, labels, health dots, current theme) at 2× scale, saved through a VS Code save dialog, default name `<repo>-<level>.png`.
-- Rendered inside the webview without a new library (SVG `foreignObject` → canvas, or an equivalent the builder proves works in the VS Code webview); fonts inlined so the image matches the screen.
-
-### 5. Pull request diagrams in CI
+### 4. Pull request diagrams in CI
 
 - CLI `assessment pr-report [dir] --base <ref> [--head <ref>]` → Markdown: a Mermaid diagram of the boxes touched by the PR plus their direct neighbours (≤ 15 nodes; changed boxes highlighted), a table of changed boxes (files added / changed / removed), health score base → head with new findings (max 10 listed), and a line saying what was not analysed.
 - `action.yml` (composite action) in the extension repo: sets up Node, runs `pr-report` against the PR base, and creates or updates one comment marked `<!-- alpha-architecture -->` using the default `GITHUB_TOKEN` (`pull-requests: write`). No other secret, no AI by default.
@@ -102,14 +97,13 @@ Checks, run on the engine's facts after clustering:
 
 ## Order of work
 
-Health → iterative updates → deep levels → PNG → CI. Each item: tests first, QA on a3se (and click where it applies) in the real VS Code QA profile with screenshots sent to the owner, Neon Medium review, then the next item.
+Health → iterative updates → deep levels → CI. Each item: tests first, QA on a3se (and click where it applies) in the real VS Code QA profile with screenshots sent to the owner, Neon Medium review, then the next item.
 
 ## Verification (definition of done)
 
 - Health on a3se and click: every finding points to a real file:line (spot-check 10 by hand); no finding on test files; scores deterministic across two runs.
 - Iterative: edit one file in a3se → only that file's box may change, all other box ids and names identical; delete a folder → its boxes go; 30 % of files changed → full rebuild notice.
 - Deep levels: a3se reaches the symbol level from any leaf; the large public repo shows > 3 box levels; time stays within the engine's budgets (a3se ≤ 30 s).
-- PNG: exported image opens and matches the screen (screenshot side by side).
 - CI: on a test PR in a scratch GitHub repo (owner's OK needed before creating it), the comment appears once, updates on push, and its Mermaid renders on GitHub.
 - Full suite and `npm run check` green after each item.
 
@@ -121,9 +115,8 @@ Health → iterative updates → deep levels → PNG → CI. Each item: tests fi
 4. **History frames** keep full analysis (each frame is a separate commit); the iterative path is for the working tree only.
 5. **`pr-report`**: base is analysed in full, head is analysed iteratively from base's state, so box ids and names line up; a changed box = a base box whose file set or contents changed, plus boxes new on head.
 6. **Depth**: 10 includes the repository level (cap 7 box levels, see §3).
-7. **PNG**: if the webview route taints the canvas, the builder may relax the webview CSP only for `img-src data: blob:`, or render on the extension host from a serialised SVG of the level; either must be proved with a real export.
-8. **Large repo**: Django at a fixed tag (`5.1`, about 2,800 Python files), cloned into the scratchpad for QA only; network access for a public clone is fine.
+7. **Large repo**: Django at a fixed tag (`5.1`, about 2,800 Python files), cloned into the scratchpad for QA only; network access for a public clone is fine.
 
 ## Left to the builder
 
-Score weights; exact H3 exclusion list per framework (FastAPI, React, pytest fixtures); Mermaid layout direction; PNG rendering technique; debounce details beyond the 2 s rule.
+Score weights; exact H3 exclusion list per framework (FastAPI, React, pytest fixtures); Mermaid layout direction; debounce details beyond the 2 s rule.
