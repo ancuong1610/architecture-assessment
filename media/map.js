@@ -1375,7 +1375,7 @@ function renderAssessment() {
 
 // Every host message the unified map view handles. A type missing here is silently dropped (test-guarded).
 const UNIFIED_MESSAGES = ['unified', 'unified-missing', 'unified-error', 'unified-compare-status', 'unified-explain',
-  'unified-explain-status', 'unified-journeys']
+  'unified-explain-status', 'unified-journeys', 'unified-update-status']
 
 window.addEventListener('message', ({ data }) => {
   if (typeof data?.type === 'string' && data.type.startsWith('git-')) {

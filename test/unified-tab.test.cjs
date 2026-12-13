@@ -1120,3 +1120,121 @@ test('working-tree head uses the live health.json', async t => {
     head: { label: 'Working tree', analysis: parsed }, lines: new Map() });
   assert.deepEqual(messages.at(-1).health, { base: sideReport(80), head: sideReport(64) });
 });
+
+// Update on save: timers are faked; real file reads between steps are awaited with setImmediate.
+async function settle(check) {
+  for (let i = 0; i < 200 && !check(); i++) await new Promise(resolve => setImmediate(resolve));
+}
+
+async function saveFixture(t, runNative) {
+  const calls = [];
+  const context = await fixture(t, undefined, undefined, undefined, {
+    runNative: async (root, options) => { calls.push(options); return runNative ? runNative(calls.length) : { update: { rebuilt: false, added: ['a'], changed: ['b'], deleted: [], kept: 4 } }; }
+  });
+  await context.write(analysisPath, analysis);
+  await context.write('.architecture-assessment/boxes-state.json', '{}');
+  await context.ready();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  return { ...context, calls };
+}
+
+test('save runs one update 2 s after the last save', async t => {
+  const { tab, calls, messages } = await saveFixture(t);
+  tab.sourceChanged('src/a.js');
+  t.mock.timers.tick(1900);
+  await settle(() => calls.length);
+  assert.equal(calls.length, 0);
+  tab.sourceChanged('src/a.js');
+  t.mock.timers.tick(1900);
+  await settle(() => calls.length);
+  assert.equal(calls.length, 0);
+  t.mock.timers.tick(100);
+  await settle(() => calls.length);
+  assert.equal(calls.length, 1);
+  assert.equal('full' in calls[0], false);
+  assert.equal('naming' in calls[0], false);
+  await settle(() => messages.some(m => m.type === 'unified-update-status'));
+  assert.equal(messages.find(m => m.type === 'unified-update-status').text, 'Updated 2 files · 4 boxes kept');
+});
+
+test('burst of saves runs once', async t => {
+  const { tab, calls } = await saveFixture(t);
+  for (let i = 0; i < 50; i++) tab.sourceChanged(`src/f${i}.js`);
+  t.mock.timers.tick(2000);
+  await settle(() => calls.length);
+  t.mock.timers.tick(5000);
+  for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 1);
+});
+
+test('update status names a rebuild', async t => {
+  const reasons = ['many files changed', 'engine updated'];
+  const { tab, messages, calls } = await saveFixture(t, n => ({ update: { rebuilt: true, reason: reasons[n - 1] } }));
+  for (const [index, text] of ['Map rebuilt: many files changed', 'Map rebuilt: engine updated'].entries()) {
+    tab.sourceChanged('src/a.js');
+    t.mock.timers.tick(2000);
+    await settle(() => calls.length > index);
+    await settle(() => messages.filter(m => m.type === 'unified-update-status').length > index);
+    assert.equal(messages.filter(m => m.type === 'unified-update-status')[index].text, text);
+  }
+});
+
+test('no update while the tab is hidden or the setting is off', async t => {
+  let visible = false;
+  const calls = [];
+  const context = await fixture(t, undefined, undefined, undefined, { isVisible: () => visible, runNative: async (r, o) => { calls.push(o); } });
+  await context.write(analysisPath, analysis);
+  await context.write('.architecture-assessment/boxes-state.json', '{}');
+  await context.ready();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  context.tab.sourceChanged('src/a.js');
+  t.mock.timers.tick(5000);
+  for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 0);
+  visible = true;
+  context.vscode.workspace.getConfiguration = () => ({ get: (name, fallback) => name === 'updateOnSave' ? false : fallback });
+  context.tab.sourceChanged('src/a.js');
+  t.mock.timers.tick(5000);
+  for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 0);
+});
+
+test('a save during a run queues exactly one follow-up run', async t => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const { tab, calls } = await saveFixture(t, n => n === 1 ? gate.then(() => ({})) : {});
+  tab.sourceChanged('src/a.js');
+  t.mock.timers.tick(2000);
+  await settle(() => calls.length);
+  for (let i = 0; i < 5; i++) tab.sourceChanged('src/b.js');
+  t.mock.timers.tick(2000);
+  for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 1);
+  release();
+  await settle(() => calls.length > 1);
+  for (let i = 0; i < 40; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 2);
+});
+
+test('comparison view never auto-updates', async t => {
+  const { tab, calls } = await saveFixture(t);
+  const parsed = parseAnalysis(analysis);
+  await tab.showComparison({ base: { analysis: parsed, label: 'Base' }, head: { analysis: parsed, label: 'Head' } });
+  tab.sourceChanged('src/a.js');
+  t.mock.timers.tick(5000);
+  for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 0);
+});
+
+test('a CodeBoarding analysis is never overwritten on save', async t => {
+  const calls = [];
+  const context = await fixture(t, undefined, undefined, undefined, { runNative: async (r, o) => { calls.push(o); } });
+  await context.write(analysisPath, { ...analysis, metadata: { ...analysis.metadata, generator: 'codeboarding@1' } });
+  await context.write('.architecture-assessment/boxes-state.json', '{}');
+  await context.ready();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  context.tab.sourceChanged('src/a.js');
+  t.mock.timers.tick(5000);
+  for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 0);
+});

@@ -67,6 +67,11 @@
           "scope": "machine",
           "description": "Command or absolute executable path for the Claude CLI used to extract intent claims."
         },
+        "architectureAssessment.updateOnSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Refresh the Architecture map after you save a file."
+        },
         "architectureAssessment.pythonExecutable": {
           "type": "string",
           "default": "",

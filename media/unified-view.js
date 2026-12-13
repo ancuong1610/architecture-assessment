@@ -730,13 +730,13 @@
     statusLine.hidden = true;
     let statusTimer;
     // A transient hint; with an action it carries one button and stays long enough to be used.
-    function flashStatus(text, action) {
+    function flashStatus(text, action, duration) {
       statusLine.replaceChildren();
       statusLine.textContent = text;
       if (action) statusLine.append(' ', button(action.label, () => { statusLine.hidden = true; action.run(); }, 'button unified-status-action'));
       statusLine.hidden = false;
       clearTimeout(statusTimer);
-      statusTimer = setTimeout(() => { statusLine.hidden = true; }, action ? 10000 : 4000);
+      statusTimer = setTimeout(() => { statusLine.hidden = true; }, duration ?? (action ? 10000 : 4000));
     }
     const edgeKey = element('ul', 'unified-edge-key');
     edgeKey.setAttribute('aria-label', 'Static relation styles');
@@ -2050,6 +2050,10 @@
         } : undefined;
         redraw();
         return true;
+      }
+      if (message.type === 'unified-update-status') {
+        if (typeof message.text === 'string') flashStatus(message.text.slice(0, 120), undefined, 6000);
+        return;
       }
       if (message.type === 'unified-compare-status') {
         compareStatus = message;

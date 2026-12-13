@@ -24,6 +24,8 @@ const { runNativeEngine } = require('./engine/index.cjs');
 const { HEALTH_VERSION } = require('./engine/health.cjs');
 
 const ANALYSIS_PATH = '.codeboarding/analysis.json';
+const STATE_PATH = '.architecture-assessment/boxes-state.json';
+const UPDATE_DELAY_MS = 2000;
 const MAX_MODEL_BYTES = 8 * 1024 * 1024;
 const DOCUMENT_SAMPLE_SIZE = 20;
 const SOURCE_HASH = /^[a-f0-9]{16}$/;
@@ -134,7 +136,7 @@ const engineNames = { claude: 'Claude', codex: 'Codex' };
 const digest = value => createHash('sha256').update(JSON.stringify(value) ?? '').digest('hex').slice(0, 16);
 
 function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOptions, initialComparison, globalState, workspaceState, runEngine,
-  storageDirectory, askAgent = defaultAskAgent, runNative = runNativeEngine }) {
+  storageDirectory, askAgent = defaultAskAgent, runNative = runNativeEngine, isVisible = () => true }) {
   let ready = false;
   let disposed = false;
   let revision = 0;
@@ -157,6 +159,9 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
   let viewStateSent = false;
   let nativeRun;
   let nativeFailure;
+  let updateTimer;
+  let updateRunning = false;
+  let updateQueued = false;
   const nativeAbort = new AbortController();
   const explainCache = new Map();
   const journeyCache = new Map();
@@ -337,11 +342,67 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     watchers.push(watcher);
   }
 
+  // Update on save: only for the working tree's own map (never a comparison or an imported file), only while the tab is shown.
+  const updateWanted = () => !disposed && !comparison && !imported && !initialComparison && isVisible() &&
+    vscode.workspace.getConfiguration('architectureAssessment').get('updateOnSave', true) !== false;
+
+  // Only a map Alpha's native engine wrote is refreshed here; a CodeBoarding file is never overwritten by a save.
+  async function hasNativeMap() {
+    const generator = source?.analysis?.metadata?.generator;
+    if (typeof generator === 'string') return generator.startsWith('alpha-native@');
+    return !!await localStat(root, STATE_PATH).catch(() => null);
+  }
+
+  function updateText(update) {
+    if (!update) return undefined;
+    if (update.rebuilt) return update.reason === 'many files changed' ? 'Map rebuilt: many files changed' : 'Map rebuilt: engine updated';
+    const count = ['added', 'changed', 'deleted'].reduce((sum, key) => sum + (update[key]?.length ?? 0), 0);
+    return `Updated ${count} files · ${update.kept ?? 0} boxes kept`;
+  }
+
+  function scheduleUpdate() {
+    if (!updateWanted()) return;
+    if (updateRunning || nativeRun) {
+      updateQueued = true;
+      return;
+    }
+    clearTimeout(updateTimer);
+    updateTimer = setTimeout(runUpdate, UPDATE_DELAY_MS);
+  }
+
+  async function runUpdate() {
+    if (!updateWanted() || updateRunning) return;
+    if (nativeRun) {
+      updateQueued = true;
+      return;
+    }
+    updateRunning = true;
+    try {
+      if (!await hasNativeMap()) return;
+      // Incremental and local: no `full`, no naming hook, so new boxes get local names and kept boxes keep theirs.
+      const run = await runNative(root, { signal: nativeAbort.signal,
+        python: engineOptions?.().pythonOptions?.pythonExecutable || undefined });
+      if (disposed) return;
+      const text = updateText(run?.update);
+      if (text) post({ type: 'unified-update-status', text });
+      schedule(true);
+    } catch {
+      // A failed background update leaves the current map as it is.
+    } finally {
+      updateRunning = false;
+      if (updateQueued && !disposed) {
+        updateQueued = false;
+        runUpdate();
+      }
+    }
+  }
+
   function sourceChanged(file) {
     const head = comparison?.head ?? source;
     const evidenceChanged = !head?.commit && (head?.workspaceVerified ?? !imported) && evidenceSourcePath(file);
     if (evidenceChanged && comparison) comparison.needsEvidence = true;
     if (evidenceChanged || hasClaims) schedule(false);
+    scheduleUpdate();
   }
 
   async function reload(reveal = false) {
@@ -821,6 +882,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     explainRun?.abort();
     for (const controller of journeyRuns) controller.abort();
     clearTimeout(scheduled);
+    clearTimeout(updateTimer);
     for (const watcher of watchers) watcher.dispose();
   }
 
