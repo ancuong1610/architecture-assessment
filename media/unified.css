@@ -697,3 +697,19 @@ body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .unified-view .
 button.unified-doc-contradicted { font: inherit; background: none; cursor: pointer; pointer-events: auto; }
 button.unified-doc-contradicted:hover { text-decoration: underline; }
 .unified-contradiction .unified-panel-location { margin-top: 2px; }
+
+/* Health: a dot on each box, the level summary line, and the toolbar toggle. Colour is never the only signal; the inspector has the text. */
+.unified-health-dot {
+  display: inline-block;
+  flex: none;
+  width: 9px;
+  height: 9px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: var(--unified-health, #25754c);
+}
+.unified-health-dot.unified-health-good { --unified-health: var(--vscode-testing-iconPassed, #25754c); }
+.unified-health-dot.unified-health-warn { --unified-health: var(--vscode-editorWarning-foreground, #b7791f); }
+.unified-health-dot.unified-health-bad { --unified-health: var(--vscode-editorError-foreground, #c0392b); }
+.unified-health-line { margin: 2px 0 0; font-size: 12px; color: var(--quiet); }
+.unified-health-toggle[aria-pressed="true"] { background: var(--selected); color: var(--on-selected); }

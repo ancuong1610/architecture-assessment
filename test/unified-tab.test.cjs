@@ -1073,3 +1073,25 @@ test('compare messages name the Analyze Structure command, not the old CodeBoard
   assert.ok(!source.includes('Run Analyze with CodeBoarding engine first.'));
   assert.ok(!source.includes('before running CodeBoarding analysis'));
 });
+
+test('the working-tree map carries health.json and sends null when it is missing, unreadable or the wrong version', async t => {
+  const healthPath = '.architecture-assessment/health.json';
+  const report = { version: 1, score: 88, counts: { long: 1, cycles: 0, unused: 0, imports: 0 }, boxes: {}, files: {} };
+  const { tab, write, messages, root } = await fixture(t);
+  await write(analysisPath, analysis);
+  await tab.receive({ type: 'unified-ready' });
+  assert.equal(messages.at(-1).health, null, 'no file');
+  await write(healthPath, report);
+  await tab.reload();
+  assert.deepEqual(messages.at(-1).health, report);
+  await write(healthPath, '{ not json');
+  await tab.reload();
+  assert.equal(messages.at(-1).health, null, 'unreadable');
+  await write(healthPath, { ...report, version: 99 });
+  await tab.reload();
+  assert.equal(messages.at(-1).health, null, 'wrong version');
+  await fs.rm(path.join(root, healthPath));
+  await fs.symlink(path.join(root, analysisPath), path.join(root, healthPath));
+  await tab.reload();
+  assert.equal(messages.at(-1).health, null, 'a symlink is not read');
+});

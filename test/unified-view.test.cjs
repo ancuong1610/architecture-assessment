@@ -114,7 +114,7 @@ class InspectorElement {
   get text() { return [this.ownText, ...this.children.map(child => child.text ?? child)].join(' ').replace(/ {2,}/g, ' '); }
 }
 
-function webview({ t, tourSeen = true, rememberTour, map = false, layoutError, mountError, legendOpen, rememberLegend, width } = {}) {
+function webview({ t, tourSeen = true, rememberTour, map = false, layoutError, mountError, legendOpen, rememberLegend, healthOn, rememberHealth, width } = {}) {
   const filename = require.resolve('../media/unified-view.js');
   const container = new InspectorElement('main');
   const window = new InspectorElement('window');
@@ -199,7 +199,7 @@ function webview({ t, tourSeen = true, rememberTour, map = false, layoutError, m
     vm.runInContext(fs.readFileSync(filename, 'utf8'), context, { filename });
   } else {
     view = context.createUnifiedView({ send: (type, data) => { messages.push(type); sent.push({ type, data }); }, redraw: () => view.render(container),
-      tourSeen, rememberTour, legendOpen, rememberLegend, onSelection: ids => selections.push(Array.from(ids)) });
+      tourSeen, rememberTour, legendOpen, rememberLegend, healthOn, rememberHealth, onSelection: ids => selections.push(Array.from(ids)) });
   }
   async function settled(error) {
     await Promise.resolve();
@@ -3218,4 +3218,100 @@ test('Play that lands on the last step stops at once; steps with no visible box 
   assert.equal(web.control('Play steps').textContent, 'Play');
   assert.equal([...web.timers.values()].filter(entry => entry.delay === 2500).length, 0);
   assert.deepEqual(web.classes(), { App: 'none', Api: 'none', Store: 'none' }, 'no matching box: nothing is dimmed');
+});
+
+const healthReport = (boxes, extra = {}) => ({ version: 1, score: 90, counts: { long: 0, cycles: 0, unused: 0, imports: 0 },
+  boxes, files: {}, ...extra });
+const zeroCounts = { long: 0, cycles: 0, unused: 0, imports: 0 };
+
+test('health dots follow the score bands and carry the score as their title', async t => {
+  const web = webview({ t });
+  const model = modelFor([box('cb:good'), box('cb:warn'), box('cb:bad'), box('cb:none')]);
+  web.view.receive({ type: 'unified', model, health: healthReport({
+    good: { score: 80, counts: zeroCounts }, warn: { score: 79, counts: zeroCounts }, bad: { score: 49, counts: zeroCounts } }) });
+  await web.settled();
+  const dot = id => currentCard(web.container, id).querySelector('.unified-health-dot');
+  assert.ok(dot('cb:good').classList.contains('unified-health-good'));
+  assert.ok(dot('cb:warn').classList.contains('unified-health-warn'));
+  assert.ok(dot('cb:bad').classList.contains('unified-health-bad'));
+  assert.equal(dot('cb:good').title, 'Health 80');
+  assert.equal(dot('cb:bad').title, 'Health 49');
+  assert.equal(dot('cb:none'), undefined, 'a box the report does not know gets no dot');
+});
+
+test('the level line follows the copy, omits zero parts and says no issues when all are zero', async t => {
+  const web = webview({ t });
+  const model = modelFor([box('cb:a')]);
+  const line = () => web.container.querySelector('.unified-health-line');
+  web.view.receive({ type: 'unified', model, health: healthReport({}, { score: 72,
+    counts: { long: 3, cycles: 1, unused: 12, imports: 0 } }) });
+  await web.settled();
+  assert.equal(line().hidden, false);
+  assert.equal(line().textContent, 'Health 72 · 3 long functions · 1 package cycle · 12 possibly unused');
+  web.view.receive({ type: 'unified', model, health: healthReport({}, { score: 100, counts: zeroCounts }) });
+  await web.settled();
+  assert.equal(line().textContent, 'Health 100 · no issues found');
+});
+
+test('inside a box the level line shows that box and the Health toggle hides dots and line and is remembered', async t => {
+  const remembered = [];
+  const web = webview({ t, rememberHealth: on => remembered.push(on) });
+  const model = modelFor([box('cb:frame', ['cb:kid']), box('cb:kid', [], 'cb:frame')]);
+  web.view.receive({ type: 'unified', model, health: healthReport({
+    frame: { score: 60, counts: { ...zeroCounts, long: 2 } }, kid: { score: 40, counts: { ...zeroCounts, imports: 1 } } }) });
+  await web.settled();
+  const toggle = byText(web.container, 'Health');
+  assert.equal(toggle.getAttribute('aria-pressed'), 'true');
+  assert.equal(web.container.querySelector('.unified-health-line').textContent, 'Health 90 · no issues found');
+  currentCard(web.container, 'cb:frame').querySelector('.unified-expand').dispatch('click');
+  await web.settled();
+  assert.ok(currentCard(web.container, 'cb:kid').querySelector('.unified-health-dot'));
+  toggle.dispatch('click');
+  await web.settled();
+  assert.equal(toggle.getAttribute('aria-pressed'), 'false');
+  assert.equal(currentCard(web.container, 'cb:kid').querySelector('.unified-health-dot'), undefined);
+  assert.equal(web.container.querySelector('.unified-health-line').hidden, true);
+  assert.deepEqual(remembered, [false]);
+  toggle.dispatch('click');
+  await web.settled();
+  assert.ok(currentCard(web.container, 'cb:kid').querySelector('.unified-health-dot'));
+  assert.deepEqual(remembered, [false, true]);
+  const off = webview({ t, healthOn: false });
+  off.view.receive({ type: 'unified', model, health: healthReport({ frame: { score: 60, counts: zeroCounts } }) });
+  await off.settled();
+  assert.equal(currentCard(off.container, 'cb:frame').querySelector('.unified-health-dot'), undefined);
+  assert.equal(byText(off.container, 'Health').getAttribute('aria-pressed'), 'false');
+});
+
+test('without a health report there are no dots, no line and no toggle, and nothing throws', async t => {
+  const web = webview({ t });
+  web.view.receive({ type: 'unified', model: modelFor([box('cb:a')]), health: null });
+  await web.settled();
+  assert.equal(currentCard(web.container, 'cb:a').querySelector('.unified-health-dot'), undefined);
+  assert.equal(web.container.querySelector('.unified-health-line').hidden, true);
+  assert.equal(byText(web.container, 'Health')?.hidden ?? true, true);
+  assert.deepEqual(web.errors, []);
+  web.view.receive({ type: 'unified', model: modelFor([box('cb:a')]) });
+  await web.settled();
+  assert.equal(web.container.querySelector('.unified-health-line').hidden, true);
+});
+
+test('the inspector lists a box findings grouped by check and opens file:line', () => {
+  const opened = [];
+  const finding = (check, line, text, file = 'src/api.js') => ({ check, severity: 'warn', file, line, text });
+  const health = healthReport({ api: { score: 55, counts: { long: 1, cycles: 1, unused: 1, imports: 1 } } }, { files: {
+    'src/api.js': { score: 55, findings: [finding('H4', 1, 'os imported but unused'), finding('H1', 10, 'handle is 180 lines'),
+      finding('H3', 40, 'helper — possibly unused (no static caller found; dynamic calls are not seen)')] },
+    'src/other.js': { score: 90, findings: [finding('H2', 2, 'a imports b imports a', 'src/other.js')] } } });
+  const panel = inspector({ selected: 'cb:api', health, openCode: (file, line, side) => opened.push([file, line, side]) });
+  const headings = panel.querySelectorAll('.unified-doc-heading').map(item => item.textContent);
+  assert.deepEqual(headings.filter(text => ['Long functions', 'Package cycles', 'Possibly unused', 'Unused imports'].includes(text)),
+    ['Long functions', 'Possibly unused', 'Unused imports'], 'only this box files, in the fixed order');
+  assert.ok(panel.querySelectorAll('.unified-panel-heading').some(item => item.textContent === 'Health'));
+  assert.match(panel.text, /Health 55/);
+  assert.match(panel.text, /handle is 180 lines/);
+  byText(panel, 'src/api.js:10').dispatch('click');
+  assert.deepEqual(opened, [['src/api.js', 10, 'head']]);
+  const none = inspector({ selected: 'cb:api', health: null });
+  assert.ok(!none.querySelectorAll('.unified-panel-heading').some(item => item.textContent === 'Health'));
 });

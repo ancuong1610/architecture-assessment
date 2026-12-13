@@ -4,7 +4,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { realpath } = require('node:fs/promises');
 const { parseAnalysis, readAnalysis, readAnalysisText, unifiedFingerprints } = require('./cb-analysis.cjs');
-const { localFile, localStat } = require('./snapshot.cjs');
+const { localFile, localStat, readJson } = require('./snapshot.cjs');
 const { loadModel, MODEL_PATH } = require('./system-model.cjs');
 const { loadUnifiedIntent } = require('./unified-intent.cjs');
 const { createDocStructureLoader, attachDocStructure } = require('./doc-structure.cjs');
@@ -21,6 +21,7 @@ const { askAgent: defaultAskAgent } = require('./agent-request.cjs');
 const { buildDataJourneys } = require('./data-journey.cjs');
 const { sourceGraph } = require('./snapshot.cjs');
 const { runNativeEngine } = require('./engine/index.cjs');
+const { HEALTH_VERSION } = require('./engine/health.cjs');
 
 const ANALYSIS_PATH = '.codeboarding/analysis.json';
 const MAX_MODEL_BYTES = 8 * 1024 * 1024;
@@ -56,6 +57,20 @@ async function verifiesWorkspaceImport(root, { analysis, importPath }) {
     }
   }
   return true;
+}
+
+const HEALTH_PATH = '.architecture-assessment/health.json';
+const MAX_HEALTH_BYTES = 8 * 1024 * 1024;
+
+// The engine's health report for the working tree. Missing, unreadable or an unknown version is just "no health", never an error.
+async function loadHealth(root) {
+  try {
+    const file = await localFile(root, HEALTH_PATH);
+    const report = file && await readJson(file, MAX_HEALTH_BYTES);
+    return report && typeof report === 'object' && report.version === HEALTH_VERSION ? report : null;
+  } catch {
+    return null;
+  }
 }
 
 async function loadAnalysis(root) {
@@ -287,7 +302,9 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     }
     const documents = await documentData(model, bytes, nextSource);
     if (disposed || current !== revision) return;
-    return publish({ type: 'unified', model, imported: !!imported, ...documents,
+    const health = imported ? null : await loadHealth(root);
+    if (disposed || current !== revision) return;
+    return publish({ type: 'unified', model, imported: !!imported, health, ...documents,
       overview: unifiedOverview(model, documents.intent, documents.docStructure), structureSource: provenance(analysis.metadata),
       ...unifiedFingerprints(analysis, stored) }, current, evidence, nextSource);
   }
@@ -384,7 +401,8 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     if (updated !== selected) Object.assign(selected, updated, { needsEvidence: false });
     const { reveal } = selected;
     selected.reveal = false;
-    await publish({ type: 'unified', model, reveal, imported: !!imported, comparisonId: selected.id,
+    // Task 6 adds base and head health for comparisons.
+    await publish({ type: 'unified', model, reveal, imported: !!imported, health: null, comparisonId: selected.id,
       comparisonKind: selected.lines === undefined ? 'file' : 'git', ...documents,
       overview: unifiedOverview(model, documents.intent, documents.docStructure) }, current);
   }

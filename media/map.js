@@ -126,6 +126,7 @@ let pendingUnifiedFocus
 let showLegacyArchitecture = false
 let unifiedImport = false
 let unifiedTourSeen = remembered.unifiedTourSeen === true
+let unifiedHealthOn = remembered.unifiedHealthOn !== false
 let unifiedLegendOpen = typeof remembered.unifiedLegendOpen === 'boolean' ? remembered.unifiedLegendOpen : undefined
 const unifiedView = typeof createUnifiedView === 'function' ? createUnifiedView({
   send, redraw: () => { if (state.tab === 'architecture' || state.tab === 'overview') render() }, tourSeen: unifiedTourSeen ? true : null,
@@ -136,12 +137,14 @@ const unifiedView = typeof createUnifiedView === 'function' ? createUnifiedView(
   },
   legendOpen: unifiedLegendOpen,
   rememberLegend: open => { unifiedLegendOpen = open; persist() },
+  healthOn: unifiedHealthOn,
+  rememberHealth: on => { unifiedHealthOn = on; persist() },
   onSelection: ids => { if (!ids.length || !unifiedView.isComparing()) publishUnifiedSelection(ids) }
 }) : undefined
 
 function persist() {
   vscode.setState({ tab: state.tab, scope: state.scope, selected: state.selected,
-    selectedIds: [...state.selectedIds], lastTurnVisible: state.lastTurnVisible, unifiedTourSeen, unifiedLegendOpen })
+    selectedIds: [...state.selectedIds], lastTurnVisible: state.lastTurnVisible, unifiedTourSeen, unifiedLegendOpen, unifiedHealthOn })
 }
 
 function revealUnifiedFocus(focus) {

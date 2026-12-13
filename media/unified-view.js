@@ -649,8 +649,24 @@
     return styles;
   }
 
+  // Health marks: bands from the score, copy for the level line, and the findings of a set of files grouped by check.
+  const HEALTH_GROUPS = [['H1', 'Long functions'], ['H2', 'Package cycles'], ['H3', 'Possibly unused'], ['H4', 'Unused imports']];
+  const healthBand = score => score >= 80 ? 'good' : score >= 50 ? 'warn' : 'bad';
+  const healthBox = (health, nodeId) => {
+    const entry = health?.boxes?.[String(nodeId).replace(/^cb:/, '')];
+    return entry && Number.isFinite(entry.score) ? entry : undefined;
+  };
+  function healthLine(score, counts = {}) {
+    const part = (n, one, many) => n > 0 ? `${n} ${n === 1 ? one : many}` : '';
+    const parts = [part(counts.long, 'long function', 'long functions'), part(counts.cycles, 'package cycle', 'package cycles'),
+      part(counts.unused, 'possibly unused', 'possibly unused'), part(counts.imports, 'unused import', 'unused imports')]
+      .filter(Boolean);
+    return ['Health ' + score, ...(parts.length ? parts : ['no issues found'])].join(' · ');
+  }
+
   function createUnifiedView({ send, redraw, tourSeen = false, rememberTour = () => {}, onSelection = () => {},
-    legendOpen, rememberLegend }) {
+    legendOpen, rememberLegend, healthOn = true, rememberHealth = () => {} }) {
+    let health = null;
     let model, structureSource, scoped, status, compareStatus, activeEdge, hoveredEdge, scope, elk, cy;
     let nodes = new Map();
     let intent, intentError, intentNote, comparisonId, comparisonKind, focusBinding, boxDocumentCounts = {}, contradiction;
@@ -745,7 +761,9 @@
     }
     const contextActions = element('div', 'unified-context-actions');
     contextActions.append(legendToggle, explainBar);
-    context.append(caption, contextActions, legendBody);
+    const healthSummary = element('p', 'unified-health-line');
+    healthSummary.hidden = true;
+    context.append(caption, healthSummary, contextActions, legendBody);
     const controls = element('div', 'unified-tools');
     const compareGroup = element('div', 'unified-tool-group');
     const viewGroup = element('div', 'unified-tool-group unified-view-controls');
@@ -782,12 +800,20 @@
     referenceCount.setAttribute('aria-hidden', 'true');
     references.append(referenceCount);
     references.setAttribute('aria-label', 'References');
+    const healthToggle = button('Health', () => {
+      healthOn = !healthOn;
+      rememberHealth(healthOn);
+      cardsDirty = true;
+      refresh();
+    }, 'button unified-health-toggle');
+    healthToggle.title = 'Show or hide health dots and the health summary for this level';
+    healthToggle.hidden = true;
     modeLabel.append(menu);
     zoomButtons.append(icon('−', 'Zoom out', () => zoom(1 / 1.25)), icon('+', 'Zoom in', () => zoom(1.25)),
       icon('⤢', 'Fit', () => fit(undefined, { whole: true })));
     const tourButton = icon('?', 'Take a tour', startTour);
     compareGroup.append(compare, swap, stop);
-    viewGroup.append(modeLabel, references);
+    viewGroup.append(modeLabel, references, healthToggle);
     zoomGroup.append(zoomButtons, tourButton);
     controls.append(compareGroup, viewGroup, zoomGroup);
     toolbar.append(crumbs, structureSourceLabel, controls);
@@ -1462,6 +1488,12 @@
       title.addEventListener('dblclick', () => { if (node.canExpand && !node.expanded) toggle(node.id); });
       heading.append(title);
       if (kind) heading.append(element('span', 'unified-kind', kind));
+      const boxHealth = healthOn && !measuring ? healthBox(health, node.id) : undefined;
+      if (boxHealth) {
+        const dot = element('span', `unified-health-dot unified-health-${healthBand(boxHealth.score)}`);
+        dot.title = 'Health ' + boxHealth.score;
+        heading.append(dot);
+      }
       text.append(heading);
       if (role) {
         const line = element('span', 'unified-role', role);
@@ -1744,6 +1776,11 @@
       referenceCount.hidden = !weaker;
       referenceCount.textContent = weaker ? String(weaker) : '';
       visibleTitles = boxTitles(graph.nodes, nodes);
+      healthToggle.hidden = !health;
+      healthToggle.setAttribute('aria-pressed', String(!!healthOn));
+      const levelHealth = health && healthOn ? (scope ? healthBox(health, scope) : health) : undefined;
+      healthSummary.hidden = !(levelHealth && Number.isFinite(levelHealth.score));
+      healthSummary.textContent = healthSummary.hidden ? '' : healthLine(levelHealth.score, levelHealth.counts);
       const shownKinds = legendCounts(graph);
       viewCounts.boxes.textContent = shownKinds.boxes || 'None';
       viewCounts.arrows.textContent = shownKinds.arrows || 'None';
@@ -1762,7 +1799,7 @@
           scope, openScope, roleNames: roleLabels(),
           journeys: journeyReply(), journey: activeJourney, openJourney, closeJourney,
           edgeSelection: activeEdge, select, selectEdge, docStructure, docStructureNote,
-          runtimeBuild, overview,
+          runtimeBuild, overview, health,
           openCode: (file, line, side) => send('unified-open-code', evidencePayload(file, line, side, currentComparisonId)),
           openDocStructure: (file, line) => send('unified-open-doc-structure',
             { file, line, docStructureRevision: currentDocStructureRevision }),
@@ -2031,6 +2068,7 @@
         if (message.model.comparison && !model?.comparison) mode = 'changes';
         if (!message.model.comparison && mode === 'changes') mode = 'focused';
         model = message.model;
+        health = message.health && typeof message.health === 'object' && !model.comparison ? message.health : null;
         structureSource = typeof message.structureSource === 'string' ? message.structureSource : undefined;
         overview = message.overview ?? model.overview;
         ({ intent, intentError, intentNote, comparisonId, comparisonKind, imported } = message);
@@ -2071,6 +2109,7 @@
         applyLegend();
       } else if (message.type === 'unified-missing' || message.type === 'unified-error') {
         model = undefined;
+        health = null;
         structureSource = undefined;
         focusBinding = undefined;
         answer = undefined;
@@ -2384,7 +2423,7 @@
   function renderUnifiedInspector(panel, { model, intent, intentError, intentNote, nodes, graph, selected, edgeSelection, select,
     selectEdge, openCode, openDocument, extractClaims, runtimeBuild, docStructure, docStructureNote, openDocStructure,
     overview = model.overview, explain, scope, openScope, answer, dismissAnswer, contradiction, closeContradiction, roleNames = new Map(),
-    journeys, journey, openJourney, closeJourney }) {
+    journeys, journey, openJourney, closeJourney, health }) {
     panel.replaceChildren();
     const add = (parent, tag, cls, text) => { const el = element(tag, cls, text); parent.append(el); return el; };
     const heading = (parent, title) => add(parent, 'h3', 'unified-panel-heading', title);
@@ -2479,6 +2518,38 @@
     if (contradiction) {
       contradictionCard();
       return;
+    }
+    // What the health report found in this box (or the whole repository): score, then findings grouped by check.
+    function healthSection(node) {
+      if (!health || typeof health !== 'object') return;
+      const own = node ? healthBox(health, node.id) : health;
+      if (!own || !Number.isFinite(own.score)) return;
+      const files = new Set();
+      const collect = (item, seen = new Set()) => {
+        if (!item || seen.has(item.id)) return;
+        seen.add(item.id);
+        for (const file of item.files ?? []) files.add(file);
+        for (const child of item.children ?? []) collect(nodes.get(child), seen);
+      };
+      if (node) collect(node);
+      const findings = (node ? [...files] : Object.keys(health.files ?? {})).flatMap(file => health.files?.[file]?.findings ?? []);
+      const el = section('Health');
+      note(el, healthLine(own.score, own.counts));
+      for (const [check, title] of HEALTH_GROUPS) {
+        const all = findings.filter(item => item.check === check);
+        if (!all.length) continue;
+        const rows = all.slice(0, 100);
+        const holder = group(el, title);
+        const list = add(holder, 'ul', 'unified-doc-list');
+        if (all.length > rows.length) note(holder, `${all.length - rows.length} more not listed`);
+        capped(list, rows, (finding, host) => {
+          const item = add(host, 'li', 'unified-doc-claim');
+          if (finding.file && Number.isSafeInteger(finding.line) && finding.line >= 1) {
+            item.append(button(`${finding.file}:${finding.line}`, () => openCode(finding.file, finding.line, 'head'), 'unified-panel-location'));
+          } else add(item, 'span', 'unified-doc-meta', finding.file || 'Location unavailable');
+          note(item, String(finding.text ?? ''));
+        });
+      }
     }
     const counts = (parent, node) => note(parent, `${countOf(node.files?.length || 0, 'file')} · ${countOf(node.methods?.length || 0, 'method')}`);
     const endpoint = (parent, id, label, titles) => {
@@ -3160,6 +3231,7 @@
       }
       const summary = add(panel, 'div', 'unified-panel-summary');
       if (!scoped) connections(node);
+      healthSection(node);
       const intentSection = section('Intent · documents');
       const structure = docStructure?.byBox[node.id];
       if (!(structure?.catalog || structure?.readme || structure?.steps?.length || structure?.mentions?.length ||
@@ -3352,6 +3424,7 @@
       return;
     }
     heading(panel, 'Repository overview');
+    healthSection();
     longNote(panel, model.description || 'The analysis recorded no repository description. Analyze the repository again to refresh it.', 40);
     if (model.fromDocs && model.descriptionSource) {
       const { file, line } = model.descriptionSource;
