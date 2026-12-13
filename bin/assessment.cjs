@@ -197,11 +197,22 @@ async function runHealth(directory, options) {
   const cancel = () => controller.abort();
   process.once('SIGINT', cancel);
   process.once('SIGTERM', cancel);
+  // A map another engine wrote (CodeBoarding) is never replaced: the health is computed in a private temp folder.
+  const existing = await fs.readFile(path.join(root, '.codeboarding', 'analysis.json'), 'utf8').then(JSON.parse)
+    .catch(error => (error.code === 'ENOENT' ? null : {})); // unreadable or not JSON: treated as another engine's
+  const generator = existing?.metadata?.generator;
+  const foreign = existing !== null && !(typeof generator === 'string' && generator.startsWith('alpha-native@'));
+  const temp = foreign ? await fs.mkdtemp(path.join(require('node:os').tmpdir(), 'assessment-health-')) : undefined;
   try {
-    const { health } = await runNativeEngine(root, { signal: controller.signal });
+    const { health } = await runNativeEngine(root, { signal: controller.signal, ...(temp && { outputDir: temp }) });
+    if (foreign) {
+      process.stderr.write('Health computed in a temporary folder and not written to the repository: ' +
+        '.codeboarding/analysis.json was made by another engine (CodeBoarding) and is left as it is.\n');
+    }
     if (format === 'json') print(health);
     else process.stdout.write(healthMarkdown(health));
   } finally {
+    if (temp) await fs.rm(temp, { recursive: true, force: true });
     process.removeListener('SIGINT', cancel);
     process.removeListener('SIGTERM', cancel);
   }

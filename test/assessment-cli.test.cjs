@@ -101,3 +101,21 @@ test('cli health on Python code without Python does not claim a score', async ()
   assert.doesNotMatch(text, /null/);
   assert.match(runNoPython('structure', root), /Health not available/);
 });
+
+test('cli health never overwrites a CodeBoarding analysis.json and says where the health came from', async () => {
+  const { spawnSync } = require('node:child_process');
+  const root = await repo();
+  await fs.mkdir(path.join(root, '.codeboarding'));
+  const foreign = JSON.stringify({ metadata: { format_version: 'v1', generator: 'codeboarding@1' }, files: {}, components: [] });
+  await fs.writeFile(path.join(root, '.codeboarding', 'analysis.json'), foreign);
+  const result = spawnSync(process.execPath, [CLI, 'health', root], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^Health \d+/);
+  assert.equal(await fs.readFile(path.join(root, '.codeboarding', 'analysis.json'), 'utf8'), foreign);
+  await assert.rejects(fs.stat(path.join(root, '.architecture-assessment', 'health.json')));
+  assert.match(result.stderr, /not written.*CodeBoarding|CodeBoarding.*left as it is/i);
+  // A native or missing analysis is refreshed in place as before.
+  const fresh = await repo();
+  run('health', fresh);
+  assert.ok(await fs.stat(path.join(fresh, '.architecture-assessment', 'health.json')));
+});
