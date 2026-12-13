@@ -411,12 +411,33 @@ for file, encoded in json.load(sys.stdin):
         inspector = Inspector(tree)
         inspector.visit(tree)
         used = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)}
+        def strings(root):
+            return [item.value for item in ast.walk(root) if isinstance(item, ast.Constant) and isinstance(item.value, str)]
+
+        def is_all(target):
+            return isinstance(target, ast.Name) and target.id == "__all__"
+
+        annotations = []
         for node in ast.walk(tree):
-            if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, (ast.List, ast.Tuple)):
+            if isinstance(node, ast.arg) and node.annotation:
+                annotations.append(node.annotation)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.returns:
+                annotations.append(node.returns)
+            elif isinstance(node, ast.AnnAssign):
+                annotations.append(node.annotation)
+            if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)) and node.value is not None:
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                if any(isinstance(item, ast.Name) and item.id == "__all__" for item in targets):
-                    used.update(item.value for item in node.value.elts
-                                if isinstance(item, ast.Constant) and isinstance(item.value, str))
+                if any(is_all(item) for item in targets):
+                    used.update(strings(node.value))
+            elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and is_all(node.func.value)
+                  and node.func.attr in ("extend", "append")):
+                used.update(item for arg in node.args for item in strings(arg))
+        for annotation in annotations:
+            for text in strings(annotation):
+                try:
+                    used.update(item.id for item in ast.walk(ast.parse(text.strip(), mode="eval")) if isinstance(item, ast.Name))
+                except (SyntaxError, ValueError, RecursionError):
+                    pass
         rows.append(dict(file=file, used=sorted(used), **inspector.output))
     except (SyntaxError, ValueError, RecursionError):
         rows.append(dict(file=file, error=True))

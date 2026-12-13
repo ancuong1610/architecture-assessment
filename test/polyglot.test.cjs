@@ -397,3 +397,13 @@ test("ts: unused named, default and namespace imports are reported; type-only us
   });
   assert.deepEqual(unused.map(u => [u.file, u.name]), [["a.tsx", "B"], ["a.tsx", "ns"]]);
 });
+
+test("python: names used only in string annotations count as used", async t => {
+  const unused = await unusedOf(t, { "a.py": "from typing import TYPE_CHECKING, Optional\nif TYPE_CHECKING:\n    from m import Y, W, Z, V\n\ndef f(a: \"Y\") -> Optional[\"W[int]\"]:\n    x: \"Z\" = None\n    return x\n" });
+  assert.deepEqual(unused.map(u => u.name), ["V"]);
+});
+
+test("python: __all__ extended by +=, + and .extend counts as using the listed names", async t => {
+  const unused = await unusedOf(t, { "a.py": "from m import a, b, c, d, e\n__all__ = ['a'] + ['b']\n__all__ += ['c']\n__all__.extend(['d'])\n" });
+  assert.deepEqual(unused.map(u => u.name), ["e"]);
+});
