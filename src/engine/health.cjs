@@ -281,7 +281,10 @@ function computeHealth(facts, clusters, entries, config) {
     (c.children ?? []).forEach(visit);
   };
   (clusters ?? []).forEach(visit);
-  report.skipped = (facts.notAnalysed ?? []).filter(n => n.reason.startsWith('not analysed')).map(n => n.file).sort(byName);
+  const skipped = (facts.notAnalysed ?? []).filter(n => n.reason.startsWith('not analysed'));
+  report.skipped = skipped.map(n => n.file).sort(byName);
+  report.skippedReasons = {};
+  for (const n of skipped) report.skippedReasons[n.reason] = (report.skippedReasons[n.reason] ?? 0) + 1;
   return report;
 }
 

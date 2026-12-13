@@ -150,14 +150,30 @@ async function runStructure(directory, options) {
   }
 }
 
+const SKIP_COPY = new Map([
+  ['not analysed: Python interpreter not found', 'Python was not found — install Python 3 to include them'],
+  ['not analysed: Python parse failure', 'could not be parsed'],
+  ['not analysed: unreadable', 'could not be read'],
+  ['not analysed: not parsed', 'no analyser could read them']
+]);
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
 function healthMarkdown(report) {
   const c = report.counts;
   const findings = Object.entries(report.files).flatMap(([file, f]) => f.findings.map(x => ({ file, ...x })))
     .sort((a, b) => (a.severity === 'critical' ? 0 : 1) - (b.severity === 'critical' ? 0 : 1) ||
       (a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line));
   const lines = [`Health ${report.score} out of 100`,
-    `${c.long} long functions, ${c.cycles} circular dependencies, ${c.unused} possibly unused, ${c.imports} unused imports`];
-  if (report.skipped?.length) lines.push(`Skipped (could not be read): ${report.skipped.length} files`);
+    `${plural(c.long, 'long function', 'long functions')}, ${plural(c.cycles, 'circular dependency', 'circular dependencies')}, ` +
+    `${c.unused} possibly unused, ${plural(c.imports, 'unused import', 'unused imports')}`];
+  const reasons = Object.entries(report.skippedReasons ?? {});
+  const known = reasons.reduce((sum, [, n]) => sum + n, 0);
+  const unknown = (report.skipped?.length ?? 0) - known;
+  for (const [reason, n] of reasons.sort()) {
+    lines.push(`Not analysed: ${plural(n, 'file', 'files')} (${SKIP_COPY.get(reason) ?? 'no analyser for ' + reason.replace(/^not analysed: /, '') + ' yet'})`);
+  }
+  if (unknown > 0) lines.push(`Not analysed: ${plural(unknown, 'file', 'files')} (reason not recorded)`);
+  if (report.skipped?.length) lines.push('The score covers only the analysed files.');
   if (findings.length) lines.push('', `Top ${Math.min(20, findings.length)} of ${findings.length} findings:`);
   for (const f of findings.slice(0, 20)) lines.push(`- ${f.file}:${f.line} ${f.text}`);
   return lines.join('\n') + '\n';
