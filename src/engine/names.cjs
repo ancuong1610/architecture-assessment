@@ -2,6 +2,9 @@
 // Deterministic box names: no AI, only entries, incoming calls and directory structure.
 
 const ENTRY_PRIORITY = ['cli', 'route', 'main', 'decorator', 'export', 'api'];
+// What several entries of one kind in one file are called together.
+const ENTRY_GROUP = { cli: 'commands', route: 'routes', main: 'scripts', decorator: 'handlers', api: 'API' };
+const INDEX_FILE = /^(?:index|__init__|mod|main)$/;
 const byName = (a, b) => (a < b ? -1 : Number(a > b));
 const base = (file) => file.slice(file.lastIndexOf('/') + 1);
 const dirOf = (file) => (file.includes('/') ? file.slice(0, file.lastIndexOf('/')) : '');
@@ -111,6 +114,9 @@ function nameClusters(facts, clusters, entries) {
     return classes[0] ?? functions[0] ?? [...inFile].sort(order)[0];
   };
 
+  const hasContent = (f) => facts.shallow.has(f) || symbolsOfFile.has(f);
+  const contentFiles = allFiles.filter(hasContent);
+
   const result = new Map();
   const dirPaths = new Map();
   const nameOne = (cluster) => {
@@ -141,18 +147,51 @@ function nameClusters(facts, clusters, entries) {
     const anchors = ranked.slice(0, 3);
     const anchor = anchors[0];
 
-    const dir = commonDir(files);
-    const underDir = allFiles.filter((f) => (dir ? f.startsWith(dir + '/') : true));
-    const wholeDir = underDir.length === files.length && underDir.every((f) => fileSet.has(f));
+    // Folders are judged on files with content: a stray empty __init__.py does not change what a box holds.
+    const named = files.filter(hasContent).length ? files.filter(hasContent) : files;
+    const dir = commonDir(named);
+    const underDir = contentFiles.filter((f) => (dir ? f.startsWith(dir + '/') : true));
+    const wholeDir = underDir.length === named.length && underDir.every((f) => fileSet.has(f));
+
+    // Directories the leaf owns whole (every file under them is in it) and that together hold all its files.
+    const ownedDirs = () => {
+      const dirs = [...new Set(named.map(dirOf))].filter(Boolean);
+      const tops = dirs.filter((d) => !dirs.some((o) => o !== d && d.startsWith(o + '/'))).sort(byName);
+      if (tops.length < 2 || tops.length > 3) return null;
+      if (!named.every((f) => tops.some((d) => f.startsWith(d + '/')))) return null;
+      const owned = tops.every((d) => contentFiles.filter((f) => f.startsWith(d + '/')).every((f) => fileSet.has(f)));
+      return owned ? tops : null;
+    };
+    // A file's own name, or its folder's for an index file (index.ts, __init__.py).
+    const fileTitle = (file) => {
+      const stem = base(file).replace(/\.[^.]*$/, '');
+      const own = INDEX_FILE.test(stem) && dirOf(file) ? base(dirOf(file)) : stem;
+      return `${humanise(own)} (${base(file)})`;
+    };
 
     const leafAnchor = pickAnchor(files) ?? anchor;
+    const owned = cluster.children.length || (wholeDir && dir) ? null : ownedDirs();
+    const entryFiles = new Set(here.map((e) => e.file));
+    const entryKinds = new Set(here.map((e) => e.kind));
     let name;
     let isDir = true;
+    let pathName = null;
     if (cluster.children.length) {
       name = dir || 'Root files';
     } else if (wholeDir && dir) {
       // Exactly one directory (recursively): named by it, not by an entry or anchor.
       name = dir;
+    } else if (owned) {
+      // A few whole directories (scripts + seed data): named by them, relative to their common parent.
+      const common = commonDir(owned.map((d) => d + '/x'));
+      const rel = owned.map((d) => (common ? d.slice(common.length + 1) : d));
+      name = common ? `${common}/${rel.join(' + ')}` : rel.join(' + ');
+      pathName = name;
+    } else if (here.length && entryFiles.size === 1 && entryKinds.size === 1 && new Set(here.map((e) => e.name)).size > 1) {
+      // Several entries of one kind in one file: the file and the kind, not the first entry.
+      isDir = false;
+      const e = here[0];
+      name = `${fileTitle(e.file).replace(/ \(/, ` ${ENTRY_GROUP[e.kind] ?? 'entries'} (`)}`;
     } else if (here.length) {
       isDir = false;
       const e = here[0];
@@ -161,9 +200,13 @@ function nameClusters(facts, clusters, entries) {
       name = `${humanise(own)} entry (${base(e.file)})`;
     } else if (wholeDir || (!members.length && files.every((f) => facts.shallow.has(f)))) {
       name = dir || 'Root files';
-    } else if (leafAnchor) {
+    } else if (leafAnchor && leafAnchor.kind === 'class') {
       isDir = false;
       name = `${humanise(leafAnchor.name)} (${base(leafAnchor.file)})`;
+    } else if (leafAnchor) {
+      // A function is not a title: its file names the box.
+      isDir = false;
+      name = fileTitle(leafAnchor.file);
     } else {
       isDir = false;
       name = `${humanise(base(files[0]).replace(/\.[^.]*$/, ''))} (${base(files[0])})`;
@@ -189,7 +232,7 @@ function nameClusters(facts, clusters, entries) {
     }
     result.set(cluster.id, { name, description, keyEntities });
     // Only a name that is a real directory path can be shown relative to its parent.
-    dirPaths.set(cluster.id, isDir && dir ? dir : null);
+    dirPaths.set(cluster.id, pathName ?? (isDir && dir ? dir : null));
   };
 
   // Directory-named boxes are shown relative to the parent's directory; a box whose directory holds a sibling's
@@ -199,8 +242,10 @@ function nameClusters(facts, clusters, entries) {
     list.forEach((c, i) => {
       const dir = dirs[i];
       if (!dir) return;
-      const inner = dirs.some((other, j) => j !== i && other && other.startsWith(dir + '/'));
-      const shown = parentDir && dir.startsWith(parentDir + '/') ? dir.slice(parentDir.length + 1) : dir;
+      // A child in its parent's own directory holds what the parent's other children leave: "<dir> (other)".
+      const same = parentDir && dir === parentDir;
+      const inner = same || dirs.some((other, j) => j !== i && other && other.startsWith(dir + '/'));
+      const shown = same ? base(dir) : parentDir && dir.startsWith(parentDir + '/') ? dir.slice(parentDir.length + 1) : dir;
       result.get(c.id).name = inner ? `${shown} (other)` : shown;
     });
   };

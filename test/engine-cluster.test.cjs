@@ -135,3 +135,41 @@ test('dominant directory splits even when there are already enough units', () =>
   assert.ok(!top.some((c) => c.files.length > files.length / 3), 'no unit holds more than a third');
   assert.deepEqual(leaves(top).flatMap((l) => l.files).sort(), [...files].sort());
 });
+
+// Q11: a leaf with no code (package markers, config objects, generated types) joins its nearest sibling.
+test('Q11: code-free leaves fold into the sibling sharing most of their path; a lone child folds into its parent', () => {
+  const { foldEmptyLeaves } = require('../src/engine/cluster.cjs');
+  const leaf = (files) => ({ id: files.join(','), files, children: [] });
+  const code = new Set(['p/a/x.py', 'p/b/y.py', 'q/z.py']);
+  const hasCode = (f) => code.has(f);
+  const parent = { id: 'p', files: ['p/__init__.py', 'p/a/x.py', 'p/b/y.py'], children: [leaf(['p/__init__.py']), leaf(['p/a/x.py']), leaf(['p/b/y.py'])] };
+  const out = foldEmptyLeaves([parent, leaf(['q/z.py'])], hasCode);
+  const kids = out[0].children;
+  assert.equal(kids.length, 2);
+  assert.ok(kids.every((k) => k.files.some(hasCode)), 'no code-free leaf left');
+  assert.deepEqual(kids.flatMap((k) => k.files).sort(), ['p/__init__.py', 'p/a/x.py', 'p/b/y.py']);
+  // Parent of a single remaining child becomes a leaf.
+  const lone = foldEmptyLeaves([{ id: 'r', files: ['r/i.py', 'r/c.py'], children: [leaf(['r/i.py']), leaf(['r/c.py'])] }], (f) => f === 'r/c.py');
+  assert.equal(lone[0].children.length, 0);
+  assert.deepEqual(lone[0].files, ['r/i.py', 'r/c.py']);
+});
+
+test('Q11: clusterFiles leaves no code-free leaf when a sibling has code; shallow (unanalysed) files count as content', () => {
+  const files = ['app/a/__init__.py', ...Array.from({ length: 14 }, (_, i) => `app/a/m${i}.py`), ...Array.from({ length: 14 }, (_, i) => `app/b/n${i}.py`), 'app/c/__init__.py'];
+  const facts = makeFacts(files.filter((f) => !f.endsWith('__init__.py')), { shallow: ['go/main.go'] });
+  for (const f of files.filter((f) => f.endsWith('__init__.py'))) facts.files.set(f, { file: f });
+  const out = clusterFiles(facts, new Map());
+  const hasContent = (f) => facts.shallow.has(f) || [...facts.symbols.values()].some((s) => s.file === f);
+  for (const l of leaves(out)) assert.ok(l.files.some(hasContent), `code-free leaf: ${l.files}`);
+  assert.ok(leaves(out).some((l) => l.files.includes('go/main.go')));
+});
+
+test('Q11: a code-free file joins the sibling nearest its own level on a tie, keeping deeper folders whole', () => {
+  const { foldEmptyLeaves } = require('../src/engine/cluster.cjs');
+  const leaf = (files) => ({ id: files.join(','), files, children: [] });
+  const root = leaf(['web/app/root.tsx']);
+  const routes = leaf(['web/app/routes/a.tsx', 'web/app/routes/b.tsx', 'web/app/routes/c.tsx']);
+  const out = foldEmptyLeaves([leaf(['web/vite.config.ts']), root, routes], (f) => f !== 'web/vite.config.ts');
+  const target = out.find((c) => c.files.includes('web/vite.config.ts'));
+  assert.deepEqual(target.files, ['web/app/root.tsx', 'web/vite.config.ts']);
+});

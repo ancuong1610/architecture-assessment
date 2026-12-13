@@ -151,11 +151,11 @@ test('N1: no class in the anchor file falls back to its most-called function; br
   const calls = [['p/c.py#run', 'p/a.py#f'], ['p/c.py#run', 'p/a.py#f'], ['p/c.py#run', 'p/a.py#g'], ['p/c.py#run', 'p/b.py#h'], ['p/c.py#run', 'p/b.py#h'], ['p/c.py#run', 'p/b.py#i']];
   const facts = synth(defs, calls);
   // a.py and b.py both have breadth 2 and volume 3; a.py has more symbols (3 vs 2), so it anchors; f is its most-called function.
-  assert.equal(nameClusters(facts, [cl('x', ['p/a.py', 'p/b.py']), cl('y', ['p/c.py'])], []).get('x').name, 'F (a.py)');
+  assert.equal(nameClusters(facts, [cl('x', ['p/a.py', 'p/b.py']), cl('y', ['p/c.py'])], []).get('x').name, 'A (a.py)');
   // Equal symbol counts too: the path decides.
   const flat = synth([['p/a.py', 'f', 'function'], ['p/b.py', 'h', 'function'], ['p/c.py', 'run', 'function']],
     [['p/c.py#run', 'p/a.py#f'], ['p/c.py#run', 'p/b.py#h']]);
-  assert.equal(nameClusters(flat, [cl('x', ['p/a.py', 'p/b.py']), cl('y', ['p/c.py'])], []).get('x').name, 'F (a.py)');
+  assert.equal(nameClusters(flat, [cl('x', ['p/a.py', 'p/b.py']), cl('y', ['p/c.py'])], []).get('x').name, 'A (a.py)');
 });
 
 test('N2: a script entry is named by the module last segment, not the dotted path', () => {
@@ -252,5 +252,70 @@ test('E4: a leaf with at most 3 api entries is named after the first; a leaf ful
   const few = nameClusters(facts, [cl('x', ['lib/a.py', 'lib/b.py'], []), cl('y', ['lib/c.py'])], [api('alpha')]).get('x').name;
   assert.equal(few, 'Alpha entry (a.py)');
   const many = nameClusters(facts, [cl('x', ['lib/a.py', 'lib/b.py'], []), cl('y', ['lib/c.py'])], ['alpha', 'beta', 'gamma', 'delta'].map(api)).get('x').name;
-  assert.equal(many, 'Gamma (a.py)');
+  assert.equal(many, 'A (a.py)'); // Q10: the anchor is a function, so its file names the box.
+});
+
+// Q8: a leaf made of whole directories (scripts + seed data) is named by them, not by one of its many entries.
+test('Q8: a leaf owning 2-3 whole directories is named by them, relative to their common parent', () => {
+  const defs = [
+    ['backend/scripts/export_openapi.py', 'main', 'function'], ['backend/scripts/seed_data.py', 'main', 'function'],
+    ['backend/seed/loader.py', 'load', 'function'], ['backend/seed/data/x.py', 'rows', 'function'],
+    ['backend/src/app.py', 'create', 'function']
+  ];
+  const facts = synth(defs, [['backend/scripts/seed_data.py#main', 'backend/seed/loader.py#load']]);
+  const main = (file) => ({ id: `main:${file}`, kind: 'main', name: `backend.scripts.${file.split('/').pop().slice(0, -3)}`, file, line: 1, symbol: `${file}#main` });
+  const leaf = ['backend/scripts/export_openapi.py', 'backend/scripts/seed_data.py', 'backend/seed/data/x.py', 'backend/seed/loader.py'];
+  const names = nameClusters(facts, [cl('s', leaf), cl('a', ['backend/src/app.py'])],
+    [main('backend/scripts/export_openapi.py'), main('backend/scripts/seed_data.py')]);
+  assert.equal(names.get('s').name, 'backend/scripts + seed');
+  // Nested under a "backend" parent the name is relative to it.
+  const nested = nameClusters(facts, [cl('b', [...leaf, 'backend/src/app.py'], [cl('s', leaf), cl('a', ['backend/src/app.py'])])], []);
+  assert.equal(nested.get('s').name, 'scripts + seed');
+});
+
+test('Q8: a directory only partly in the leaf does not count as owned', () => {
+  const defs = [['tools/a.py', 'a', 'function'], ['tools/b.py', 'b', 'function'], ['lib/c.py', 'c', 'function'], ['lib/d.py', 'd', 'function']];
+  const facts = synth(defs, [['lib/d.py#d', 'tools/a.py#a']]);
+  const name = nameClusters(facts, [cl('x', ['tools/a.py', 'tools/b.py', 'lib/c.py']), cl('y', ['lib/d.py'])], []).get('x').name;
+  assert.notEqual(name, 'lib + tools');
+});
+
+// Q9: several entries in one file name the file and their kind, not the first route.
+test('Q9: several entries of one kind in one file give "<file> routes (file)"', () => {
+  const defs = [['api/app.py', 'post_persons', 'function'], ['api/app.py', 'get_catalogue', 'function'], ['api/x.py', 'x', 'function']];
+  const facts = synth(defs, []);
+  const route = (name, path) => ({ id: `route:${name}`, kind: 'route', name: path, file: 'api/app.py', line: 1, symbol: `api/app.py#${name}` });
+  const names = nameClusters(facts, [cl('r', ['api/app.py']), cl('o', ['api/x.py'])],
+    [route('post_persons', 'POST /persons'), route('get_catalogue', 'GET /catalogue')]);
+  assert.equal(names.get('r').name, 'App routes (app.py)');
+});
+
+// Q10: a function is not a title; the anchor function's file names the box. Classes still name it.
+test('Q10: a leaf anchored on a function is named by its file, an index file by its folder', () => {
+  const defs = [['web/app/i18n.ts', 'useT', 'function'], ['web/app/i18n.ts', 'format', 'function'], ['web/app/x.ts', 'x', 'function'],
+    ['web/pkg/index.ts', 'createClient', 'function'], ['web/pkg/y.ts', 'y', 'function'], ['web/caller.ts', 'run', 'function']];
+  const facts = synth(defs, [['web/caller.ts#run', 'web/app/i18n.ts#useT'], ['web/caller.ts#run', 'web/pkg/index.ts#createClient']]);
+  const names = nameClusters(facts, [cl('i', ['web/app/i18n.ts', 'web/app/x.ts', 'web/pkg/y.ts']), cl('p', ['web/pkg/index.ts', 'web/caller.ts'])], []);
+  assert.equal(names.get('i').name, 'I18n (i18n.ts)');
+  assert.equal(names.get('p').name, 'Pkg (index.ts)');
+});
+
+test('Q8: a stray code-free file (empty __init__.py) does not stop a leaf being named by its directory', () => {
+  const defs = [['backend/scripts/a.py', 'main', 'function'], ['backend/scripts/b.py', 'run', 'function'], ['backend/src/app.py', 'create', 'function']];
+  const facts = synth(defs, [['backend/scripts/a.py#main', 'backend/scripts/b.py#run']]);
+  facts.files.set('backend/src/__init__.py', {});
+  const names = nameClusters(facts, [cl('s', ['backend/scripts/a.py', 'backend/scripts/b.py', 'backend/src/__init__.py']), cl('a', ['backend/src/app.py'])], []);
+  assert.equal(names.get('s').name, 'backend/scripts');
+});
+
+test('Q12: a child whose directory equals its parent\'s is the "(other)" remainder, never a copy of the parent name', () => {
+  const defs = [['web/app/a.ts', 'a', 'function'], ['web/app/routes/b.ts', 'b', 'function'], ['web/app/lib/x.ts', 'x', 'function'], ['web/app/lib/y.ts', 'y', 'function']];
+  const facts = synth(defs, [['web/app/a.ts#a', 'web/app/lib/x.ts#x']]);
+  facts.files.set('web/vite.config.ts', {});
+  const rest = cl('r', ['web/app/a.ts', 'web/app/routes/b.ts'], [cl('r1', ['web/app/a.ts']), cl('r2', ['web/app/routes/b.ts'])]);
+  const parent = cl('p', ['web/vite.config.ts', 'web/app/a.ts', 'web/app/routes/b.ts', 'web/app/lib/x.ts', 'web/app/lib/y.ts'],
+    [cl('l', ['web/app/lib/x.ts', 'web/app/lib/y.ts']), rest]);
+  const names = nameClusters(facts, [parent], []);
+  assert.notEqual(names.get('r').name, names.get('p').name);
+  assert.equal(names.get('r').name, 'app (other)');
 });
