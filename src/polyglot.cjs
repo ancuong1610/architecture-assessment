@@ -438,7 +438,10 @@ for file, encoded in json.load(sys.stdin):
                     used.update(item.id for item in ast.walk(ast.parse(annotation_text.strip(), mode="eval")) if isinstance(item, ast.Name))
                 except (SyntaxError, ValueError, RecursionError):
                     pass
-        rows.append(dict(file=file, used=sorted(used), **inspector.output))
+        attrs = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+        decorated = sorted({min([node.lineno] + [item.lineno for item in node.decorator_list]) for node in ast.walk(tree)
+                            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.decorator_list})
+        rows.append(dict(file=file, used=sorted(used), attrs=sorted(attrs), decorated=decorated, **inspector.output))
     except (SyntaxError, ValueError, RecursionError):
         rows.append(dict(file=file, error=True))
     except OverflowError:
@@ -1327,6 +1330,7 @@ function scriptReferences(file, text) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const names = new Set();
   let defaultExport = null;
+  const decorated = [];
   const declares = (parent, node) => parent.name === node && (ts.isFunctionDeclaration(parent) || ts.isClassDeclaration(parent) ||
     ts.isVariableDeclaration(parent) || ts.isMethodDeclaration(parent) || ts.isPropertyDeclaration(parent) || ts.isParameter(parent));
   const walk = node => {
@@ -1334,12 +1338,14 @@ function scriptReferences(file, text) {
     if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name &&
       node.modifiers?.some(m => m.kind === ts.SyntaxKind.DefaultKeyword)) defaultExport = node.name.text;
     if (ts.isExportAssignment(node) && !node.isExportEquals && ts.isIdentifier(node.expression)) defaultExport = node.expression.text;
-    if (ts.isIdentifier(node) && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) &&
-      !declares(node.parent, node)) names.add(node.text);
+    if (ts.ts_decorated?.(node) ?? (ts.canHaveDecorators?.(node) && ts.getDecorators(node)?.length)) {
+      decorated.push(source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1);
+    }
+    if (ts.isIdentifier(node) && !declares(node.parent, node)) names.add(node.text); // property-access names count too
     ts.forEachChild(node, walk);
   };
   walk(source);
-  return { names: [...names].sort(), defaultExport };
+  return { names: [...names].sort(), defaultExport, decorated };
 }
 
 function normalizeRoute(route) {
@@ -1568,7 +1574,7 @@ async function augment(directory, input, pythonOptions = {}) {
       const module = ".".repeat(entry.level ?? 0) + (entry.module ?? "");
       unusedImports.push({ file: fact.file, line: entry.line, name: entry.alias, module });
     }
-    references.push({ file: fact.file, names: [...fact.used].sort() });
+    references.push({ file: fact.file, names: [...new Set([...fact.used, ...(fact.attrs ?? [])])].sort(), decorated: fact.decorated ?? [] });
     for (const entry of fact.imports) {
       if (entry.name && entry.name !== "*") importedNames.push({ file: fact.file, line: entry.line, name: entry.name });
     }
@@ -1582,7 +1588,7 @@ async function augment(directory, input, pythonOptions = {}) {
     unusedImports.push(...unusedScriptImports(node.file, text.toString("utf8")));
     importedNames.push(...scriptImportedNames(node.file, text.toString("utf8")));
     const refs = scriptReferences(node.file, text.toString("utf8"));
-    references.push({ file: node.file, names: refs.names });
+    references.push({ file: node.file, names: refs.names, decorated: refs.decorated });
     if (refs.defaultExport) defaultExports.push({ file: node.file, name: refs.defaultExport });
   }
   graph.references = references;

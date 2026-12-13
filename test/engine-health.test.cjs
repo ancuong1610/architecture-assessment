@@ -274,3 +274,26 @@ test('H3: a barrel re-export (`export { X } from`, `export *`) counts as an impo
   assert.ok(!flagged.includes('lib/a.ts:named') && !flagged.includes('lib/b.ts:viaStar'), flagged.join(','));
   assert.ok(flagged.includes('lib/a.ts:other'), flagged.join(','));
 });
+
+test('H3 round 3 rule 1: a decorated function or method is never flagged (FastAPI handlers, fixtures)', async () => {
+  const flagged = await realHealth({
+    'api/routes.py': 'from fastapi import APIRouter\nrouter = APIRouter()\n\n@router.get("/p")\ndef list_persons():\n    return []\n\ndef plain_unused():\n    return 1\n',
+    'api/main.py': 'from api.routes import router\n\nprint(router)\n',
+    'svc/core.py': 'import functools\n\nclass Svc:\n    @functools.cache\n    def cached(self):\n        return 1\n\n    def bare(self):\n        return 2\n',
+    'svc/use.py': 'from svc.core import Svc\n\nSvc()\n'
+  });
+  assert.ok(!flagged.includes('api/routes.py:list_persons') && !flagged.includes('svc/core.py:Svc.cached'), flagged.join(','));
+  assert.ok(flagged.includes('api/routes.py:plain_unused') && flagged.includes('svc/core.py:Svc.bare'), flagged.join(','));
+});
+
+test('H3 round 3 rule 2: a name used as attribute or property anywhere in analysed code is not flagged', async () => {
+  const flagged = await realHealth({
+    'repo/ports.py': 'class Repo:\n    def get_ancestors(self):\n        return []\n\n    def never_called(self):\n        return 1\n',
+    'repo/use.py': 'from repo.ports import Repo as _R\n\ndef go(repo):\n    return repo.get_ancestors()\n',
+    'web/api.ts': 'export function loadAll() { return 1; }\nexport function lonely() { return 2; }\n',
+    'web/use.ts': 'import "./api";\nimport { make } from "./make";\nexport const x = make().loadAll();\n',
+    'web/make.ts': 'export const make = () => ({} as any);\n'
+  });
+  assert.ok(!flagged.includes('repo/ports.py:Repo.get_ancestors') && !flagged.includes('web/api.ts:loadAll'), flagged.join(','));
+  assert.ok(flagged.includes('repo/ports.py:Repo.never_called') && flagged.includes('web/api.ts:lonely'), flagged.join(','));
+});
