@@ -86,6 +86,7 @@ Checks, run on the engine's facts after clustering:
 - Box nesting already continues while a box holds more than `leafMax` (12) files; add a hard cap of 7 box levels.
 - Below a leaf box, two more levels: **files** (each file a box, arrows = calls between them) and inside a file **classes and top-level functions** (arrows = calls). Repository level (1) + up to 7 box levels + file + symbol = 10.
 - File and symbol levels are built on demand in the view from data already in `analysis.json` (`file_methods`, edges), not written as extra components, so the v1 file does not grow.
+- **File and symbol levels are drawn as call flows (Archify style), not as a box grid** (owner, 2026-12-13): nodes laid out left to right in call order from the level's entry points (entries from `flows.json` inside that leaf, else the most-called symbols), each arrow labelled with what is called, steps numbered. Calls that leave the leaf end in a small stub node naming the target box. A node opens the existing inspector with file:line and its health findings. Cycles are drawn once with a back-arrow; nodes not reachable from an entry are listed under the flow, not drawn.
 - Each level stays readable: at most 12 boxes shown, the rest grouped as "N more" with a list in the inspector (never "+N" in a box title).
 - Verification includes one public repo of 2,000–5,000 code files to show box nesting deeper than 3 and to measure time.
 
