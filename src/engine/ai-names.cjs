@@ -95,7 +95,10 @@ async function writeNamingRequest(root, request) {
   await writeBranchArtifact(root, path.posix.join(NAMING_DIR, request.key + '.request.json'), request);
 }
 const readNamingRequest = (root, key) => KEY.test(key ?? '') ? readBranchArtifact(root, path.posix.join(NAMING_DIR, key + '.request.json')) : undefined;
-const writeBoxNames = (root, key, value) => writeBranchArtifact(root, path.posix.join(NAMING_DIR, key + '.json'), value);
+async function writeBoxNames(root, key, value) {
+  if (!KEY.test(key ?? '')) throw new Error('Invalid naming key.');
+  await writeBranchArtifact(root, path.posix.join(NAMING_DIR, key + '.json'), value);
+}
 const readBoxNames = (root, key) => KEY.test(key ?? '') ? readBranchArtifact(root, path.posix.join(NAMING_DIR, key + '.json')) : undefined;
 
 const slug = text => String(text).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'agent';

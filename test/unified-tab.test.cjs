@@ -1065,3 +1065,11 @@ test('provenance appends the AI naming mark only when names came from AI', () =>
   assert.equal(provenance({ generator: 'alpha-native@0.13.0', naming: 'ai:claude' }), 'Alpha native 0.13.0 · names by AI');
   assert.equal(provenance({ generator: 'codeboarding' }), 'CodeBoarding');
 });
+
+test('compare messages name the Analyze Structure command, not the old CodeBoarding wording', () => {
+  const source = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'src', 'unified-tab.cjs'), 'utf8');
+  assert.ok(source.includes("'Run Analyze Structure first.'"));
+  assert.ok(source.includes("'Trust this workspace before analyzing structure.'"));
+  assert.ok(!source.includes('Run Analyze with CodeBoarding engine first.'));
+  assert.ok(!source.includes('before running CodeBoarding analysis'));
+});

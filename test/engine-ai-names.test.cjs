@@ -174,3 +174,7 @@ test('the consent modal names the destination that receives the request: the con
   assert.match(fallback.calls.warnings[0].message, /^Name boxes with Codex\?/);
   assert.match(fallback.calls.warnings[1].message, /^Name boxes with Claude\?/);
 });
+
+test('writeBoxNames rejects a malformed key', async () => {
+  await assert.rejects(writeBoxNames('/x', '../evil', { names: [] }), /Invalid naming key/);
+});

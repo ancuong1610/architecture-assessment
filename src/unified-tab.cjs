@@ -447,14 +447,14 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
         const folder = path.dirname(analysisFile);
         const base = comparison?.inputs.head ?? imported ?? source ?? { root, label: ANALYSIS_PATH,
           analysis: await loadAnalysis(root), model: await loadModel(root) };
-        if (!base.analysis) throw new Error('Run Analyze with CodeBoarding engine first.');
+        if (!base.analysis) throw new Error('Run Analyze Structure first.');
         const relative = path.relative(root, analysisFile);
         const inside = relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
         const head = { root: path.basename(folder) === '.codeboarding' ? path.dirname(folder) : inside ? root : undefined,
           label: inside ? relative : analysisFile, importPath: analysisFile, analysis: await readAnalysis(analysisFile), model: base.model };
         sides = { base, head };
       } else {
-        if (vscode.workspace.isTrusted === false) throw new Error('Trust this workspace before running CodeBoarding analysis.');
+        if (vscode.workspace.isTrusted === false) throw new Error('Trust this workspace before analyzing structure.');
         const branches = await listBranches(root);
         if (!active()) return;
         const branch = await vscode.window.showQuickPick(branches.map(item => ({
