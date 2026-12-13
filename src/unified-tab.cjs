@@ -66,12 +66,27 @@ async function verifiesWorkspaceImport(root, { analysis, importPath }) {
 const HEALTH_PATH = '.architecture-assessment/health.json';
 const MAX_HEALTH_BYTES = 8 * 1024 * 1024;
 
-// The engine's health report for the working tree. Missing, unreadable or an unknown version is just "no health", never an error.
+const isNativeAnalysis = analysis => typeof analysis?.metadata?.generator === 'string' && analysis.metadata.generator.startsWith('alpha-native@');
+const plainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+const scoreOrNull = value => value === null || Number.isFinite(value);
+
+// The shape the view reads: a score (or null), count, box and file maps, findings as arrays, skipped as a list.
+function healthShapeOk(report) {
+  if (!plainObject(report) || report.version !== HEALTH_VERSION || !scoreOrNull(report.score) || !plainObject(report.counts) ||
+      !plainObject(report.boxes) || !plainObject(report.files)) return false;
+  if (report.skipped !== undefined && !Array.isArray(report.skipped)) return false;
+  if (report.skippedReasons !== undefined && !plainObject(report.skippedReasons)) return false;
+  return Object.values(report.boxes).every(box => plainObject(box) && scoreOrNull(box.score)) &&
+    Object.values(report.files).every(file => plainObject(file) && Number.isFinite(file.score) && Array.isArray(file.findings));
+}
+
+// The engine's health report for the working tree. Missing, unreadable, an unknown version or a wrong shape is just
+// "no health", never an error.
 async function loadHealth(root) {
   try {
     const file = await localFile(root, HEALTH_PATH);
     const report = file && await readJson(file, MAX_HEALTH_BYTES);
-    return report && typeof report === 'object' && report.version === HEALTH_VERSION ? report : null;
+    return healthShapeOk(report) ? report : null;
   } catch {
     return null;
   }
@@ -361,10 +376,11 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     }
     const documents = await documentData(model, bytes, nextSource);
     if (disposed || current !== revision) return;
-    const health = imported ? null : await loadHealth(root);
+    // Only the native engine writes health.json and flows.json beside its own analysis; any other structure gets
+    // neither, so an old native report never shows as the health of a CodeBoarding map.
+    const native = isNativeAnalysis(analysis);
+    const health = imported || !native ? null : await loadHealth(root);
     if (disposed || current !== revision) return;
-    // Only the native engine writes flows.json beside its own analysis; any other structure gets no flow levels.
-    const native = typeof analysis.metadata?.generator === 'string' && analysis.metadata.generator.startsWith('alpha-native@');
     const loaded = imported || !native ? null : await loadFlows(root);
     if (disposed || current !== revision) return;
     const callGraph = loaded ? callGraphOf(analysis, loaded.calls) : null;
@@ -416,9 +432,14 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
 
   function updateText(update) {
     if (!update) return undefined;
-    if (update.rebuilt) return update.reason === 'many files changed' ? 'Map rebuilt: many files changed' : 'Map rebuilt: engine updated';
+    if (update.rebuilt) {
+      return update.reason === 'many files changed' ? 'Map rebuilt: many files changed' :
+        update.reason === 'no previous map' ? 'Map built' : 'Map rebuilt: engine updated';
+    }
     const count = ['added', 'changed', 'deleted'].reduce((sum, key) => sum + (update[key]?.length ?? 0), 0);
-    return `Updated ${count} files · ${update.kept ?? 0} boxes kept`;
+    if (!count) return undefined; // nothing changed: no status
+    const kept = update.kept ?? 0;
+    return `Updated ${count} ${count === 1 ? 'file' : 'files'} · ${kept} ${kept === 1 ? 'box' : 'boxes'} kept`;
   }
 
   function scheduleUpdate() {
@@ -532,7 +553,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
   // Health of both sides for a Git comparison; a working-tree head reads the live report. Anything else has none.
   async function comparisonHealth({ base, head, lines }) {
     if (lines === undefined) return null;
-    const report = async side => side.health !== undefined ? side.health : side.commit ? null : loadHealth(root);
+    const report = async side => side.health !== undefined ? side.health : side.commit || !isNativeAnalysis(side.analysis) ? null : loadHealth(root);
     return { base: (await report(base)) ?? null, head: (await report(head)) ?? null };
   }
 

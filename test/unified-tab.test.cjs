@@ -1078,7 +1078,7 @@ test('the working-tree map carries health.json and sends null when it is missing
   const healthPath = '.architecture-assessment/health.json';
   const report = { version: 1, score: 88, counts: { long: 1, cycles: 0, unused: 0, imports: 0 }, boxes: {}, files: {} };
   const { tab, write, messages, root } = await fixture(t);
-  await write(analysisPath, analysis);
+  await write(analysisPath, nativeAnalysis);
   await tab.receive({ type: 'unified-ready' });
   assert.equal(messages.at(-1).health, null, 'no file');
   await write(healthPath, report);
@@ -1094,6 +1094,29 @@ test('the working-tree map carries health.json and sends null when it is missing
   await fs.symlink(path.join(root, analysisPath), path.join(root, healthPath));
   await tab.reload();
   assert.equal(messages.at(-1).health, null, 'a symlink is not read');
+});
+
+test('health.json is shown only beside a native map, and only when its shape is right', async t => {
+  const healthPath = '.architecture-assessment/health.json';
+  const report = { version: 1, score: 88, counts: { long: 1, cycles: 0, unused: 0, imports: 0 }, boxes: {}, files: {} };
+  const { tab, write, messages } = await fixture(t);
+  await write(healthPath, report);
+  await write(analysisPath, analysis);
+  await tab.receive({ type: 'unified-ready' });
+  assert.equal(messages.at(-1).health, null, 'a CodeBoarding map gets no health');
+  await write(analysisPath, nativeAnalysis);
+  await tab.reload();
+  assert.deepEqual(messages.at(-1).health, report);
+  for (const bad of [{ ...report, files: { 'a.py': { score: 90, findings: 'x' } } }, { ...report, boxes: [] },
+    { ...report, score: 'high' }, { ...report, counts: null }, { ...report, skipped: 'a.py' },
+    { ...report, boxes: { a: { score: '9' } } }]) {
+    await write(healthPath, bad);
+    await tab.reload();
+    assert.equal(messages.at(-1).health, null, JSON.stringify(bad));
+  }
+  await write(healthPath, { ...report, score: null, skipped: ['a.py'], skippedReasons: { x: 1 }, boxes: { a: { score: null, counts: report.counts } } });
+  await tab.reload();
+  assert.equal(messages.at(-1).health.score, null, 'a null score is a valid report');
 });
 
 const sideReport = score => ({ version: 1, score, counts: { long: 0, cycles: 0, unused: 0, imports: 0 }, boxes: {}, files: {} });
@@ -1113,12 +1136,15 @@ test('a Git comparison sends the health of each side, and a side without a repor
 
 test('working-tree head uses the live health.json', async t => {
   const { tab, ready, write, messages } = await fixture(t);
-  const parsed = parseAnalysis(analysis);
+  const parsed = parseAnalysis(nativeAnalysis);
   await write('.architecture-assessment/health.json', sideReport(64));
   await ready();
   await tab.showComparison({ base: { label: 'Base', commit: 'a'.repeat(40), analysis: parsed, health: sideReport(80) },
     head: { label: 'Working tree', analysis: parsed }, lines: new Map() });
   assert.deepEqual(messages.at(-1).health, { base: sideReport(80), head: sideReport(64) });
+  await tab.showComparison({ base: { label: 'Base', commit: 'a'.repeat(40), analysis: parsed, health: sideReport(80) },
+    head: { label: 'Working tree', analysis: parseAnalysis(analysis) }, lines: new Map() });
+  assert.deepEqual(messages.at(-1).health, { base: sideReport(80), head: null }, 'a CodeBoarding working tree has no live health');
 });
 
 // Update on save: timers are faked; real file reads between steps are awaited with setImmediate.
@@ -1159,6 +1185,18 @@ test('save runs one update 2 s after the last save', async t => {
   assert.equal(messages.find(m => m.type === 'unified-update-status').text, 'Updated 2 files · 4 boxes kept');
 });
 
+test('the update status counts real changes in the singular, and says nothing when nothing changed', async t => {
+  const updates = [{ rebuilt: false, added: [], changed: ['a'], deleted: [], kept: 4 }, { rebuilt: false, added: [], changed: [], deleted: [], kept: 4 }];
+  const { tab, messages, calls } = await saveFixture(t, n => ({ update: updates[n - 1] }));
+  for (const index of [0, 1]) {
+    tab.sourceChanged('src/a.js');
+    t.mock.timers.tick(2000);
+    await settle(() => calls.length > index);
+    for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.deepEqual(messages.filter(m => m.type === 'unified-update-status').map(m => m.text), ['Updated 1 file · 4 boxes kept']);
+});
+
 test('burst of saves runs once', async t => {
   const { tab, calls } = await saveFixture(t);
   for (let i = 0; i < 50; i++) tab.sourceChanged(`src/f${i}.js`);
@@ -1170,9 +1208,9 @@ test('burst of saves runs once', async t => {
 });
 
 test('update status names a rebuild', async t => {
-  const reasons = ['many files changed', 'engine updated'];
+  const reasons = ['many files changed', 'engine updated', 'no previous map'];
   const { tab, messages, calls } = await saveFixture(t, n => ({ update: { rebuilt: true, reason: reasons[n - 1] } }));
-  for (const [index, text] of ['Map rebuilt: many files changed', 'Map rebuilt: engine updated'].entries()) {
+  for (const [index, text] of ['Map rebuilt: many files changed', 'Map rebuilt: engine updated', 'Map built'].entries()) {
     tab.sourceChanged('src/a.js');
     t.mock.timers.tick(2000);
     await settle(() => calls.length > index);
