@@ -115,6 +115,9 @@ function nameClusters(facts, clusters, entries) {
     let name;
     if (cluster.children.length) {
       name = dir || 'Root files';
+    } else if (wholeDir && dir) {
+      // Exactly one directory (recursively): named by it, not by an entry or anchor.
+      name = dir;
     } else if (here.length) {
       const e = here[0];
       // A script entry is named by its module's last segment, not by the dotted path.

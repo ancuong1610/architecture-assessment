@@ -162,3 +162,11 @@ test('N2: a script entry is named by the module last segment, not the dotted pat
   const clusters = [cl('a', ['backend/scripts/export_openapi.py', 'backend/b.py']), cl('b', ['backend/app.py'])];
   assert.equal(nameClusters(facts, clusters, entries).get('a').name, 'Export openapi entry (export_openapi.py)');
 });
+
+test('N3: a leaf holding exactly one directory is named by it, not by an entry or anchor', () => {
+  const defs = [['backend/scripts/export_openapi.py', 'export', 'function'], ['backend/app.py', 'app', 'function']];
+  const facts = synth(defs, []);
+  const entries = [{ id: 'main:backend/scripts/export_openapi.py:3', kind: 'main', name: 'backend.scripts.export_openapi', file: 'backend/scripts/export_openapi.py', line: 3, symbol: null }];
+  const names = nameClusters(facts, [cl('s', ['backend/scripts/export_openapi.py']), cl('t', ['backend/app.py'])], entries);
+  assert.equal(names.get('s').name, 'backend/scripts');
+});
