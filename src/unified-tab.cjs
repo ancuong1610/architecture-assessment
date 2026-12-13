@@ -20,7 +20,7 @@ const { explainLevel, levelFacts, levelKey, writeExplainRequest, readExplanation
 const { askAgent: defaultAskAgent } = require('./agent-request.cjs');
 const { buildDataJourneys } = require('./data-journey.cjs');
 const { sourceGraph } = require('./snapshot.cjs');
-const { runNativeEngine } = require('./engine/index.cjs');
+const { runNativeEngineInWorker } = require('./engine/worker-run.cjs');
 const { HEALTH_VERSION } = require('./engine/health.cjs');
 
 const ANALYSIS_PATH = '.codeboarding/analysis.json';
@@ -204,7 +204,7 @@ const engineNames = { claude: 'Claude', codex: 'Codex' };
 const digest = value => createHash('sha256').update(JSON.stringify(value) ?? '').digest('hex').slice(0, 16);
 
 function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOptions, initialComparison, globalState, workspaceState, runEngine,
-  storageDirectory, askAgent = defaultAskAgent, runNative = runNativeEngine, isVisible = () => true,
+  storageDirectory, askAgent = defaultAskAgent, runNative = runNativeEngineInWorker, isVisible = () => true,
   isBusy = () => false, log = message => console.error(message) }) {
   let ready = false;
   let disposed = false;

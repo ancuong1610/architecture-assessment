@@ -1432,3 +1432,9 @@ test('the working-tree map carries flows.json and the call graph, and sends null
   assert.equal(messages.at(-1).flows, null, 'not a native analysis');
   assert.equal(messages.at(-1).callGraph, null);
 });
+
+test('by default the tab runs the engine (first map and update on save) in a worker thread', () => {
+  const source = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'src', 'unified-tab.cjs'), 'utf8');
+  assert.match(source, /runNative = runNativeEngineInWorker\b/);
+  assert.match(source, /require\('\.\/engine\/worker-run\.cjs'\)/);
+});
