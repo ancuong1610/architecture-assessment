@@ -215,3 +215,45 @@ test('naming hook receives key entities, entry names and relation labels; an AI 
   assert.ok(levels[0].some(c => c.relations.length >= 1 && c.relations.every(r => r.label && r.to)));
   assert.equal(analysis.metadata.naming, 'ai:claude');
 });
+
+test('speed guard: 600 Python + 100 TS files with cross-calls finish under 20 s', async () => {
+  const root = await temp();
+  try {
+    const files = {};
+    const PY = 600, TS = 100, FUNCS = 5;
+    for (let i = 0; i < PY; i += 1) {
+      const pkg = `pkg/group_${Math.floor(i / 20)}`;
+      const next = (i + 1) % PY;
+      const other = (i * 7 + 3) % PY;
+      const imp = m => `from pkg.group_${Math.floor(m / 20)} import mod_${m}`;
+      let src = `${imp(next)}\n${imp(other)}\n\n`;
+      for (let f = 0; f < FUNCS; f += 1) {
+        const callee = f + 1 < FUNCS ? `fn_${f + 1}(x)` : `mod_${next}.fn_0(x)`;
+        src += `def fn_${f}(x):\n    y = ${callee}\n    return mod_${other}.fn_${f}(y)\n\n`;
+      }
+      files[`${pkg}/mod_${i}.py`] = src;
+      if (i % 20 === 0) files[`${pkg}/__init__.py`] = '';
+    }
+    files['pkg/__init__.py'] = '';
+    files['pkg/main.py'] = 'from pkg.group_0 import mod_0\n\ndef main():\n    return mod_0.fn_0(1)\n\nif __name__ == "__main__":\n    main()\n';
+    files['package.json'] = JSON.stringify({ name: 'synthetic', version: '1.0.0' });
+    for (let i = 0; i < TS; i += 1) {
+      const next = (i + 1) % TS;
+      let src = `import * as next from './mod_${next}';\n\n`;
+      for (let f = 0; f < FUNCS; f += 1) {
+        const callee = f + 1 < FUNCS ? `fn${f + 1}(x)` : `next.fn0(x)`;
+        src += `export function fn${f}(x: number): number {\n  const y = ${callee};\n  return y + ${f};\n}\n\n`;
+      }
+      files[`web/src/mod_${i}.ts`] = src;
+    }
+    await put(root, files);
+    const started = Date.now();
+    const { stats } = await runNativeEngine(root);
+    const ms = Date.now() - started;
+    assert.ok(stats.files >= 700, `analysed ${stats.files} files`);
+    assert.ok(stats.boxes >= 2 && stats.edges >= 100, `boxes ${stats.boxes}, edges ${stats.edges}`);
+    assert.ok(ms < 20000, `engine took ${ms} ms (budget 20000)`);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
