@@ -137,6 +137,9 @@ class Inspector(ast.NodeVisitor):
     def __init__(self, tree):
         self.owner = ""
         self.in_class = False
+        self.method_class = None
+        self.param_types = {}
+        self.class_rows = {}
         self.ids = set()
         self.remaining = 15000
         self.output = {key: [] for key in ("symbols", "imports", "calls", "assignments", "registrations", "routes", "bindings", "models", "aliases", "classes")}
@@ -179,7 +182,8 @@ class Inspector(ast.NodeVisitor):
                     signature=None if kind == "class" else signature(node),
                     parameters=None if kind == "class" else parameter_text(node),
                     paramList=None if kind == "class" else parameters(node),
-                    returns=None if kind == "class" or node.returns is None else text(node.returns))
+                    returns=None if kind == "class" or node.returns is None else text(node.returns),
+                    overload=any(tail(item) == "overload" for item in node.decorator_list))
         if kind == "class":
             fields = []
             for item in node.body:
@@ -190,7 +194,11 @@ class Inspector(ast.NodeVisitor):
             bases = [dotted(base) or text(base, 80) or "" for base in node.bases][:8]
             decorators = [tail(item) for item in node.decorator_list][:4]
             self.record("classes", node, key=key, label=label, bases=bases,
-                        methods=[item.name for item in node.body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))][:80])
+                        methods=[item.name for item in node.body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))][:80],
+                        attrs={})
+            self.class_rows[key] = self.output["classes"][-1]
+            for field in fields:
+                self.class_rows[key]["attrs"][field["name"]] = dict(type=field["type"], declared=True)
             if fields or any(base.split(".")[-1].split("[")[0] == "BaseModel" for base in bases) or "dataclass" in decorators:
                 self.record("models", node, key=key, label=label, bases=bases, decorators=decorators,
                             fields=fields[:40], more=max(0, len(fields) - 40))
@@ -223,6 +231,9 @@ class Inspector(ast.NodeVisitor):
             if item is not None:
                 self.visit(item)
         previous_owner, previous_class = self.owner, self.in_class
+        previous_method, previous_params = self.method_class, self.param_types
+        self.method_class = previous_owner if kind != "class" and previous_class else None
+        self.param_types = {} if kind == "class" else {row["name"]: row["type"] for row in parameters(node) if row["type"]}
         self.owner, self.in_class = key, kind == "class"
         if kind != "class":
             args = node.args
@@ -232,6 +243,7 @@ class Inspector(ast.NodeVisitor):
         for item in node.body:
             self.visit(item)
         self.owner, self.in_class = previous_owner, previous_class
+        self.method_class, self.param_types = previous_method, previous_params
 
     def visit_Import(self, node):
         for name in node.names:
@@ -249,7 +261,30 @@ class Inspector(ast.NodeVisitor):
                 self.record("imports", node, module=node.module or "", alias="*",
                             level=node.level, name=None, alias_explicit=True)
 
-    def assignment(self, target, value, node):
+    def attribute(self, target, value, annotation):
+        # self.a = Ctx(...) / self.a = typed_param / self.a: Ctx = ... inside a method: remember the type.
+        row = self.class_rows.get(self.method_class)
+        if row is None or not (isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and target.value.id == "self"):
+            return
+        found = None
+        if annotation is not None:
+            found = dict(type=text(annotation), declared=True)
+        elif isinstance(value, ast.Call) and dotted(value.func):
+            found = dict(factory=dotted(value.func))
+        elif isinstance(value, ast.Name) and value.id in self.param_types:
+            found = dict(type=self.param_types[value.id])
+        attrs = row["attrs"]
+        if isinstance(attrs.get(target.attr), dict) and attrs[target.attr].get("declared"):
+            return  # an explicit annotation outranks inferred assignments
+        if found is not None and found.get("declared"):
+            attrs[target.attr] = found
+        elif target.attr in attrs and attrs[target.attr] != found:
+            attrs[target.attr] = None  # conflicting evidence: never guess
+        elif target.attr not in attrs and len(attrs) < 60:
+            attrs[target.attr] = found
+
+    def assignment(self, target, value, node, annotation=None):
+        self.attribute(target, value, annotation)
         if not isinstance(target, ast.Name):
             return
         if not self.owner and isinstance(value, ast.Subscript) and tail(value.value) == "Annotated":
@@ -262,7 +297,11 @@ class Inspector(ast.NodeVisitor):
         if isinstance(value, ast.Call):
             factory = dotted(value.func)
             if factory:
-                self.record("assignments", node, name=target.id, factory=factory, prefix=option(value, "prefix", ""))
+                self.record("assignments", node, name=target.id, factory=factory, prefix=option(value, "prefix", ""),
+                            annotation=text(annotation) if annotation is not None else None)
+                return
+        if annotation is not None and self.owner:
+            self.record("assignments", node, name=target.id, factory=None, prefix="", annotation=text(annotation))
 
     def visit_Assign(self, node):
         for item in node.targets:
@@ -270,7 +309,7 @@ class Inspector(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_AnnAssign(self, node):
-        self.assignment(node.target, node.value, node)
+        self.assignment(node.target, node.value, node, node.annotation)
         self.generic_visit(node)
 
     def runtime_import(self, node, callee):
@@ -553,7 +592,10 @@ function appendPython(facts, graph, table, add) {
       table.set(id, node);
       graph.nodes.push(node);
       fact.definition.set(symbol.key, symbol);
-      bind(bindings(symbol.owner), symbol.label, { symbol: node, fact, declaration: symbol });
+      const scope = bindings(symbol.owner);
+      // @overload stubs share the name of the real definition: the later, non-stub definition wins.
+      if (scope.get(symbol.label)?.declaration?.overload) scope.delete(symbol.label);
+      bind(scope, symbol.label, { symbol: node, fact, declaration: symbol });
     }
     for (const entry of fact.imports) {
       if (!entry.runtime) bind(bindings(entry.owner), entry.alias, { imported: entry, fact });
@@ -606,7 +648,7 @@ function appendPython(facts, graph, table, add) {
     }
     const row = (fact.classes ?? []).find(entry => entry.key === declaration.key);
     for (const base of row?.bases ?? []) {
-      const resolved = resolve(fact, declaration.owner, base, true, depth + 1);
+      const resolved = resolve(fact, declaration.owner, base.replace(/\[.*\]$/s, ""), true, depth + 1); // Base[T] is Base
       if (resolved?.symbol && resolved.declaration?.kind === "class") {
         const found = findMethod(resolved, name, false, depth, seen);
         if (found) return found;
@@ -615,13 +657,128 @@ function appendPython(facts, graph, table, add) {
     return undefined;
   }
 
+  // --- types from annotations (parameters, attributes, return values) ------------------------
+  const isClass = entry => Boolean(entry?.symbol && entry.declaration?.kind === "class");
+
+  function splitTop(text, separator) {
+    const parts = [];
+    let level = 0, quote = "", start = 0;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (quote) { if (c === quote) quote = ""; continue; }
+      if (c === "'" || c === '"') quote = c;
+      else if (c === "[" || c === "(") level++;
+      else if (c === "]" || c === ")") level--;
+      else if (c === separator && level === 0) { parts.push(text.slice(start, i)); start = i + 1; }
+    }
+    parts.push(text.slice(start));
+    return parts.map(part => part.trim());
+  }
+
+  // One class name from an annotation, or null when it names several candidates (no guessing).
+  function annotationName(text) {
+    let value = String(text ?? "").trim();
+    for (let round = 0; round < 8 && value; round++) {
+      value = value.replace(/^(['"])(.*)\1$/s, "$2").trim();
+      const wrapped = /^(?:[\w.]+\.)?(Optional|Annotated|Union)\[(.*)\]$/s.exec(value);
+      let parts = splitTop(value, "|");
+      if (wrapped) {
+        parts = splitTop(wrapped[2], ",");
+        if (wrapped[1] !== "Union") parts = parts.slice(0, 1);
+      } else if (parts.length === 1) break;
+      parts = parts.filter(part => part.replace(/^(['"])(.*)\1$/s, "$2") !== "None");
+      if (parts.length !== 1) return null;
+      value = parts[0];
+    }
+    const found = /^([A-Za-z_][\w.]*)(?:\[.*\])?$/s.exec(value);
+    return found ? found[1] : null;
+  }
+
+  function classFromAnnotation(fact, scope, text, depth) {
+    const name = annotationName(text);
+    if (!name) return undefined;
+    const found = resolve(fact, scope, name, true, depth + 1);
+    return isClass(found) ? found : undefined;
+  }
+
+  // The class an expression evaluates to: a constructor call, or a call to a function/method annotated `-> Cls`.
+  function classOfCall(fact, owner, expression, depth) {
+    const found = resolve(fact, owner, expression, false, depth + 1);
+    if (isClass(found)) return found;
+    if (found?.symbol && found.declaration?.returns) {
+      return classFromAnnotation(found.fact, found.declaration.owner, found.declaration.returns, depth + 1);
+    }
+    return undefined;
+  }
+
+  function bindingCount(fact, owner, name) {
+    if (!fact.bindingCounts) {
+      fact.bindingCounts = new Map();
+      for (const entry of fact.bindings) {
+        const key = entry.owner + "\0" + entry.name;
+        fact.bindingCounts.set(key, (fact.bindingCounts.get(key) ?? 0) + 1);
+      }
+    }
+    return fact.bindingCounts.get(owner + "\0" + name) ?? 0;
+  }
+
+  // The class of a receiver name: self/cls, an annotated parameter, or a typed local.
+  function receiverClass(fact, owner, head, depth) {
+    if (head === "super()") return undefined;
+    if (head === "self" || head === "cls") {
+      const context = fact.definition.get(owner);
+      const classKey = context?.kind === "method" && fact.definition.get(context.owner)?.kind === "class" ? context.owner : null;
+      return classKey ? { fact, declaration: fact.definition.get(classKey) } : undefined;
+    }
+    for (let key = owner; key; key = fact.definition.get(key)?.owner) {
+      const definition = fact.definition.get(key);
+      if (!definition || definition.kind === "class") return undefined;
+      const parameter = definition.paramList?.find(item => item.name === head);
+      if (parameter) {
+        // Reassigned in the body: the annotation no longer proves the type.
+        if (!parameter.type || bindingCount(fact, key, head) !== 1) return undefined;
+        return classFromAnnotation(fact, definition.owner, parameter.type, depth);
+      }
+      const bound = fact.scope.get(key)?.get(head);
+      if (!bound) continue;
+      const entry = bound.assignment;
+      if (!entry || key !== owner) return undefined;
+      if (entry.annotation) return classFromAnnotation(fact, key, entry.annotation, depth);
+      return entry.factory ? classOfCall(fact, key, entry.factory, depth) : undefined;
+    }
+    return undefined;
+  }
+
+  // The class of `self.<name>` on a project class, then its bases (cap 12, cycle guard).
+  function attributeClass(cls, name, depth, seen = new Set()) {
+    const { fact, declaration } = cls;
+    const id = fact.file + "\0" + declaration.key;
+    if (seen.has(id) || seen.size >= 12) return undefined;
+    seen.add(id);
+    const row = (fact.classes ?? []).find(entry => entry.key === declaration.key);
+    if (row?.attrs && name in row.attrs) {
+      const found = row.attrs[name];
+      if (!found) return undefined;
+      if (found.type) return classFromAnnotation(fact, declaration.key, found.type, depth);
+      return found.factory ? classOfCall(fact, declaration.key, found.factory, depth) : undefined;
+    }
+    for (const base of row?.bases ?? []) {
+      const resolved = resolve(fact, declaration.owner, base.replace(/\[.*\]$/s, ""), true, depth + 1); // Base[T] is Base
+      if (isClass(resolved)) {
+        const found = attributeClass(resolved, name, depth, seen);
+        if (found) return found;
+      }
+    }
+    return undefined;
+  }
+
   function resolve(fact, owner, expression, hideSelf = false, depth = 0) {
     if (!expression || depth > 12) return undefined;
-    // Chained constructor call: the method on the constructed class (inherited methods included).
+    // Chained call: the method on the class the inner call yields (constructor or `-> Cls`), inherited methods included.
     const chained = /^(.+)\(\)\.(\w+)$/.exec(expression);
     if (chained && chained[1] !== "super") {
-      const cls = resolve(fact, owner, chained[1], true, depth + 1);
-      return cls?.symbol && cls.declaration?.kind === "class" ? findMethod(cls, chained[2], false, depth) : undefined;
+      const cls = classOfCall(fact, owner, chained[1], depth);
+      return cls ? findMethod(cls, chained[2], false, depth) : undefined;
     }
     const [head, ...tail] = expression.split(".");
     // Ported from CodeBoarding (MIT) © CodeBoarding contributors — static_analyzer/engine/edge_builder.py, call_graph_builder.py @ 2fbae6b7
@@ -646,6 +803,13 @@ function appendPython(facts, graph, table, add) {
           }
         }
       }
+    }
+    if (!hideSelf && tail.length >= 1 && head !== "super()") {
+      // Receiver typed by an annotation: p.m(), self.a.m(), self.a.b.m(), x.m() with x = f() / x: Cls.
+      let cls = receiverClass(fact, owner, head, depth);
+      for (let index = 0; cls && index < tail.length - 1; index++) cls = attributeClass(cls, tail[index], depth);
+      const found = cls && findMethod(cls, tail[tail.length - 1], false, depth);
+      if (found) return found;
     }
     const value = lookup(fact, owner, head);
     if (value?.imported) {

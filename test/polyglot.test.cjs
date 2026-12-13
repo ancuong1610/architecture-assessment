@@ -270,3 +270,94 @@ test("Python calls resolve inherited methods, constructor-typed locals and super
   assert.ok(!calls.some(([a]) => a === "probe"), "unknown receiver stays unresolved");
   assert.ok(graph.coverage.unresolvedCalls >= 1);
 });
+
+test("Python calls resolve from parameter, attribute and return annotations", async (t) => {
+  const root = await fixture(t, {
+    "app/__init__.py": "",
+    "app/ctx.py": [
+      "from typing import overload",
+      "class Base:",
+      "    def ping(self): pass",
+      "class Ctx(Base):",
+      "    def run(self): pass",
+      "    @overload",
+      "    def invoke(self, a: int) -> int: ...",
+      "    @overload",
+      "    def invoke(self, a: str) -> str: ...",
+      "    def invoke(self, a): pass",
+      "class Gen(Base[int]):",
+      "    pass",
+      "class Other:",
+      "    def run(self): pass",
+      "def make() -> Ctx: return Ctx()",
+      "def maybe() -> Ctx | None: return None",
+      "def either() -> Ctx | Other: return Ctx()",
+    ].join("\n"),
+    "app/use.py": [
+      "from __future__ import annotations",
+      "import typing as t",
+      "from typing import Optional",
+      "from . import ctx as cm",
+      "from .ctx import Ctx, Other, make, maybe, either",
+      "def plain(c: Ctx): c.run()",
+      "def quoted(c: 'Ctx'): c.run()",
+      "def optional(c: Optional[Ctx]): c.run()",
+      "def dotted_optional(c: t.Optional[Ctx]): c.run()",
+      "def union_none(c: Ctx | None = None): c.run()",
+      "def module_qualified(c: cm.Ctx): c.ping()",
+      "def ambiguous(c: Ctx | Other): c.run()",
+      "def unknown(c): c.run()",
+      "def overloaded(c: Ctx): c.invoke(1)",
+      "def generic_base(g: cm.Gen): g.ping()",
+      "def reassigned(c: Ctx):",
+      "    c = other_thing()",
+      "    c.run()",
+      "class Holder:",
+      "    declared: Ctx",
+      "    def __init__(self, given: Ctx, plain: Optional[Ctx] = None):",
+      "        self.built = Ctx()",
+      "        self.given = given",
+      "        self.twice = Ctx()",
+      "        self.twice = Other()",
+      "    def declared_call(self): self.declared.run()",
+      "    def built_call(self): self.built.run()",
+      "    def given_call(self): self.given.ping()",
+      "    def twice_call(self): self.twice.run()",
+      "class Deep:",
+      "    def __init__(self, holder: Holder): self.holder = holder",
+      "    def go(self): self.holder.given.run()",
+      "def returns():",
+      "    make().run()",
+      "    maybe().run()",
+      "    either().run()",
+      "    x = make()",
+      "    x.run()",
+      "    y = maybe()",
+      "    y.ping()",
+      "def annotated_local():",
+      "    v: Ctx = lookup()",
+      "    v.run()",
+    ].join("\n"),
+  });
+  const graph = await augment(root, await analyze(root));
+  const byId = new Map(graph.nodes.map(node => [node.id, node]));
+  const name = id => { const n = byId.get(id); const parent = byId.get(n.parent); return parent?.kind === "class" ? parent.label + "." + n.label : n.label; };
+  const calls = graph.edges.filter(edge => edge.kind === "call").map(edge => [name(edge.source), name(edge.target)]);
+  const has = (from, to) => calls.some(([a, b]) => a === from && b === to);
+  for (const fn of ["plain", "quoted", "optional", "dotted_optional", "union_none"]) {
+    assert.ok(has(fn, "Ctx.run"), `parameter annotation in ${fn}`);
+  }
+  assert.ok(has("overloaded", "Ctx.invoke"), "@overload stubs do not hide the implementation");
+  assert.ok(has("generic_base", "Base.ping"), "Base[T] resolves to Base");
+  assert.ok(has("module_qualified", "Base.ping"), "module-qualified annotation, inherited method");
+  assert.ok(!calls.some(([a]) => ["ambiguous", "unknown", "reassigned"].includes(a)), "no guessing");
+  assert.ok(has("Holder.declared_call", "Ctx.run"), "class-level attribute annotation");
+  assert.ok(has("Holder.built_call", "Ctx.run"), "self.a = Ctx(...)");
+  assert.ok(has("Holder.given_call", "Base.ping"), "self.a = annotated parameter");
+  assert.ok(!calls.some(([a]) => a === "Holder.twice_call"), "conflicting attribute assignments stay unresolved");
+  assert.ok(has("Deep.go", "Ctx.run"), "attribute chain self.holder.given");
+  assert.equal(calls.filter(([a, b]) => a === "returns" && b === "Ctx.run").length, 3, "make().run(), maybe().run(), x = make(); x.run()");
+  assert.ok(has("returns", "Base.ping"), "x = f() with Optional return");
+  assert.ok(has("annotated_local", "Ctx.run"), "annotated local");
+  assert.ok(!calls.some(([a, b]) => a === "returns" && b === "Other.run"), "union of two classes is not guessed");
+});
