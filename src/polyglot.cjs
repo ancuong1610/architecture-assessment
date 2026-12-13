@@ -548,6 +548,8 @@ function appendPython(facts, graph, table, add) {
       const node = { id, kind: symbol.kind, label: symbol.label,
         parent: symbol.owner ? symbolId(file, symbol.owner) : fileId(file),
         file, line: symbol.line, startLine: symbol.startLine, endLine: symbol.endLine, signature: symbol.signature || undefined };
+      const bases = symbol.kind === 'class' ? (fact.classes ?? []).find(entry => entry.key === symbol.key)?.bases : null;
+      if (bases?.length) node.bases = bases;
       table.set(id, node);
       graph.nodes.push(node);
       fact.definition.set(symbol.key, symbol);

@@ -46,34 +46,65 @@ function nameClusters(facts, clusters, entries) {
   const classSize = new Map();
   for (const s of facts.symbols.values()) if (s.owner) classSize.set(s.owner, (classSize.get(s.owner) ?? 0) + 1);
 
-  // Calls that come from another file, per file and per target. A method's calls count for its class too.
-  const fileIncoming = new Map();
-  const targetIncoming = new Map();
+  // Calls that come from another file, per target. A method's calls count for its class too (`classIncoming`).
+  const direct = new Map();
+  const classIncoming = new Map();
   for (const call of facts.calls) {
     const to = facts.symbols.get(call.to);
     const from = facts.symbols.get(call.from);
     if (!to || !from || from.file === to.file) continue;
-    fileIncoming.set(to.file, (fileIncoming.get(to.file) ?? 0) + 1);
-    targetIncoming.set(to.id, (targetIncoming.get(to.id) ?? 0) + 1);
+    direct.set(to.id, (direct.get(to.id) ?? 0) + 1);
+    classIncoming.set(to.id, (classIncoming.get(to.id) ?? 0) + 1);
     const owner = to.owner ? facts.symbols.get(to.owner) : null;
-    if (owner?.kind === 'class') targetIncoming.set(owner.id, (targetIncoming.get(owner.id) ?? 0) + 1);
+    if (owner?.kind === 'class') classIncoming.set(owner.id, (classIncoming.get(owner.id) ?? 0) + 1);
   }
   const symbolsOfFile = new Map();
+  const classesByName = new Map();
   for (const s of facts.symbols.values()) {
+    if (s.kind === 'class') classesByName.set(s.name, [...(classesByName.get(s.name) ?? []), s]);
     if (s.kind === 'module') continue;
     if (!symbolsOfFile.has(s.file)) symbolsOfFile.set(s.file, []);
     symbolsOfFile.get(s.file).push(s);
   }
-  // The anchor: the file with the most outside calls, in it the most-called class, else the most-called function.
+  // An exception class: a base that is (transitively, inside the repo) an Exception, else the name says so.
+  const EXCEPTION_NAME = /(?:Error|Exception|Warning)$/;
+  const isException = (cls, seen = new Set()) => {
+    if (!cls || seen.has(cls.id)) return false;
+    seen.add(cls.id);
+    if (!cls.bases?.length) return EXCEPTION_NAME.test(cls.name);
+    return cls.bases.some((b) => {
+      const last = String(b).split('.').pop().split('[')[0];
+      return /^(?:Base)?Exception$/.test(last) || EXCEPTION_NAME.test(last)
+        || (classesByName.get(last) ?? []).some((c) => isException(c, seen));
+    });
+  };
+  // Never name a box after a private helper or an exception.
+  const eligible = (s) => {
+    if (s.name.startsWith('_')) return false;
+    const owner = s.owner ? facts.symbols.get(s.owner) : null;
+    if (owner && (owner.name.startsWith('_') || (owner.kind === 'class' && isException(owner)))) return false;
+    return !(s.kind === 'class' && isException(s));
+  };
+  // The anchor file is the one with the most distinct eligible symbols called from outside (breadth, then volume,
+  // then symbol count, then path). In it: the most-called class (methods count), else the most-called function.
   const pickAnchor = (files) => {
     const withSymbols = files.filter((f) => symbolsOfFile.has(f));
     if (!withSymbols.length) return null;
-    const file = [...withSymbols].sort((a, b) =>
-      (fileIncoming.get(b) ?? 0) - (fileIncoming.get(a) ?? 0)
-      || symbolsOfFile.get(b).length - symbolsOfFile.get(a).length
-      || byName(a, b))[0];
-    const inFile = symbolsOfFile.get(file);
-    const order = (a, b) => (targetIncoming.get(b.id) ?? 0) - (targetIncoming.get(a.id) ?? 0)
+    const usable = withSymbols.filter((f) => symbolsOfFile.get(f).some(eligible));
+    const pool = usable.length ? usable : withSymbols;
+    const ok = usable.length ? eligible : () => true;
+    const stats = (f) => {
+      const list = symbolsOfFile.get(f).filter(ok);
+      const called = list.filter((s) => direct.get(s.id));
+      return { breadth: called.length, volume: called.reduce((n, s) => n + direct.get(s.id), 0), count: list.length };
+    };
+    const score = new Map(pool.map((f) => [f, stats(f)]));
+    const file = [...pool].sort((a, b) => {
+      const x = score.get(a), y = score.get(b);
+      return y.breadth - x.breadth || y.volume - x.volume || y.count - x.count || byName(a, b);
+    })[0];
+    const inFile = symbolsOfFile.get(file).filter(ok);
+    const order = (a, b) => (classIncoming.get(b.id) ?? 0) - (classIncoming.get(a.id) ?? 0)
       || (classSize.get(b.id) ?? 0) - (classSize.get(a.id) ?? 0) || byName(a.qualifiedName, b.qualifiedName);
     const classes = inFile.filter((s) => s.kind === 'class').sort(order);
     const functions = inFile.filter((s) => s.kind === 'function' || s.kind === 'method').sort(order);

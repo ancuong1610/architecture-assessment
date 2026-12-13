@@ -208,3 +208,35 @@ test('naming is deterministic', () => {
   const clusters = [cl('svc', files, [cl('a', files.slice(0, 2)), cl('b', files.slice(2))])];
   assert.deepEqual([...nameClusters(facts, clusters, [])], [...nameClusters(facts, clusters, [])]);
 });
+
+test('N1 fix: breadth beats volume; exceptions and private helpers never anchor', () => {
+  const defs = [
+    ['pkg/core.py', 'Command', 'class'],
+    ...['a', 'b', 'c', 'd'].map((m) => ['pkg/core.py', m, 'method', 'Command']),
+    ['pkg/exceptions.py', 'Abort', 'class'],
+    ['pkg/_compat.py', '_Wrapper', 'class'],
+    ['pkg/caller.py', 'run', 'function']
+  ];
+  const facts = synth(defs, [
+    ...['a', 'b', 'c', 'd'].map((m) => ['pkg/caller.py#run', `pkg/core.py#Command.${m}`]),
+    ...Array.from({ length: 20 }, () => ['pkg/caller.py#run', 'pkg/exceptions.py#Abort']),
+    ...Array.from({ length: 10 }, () => ['pkg/caller.py#run', 'pkg/_compat.py#_Wrapper'])
+  ]);
+  facts.symbols.get('pkg/exceptions.py#Abort').bases = ['RuntimeError'];
+  const clusters = [cl('x', ['pkg/core.py', 'pkg/exceptions.py', 'pkg/_compat.py']), cl('y', ['pkg/caller.py'])];
+  assert.equal(nameClusters(facts, clusters, []).get('x').name, 'Command (core.py)');
+});
+
+test('N1 fix: an exception recognised through a project base class or its name', () => {
+  const defs = [
+    ['p/errors.py', 'BaseProblem', 'class'], ['p/errors.py', 'Missing', 'class'], ['p/errors.py', 'TimeoutError', 'class'],
+    ['p/real.py', 'Worker', 'class'], ['p/c.py', 'run', 'function']
+  ];
+  const facts = synth(defs, [
+    ['p/c.py#run', 'p/errors.py#Missing'], ['p/c.py#run', 'p/errors.py#Missing'], ['p/c.py#run', 'p/errors.py#TimeoutError'],
+    ['p/c.py#run', 'p/real.py#Worker']
+  ]);
+  facts.symbols.get('p/errors.py#BaseProblem').bases = ['Exception'];
+  facts.symbols.get('p/errors.py#Missing').bases = ['BaseProblem'];
+  assert.equal(nameClusters(facts, [cl('x', ['p/errors.py', 'p/real.py']), cl('y', ['p/c.py'])], []).get('x').name, 'Worker (real.py)');
+});

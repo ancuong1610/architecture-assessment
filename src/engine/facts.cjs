@@ -215,6 +215,7 @@ async function collectFacts(root, { signal, python } = {}) {
     facts.symbols.set(id, { id, file: node.file, name: node.label, qualifiedName, kind: node.kind,
       start, end, hash: sha256(lines.slice(start - 1, end).join('\n')),
       owner: nodeById.get(node.parent)?.kind === 'file' ? facts.symbols.has(parent) ? parent : null : parent });
+    if (node.bases?.length) facts.symbols.get(id).bases = node.bases;
   }
 
   if (duplicateCount) facts.warnings.push(`${duplicateCount} symbol(s) share a qualified name with another symbol in the same file; later ones are keyed with #2, #3 in source order.`);
