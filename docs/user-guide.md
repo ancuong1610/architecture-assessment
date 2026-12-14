@@ -1,0 +1,116 @@
+# User guide
+
+[← Back to the README](../README.md)
+
+- [Your first five minutes](#your-first-five-minutes)
+- [Project tab](#project-tab)
+- [Architecture tab](#architecture-tab)
+- [Git tab](#git-tab)
+- [Use it with Claude Code](#use-it-with-claude-code)
+- [If something looks wrong](#if-something-looks-wrong)
+
+## Your first five minutes
+
+| Tab | Do this first | You get |
+|---|---|---|
+| **Project** | Open it. The folder tree appears at once. | One sentence per folder. AI writes the first three levels, and deeper folders when you open them. |
+| **Architecture** | Click **Analyze repository** if no map is shown. Take the **?** tour once. | Level 0, the running system. **+** on a box opens it. |
+| **Git** | Pick two branches, or click a branch in the graph. | Both architectures side by side, changed boxes marked. |
+
+## Project tab
+
+- **Project description.** It is taken from the project's README. When there is none, a short sentence is written
+  from the scan, without AI.
+- **Folder tree.** Chains of single folders are shown on one row, such as `backend/src/cct`. Each row says what the
+  folder is for, and the links under it show which README or document the sentence is based on.
+- **Files.** Open a folder to list its files, then click a file to open it in the editor.
+- **Rewrite.** Asks the AI to write every sentence again. Folders that are not described yet are written the next
+  time you open them.
+
+## Architecture tab
+
+### Levels
+
+| Level | What it shows |
+|---|---|
+| **Level 0** | The running system: users, apps, services, data stores and external systems, with labelled flows. |
+| **Inside a box** | Its components, with only the main arrows. **Arrows → All** shows every relation. |
+| **Inside a file** | Its functions, hooks, classes and methods as a sequence: each call is a numbered arrow, in the order it happens. Click a name to open the code. |
+
+Arrows take the colour of the box they leave from, so you can follow a flow by its colour. Click an arrow to see the
+`file:line` that creates it. Use Back, Forward, the breadcrumb, **Fit**, Backspace, Alt+← and Alt+→ to move around.
+
+### Box details
+
+The panel on the right shows the box's role, its responsibilities, its technology, the tests that cover it, the
+documents that mention it, **Open code**, and **Explain this box**. Drag its edge to make it wider.
+
+Every card ends with three marks:
+
+| Mark | Filled means | Notes |
+|---|---|---|
+| **I** intent (circle) | A document, README or catalog entry describes the box. | A thick red ring means a document contradicts the code. |
+| **C** code (square) | The box has analysed files. | Dimmed means outside the running system. |
+| **P** proof (diamond) | At least one test file targets the box. | It does not mean the tests pass. |
+
+### Health
+
+The score runs from 0 to 100; higher means fewer risks. It counts long functions (over 150 lines), cycles between
+packages, possibly unused code and unused imports. Each finding links to its line and says why it may be wrong. Add
+paths to `.healthignore` to leave them out.
+
+### Explain this box
+
+**Explain this box** and **Explain this level** write a short summary in the background, with a running clock and a
+**Cancel** button. The first time, a dialog shows the estimated tokens and what will be sent. The answer shows the
+tokens actually used.
+
+- Only numbered facts built from the map are sent: names, counts, file paths and one-line document summaries. No
+  source code and no document text.
+- Every sentence cites its facts. A sentence without a valid citation is removed.
+- **Copy question for your agent** gives you a ready prompt for a deeper look in your own coding agent.
+
+### Comparing on the map
+
+**Compare with** puts another branch or analysis on the map. Boxes are marked green (added), amber (changed) or red
+(removed). **Swap** flips before and after; **Stop comparing** returns to your working copy.
+
+## Git tab
+
+- **Branches.** Every local and fetched branch, with ahead and behind counts, authors, files, the boxes it touches,
+  and real merge conflicts.
+- **Side by side.** Base and head architectures with the changes between them. Each mark says how strong its claim
+  is: *Added*, *Removed*, *Moved*, *Changed: N files*, *tests only*, or *Depends on changed code*.
+- **Show on the architecture map** opens the same comparison in the Architecture tab, at the highest level where the
+  change is visible.
+- **Open diff** opens VS Code's diff of the two commits.
+
+### Forecast
+
+Forecast shows a branch as it will look once its *planned* work is built, before the code exists. It reads the
+branch's new docs, specs, issues and tests. The rules-based forecast is free and instant; **Forecast with AI** asks
+your AI CLI for a better guess. Predicted boxes and arrows are dashed, and each cites its evidence.
+
+Use it to check a plan or an early pull request: does the planned change land in the box you expect? **What is
+Forecast? → Show me how, step by step** walks you through it on your own branches.
+
+## Use it with Claude Code
+
+```sh
+cd /path/to/your/repo
+claude --plugin-dir /path/to/architecture-assessment/plugin
+```
+
+Then ask, for example: *"Use the architecture tools to show me Level 0 and focus the view on the backend."* The map
+in VS Code follows the agent's focus, and the box you select is visible to the agent on its next turn.
+
+## If something looks wrong
+
+| You see | Do this |
+|---|---|
+| **"not a Git repository"** in the Git tab | Open a folder you cloned with `git clone`, not a ZIP download. If the folder you opened holds exactly one clone, the Git tab finds it by itself; with several, it lists them. |
+| **Only folders, no Level 0** | Click **Add the running system (apps, services, databases)** on the Architecture tab. |
+| **Explain or Forecast is greyed out** | Install the Claude Code CLI, run `claude` once in a terminal to sign in, then reload the window. |
+| **A Python repository draws an empty map** | Make sure `python3` is on your PATH, or set `architectureAssessment.pythonExecutable`. |
+| **Folders say "not described yet"** | Open them; the sentence is written on demand. Or click **Rewrite**. |
+| **The map looks stale** | Save a file, or run **Analyze Structure** from the Command Palette. |
