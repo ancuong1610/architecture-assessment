@@ -112,7 +112,10 @@ function buildFolderTree(files, { openDepth = 2 } = {}) {
   const rootNames = [...top.files].sort(byName);
   // Quick links come from every file, so a long root listing or a deep docs folder never hides them.
   const runDoc = [...files].filter(file => !file.startsWith('.') && /(^|\/)(local-development|getting-started)[^/]*\.md$/i.test(file)).sort(byName)[0];
-  const quickLinks = [['AGENTS.md', 'CONTRIBUTING.md'].find(name => top.files.includes(name)), runDoc, top.files.includes('README.md') ? 'README.md' : undefined].filter(Boolean);
+  const onlyProject = rows.filter(row => !row.test).length === 1 ? rows.find(row => !row.test).path : undefined;
+  const nestedReadme = !top.files.includes('README.md') && onlyProject && [...files].includes(onlyProject + '/README.md') ? onlyProject + '/README.md' : undefined;
+  const quickLinks = [['AGENTS.md', 'CONTRIBUTING.md'].find(name => top.files.includes(name)), runDoc,
+    top.files.includes('README.md') ? 'README.md' : nestedReadme].filter(Boolean);
   return {
     rows,
     quickLinks,
@@ -271,7 +274,9 @@ async function folderFacts(root, rows, { files = [], edges = [] } = {}) {
 
 async function glanceFacts(root, rows, model) {
   const facts = [];
-  const readme = await readmeFact(root, '');
+  // A folder that only wraps one project (the clone inside the opened folder) speaks through that project's README.
+  const wrapped = rows.filter(row => !row.test);
+  const readme = await readmeFact(root, '') ?? (wrapped.length === 1 ? await readmeFact(root, wrapped[0].path) : undefined);
   if (readme) facts.push(readme);
   for (const row of rows) facts.push({ id: `folder:${row.path}`, kind: 'folder', text: `${row.name} (${row.files} files)` });
   for (const node of model?.nodes ?? []) {

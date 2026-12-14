@@ -162,7 +162,36 @@ function selectedFiles(result) {
   return { head, base };
 }
 
+// The Git repository for an opened folder: the folder or one of its parents, else the only repository directly inside it
+// (people often open the folder that holds their clone). `nested` lists the repositories found when there are several.
+function findRepository(folder) {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  for (let at = folder; ; at = path.dirname(at)) {
+    if (fs.existsSync(path.join(at, '.git'))) return { root: folder };
+    if (path.dirname(at) === at) break;
+  }
+  let nested = [];
+  try {
+    nested = fs.readdirSync(folder, { withFileTypes: true })
+      .filter(entry => entry.isDirectory() && !entry.name.startsWith('.') && fs.existsSync(path.join(folder, entry.name, '.git')))
+      .map(entry => path.join(folder, entry.name));
+  } catch {}
+  return nested.length === 1 ? { root: nested[0], inside: path.basename(nested[0]) } : { root: undefined, nested };
+}
+
+// Git's own "not a git repository" error, said so a person can act on it.
+function notRepositoryMessage(folder, nested = []) {
+  const path = require('node:path');
+  return `${path.basename(folder)} is not a Git repository, so there are no branches to show. ` +
+    (nested.length ? `Open one of these cloned folders instead: ${nested.map(item => path.basename(item)).join(', ')}.`
+      : 'Open the folder you cloned with "git clone" (a ZIP download has no Git history), or run "git init" here.');
+}
+
 function createGitTab({ root, panel, vscode, folderUri, onShowArchitecture }) {
+  const opened = root;
+  const repository = findRepository(opened);
+  root = repository.root ?? opened;
   let lastCompare;
   let active;
   let summaryRun;
@@ -170,7 +199,8 @@ function createGitTab({ root, panel, vscode, folderUri, onShowArchitecture }) {
   let seenFocus;
   let disposed = false;
   const post = (type, fields) => { if (!disposed) void panel.webview.postMessage({ type, ...fields }); };
-  const error = (operation, failure) => post('git-error', { operation, message: failure.message });
+  const error = (operation, failure) => post('git-error', { operation,
+    message: /not a git repository/i.test(failure?.message ?? '') ? notRepositoryMessage(opened, repository.nested) : failure.message });
 
   const summaryOptions = () => selectEngine(vscode, folderUri);
 
@@ -487,4 +517,4 @@ function createGitTab({ root, panel, vscode, folderUri, onShowArchitecture }) {
 }
 
 if (!isMainThread && workerData?.gitTab) runWorker();
-module.exports = { createGitTab };
+module.exports = { findRepository, notRepositoryMessage, createGitTab };

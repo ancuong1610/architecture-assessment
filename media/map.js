@@ -502,6 +502,17 @@ const sourceLocation = source => {
   return match && { file: match[1], line: Number(match[2]) }
 }
 
+function scanSentence(tree, rows) {
+  const named = kind => [...new Set(rows.filter(row => row.boxKind === kind).map(row => row.boxTitle || row.name))]
+  const parts = [['app', 'app'], ['service', 'service'], ['store', 'data store'], ['external', 'external system']]
+    .map(([kind, word]) => { const list = named(kind); return list.length ? `${list.length} ${word}${list.length === 1 ? '' : 's'} (${list.slice(0, 3).join(', ')})` : '' })
+    .filter(Boolean)
+  const files = (tree.rows || []).reduce((sum, row) => sum + (row.files || 0), 0) + (tree.rootFiles?.count || 0)
+  if (!files) return undefined
+  return (parts.length ? `From the scan: ${parts.join(', ')}` : 'From the scan: no apps or services recognised yet') +
+    `; ${files} files in ${(tree.rows || []).length} top folders. No README summary was found.`
+}
+
 function renderProjectGlance(tree) {
   const rows = flattenTree(tree.rows)
   const boxes = [...new Set(rows.map(row => row.boxId).filter(Boolean))]
@@ -509,8 +520,11 @@ function renderProjectGlance(tree) {
   const tech = [...new Set(rows.filter(row => row.app && row.boxId).flatMap(row => unifiedView?.boxInfo(row.boxId)?.tech ?? []))].slice(0, 8)
   const links = tree.quickLinks || []
   const glance = tree.glance
-  if (!glance && !contradicted && !tech.length && !links.length) return
+  // Without an AI glance or a README summary, say what the scan found, in one plain sentence (no AI call).
+  const scanned = !glance && !state.snapshot?.overview ? scanSentence(tree, rows) : undefined
+  if (!glance && !scanned && !contradicted && !tech.length && !links.length) return
   const block = element('section', 'project-glance')
+  if (scanned) block.append(element('p', 'glance-conclusion', scanned))
   if (glance) {
     block.append(element('p', 'glance-conclusion', glance.conclusion))
     const points = element('ol', 'glance-points')

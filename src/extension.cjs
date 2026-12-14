@@ -417,7 +417,8 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
   }
 
   async function showBranchArchitecture(pair, options) {
-    const sides = await branchComparison(root, pair, { ...engineOptions(), ...options });
+    // The Git tab may have found the clone inside the opened folder; compare in that repository.
+    const sides = await branchComparison(require('./git-tab.cjs').findRepository(root).root ?? root, pair, { ...engineOptions(), ...options });
     options.signal.throwIfAborted();
     if (unifiedTab) await unifiedTab.showComparison(sides, true);
     else await openPanel(context, 'map', folder, undefined, sides);

@@ -12,7 +12,7 @@ your coding agent, so you and the agent talk about the same boxes.
 *Level 0 of a real project (Christopher Columbus Travel: two React apps, a FastAPI backend, Neo4j and Ollama), built
 with AI labels.*
 
-> **Status:** research prototype (v0.15.0), built for a Master thesis on architecture-centric feedback in agentic
+> **Status:** research prototype (v0.15.1), built for a Master thesis on architecture-centric feedback in agentic
 > software development. Tested on macOS with VS Code 1.95+. 1394 automated tests pass.
 
 ## Install and use
@@ -34,7 +34,7 @@ with AI labels.*
 
 ### If something looks wrong
 
-- **"not a git repository"** in the Git tab: open the folder you cloned with `git clone`, not a ZIP download or its parent folder.
+- **"not a Git repository"** in the Git tab: open the folder you cloned with `git clone`, not a ZIP download. If you opened the folder that holds one clone, the Git tab finds it by itself; with several clones it lists them.
 - **The map shows only folders, no Level 0:** click **Add the running system (apps, services, databases)** on the Architecture tab.
 - **Explain or Forecast is greyed out:** install the Claude Code CLI and sign in once in a terminal (`claude`), then reload the window.
 - **A Python repository draws an empty map:** make sure `python3` is on your PATH, or set `architectureAssessment.pythonExecutable`.
