@@ -203,9 +203,19 @@ function provenance(metadata) {
 const engineNames = { claude: 'Claude', codex: 'Codex' };
 const digest = value => createHash('sha256').update(JSON.stringify(value) ?? '').digest('hex').slice(0, 16);
 
+// Level 0 (user, apps, services, stores) needs the runtime model. Build it locally, without AI, the first time.
+// Kept in memory only: a missing file still offers Build, a corrupt file still shows its notice.
+async function defaultBuildRuntime(root) {
+  if (await localFile(root, MODEL_PATH)) return null;
+  const { buildSystemModel } = require('./architect.cjs');
+  const { model } = await buildSystemModel(root, { llm: false, dryRun: true });
+  return model;
+}
+
 function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOptions, initialComparison, globalState, workspaceState, runEngine,
   storageDirectory, askAgent = defaultAskAgent, runNative = runNativeEngineInWorker, isVisible = () => true,
-  isBusy = () => false, log = message => console.error(message) }) {
+  isBusy = () => false, log = message => console.error(message), buildRuntime = defaultBuildRuntime }) {
+  let autoRuntime;
   let ready = false;
   let disposed = false;
   let revision = 0;
@@ -356,6 +366,12 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     let nextSource;
     try {
       stored = imported ? null : await loadModel(root);
+      if (!imported && !stored) {
+        // One shared build: a refresh that starts while it runs waits for it instead of rendering without Level 0.
+        autoRuntime ??= Promise.resolve().then(() => buildRuntime(root))
+          .catch(error => { log('Running-system model: ' + error.message); return null; });
+        stored = await autoRuntime;
+      }
       if (disposed || current !== revision) return;
       nextSource = imported ? { ...imported, model: stored } : { root, label: ANALYSIS_PATH, analysis, model: stored };
       const side = await prepareSide(nextSource);

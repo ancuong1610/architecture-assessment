@@ -2,7 +2,7 @@
   "name": "architecture-assessment",
   "displayName": "Alpha Architecture",
   "description": "Explore repository architecture, Git changes, and evidence for acceptance decisions.",
-  "version": "0.14.0",
+  "version": "0.14.1",
   "publisher": "master-thesis",
   "private": true,
   "engines": {

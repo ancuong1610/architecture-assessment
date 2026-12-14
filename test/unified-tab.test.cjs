@@ -72,7 +72,7 @@ async function fixture(t, onAnalyze, repository, globalState, extra = {}) {
     await fs.writeFile(target, typeof contents === 'string' ? contents : JSON.stringify(contents));
   }
   const tab = createUnifiedTab({ vscode, root, post: message => messages.push(message), onAnalyze, globalState,
-    runNative: async () => {}, ...extra });
+    runNative: async () => {}, buildRuntime: async () => null, ...extra });
   t.after(() => tab.dispose());
   return {
     root, tab, messages, opened, shown, watchers, warnings, write, vscode,
@@ -1437,4 +1437,46 @@ test('by default the tab runs the engine (first map and update on save) in a wor
   const source = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'src', 'unified-tab.cjs'), 'utf8');
   assert.match(source, /runNative = runNativeEngineInWorker\b/);
   assert.match(source, /require\('\.\/engine\/worker-run\.cjs'\)/);
+});
+
+test('a workspace with no runtime model builds one without AI so Level 0 shows the running system', async t => {
+  const calls = [];
+  const runtime = { version: 1, meta: { runtimeDetected: false }, nodes: [], edges: [] };
+  const fx = await fixture(t, undefined, undefined, undefined, {
+    buildRuntime: async root => { calls.push(root); return runtime; } });
+  await fx.write(analysisPath, analysis);
+  await fx.ready();
+  assert.deepEqual(calls, [fx.root]);
+  assert.equal(fx.messages.at(-1).type, 'unified');
+  await fx.tab.receive({ type: 'unified-ready' });
+  assert.equal(calls.length, 1, 'built once, not on every refresh');
+  assert.equal(fx.messages.at(-1).type, 'unified', 'later refreshes keep the built model');
+});
+
+test('an existing runtime model is used as is', async t => {
+  let calls = 0;
+  const fx = await fixture(t, undefined, undefined, undefined, { buildRuntime: async () => { calls++; return null; } });
+  await fx.write(analysisPath, analysis);
+  await fx.write('.architecture-assessment/model.json', { version: 1, meta: { runtimeDetected: false }, nodes: [], edges: [] });
+  await fx.ready();
+  assert.equal(calls, 0);
+});
+
+test('a refresh that starts while the runtime model is being built waits for it', async t => {
+  let release;
+  let calls = 0;
+  const runtime = { version: 1, meta: { runtimeDetected: false }, nodes: [], edges: [] };
+  const gate = new Promise(resolve => { release = resolve; });
+  const fx = await fixture(t, undefined, undefined, undefined, {
+    buildRuntime: async () => { calls++; await gate; return runtime; } });
+  await fx.write(analysisPath, analysis);
+  const first = fx.ready();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const second = fx.tab.receive({ type: 'unified-ready' });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(fx.messages.filter(m => m.type === 'unified').length, 0, 'nothing rendered before the build finished');
+  release();
+  await Promise.all([first, second]);
+  assert.equal(calls, 1);
+  assert.ok(fx.messages.some(m => m.type === 'unified'));
 });

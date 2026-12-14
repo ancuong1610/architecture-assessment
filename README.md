@@ -12,8 +12,8 @@ your coding agent, so you and the agent talk about the same boxes.
 *Level 0 of a real project (Christopher Columbus Travel: two React apps, a FastAPI backend, Neo4j and Ollama), built
 with AI labels.*
 
-> **Status:** research prototype (v0.14.0), built for a Master thesis on architecture-centric feedback in agentic
-> software development. Tested on macOS with VS Code 1.95+. 1393 automated tests pass.
+> **Status:** research prototype (v0.14.1), built for a Master thesis on architecture-centric feedback in agentic
+> software development. Tested on macOS with VS Code 1.95+. 1396 automated tests pass.
 
 ## Install and use
 
