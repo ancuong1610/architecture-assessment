@@ -12,16 +12,16 @@ your coding agent, so you and the agent talk about the same boxes.
 *Level 0 of a real project (Christopher Columbus Travel: two React apps, a FastAPI backend, Neo4j and Ollama), built
 with AI labels.*
 
-> **Status:** research prototype (v0.11.1), built for a Master thesis on architecture-centric feedback in agentic
-> software development. Tested on macOS with VS Code 1.95+. 858 automated tests pass (one opt-in real-engine test is skipped by default).
+> **Status:** research prototype (v0.14.0), built for a Master thesis on architecture-centric feedback in agentic
+> software development. Tested on macOS with VS Code 1.95+. 1393 automated tests pass.
 
 ## Install and use
 
 1. Download `architecture-assessment-<version>.vsix` from the [latest release](https://github.com/ancuong1610/architecture-assessment/releases/latest).
 2. In VS Code: **Extensions: Install from VSIX…** and pick the file.
 3. Open a repository, trust the folder, click **Architecture** in the status bar, then **Analyze repository**.
-   The first run asks once to set up the analysis engine (about 2–4 minutes: it downloads the pinned engine and its
-   Python packages; nothing from your repository is sent). Git is required; `uv` is offered in a terminal if missing.
+   The map is drawn by the built-in engine in seconds, on your computer and without AI. Nothing else to install:
+   Git is required, and `python3` on PATH is needed only for Python repositories.
 4. Optional: install and sign in to the Claude Code CLI for *Explain this level* and *Ask Claude*.
 
 ---
@@ -48,10 +48,13 @@ that mental model on demand and keeps it honest:
 | **Browser-like navigation** | Back and Forward, a clickable breadcrumb, Fit, Backspace, Alt+← and Alt+→. |
 | **Build with or without AI** | **Build without AI** stays entirely local. **Build** adds names, roles and arrow labels through the Codex or Claude CLI you already use. |
 | **Incremental updates** | The model is cached per box by a content hash. When code changes, a **Code changed: update N boxes** banner appears and only those boxes go back to the AI. |
-| **Unified map (with CodeBoarding)** | When `.codeboarding/analysis.json` exists, the Architecture tab combines CodeBoarding's code structure (11 languages, method-level calls) with our runtime view, evidenced flows and what the project's documents say about each box. See [Unified map](#unified-map-codeboarding-structure--runtime--documents). |
+| **Unified map (native engine)** | The built-in engine groups code into boxes (Python and JS/TS) and the Architecture tab combines them with our runtime view, evidenced flows and what the project's documents say about each box. See [Unified map](#unified-map-codeboarding-structure--runtime--documents). |
+| **Ten levels deep** | Up to seven box levels, then a file level and a function level drawn as numbered call flows. At most 12 boxes per level; the rest sit under "N more". |
+| **Health** | Long functions, package cycles, possibly unused code and unused imports: a coloured dot per box, a findings list with `file:line` links, a score per level, and the change between two branches in the Git tab. `.healthignore` excludes paths. |
+| **Update on save** | About 2 s after you save a code file the map updates in the background. Boxes and AI names stay where they were after small edits (setting `architectureAssessment.updateOnSave`). |
 | **Git tab** | Compare a branch with `main` or another branch on the map: what it adds, changes or touches, opened at the right level, with merge conflicts and an optional AI summary. See [Git tab](#git-tab-compare-branches). |
 | **Agent integration** | A Claude Code plugin adds MCP tools (`get_overview`, `get_component`, `get_element`, `get_dependencies`, `get_changes`, `compare_branches`, `focus_view`, …). With CodeBoarding analysis, agents can inspect the unified map and publish focus by unified ID. Hooks record which files each agent turn touched, shown with **Last turn**. |
-| **CLI** | Everything the map uses is also available as `architecture-assessment model / snapshot / review / serve`. |
+| **CLI** | Everything the map uses is also available as `architecture-assessment model / snapshot / review / structure / health / pr-report / serve`. |
 
 Supported analysis: **TypeScript/JavaScript** (TypeScript compiler API) and **Python** (standard-library AST). Other
 languages appear as folders marked "not analysed".
@@ -122,7 +125,8 @@ Without an LLM the model is still complete: titles come from names and roles sta
 
 | Setting | Default | Purpose |
 |---|---|---|
-| `architectureAssessment.claimsEngine` | `codex` | Which CLI the AI steps use: `codex` or `claude`. |
+| `architectureAssessment.claimsEngine` | `claude` | Which CLI the AI steps use: `claude` or `codex`. If not set, Claude is used when its CLI is installed. |
+| `architectureAssessment.updateOnSave` | `true` | Refresh the map after you save a code file. |
 | `architectureAssessment.codexExecutable` | `codex` | Path to the Codex CLI if VS Code cannot find it. |
 | `architectureAssessment.claudeExecutable` | `claude` | Path to the Claude CLI. |
 | `architectureAssessment.pythonExecutable` | *(empty)* | Python used for analysis. Empty means it is found on PATH. |
@@ -137,6 +141,9 @@ Older settings for CodeBoarding and the pull request dashboard are listed under 
 node bin/assessment.cjs model   <repo> [--engine codex|claude] [--no-llm] [--dry-run]   # build or update the map model
 node bin/assessment.cjs snapshot <repo> [--base main]                                  # raw graph as JSON
 node bin/assessment.cjs review  <repo> --base main [--format markdown|json]            # architecture change report
+node bin/assessment.cjs structure <repo> [--full]                                     # native engine: boxes, flows, health
+node bin/assessment.cjs health  <repo> [--format markdown|json]                         # health report
+node bin/assessment.cjs pr-report <repo> --base main [--output report.md]              # Markdown + Mermaid for a pull request
 node bin/assessment.cjs serve   <repo>                                                 # MCP server (used by the plugin)
 node bin/assessment.cjs --help
 ```
@@ -148,19 +155,18 @@ node bin/assessment.cjs --help
 - TS/JS and Python only. Other languages are shown but not analysed.
 - AI labels depend on the model and can change between builds. Structure and evidence do not.
 - Analysis has size limits, so very large repositories may be analysed only in part.
-- Unified map, known gaps (2026-11-27, from the independent reviews): runtime flow evidence is not re-checked when only
-  the CodeBoarding analysis is refreshed; very large analyses are bounded by size and depth but not by call-site
-  fan-out; the commit-analysis cache does not notice uncommitted engine edits or language-server updates, and VS Code
-  and the MCP server can each run the same cold analysis; cancelling during Python inspection waits for the inspector
-  to finish; branch analyses in safe mode skip Rust, Java/Kotlin, Go, C#, Dart, C++ and PHP and do not yet report that
-  per side in the comparison.
+- Health is static: "possibly unused" can be wrong for code reached through `getattr`, string configuration or
+  templates, so each finding says why it may be wrong. Saving `.healthignore` or switching branches does not refresh
+  the map until the next save or **Analyze Structure**.
+- Maps made by CodeBoarding (older workspaces) have no file and function levels and no health.
 - The agent's live "push into the open chat" path exists only for the Codex VS Code extension. Claude Code uses the MCP
   plugin.
 
 ## Unified map: CodeBoarding structure + runtime + documents
 
-The Architecture tab switches to the unified map when the workspace has `.codeboarding/analysis.json`, written by the
-[CodeBoarding](https://github.com/CodeBoarding/CodeBoarding) engine (MIT). It keeps the best of both:
+The Architecture tab shows the unified map. Its structure comes from the built-in native engine, which writes
+`.codeboarding/analysis.json` (the same v1 format as [CodeBoarding](https://github.com/CodeBoarding/CodeBoarding), MIT,
+from which parts of the engine are derived). It keeps the best of both:
 
 - **Level 0 is the running system** from our analysis: user, apps, services, stores and external systems, with
   evidenced flows (HTTP, DB, LLM, …). Flows always stay visible.
