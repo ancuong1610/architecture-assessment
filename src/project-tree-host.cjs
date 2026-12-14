@@ -89,10 +89,32 @@ function createProjectTreeHost({ root, post, snapshot, engine, run, loadModel = 
         } });
       if (!isCurrent(entry)) return;
       entry.sentences = result.sentences;
-      publish(entry, 'done', { undescribed: result.undescribed, commit: commit?.slice(0, COMMIT_LENGTH), ...(result.glance && { glance: result.glance }) });
+      entry.done = { undescribed: result.undescribed, commit: commit?.slice(0, COMMIT_LENGTH), ...(result.glance && { glance: result.glance }) };
+      publish(entry, 'done', entry.done);
     } catch (error) {
       if (!isCurrent(entry)) return;
       publish(entry, 'failed', { message: error?.message ?? String(error) });
+    }
+  }
+
+  // The reader opened a folder below the levels written up front: write its subfolders now.
+  async function explainDeeper(paths) {
+    const entry = record;
+    if (entry?.state !== 'done' || !Array.isArray(paths)) return;
+    const todo = paths.filter(path => typeof path === 'string' && entry.facts?.has(path) && entry.sentences[path]?.from !== 'ai');
+    if (!todo.length) return;
+    const { engine: name, executable } = await engine();
+    if (!executable || record !== entry) return;
+    publish(entry, 'running', entry.done);
+    try {
+      const result = await projectTree.explainProjectTree(root, { rows: entry.tree.rows, facts: entry.facts, glanceFacts: [], engine: name, executable,
+        signal: entry.controller.signal, only: todo, ...(run && { run }) });
+      if (record !== entry) return;
+      for (const path of todo) if (result.sentences[path]) entry.sentences = { ...entry.sentences, [path]: result.sentences[path] };
+      publish(entry, 'done', entry.done);
+    } catch (error) {
+      if (record !== entry || entry.controller.signal.aborted) return;
+      publish(entry, 'done', entry.done);
     }
   }
 
@@ -102,6 +124,8 @@ function createProjectTreeHost({ root, post, snapshot, engine, run, loadModel = 
         return request(false);
       case 'project-tree-rewrite':
         return request(true);
+      case 'project-tree-explain':
+        return explainDeeper(message.paths);
       case 'project-tree-stop':
         if (record?.state === 'running') {
           const entry = record;

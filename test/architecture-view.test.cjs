@@ -886,7 +886,7 @@ test('Git tab: the Forecast view shows the base map plus the forecast, with evid
   assert.ok(btn('Forecast'));
   receive({ type: 'git-compare-result', data: { ...data, baseEdges: [{ from: frontend.id, to: api.id, kind: 'http', label: 'Request' }] } });
   await settle();
-  assert.equal(btn('Forecast with Claude CLI'), undefined);
+  assert.equal(btn('Forecast with AI'), undefined);
   btn('Forecast').click();
   const asked = messages.findLast(item => item.type === 'git-forecast');
   assert.deepEqual(asked, { type: 'git-forecast', base: data.base, head: data.head, method: 'baseline', runId: asked.runId });
@@ -916,7 +916,7 @@ test('Git tab: the Forecast view shows the base map plus the forecast, with evid
   link.click();
   assert.deepEqual(messages.at(-1), { type: 'git-open-file', path: 'docs/plan.md', line: 7, commit: data.head });
 
-  btn('Forecast with Claude CLI').click();
+  btn('Forecast with AI').click();
   const llm = messages.findLast(item => item.type === 'git-forecast');
   assert.deepEqual([llm.method, llm.runId > asked.runId], ['llm', true]);
   assert.ok(btn('Cancel forecast'));
@@ -979,7 +979,7 @@ test('Git tab: a stored forecast shows when Forecast is turned on, without a new
   btn('Forecast').click();
   await settle();
   assert.equal(messages.slice(sent).filter(item => item.type === 'git-forecast').length, 0, 'no new run');
-  assert.match(app.textContent, /Showing the Claude CLI forecast: 1 box, 0 arrows\. Saved from an earlier run\./);
+  assert.match(app.textContent, /Showing the AI forecast: 1 box, 0 arrows\. Saved from an earlier run\./);
   assert.ok(byClass('git-map')[1].textContent.includes('Stripe API'));
   btn('Show rules baseline').click();
   const asked = messages.findLast(item => item.type === 'git-forecast');
@@ -1347,7 +1347,7 @@ test('Project tab opened row links its README source and marks outdated READMEs'
   receive(treeMessage());
   treeRowOf(app, 'frontend').click();
   treeRowOf(app, 'frontend').click();
-  const link = all(classOf(app, 'tree-files')).find(node => node.tagName === 'button' && node.textContent === 'frontend/README.md:3');
+  const link = all(classOf(app, 'tree-basis')).find(node => node.tagName === 'button' && node.textContent === 'frontend/README.md:3');
   assert.ok(link);
   link.click();
   assert.deepEqual(messages.at(-1), { type: 'open', file: 'frontend/README.md', line: 3 });

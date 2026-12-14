@@ -36,6 +36,33 @@ body.vscode-dark {
   --turn-mixed: var(--vscode-charts-purple, #ce9df4);
 }
 
+/* Paper look shared with the Architecture tab (see the "Unified map look" block in unified.css). */
+body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) {
+  color-scheme: light;
+  --paper: #f7f5f0;
+  --surface: #ffffff;
+  --ink: #1f2933;
+  --quiet: #5b6472;
+  --rule: #e3dfd6;
+  --node-border: #e3dfd6;
+  --edge: #5b6472;
+  --accent: #0369a1;
+  --focus: #0369a1;
+  --button: #0369a1;
+  --on-accent: #ffffff;
+  --selected: #dbeafe;
+  --on-selected: #1f2933;
+  --hover: #efece5;
+  --added: #047857;
+  --modified: #b45309;
+  --deleted: #b91c1c;
+  --turn-agent: #0369a1;
+  --turn-human: #6d28d9;
+  --turn-mixed: #047857;
+  --tree-folder: #1e4e79;
+  --tree-file-bg: #eef3f8;
+}
+
 body.vscode-high-contrast, body.vscode-high-contrast-light {
   --paper: var(--vscode-editor-background);
   --surface: var(--vscode-editor-background);
@@ -574,3 +601,12 @@ details.review-card[open] { border-inline-start-color: var(--accent); }
 button.tree-bad, button.tree-chip-bad { font: inherit; font-size: 11px; background: none; cursor: pointer; }
 button.tree-bad { border: 0; padding: 0; }
 button.tree-bad:hover, button.tree-chip-bad:hover { text-decoration: underline; }
+
+/* Light colour in the file tree: folder names in a calm blue, files as soft chips. */
+.tree-label-name { color: var(--tree-folder, inherit); }
+.tree-row-test .tree-label-name { color: var(--quiet); }
+.tree-file-open { border: 0; border-radius: 4px; padding: 1px 6px; background: var(--tree-file-bg, transparent);
+  color: var(--ink); font: inherit; cursor: pointer; }
+.tree-file-open:hover { color: var(--accent); text-decoration: underline; }
+.tree-basis { font-size: 10.5px; }
+.tree-basis-label { color: var(--quiet); font-style: italic; }

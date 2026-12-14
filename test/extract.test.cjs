@@ -466,7 +466,7 @@ test('VS Code extraction uses trusted workspace settings and cancellable progres
         progress++;
         assert.equal(options.location, vscode.ProgressLocation.Notification);
         assert.equal(options.cancellable, true);
-        return run({}, { isCancellationRequested: cancelled, onCancellationRequested: () => disposable });
+        return run({ report: ({ message }) => assert.match(message, /claude is reading \d+ documents? in the background · \d+ s/) }, { isCancellationRequested: cancelled, onCancellationRequested: () => disposable });
       }
     }
   };

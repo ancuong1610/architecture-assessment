@@ -326,7 +326,7 @@ function engineError(error, name, signal) {
   return new Error(`${name} claim extraction failed. Check your CLI version, sign-in, and network connection.`);
 }
 
-async function runEngine(engine, prompt, { executable = engine, model, signal, timeoutMs = 600_000, cwd,
+async function runEngine(engine, prompt, { executable = engine, model, signal, timeoutMs = 600_000, cwd, onUsage,
   schema = CLAIMS_SCHEMA } = {}) {
   if (!['codex', 'claude'].includes(engine)) throw new Error('Choose the codex or claude engine.');
   if (typeof executable !== 'string' || !executable.trim() || executable.includes('\0')) throw new Error('Pass a valid engine executable.');
@@ -364,6 +364,12 @@ async function runEngine(engine, prompt, { executable = engine, model, signal, t
       const envelope = parseJson(stdout, invalidJson);
       const message = envelope?.result;
       if (envelope?.is_error) throw engineError({ stdout }, name, signal);
+      // Token use as the Claude CLI reports it, for the user to see what a run cost.
+      const usage = envelope?.usage;
+      if (usage && typeof onUsage === 'function') {
+        const n = key => Number.isFinite(usage[key]) ? usage[key] : 0;
+        onUsage({ input: n('input_tokens') + n('cache_read_input_tokens') + n('cache_creation_input_tokens'), output: n('output_tokens') });
+      }
       if (schema !== CLAIMS_SCHEMA && envelope?.structured_output) result = envelope.structured_output;
       else {
         if (typeof message !== 'string') throw invalidJson();

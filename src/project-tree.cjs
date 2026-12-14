@@ -90,6 +90,8 @@ function toRow(node, parentPath, depth, openDepth) {
     chain: segments.length > 1 ? segments.join('/') : null,
     files: merged.total + markdown,
     sample: descendantNames(merged, SAMPLE),
+    direct: [...merged.files].sort(byName).slice(0, FILE_LIST),
+    directCount: merged.files.length,
     children,
     test: TEST_FOLDERS.has(name),
     open: depth < openDepth,
@@ -334,6 +336,9 @@ function validateTreeAnswer(answer, sent, glance) {
 
 const PROJECT_TREE_FILE = '.architecture-assessment/explanations/project-tree.json';
 const FOLDER_CAP = 40;
+// The AI writes the first three levels up front; deeper folders are written when the reader opens their parent.
+const AI_DEPTH = 2;
+const FILE_LIST = 60;
 const PROMPT_BYTES = 16000;
 const NO_DESCRIPTION = 'no description';
 const hashOf = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -375,7 +380,8 @@ function chunkFolders(folders, glance) {
   return chunks;
 }
 
-async function explainProjectTree(root, { rows, facts, glanceFacts: glance = [], commit, engine, executable, run = runEngine, signal, rewrite = false, onCached }) {
+async function explainProjectTree(root, { rows, facts, glanceFacts: glance = [], commit, engine, executable, run = runEngine, signal, rewrite = false, onCached, maxDepth = AI_DEPTH, only }) {
+  const wanted = only ? new Set(only) : undefined;
   const { readBranchArtifact, writeBranchArtifact } = require('./branch-summary.cjs');
   const cached = await readBranchArtifact(root, PROJECT_TREE_FILE);
   const known = cached && typeof cached.folders === 'object' && cached.folders ? cached.folders : {};
@@ -383,7 +389,7 @@ async function explainProjectTree(root, { rows, facts, glanceFacts: glance = [],
   const folders = {};
   const todo = [];
   // Shallow rows first: the cap should spend its budget on what the reader sees before opening anything.
-  const candidates = flatten(rows).map((row, order) => ({ row, order })).sort((a, b) => a.row.depth - b.row.depth || a.order - b.order).map(({ row }) => row).filter(row => sentences[row.path].from !== 'model' && facts.get(row.path)?.facts.length);
+  const candidates = flatten(rows).map((row, order) => ({ row, order })).sort((a, b) => a.row.depth - b.row.depth || a.order - b.order).map(({ row }) => row).filter(row => sentences[row.path].from !== 'model' && facts.get(row.path)?.facts.length && (!wanted || wanted.has(row.path)));
   // Cached entries pass the same rules as fresh answers; an invalid one is a miss.
   const reusable = rewrite ? { sentences: new Map() } : validateTreeAnswer({
     folders: candidates.filter(row => known[row.path]?.hash === facts.get(row.path).hash && typeof known[row.path].readmeOutdated === 'boolean')
@@ -394,7 +400,7 @@ async function explainProjectTree(root, { rows, facts, glanceFacts: glance = [],
     if (hit) {
       folders[row.path] = { hash: facts.get(row.path).hash, ...hit };
       sentences[row.path] = { ...hit, from: 'ai' };
-    } else todo.push({ path: row.path, facts: facts.get(row.path).facts, hash: facts.get(row.path).hash });
+    } else if (wanted || row.depth <= maxDepth) todo.push({ path: row.path, facts: facts.get(row.path).facts, hash: facts.get(row.path).hash });
   }
   const send = todo.slice(0, FOLDER_CAP);
   const undescribed = todo.length - send.length;
@@ -410,9 +416,9 @@ async function explainProjectTree(root, { rows, facts, glanceFacts: glance = [],
     const chunks = chunkFolders(send, kept ? [] : glance);
     for (const [index, chunk] of chunks.entries()) {
       signal?.throwIfAborted();
-      const wanted = index === 0 && !kept ? glance : [];
-      const answer = await run(engine, treePrompt({ folders: chunk, glance: wanted }), { executable, signal, schema: TREE_SCHEMA });
-      const valid = validateTreeAnswer(answer, new Map(chunk.map(folder => [folder.path, folder.facts])), wanted);
+      const asked = index === 0 && !kept ? glance : [];
+      const answer = await run(engine, treePrompt({ folders: chunk, glance: asked }), { executable, signal, schema: TREE_SCHEMA });
+      const valid = validateTreeAnswer(answer, new Map(chunk.map(folder => [folder.path, folder.facts])), asked);
       for (const folder of chunk) {
         const sentence = valid.sentences.get(folder.path);
         if (sentence) fresh[folder.path] = { hash: folder.hash, ...sentence };
@@ -425,7 +431,10 @@ async function explainProjectTree(root, { rows, facts, glanceFacts: glance = [],
     }
     kept = freshGlance ?? kept;
     // A cache that cannot be written (too large, read-only disk) costs a rerun later, never the answers in hand.
-    await writeBranchArtifact(root, PROJECT_TREE_FILE, { commit, folders, ...(kept && { glance: kept }) }).catch(() => {});
+    // Folders written earlier (deeper levels opened on demand) stay cached unless the reader asked for a rewrite.
+    const keptGlance = kept ?? (!rewrite && wanted ? cached?.glance : undefined);
+    await writeBranchArtifact(root, PROJECT_TREE_FILE, { commit, folders: rewrite ? folders : { ...known, ...folders },
+      ...(keptGlance && { glance: keptGlance }) }).catch(() => {});
   }
   return { sentences, ...(kept && { glance: kept }), undescribed };
 }

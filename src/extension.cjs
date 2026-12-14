@@ -253,7 +253,13 @@ async function extractWorkspaceClaims(selectedFolder) {
   const approval = await vscode.window.showWarningMessage(`Extract claims using ${engine}?`, { modal: true, detail }, 'Extract');
   if (approval !== 'Extract') return;
   const result = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
-    title: 'Extracting intent claims from docs', cancellable: true }, async (_, token) => {
+    title: 'Extracting intent claims from docs', cancellable: true }, async (progress, token) => {
+    // A ticking line shows the run is alive; the CLI gives no progress of its own.
+    const startedAt = Date.now();
+    const what = `${engine} is reading ${documents.length} ${documents.length === 1 ? 'document' : 'documents'} in the background`;
+    const tick = () => progress.report({ message: `${what} · ${Math.round((Date.now() - startedAt) / 1000)} s (usually 1–3 min)` });
+    tick();
+    const ticker = setInterval(tick, 1000);
     const controller = new AbortController();
     const cancellation = token.onCancellationRequested(() => controller.abort());
     if (token.isCancellationRequested) controller.abort();
@@ -262,6 +268,7 @@ async function extractWorkspaceClaims(selectedFolder) {
     } catch (error) {
       if (!controller.signal.aborted) throw error;
     } finally {
+      clearInterval(ticker);
       cancellation.dispose();
     }
   });
@@ -761,6 +768,7 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
           break;
         case 'project-tree-request':
         case 'project-tree-rewrite':
+        case 'project-tree-explain':
         case 'project-tree-stop':
         case 'project-tree-open':
           await projectTree.receive(message);

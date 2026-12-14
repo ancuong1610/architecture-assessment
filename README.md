@@ -12,8 +12,8 @@ your coding agent, so you and the agent talk about the same boxes.
 *Level 0 of a real project (Christopher Columbus Travel: two React apps, a FastAPI backend, Neo4j and Ollama), built
 with AI labels.*
 
-> **Status:** research prototype (v0.14.1), built for a Master thesis on architecture-centric feedback in agentic
-> software development. Tested on macOS with VS Code 1.95+. 1396 automated tests pass.
+> **Status:** research prototype (v0.15.0), built for a Master thesis on architecture-centric feedback in agentic
+> software development. Tested on macOS with VS Code 1.95+. 1394 automated tests pass.
 
 ## Install and use
 
@@ -22,7 +22,22 @@ with AI labels.*
 3. Open a repository, trust the folder, click **Architecture** in the status bar, then **Analyze repository**.
    The map is drawn by the built-in engine in seconds, on your computer and without AI. Nothing else to install:
    Git is required, and `python3` on PATH is needed only for Python repositories.
-4. Optional: install and sign in to the Claude Code CLI for *Explain this level* and *Ask Claude*.
+4. Optional: install and sign in to the Claude Code CLI for *Explain*, folder explanations and *Forecast with AI*.
+
+### Your first five minutes
+
+| Tab | What to do first | What you get |
+|---|---|---|
+| **Project** | Open it; the folder tree appears at once. | One plain sentence per folder (the AI writes the first three levels; deeper folders when you open them). Open a folder to see its files; click a file to open it. |
+| **Architecture** | Click **Analyze repository** if no map is shown. Take the **?** tour once. | Level 0 is the running system (user, apps, services, stores). **+** on a box opens it; inside a box, files and functions are drawn as a numbered call sequence. **Explain this box** writes a short summary in the background and shows its token count. |
+| **Git** | Pick two branches, or click a branch in the graph. | Both architectures side by side, changed boxes marked. **Forecast** predicts the architecture a branch is planning; **What is Forecast? → Show me how** walks you through it. **Show on the architecture map** opens the same comparison in the Architecture tab. |
+
+### If something looks wrong
+
+- **"not a git repository"** in the Git tab: open the folder you cloned with `git clone`, not a ZIP download or its parent folder.
+- **The map shows only folders, no Level 0:** click **Add the running system (apps, services, databases)** on the Architecture tab.
+- **Explain or Forecast is greyed out:** install the Claude Code CLI and sign in once in a terminal (`claude`), then reload the window.
+- **A Python repository draws an empty map:** make sure `python3` is on your PATH, or set `architectureAssessment.pythonExecutable`.
 
 ---
 
@@ -74,7 +89,7 @@ npm run package                # creates architecture-assessment.vsix
 1. In VS Code, run **Extensions: Install from VSIX…** and choose `architecture-assessment.vsix`.
 2. Open the repository you want to understand and **trust** the folder.
 3. Click **Architecture** in the status bar (bottom left).
-4. Click **Build architecture map** and choose **Build** (with AI) or **Build without AI**.
+4. Click **Analyze repository**. The map is built on your computer without AI; AI features stay optional.
 
 To try it without installing, start an Extension Development Host instead:
 
@@ -223,9 +238,11 @@ Proof means a test file targets the box. It never means the tests pass.
 ### Explain this level (optional AI summary)
 
 **Explain this level** (beside the caption) and **Explain this box** (inspector header) ask the CLI chosen by
-`architectureAssessment.claimsEngine` (Claude or Codex, with your own account) for a short summary. Nothing runs on its
-own, and a consent dialog appears first: "Explain this level with Claude? Sends 39 facts (names, counts, file paths,
-one-line document summaries). No source code."
+`architectureAssessment.claimsEngine` (Claude or Codex, with your own account) for a short summary. It runs in the
+background (Claude uses its small, cheap model), shows a running clock with **Cancel**, and the answer replaces the
+button. Nothing runs on its own: a consent dialog appears the first time per tab and engine, with an estimate such as
+"About 1k tokens in. Sends 39 facts (names, counts, file paths, one-line document summaries). No source code." The
+answer's heading shows the tokens actually used.
 
 - **Grounded:** the model receives only numbered facts built deterministically from the map: box names, kinds, file
   counts, catalog responsibility and the first README sentence, primary test counts, contradicted-claim counts, relation
@@ -252,6 +269,11 @@ last commit, files, the boxes it touches, overlap with other branches, and real 
 - **Open diff** opens VS Code's diff of the two commits. **Branch vs branch** compares two branches from their merge base.
 - **Summarise this branch** (optional, behind consent) asks the Codex or Claude CLI you already use for at most five
   sentences. Each sentence must cite boxes or flows from the diff, or it is dropped.
+
+**Forecast** (toolbar switch) shows the right branch as it will look once its *planned* work is built, before the code
+exists. It reads the branch's new docs, specs, issues and tests. The rules baseline is free and instant; **Forecast with
+AI** asks your AI CLI for a better guess. Predicted boxes and arrows are dashed and each cites its evidence. Use it to
+check a plan or an early pull request: does the planned change land in the box you expect?
 
 Agents get the same comparison through the MCP tool `compare_branches`.
 

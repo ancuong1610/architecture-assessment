@@ -2,7 +2,7 @@
   "name": "architecture-assessment",
   "displayName": "Alpha Architecture",
   "description": "Explore repository architecture, Git changes, and evidence for acceptance decisions.",
-  "version": "0.14.1",
+  "version": "0.15.0",
   "publisher": "master-thesis",
   "private": true,
   "engines": {
@@ -12,7 +12,9 @@
     "Visualization",
     "Other"
   ],
-  "activationEvents": ["onStartupFinished"],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
   "main": "./src/extension.cjs",
   "bin": {
     "architecture-assessment": "./bin/assessment.cjs"
@@ -94,7 +96,10 @@
         "architectureAssessment.codeboardingLlm": {
           "deprecationMessage": "Ignored since 0.14: Alpha Architecture uses its native engine.",
           "type": "string",
-          "enum": ["none", "configured"],
+          "enum": [
+            "none",
+            "configured"
+          ],
           "default": "none",
           "scope": "machine",
           "description": "Analyze without AI or use the configured CodeBoarding LLM provider after approval."

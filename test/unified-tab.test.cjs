@@ -690,7 +690,7 @@ test('explain asks for consent with the fact count, runs the engine without sour
   const request = { type: 'unified-explain', expanded: [], fingerprint: { analysisFingerprint, modelFingerprint } };
   await tab.receive(request);
   assert.equal(consents.length, 1);
-  assert.match(consents[0].message, /^Explain this level with Claude\? Sends \d+ facts \(names, counts, file paths, one-line document summaries\)\. No source code\.$/);
+  assert.match(consents[0].message, /^Explain this level with Claude\? About \d+k tokens in\. Sends \d+ facts \(names, counts, file paths, one-line document summaries\)\. No source code\.$/);
   assert.deepEqual([consents[0].options, consents[0].buttons], [{ modal: true }, ['Explain']]);
   assert.equal(prompts[0].engine, 'claude');
   assert.equal(prompts[0].options.executable, process.execPath);
@@ -878,7 +878,7 @@ test('with a connected agent, explain asks the agent, shows who is working and s
   await write(analysisPath, analysis);
   await ready();
   const { analysisFingerprint, modelFingerprint } = messages.at(-1);
-  await tab.receive({ type: 'unified-explain', expanded: [], fingerprint: { analysisFingerprint, modelFingerprint } });
+  await tab.receive({ type: 'unified-explain', agent: true, expanded: [], fingerprint: { analysisFingerprint, modelFingerprint } });
   assert.equal(asked.length, 1);
   const key = levelKey({ analysisFingerprint, modelFingerprint }, { expanded: [] });
   assert.match(asked[0].packet, new RegExp(`get_level_facts.*${key}`, 's'));
@@ -919,7 +919,7 @@ test('an agent that does not answer in time reports a timeout, not an empty expl
   await write(analysisPath, analysis);
   await ready();
   const { analysisFingerprint, modelFingerprint } = messages.at(-1);
-  await tab.receive({ type: 'unified-explain', fingerprint: { analysisFingerprint, modelFingerprint } });
+  await tab.receive({ type: 'unified-explain', agent: true, fingerprint: { analysisFingerprint, modelFingerprint } });
   assert.equal(messages.some(message => message.type === 'unified-explain'), false);
   assert.equal(messages.filter(message => message.type === 'unified-explain-status').at(-1).state, 'timeout');
 });
@@ -934,7 +934,7 @@ test('cancelling while the agent works returns to idle and shows nothing', async
   await write(analysisPath, analysis);
   await ready();
   const { analysisFingerprint, modelFingerprint } = messages.at(-1);
-  const pending = tab.receive({ type: 'unified-explain', fingerprint: { analysisFingerprint, modelFingerprint } });
+  const pending = tab.receive({ type: 'unified-explain', agent: true, fingerprint: { analysisFingerprint, modelFingerprint } });
   await delay(20);
   await tab.receive({ type: 'unified-explain-cancel' });
   await pending;
@@ -992,7 +992,7 @@ test('when the request cannot be placed in the agent chat, the user is told befo
   await write(analysisPath, analysis);
   await ready();
   const { analysisFingerprint, modelFingerprint } = messages.at(-1);
-  await tab.receive({ type: 'unified-explain', fingerprint: { analysisFingerprint, modelFingerprint } });
+  await tab.receive({ type: 'unified-explain', agent: true, fingerprint: { analysisFingerprint, modelFingerprint } });
   assert.match(notes.join(' '), /could not be placed in the Claude Code chat/);
 });
 

@@ -556,7 +556,7 @@
   }
 
   function edgeWidth(edge) {
-    const base = edgeKind(edge) === 'references' ? 0.9 : 1.25;
+    const base = edgeKind(edge) === 'references' ? 1.4 : 2;
     return base + Math.min(1, Math.log1p(edge.callCount) * 0.25);
   }
 
@@ -625,6 +625,8 @@
       { selector: 'edge.unified-hub', style: { opacity: 0.45 } },
       { selector: 'edge.unified-active', style: { width: 2.6, 'z-index': 1 } },
       { selector: 'edge.unified-accent-edge', style: { 'line-color': color('accent'), 'target-arrow-color': color('accent'), 'source-arrow-color': color('accent') } },
+      ...[...boxKinds, 'other'].map(kind => ({ selector: `edge.unified-from-${kind}`, style: {
+        'line-color': color('kind-' + kind), 'target-arrow-color': color('kind-' + kind), 'source-arrow-color': color('kind-' + kind) } })),
       { selector: 'node.unified-dim', style: { 'background-opacity': 0.35, 'border-opacity': 0.42 } },
       { selector: 'edge.unified-dim', style: { opacity: 0.22 } },
       { selector: 'node.change-unchanged', style: { 'border-style': 'solid' } },
@@ -669,13 +671,28 @@
   }
   function healthLine(score, counts = {}, report) {
     const part = (n, one, many) => n > 0 ? `${n} ${n === 1 ? one : many}` : '';
-    const parts = [part(counts?.long, 'long function', 'long functions'), part(counts?.cycles, 'package cycle', 'package cycles'),
-      part(counts?.unused, 'possibly unused', 'possibly unused'), part(counts?.imports, 'unused import', 'unused imports')]
+    const parts = [part(counts?.long, 'function over 150 lines', 'functions over 150 lines'),
+      part(counts?.cycles, 'import loop between packages', 'import loops between packages'),
+      part(counts?.unused, 'function nothing seems to call', 'functions nothing seems to call'),
+      part(counts?.imports, 'import never used', 'imports never used')]
       .filter(Boolean);
     const skipped = skippedPart(report);
     if (score === null) return ['Health not available', skipped || 'no file was analysed'].join(' · ');
-    return ['Health ' + score, ...(parts.length || skipped ? [...parts, skipped].filter(Boolean) : ['no issues found'])].join(' · ');
+    return [`Health ${score}/100 (${HEALTH_WORD[healthBand(score)]})`,
+      ...(parts.length || skipped ? [...parts, skipped].filter(Boolean) : ['no risk signs found'])].join(' · ');
   }
+  const HEALTH_WORD = { good: 'good', warn: 'worth a look', bad: 'risky' };
+  // The level line as a coloured score pill followed by plain issue tags; the text stays the same as healthLine.
+  function paintHealth(el, text, score) {
+    const [head, ...items] = text ? text.split(' \u00b7 ') : [];
+    const band = Number.isFinite(score) ? healthBand(score) : 'none';
+    el.replaceChildren(...(head ? [element('span', `unified-health-score unified-health-${band}`, head)] : []),
+      ...items.flatMap(item => [element('span', 'unified-health-sep', ' \u00b7 '), element('span', 'unified-health-item', item)]));
+  }
+  // What the score means, shown on hover wherever a score appears.
+  const HEALTH_HELP = 'Health is a 0–100 score from the code itself: 100 means no risk signs were found. ' +
+    'Long functions, import loops, unused code and unused imports lower it. ' +
+    'Dots: green 80–100 good, amber 50–79 worth a look, red below 50 risky, grey not analysed.';
 
   // Health of a Git comparison: both sides must have a report, otherwise there is nothing to compare.
   function compareScores(pair) {
@@ -696,6 +713,33 @@
   // File and symbol levels: left-to-right columns by call depth, one row per node in step order.
   const FLOW_NODE = { width: 220, height: 58, columnGap: 170, rowGap: 30, pad: 20, loop: 30, label: 24 };
   const HEALTH_COUNT_KEYS = { H1: 'long', H2: 'cycles', H3: 'unused', H4: 'imports' };
+  // Sequence layout (after Archify's sequence diagrams): parts of the level side by side on top, other boxes on the right,
+  // a dashed lifeline under each, and one numbered call per row, top to bottom in call order. No crossing curves.
+  const KEY_ARROWS = 12;
+  const SEQ = { width: 190, height: 52, gap: 46, pad: 20, first: 44, row: 40, self: 28 };
+  function sequenceLayout(level) {
+    const { width: w, height: h, gap, pad, first, row, self } = SEQ;
+    const order = [...level.nodes].sort((a, b) => (a.kind === 'stub') - (b.kind === 'stub') ||
+      (a.step ?? Infinity) - (b.step ?? Infinity));
+    const positions = new Map(order.map((node, index) => [node.id, { x: pad + index * (w + gap), y: pad }]));
+    const center = id => positions.get(id).x + w / 2;
+    const rank = new Map(order.map((node, index) => [node.id, index]));
+    const calls = [...level.edges].sort((a, b) => rank.get(a.from) - rank.get(b.from) || rank.get(a.to) - rank.get(b.to));
+    const top = pad + h + first;
+    const edges = calls.map((edge, index) => {
+      const y = top + index * row;
+      const [sx, ex] = [center(edge.from), center(edge.to)];
+      const label = `${index + 1} \u00b7 ${edge.label}`;
+      if (edge.from === edge.to) {
+        return { ...edge, label, path: `M ${sx} ${y - 8} h ${self} v 16 h ${-self + 4}`, labelAt: { x: sx + self + 6, y: y + 4 }, anchor: 'start' };
+      }
+      return { ...edge, label, path: `M ${sx} ${y} L ${ex + (ex > sx ? -4 : 4)} ${y}`, labelAt: { x: (sx + ex) / 2, y: y - 6 } };
+    });
+    const bottom = top + Math.max(1, calls.length) * row;
+    const lifelines = order.map(node => ({ x: center(node.id), y1: pad + h, y2: bottom }));
+    return { positions, edges, lifelines, width: pad * 2 + order.length * w + Math.max(0, order.length - 1) * gap + self + 140,
+      height: bottom + pad, node: { width: w, height: h } };
+  }
   function flowLayout(level) {
     const { width: w, height: h, columnGap, rowGap, pad, loop } = FLOW_NODE;
     const rows = new Map();
@@ -827,7 +871,10 @@
     contextActions.append(legendToggle, explainBar);
     const healthSummary = element('p', 'unified-health-line');
     healthSummary.hidden = true;
-    context.append(caption, healthSummary, contextActions, legendBody);
+    // Says when a busy level shows only its strongest arrows.
+    const arrowNote = element('p', 'unified-arrow-note');
+    arrowNote.hidden = true;
+    context.append(caption, healthSummary, arrowNote, contextActions, legendBody);
     const controls = element('div', 'unified-tools');
     const compareGroup = element('div', 'unified-tool-group');
     const viewGroup = element('div', 'unified-tool-group unified-view-controls');
@@ -877,7 +924,7 @@
       icon('⤢', 'Fit', () => fit(undefined, { whole: true })));
     const tourButton = icon('?', 'Take a tour', startTour);
     compareGroup.append(compare, swap, stop);
-    viewGroup.append(modeLabel, references, healthToggle);
+    viewGroup.append(modeLabel, healthToggle);
     zoomGroup.append(zoomButtons, tourButton);
     controls.append(compareGroup, viewGroup, zoomGroup);
     toolbar.append(crumbs, structureSourceLabel, controls);
@@ -910,15 +957,34 @@
     flowArea.hidden = true;
     flowArea.setAttribute('aria-label', 'Call flow');
     viewport.append(canvas, overlay, flowArea, measuringArea, state, help);
-    board.append(viewport, guide);
+    // Step through floats over the map, bottom left, so the lit boxes and the explanation are seen together.
+    const stepDock = element('div', 'unified-step-dock');
+    stepDock.hidden = true;
+    board.append(viewport, guide, stepDock);
     overlay.addEventListener('wheel', event => {
       if (!cy) return;
       event.preventDefault();
       const { left, top } = canvas.getBoundingClientRect();
-      const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
+      // Proportional to the wheel or trackpad distance, and gentle: at most 6% per event.
+      const factor = Math.min(1.06, Math.max(1 / 1.06, Math.exp(-event.deltaY * 0.0015)));
       zoom(factor, { x: event.clientX - left, y: event.clientY - top });
     }, { passive: false });
-    workspace.append(board, panel);
+    // The inspector can be widened by dragging its left edge, up to half the map.
+    const resizer = element('div', 'unified-panel-resizer');
+    resizer.setAttribute('role', 'separator');
+    resizer.setAttribute('aria-label', 'Resize the inspector');
+    resizer.addEventListener('pointerdown', event => {
+      event.preventDefault?.();
+      const box = workspace.getBoundingClientRect();
+      const move = moved => {
+        const width = Math.round(Math.min(box.width * 0.5, Math.max(220, box.right - moved.clientX)));
+        workspace.style.setProperty('--panel-width', width + 'px');
+      };
+      const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', up);
+    });
+    workspace.append(board, panel, resizer);
     const changeRow = element('div', 'unified-legend-row');
     changeRow.append(element('span', 'unified-legend-label', 'Changes'), changeKey);
     // Counts for the boxes and arrows shown right now; refresh() fills them in.
@@ -1100,7 +1166,8 @@
         },
         cancel: () => { send('unified-explain-cancel'); explainState = undefined; redraw(); },
         focusFact: highlightFact,
-        lightSteps, schedule: scheduleStep, scheduleCopyReset, clearSteps
+        lightSteps, schedule: scheduleStep, scheduleCopyReset, clearSteps,
+        dock: content => { stepDock.replaceChildren(...(content ? [content] : [])); stepDock.hidden = !content; }
       };
     }
 
@@ -1334,7 +1401,7 @@
     function drawFlow(updateInspector) {
       const box = nodes.get(flowAt.box);
       const level = UnifiedModel.flowLevel(flowData, flows, flowAt.file ? { boxId: box.id, file: flowAt.file } : { boxId: box.id });
-      const layout = flowLayout(level);
+      const layout = sequenceLayout(level);
       canvas.hidden = overlay.hidden = true;
       flowArea.hidden = false;
       state.hidden = true;
@@ -1384,7 +1451,8 @@
       healthToggle.setAttribute('aria-pressed', String(!!healthOn));
       const levelHealth = health && healthOn ? (flowAt.file ? flowFileHealth(flowAt.file) : healthBox(health, box.id)) : undefined;
       healthSummary.hidden = !hasScore(levelHealth);
-      healthSummary.textContent = healthSummary.hidden ? '' : healthLine(levelHealth.score, levelHealth.counts);
+      paintHealth(healthSummary, healthSummary.hidden ? '' : healthLine(levelHealth.score, levelHealth.counts), levelHealth?.score);
+      healthSummary.title = HEALTH_HELP;
 
       const pick = id => { flowPick = id; drawFlow(true); };
       const stage = element('div', 'unified-flow-stage');
@@ -1409,6 +1477,12 @@
         defs.append(marker);
       }
       svg.append(defs);
+      for (const lane of layout.lifelines ?? []) {
+        const line = document.createElementNS(svgNs, 'path');
+        line.setAttribute('d', `M ${lane.x} ${lane.y1} L ${lane.x} ${lane.y2}`);
+        line.classList.add('unified-flow-lifeline');
+        svg.append(line);
+      }
       for (const edge of layout.edges) {
         const line = document.createElementNS(svgNs, 'path');
         line.setAttribute('d', edge.path);
@@ -1420,8 +1494,9 @@
         label.classList.add('unified-flow-label');
         label.setAttribute('x', edge.labelAt.x);
         label.setAttribute('y', edge.labelAt.y);
-        label.setAttribute('text-anchor', 'middle');
-        const short = edge.label.length > FLOW_NODE.label ? edge.label.slice(0, FLOW_NODE.label - 1) + '…' : edge.label;
+        label.setAttribute('text-anchor', edge.anchor ?? 'middle');
+        const limit = FLOW_NODE.label + 6;
+        const short = edge.label.length > limit ? edge.label.slice(0, limit - 1) + '…' : edge.label;
         label.textContent = short;
         if (short !== edge.label) {
           const full = document.createElementNS(svgNs, 'title');
@@ -1436,19 +1511,27 @@
         const stub = node.kind === 'stub';
         const item = element('div', `unified-flow-node${stub ? ' is-stub' : ''}${node.id === flowPick ? ' is-picked' : ''}`);
         item.dataset.flowNode = node.id;
-        Object.assign(item.style, { left: at.x + 'px', top: at.y + 'px', width: FLOW_NODE.width + 'px', height: FLOW_NODE.height + 'px' });
+        const size = layout.node ?? FLOW_NODE;
+        Object.assign(item.style, { left: at.x + 'px', top: at.y + 'px', width: size.width + 'px', height: size.height + 'px' });
         if (node.step) item.append(element('span', 'unified-flow-step', String(node.step)));
         const copy = element('div', 'unified-flow-copy');
-        const title = button(node.title, () => pick(node.id), 'unified-flow-title');
-        title.title = node.title;
+        const title = button(node.title, () => {
+          pick(node.id);
+          if (!stub && node.file) send('unified-open-code', evidencePayload(node.file, node.line ?? 1, 'head'));
+        }, 'unified-flow-title');
+        title.title = stub ? node.title : `${node.title} (click to open the code)`;
         const opensFile = node.kind === 'file' && flowData.files.has(node.file);
-        if (opensFile) title.addEventListener('dblclick', () => openFlow({ box: box.id, file: node.file }));
-        copy.append(title, element('span', 'unified-flow-where', stub ? 'another box' : node.kind === 'file' ? node.file : `line ${node.line}`));
+        copy.append(title, element('span', 'unified-flow-where', stub ? 'outside this box' : node.kind === 'file' ? node.file : `${symbolWord(node.title)} · line ${node.line}`));
         item.append(copy);
         if (opensFile) item.append(icon('+', `Open the symbols of ${node.title}`, () => openFlow({ box: box.id, file: node.file }), 'unified-icon unified-expand'));
         stage.append(item);
       }
       flowArea.replaceChildren(stage);
+      if (flowAt.file) {
+        // Say where the reader is: the symbols of one file, in the order they call each other.
+        flowArea.prepend(element('p', 'unified-arrow-note', `Inside ${flowAt.file.split('/').at(-1)}: each card is a function, hook, class or method of this file. ` +
+          'Arrows are calls, numbered in the order they happen; cards on the right live in other files. Click a name to open its code.'));
+      }
       if (!level.nodes.length) flowArea.append(element('p', 'unified-panel-note', 'No calls were recorded here.'));
       if (level.unreached.length) {
         const below = element('div', 'unified-flow-unreached');
@@ -1463,6 +1546,15 @@
         flowArea.append(below);
       }
       if (updateInspector) renderFlowInspector(level, box, titles);
+    }
+
+    // A plain word for a symbol, from its name alone (the engine records no kind): good enough to orient, never shown as fact.
+    function symbolWord(name) {
+      const last = String(name).split('.').at(-1);
+      if (String(name).includes('.')) return 'method';
+      if (/^use[A-Z]/.test(last)) return 'hook';
+      if (/^[A-Z]/.test(last)) return 'class or component';
+      return 'function';
     }
 
     function renderFlowInspector(level, box, titles) {
@@ -1807,7 +1899,8 @@
       if (boxHealth) {
         const analysed = Number.isFinite(boxHealth.score);
         const dot = element('span', `unified-health-dot unified-health-${analysed ? healthBand(boxHealth.score) : 'none'}`);
-        dot.title = analysed ? 'Health ' + boxHealth.score : 'Not analysed';
+        dot.title = (analysed ? `Health ${boxHealth.score}/100 (${HEALTH_WORD[healthBand(boxHealth.score)]})` : 'Health: not analysed') +
+          '\n' + HEALTH_HELP;
         heading.append(dot);
       }
       text.append(heading);
@@ -2022,6 +2115,9 @@
           line.data('width', edgeWidth(edge));
           line.toggleClass('unified-bidirectional', edge.bidirectional);
           for (const flowKind of Object.keys(flowKinds)) line.toggleClass('unified-kind-' + flowKind, edge.kind === flowKind);
+          // The arrow takes the colour of the box it leaves, so the flow reads from its source.
+          const sourceKind = boxKinds.includes(nodes.get(edge.from)?.kind) ? nodes.get(edge.from).kind : 'other';
+          for (const kind of [...boxKinds, 'other']) line.toggleClass('unified-from-' + kind, kind === sourceKind);
           const kind = edgeKind(edge);
           for (const [name, label] of [...Object.entries(relationKinds), ['inferred', 'inferred']]) {
             line.toggleClass('unified-' + name, kind === label);
@@ -2105,6 +2201,23 @@
       }
       graph = mapGraph(drawnModel, { expanded, selected: primary, selectedIds: [...picked], mode, references: showReferences },
         UnifiedModel.visibleGraph);
+      // A busy level in Focused mode with nothing selected keeps its key arrows: every runtime flow (HTTP, database, LLM…),
+      // then each box's strongest outgoing call, then the strongest remaining calls, up to KEY_ARROWS. Selecting a box
+      // or choosing Arrows: All shows every arrow.
+      const allArrows = graph.edges.length;
+      if (mode === 'focused' && !primary && allArrows > KEY_ARROWS) {
+        const strength = edge => edge.count ?? 1;
+        const runtime = graph.edges.filter(edge => edge.kind !== 'calls' && edge.kind !== 'inferred');
+        const calls = graph.edges.filter(edge => !runtime.includes(edge)).sort((a, b) => strength(b) - strength(a));
+        const kept = new Set(runtime);
+        const firstOut = new Set();
+        for (const edge of calls) if (!firstOut.has(edge.from) && kept.size < KEY_ARROWS) { firstOut.add(edge.from); kept.add(edge); }
+        for (const edge of calls) if (kept.size < KEY_ARROWS) kept.add(edge);
+        graph = { ...graph, edges: graph.edges.filter(edge => kept.has(edge)) };
+      }
+      arrowNote.hidden = graph.edges.length === allArrows;
+      arrowNote.textContent = arrowNote.hidden ? '' : `Showing the ${graph.edges.length} key arrows of ${allArrows}. ` +
+        'Select a box for its own arrows, or choose Arrows: All.';
       references.disabled = mode === 'all' || mode === 'changes';
       references.setAttribute('aria-pressed', String(references.disabled || showReferences));
       const weaker = graph.hiddenEdges.length;
@@ -2122,8 +2235,9 @@
       const levelHealth = health && healthOn ? (scope ? healthBox(health, scope) : health) : undefined;
       const delta = model.comparison && compareScores(compareHealth);
       healthSummary.hidden = !(delta || hasScore(levelHealth));
-      healthSummary.textContent = healthSummary.hidden ? '' : delta ? compareLine(delta) :
-        healthLine(levelHealth.score, levelHealth.counts, scope ? undefined : levelHealth);
+      paintHealth(healthSummary, healthSummary.hidden ? '' : delta ? compareLine(delta) :
+        healthLine(levelHealth.score, levelHealth.counts, scope ? undefined : levelHealth), delta ? delta.head : levelHealth?.score);
+      healthSummary.title = HEALTH_HELP;
       const shownKinds = legendCounts(graph);
       viewCounts.boxes.textContent = shownKinds.boxes || 'None';
       viewCounts.arrows.textContent = shownKinds.arrows || 'None';
@@ -2277,7 +2391,13 @@
           const runtime = runtimeLabels[model.runtimeComparison?.[role]];
           names.append(element('span', '', [role === 'base' ? 'Base' : 'Head', sides[role], runtime].filter(Boolean).join(' · ')));
         }
-        legend.replaceChildren(names);
+        // Say in one sentence what this view is, which side is which, and what the two buttons do.
+        const changed = model.nodes.filter(node => node.change && node.change.status && node.change.status !== 'unchanged').length;
+        legend.replaceChildren(element('p', 'unified-compare-explain',
+          `Comparing ${sides.base} (before) with ${sides.head} (after). ` +
+          (changed ? `${changed} ${changed === 1 ? 'box differs' : 'boxes differ'}: green added, amber changed, red removed; unchanged boxes stay plain. `
+            : 'No box differs at this level; open a box with + to look deeper. ') +
+          'Swap flips before and after. Stop comparing goes back to your working copy.'), names);
         if (comparisonKind === 'git') {
           const loss = model.comparison?.safeModeLoss;
           legend.append(element('p', 'unified-compare-safe-mode',
@@ -2596,7 +2716,7 @@
       working(parent, `Waiting for ${view.agent ?? 'your coding agent'}`, view.startedAt);
       parent.append(element('span', 'unified-panel-note', 'Send the request in its chat.'), button('Cancel', view.cancel));
     } else if (view.state === 'running-cli' || view.state === 'running') {
-      working(parent, view.agent ? `Running ${view.agent}` : 'Explaining from the listed facts', view.startedAt);
+      working(parent, view.agent ? `${view.agent} is writing the summary in the background (usually 10–30 s)` : 'Explaining from the listed facts', view.startedAt);
       parent.append(button('Cancel', view.cancel));
     } else if (view.message) {
       const failure = element('span', 'unified-explain-status unified-explain-error', view.message);
@@ -2606,11 +2726,15 @@
     }
   }
 
+  const tokens = n => n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n);
   function renderExplanation(parent, explain, { openCode, openDocStructure }) {
     const result = explain.result;
+    explain.dock?.(undefined);
     if (!result) return;
-    const block = element('section', 'unified-panel-section unified-explain');
-    block.append(element('h3', 'unified-panel-heading', `AI summary · ${result.engine} · from ${result.facts.length} facts`));
+    let block = element('section', 'unified-panel-section unified-explain');
+    const used = result.usage && Number.isFinite(result.usage.input) ?
+      ` · ${tokens(result.usage.input + (result.usage.output || 0))} tokens` : '';
+    block.append(element('h3', 'unified-panel-heading', `AI summary · ${result.engine} · from ${result.facts.length} facts${used}`));
     parent.append(block);
     const facts = new Map(result.facts.map(fact => [fact.id, fact]));
     // Every claim owns the place where its opened fact shows, directly under it; one is open at a time.
@@ -2696,34 +2820,8 @@
       const next = button('Next ▶', () => go(current + 1), 'button unified-explain-next');
       previous.setAttribute('aria-label', 'Previous step');
       next.setAttribute('aria-label', 'Next step');
-      const play = button('Play', () => playing ? stop() : start(), 'button unified-explain-play');
-      play.setAttribute('aria-label', 'Play steps');
-      let playing = false;
-      const stop = () => {
-        playing = false;
-        explain.schedule();
-        play.textContent = 'Play';
-        play.setAttribute('aria-label', 'Play steps');
-        if (current >= 0) explain.lightSteps(steps[current].boxes);
-      };
-      const tick = () => {
-        if (current + 1 >= steps.length) return stop();
-        go(current + 1, true);
-        if (current + 1 >= steps.length) stop();
-        else explain.schedule(tick, 2500);
-      };
-      const start = () => {
-        if (current + 1 >= steps.length) current = -1;
-        playing = true;
-        play.textContent = 'Stop';
-        play.setAttribute('aria-label', 'Stop steps');
-        go(current + 1, true);
-        if (current + 1 >= steps.length) stop();
-        else explain.schedule(tick, 2500);
-      };
-      function go(index, keepPlaying = false) {
+      function go(index) {
         if (index < 0 || index >= steps.length) return;
-        if (playing && !keepPlaying) stop();
         current = index;
         const step = steps[index];
         counter.textContent = `${index + 1} / ${steps.length}`;
@@ -2747,15 +2845,20 @@
         go(current + (event.key === 'ArrowRight' ? 1 : -1));
       });
       const controls = element('div', 'unified-explain-bar');
-      controls.append(previous, next, play, counter);
+      controls.append(previous, next, counter);
       const chipRow = element('div', 'unified-explain-chips');
       chipRow.append(...chips);
       group.append(element('h4', 'unified-doc-heading', `Step through · ${steps.length} ${steps.length === 1 ? 'step' : 'steps'}`),
         controls, chipRow, text);
-      block.append(group);
+      if (explain.dock) explain.dock(group); else block.append(group);
     }
     if (result.gaps.length) {
-      block.append(element('h4', 'unified-doc-heading', 'What the facts do not show'));
+      // Secondary: folded so the summary reads first.
+      const gapsFold = element('details', 'unified-explain-gaps');
+      gapsFold.append(element('summary', 'unified-panel-link', `Not established by these facts (${result.gaps.length})`));
+      block.append(gapsFold);
+      const realBlock = block;
+      block = gapsFold;
       const list = element('ul', 'unified-explain-check');
       list.setAttribute('role', 'list');
       for (const gap of result.gaps) {
@@ -2769,6 +2872,7 @@
         list.append(item);
       }
       block.append(list);
+      block = realBlock;
     }
     const askLabel = 'Copy question for your agent';
     const copyStatus = element('span', 'unified-explain-copy-status unified-panel-note');
@@ -2927,8 +3031,11 @@
       };
       if (node) collect(node);
       const findings = (node ? [...files] : Object.keys(health.files ?? {})).flatMap(file => health.files?.[file]?.findings ?? []);
+      // A clean box needs no Health section: nothing to act on.
+      if (node && own.score === 100 && !findings.length) return;
       const el = section('Health');
-      note(el, healthLine(own.score, own.counts, node ? undefined : own));
+      const line = note(el, healthLine(own.score, own.counts, node ? undefined : own));
+      line.title = HEALTH_HELP;
       for (const [check, title] of HEALTH_GROUPS) {
         const all = findings.filter(item => item.check === check);
         if (!all.length) continue;
@@ -3640,11 +3747,13 @@
       if (explain) {
         const actions = add(panel, 'div', 'unified-explain-bar');
         const busy = explainBusy(explain.state);
-        const run = button(scoped ? 'Explain this level' : 'Explain this box', explain.run, 'button unified-explain-run');
-        run.disabled = busy || !!explain.disabled;
-        if (explain.disabled) run.title = explain.disabled;
-        else if (busy) run.title = 'A summary is already in progress.';
-        actions.append(run);
+        // Once a current summary is shown, the button has done its job; only the status stays.
+        if (!busy && !(explain.result && !explain.stale)) {
+          const run = button(scoped ? 'Explain this level' : 'Explain this box', explain.run, 'button unified-explain-run');
+          run.disabled = !!explain.disabled;
+          if (explain.disabled) run.title = explain.disabled;
+          actions.append(run);
+        }
         appendExplainStatus(actions, explain);
       }
       const summary = add(panel, 'div', 'unified-panel-summary');
@@ -3660,6 +3769,13 @@
       const intentGroup = strongestFirst(group);
       structureForBox(intentSection, structure, intentGroup);
       documents(intentSection, node, intentGroup);
+      // Summary first: the heading and the strongest document stay open, the rest waits behind one click.
+      const rest = [...intentSection.children].slice(2);
+      if (rest.length) {
+        const more = add(intentSection, 'details', 'unified-intent-more');
+        add(more, 'summary', 'unified-panel-link', `More from the documents (${rest.length})`);
+        more.append(...rest);
+      }
 
       const code = section('Code · source of truth');
       if (node.source === 'runtime') note(code, `Runtime ${node.kind}`);

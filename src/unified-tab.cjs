@@ -235,6 +235,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
   let selectionRun;
   let latest;
   let explainRun;
+  const explainConsent = new Set();
   let viewStateSent = false;
   let nativeRun;
   let nativeFailure;
@@ -766,7 +767,8 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     const status = (state, extra = {}) => { if (!disposed) return post({ type: 'unified-explain-status', state, key, ...extra }); };
     try {
       const options = { scope, selected, expanded: open, docStructure: unified.docStructure, intent: unified.intent };
-      const viaAgent = message.cli === true ? undefined : await explainWithAgent(unified.model, options, fingerprint, signal, status);
+      // The CLI runs in the background by default; the chat agent only when the user asks for it.
+      const viaAgent = message.agent !== true ? undefined : await explainWithAgent(unified.model, options, fingerprint, signal, status);
       if (viaAgent?.timeout) return void await status('timeout', { agent: viaAgent.timeout });
       if (viaAgent?.reply) {
         const reply = { type: 'unified-explain', key, ...viaAgent.reply };
@@ -781,12 +783,19 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
       }
       const result = await explainLevel(unified.model, { scope, selected, expanded: open,
         docStructure: unified.docStructure, intent: unified.intent }, {
-        engine, executable, signal, run: runEngine,
-        onConsent: async ({ engine: name, facts }) => {
+        // A small, fast model is enough to summarise a few dozen facts.
+        engine, executable, signal, run: runEngine, ...(engine === 'claude' && { model: 'haiku' }),
+        onConsent: async ({ engine: name, facts, bytes }) => {
+          // Asked once per engine while this tab is open.
+          if (explainConsent.has(name)) {
+            await status('running-cli', { agent: `${engineNames[name] ?? name} CLI`, startedAt: Date.now() });
+            return true;
+          }
           const answer = await vscode.window.showWarningMessage(`Explain this level with ${engineNames[name] ?? name}? ` +
-            `Sends ${facts} facts (names, counts, file paths, one-line document summaries). No source code.`,
+            `About ${Math.max(1, Math.round(bytes / 4000))}k tokens in. Sends ${facts} facts (names, counts, file paths, one-line document summaries). No source code.`,
           { modal: true }, 'Explain');
           if (answer !== 'Explain' || disposed || signal.aborted) return false;
+          explainConsent.add(name);
           await status('running-cli', { agent: `${engineNames[name] ?? name} CLI`, startedAt: Date.now() });
           return true;
         }
@@ -794,7 +803,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
       if (!result || signal.aborted) return void await status('idle');
       const reply = { type: 'unified-explain', key, via: 'cli', requestKey: levelKey(fingerprint, options), level: result.level, engine: result.engine, eli5: result.eli5,
         sentences: result.sentences,
-        gaps: result.gaps, names: result.names, steps: result.steps, dropped: result.dropped, fingerprint,
+        gaps: result.gaps, names: result.names, steps: result.steps, dropped: result.dropped, fingerprint, ...(result.usage && { usage: result.usage }),
         facts: result.facts.map(({ id: factId, kind, text, refs, cite }) => ({ id: factId, kind, text, refs, ...(cite && { cite }) })) };
       explainCache.set(cacheKey, reply);
       if (explainCache.size > 20) explainCache.delete(explainCache.keys().next().value);
@@ -877,6 +886,13 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
       comparison = undefined;
       selectionRun?.abort();
       return reload();
+    }
+    // A Stop or Swap that cannot act says why, instead of doing nothing.
+    if (message?.type === 'unified-stop' && !comparison) {
+      return compareStatus('error', initialComparison ? 'The comparison is still loading; stop it once it shows.' : 'This map has no comparison to stop.');
+    }
+    if (message?.type === 'unified-swap' && (!comparison || selectionRun)) {
+      return compareStatus('error', selectionRun ? 'Another comparison is still being picked or built; swap once it shows.' : 'This map has no comparison to swap.');
     }
     if (message?.type === 'unified-swap' && comparison && !selectionRun) {
       const { base, head, lines } = comparison.inputs;

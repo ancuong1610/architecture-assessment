@@ -587,7 +587,11 @@ function renderProjectTree() {
       line.append(button('Open ›', event => { event?.stopPropagation?.(); send('project-tree-open', { path: row.path }) }, 'tree-go'))
     }
     const toggle = () => {
-      state.treeOpen.set(row.path, !isOpen(row))
+      const opening = !isOpen(row)
+      state.treeOpen.set(row.path, opening)
+      // Levels past the first three are written by the AI only when the reader opens their parent.
+      const deeper = opening ? [row, ...(row.children ?? [])].filter(item => item.depth > 2 && sentenceOf(item)?.from !== 'ai').map(item => item.path) : []
+      if (deeper.length) send('project-tree-explain', { paths: deeper })
       paint()
       lines.get(row.path)?.focus?.()
     }
@@ -606,14 +610,27 @@ function renderProjectTree() {
     if (!open) return
     // Files and sources appear only on rows the user opened, not on rows open by default.
     if (state.treeOpen.get(row.path) !== true) return appendKids()
-    const shown = (row.sample || []).slice(0, 3)
-    const sources = (sentence?.sources || []).map(sourceLocation).filter(Boolean)
+    const direct = Array.isArray(row.direct) ? row.direct : undefined
+    const shown = direct ?? (row.sample || []).slice(0, 3)
+    const total = direct ? row.directCount ?? direct.length : row.files
+    // The sentence's evidence, once per place; it sits on its own line so it does not read as another file.
+    const sources = [...new Map((sentence?.sources || []).map(sourceLocation).filter(Boolean).map(source => [locationLabel(source), source])).values()]
     if (shown.length || sources.length) {
       const files = element('div', 'tree-files')
-      for (const file of shown) files.append(element('span', 'tree-file', file))
-      if (row.files > shown.length) files.append(element('span', 'tree-file tree-more', `… ${row.files - shown.length} more files`))
-      for (const source of sources) files.append(locationButton(source))
+      for (const file of shown) {
+        if (!direct) { files.append(element('span', 'tree-file', file)); continue }
+        const open = button(file, () => openPosition({ file: `${row.path}/${file}`, line: 1 }), 'tree-file tree-file-open')
+        open.title = `Open ${row.path}/${file}`
+        files.append(open)
+      }
+      if (total > shown.length) files.append(element('span', 'tree-file tree-more', `… ${total - shown.length} more files`))
       parent.append(files)
+      if (sources.length) {
+        const basis = element('div', 'tree-files tree-basis')
+        basis.append(element('span', 'tree-basis-label', 'Explanation based on'))
+        for (const source of sources) basis.append(locationButton(source))
+        parent.append(basis)
+      }
     }
     appendKids()
   }

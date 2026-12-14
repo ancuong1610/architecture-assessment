@@ -417,7 +417,7 @@ function createGitView({ send, redraw }) {
     }))
   }
 
-  const METHOD_NAMES = { baseline: 'rules baseline', llm: 'Claude CLI forecast' }
+  const METHOD_NAMES = { baseline: 'rules baseline', llm: 'AI forecast' }
 
   const evidenceLink = site => button(`${site.file}:${site.line}`,
     () => send('git-open-file', { path: site.file, line: site.line, commit: comparison.head }), 'source')
@@ -426,7 +426,8 @@ function createGitView({ send, redraw }) {
   function forecastActions() {
     const { cli } = comparison?.summaryOptions ?? {}
     const actions = []
-    const llm = button('Forecast with Claude CLI', () => startForecast('llm'), 'button')
+    const llm = button('Forecast with AI', () => startForecast('llm'), 'button git-forecast-ai')
+    llm.title = 'Your AI CLI (Claude Code today) reads the branch\'s docs, specs and tests in the background and predicts the boxes and arrows the planned work will add'
     llm.disabled = forecastBusy() || !cli
     actions.push(llm)
     if (forecastBusy()) actions.push(button('Cancel forecast', cancelForecast))
@@ -442,7 +443,74 @@ function createGitView({ send, redraw }) {
     return actions
   }
 
+  // Forecast is new to most readers: say what it is for, every time it is on.
+  function forecastGuide() {
+    const guide = element('details', 'git-forecast-guide')
+    guide.open = !forecasts.baseline && !forecasts.llm
+    guide.append(element('summary', '', 'What is Forecast?'))
+    for (const line of [
+      'Forecast predicts how the architecture of the right branch will look once its planned work is built, before the code exists.',
+      'It reads what the branch already says about the plan: new docs, specs, issues and tests. Predicted boxes and arrows have a dashed border; nothing is changed in your code.',
+      'Rules baseline: free and instant, from keywords. Forecast with AI: your AI CLI reads the same facts and writes a better guess, every item with its evidence.',
+      'Use it to review a plan or a pull request early: does the planned change land in the right box, and does it add an arrow you did not expect?'
+    ]) guide.append(element('p', 'muted', line))
+    guide.append(button('Show me how, step by step', () => startForecastTour(), 'button git-tour-start'))
+    return guide
+  }
+
+  // A short guided tour of Forecast: one floating card, one highlighted part of the tab per step.
+  const FORECAST_TOUR = [
+    ['.git-select', 'Pick the two sides. Left is what exists today (usually main); right is the branch whose plan you want to see.'],
+    ['.git-forecast-switch', 'Forecast is on: the right map now shows the right branch as it will look once its planned work is built, not as its code is today.'],
+    ['.git-forecast-ai', 'The rules baseline runs first: free and instant. "Forecast with AI" asks your AI CLI for a better guess; each predicted box or arrow cites a doc, issue or test.'],
+    ['.git-map-panes', 'Dashed boxes and arrows on the right are predictions. Click one to see why it was predicted and its evidence. Use Inside › to check a box one level deeper.'],
+    ['.git-forecast-status', 'This line counts what was predicted and what the checker dropped. Zero means the plan does not change the architecture at this level.'],
+    ['.git-files', 'Changed files, grouped under the box that owns them: what the branch already touched, next to what it plans.']
+  ]
+  let tourStep
+  let tourCard
+
+  function startForecastTour() {
+    tourStep = 0
+    showTourStep()
+  }
+
+  function endForecastTour() {
+    tourStep = undefined
+    tourCard?.remove()
+    tourCard = undefined
+    for (const old of document.querySelectorAll('.git-tour-target')) old.classList.remove('git-tour-target')
+  }
+
+  function showTourStep() {
+    if (tourStep === undefined) return
+    for (const old of document.querySelectorAll('.git-tour-target')) old.classList.remove('git-tour-target')
+    const [selector, text] = FORECAST_TOUR[tourStep]
+    const target = document.querySelector('.git-view ' + selector)
+    if (target) {
+      target.classList.add('git-tour-target')
+      target.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
+    }
+    tourCard?.remove()
+    tourCard = element('div', 'git-tour')
+    tourCard.setAttribute('role', 'dialog')
+    tourCard.setAttribute('aria-label', 'Forecast tour')
+    tourCard.append(element('p', 'git-tour-count', `Forecast tour · ${tourStep + 1} of ${FORECAST_TOUR.length}`),
+      element('p', 'git-tour-text', target ? text : text + ' (Not on screen yet: turn Forecast on or pick both branches first.)'))
+    const row = element('div', 'git-tour-actions')
+    const back = button('Back', () => { tourStep--; showTourStep() })
+    back.disabled = tourStep === 0
+    const last = tourStep === FORECAST_TOUR.length - 1
+    row.append(back, button(last ? 'Done' : 'Next', () => { if (last) endForecastTour(); else { tourStep++; showTourStep() } }, 'button git-tour-next'),
+      button('Close', endForecastTour))
+    tourCard.append(row)
+    document.body.append(tourCard)
+  }
+
   function renderForecastNotice(view) {
+    if (forecastOn) view.append(forecastGuide())
+    // A redraw replaces the parts the tour points at: point again once this render is in place.
+    if (tourStep !== undefined) queueMicrotask(showTourStep)
     const shown = forecasts[shownMethod]
     const text = {
       preparing: 'Preparing forecast…', running: `Running ${forecastRun?.agent ?? 'Claude CLI'}…`, error: forecastRun?.message
@@ -653,7 +721,7 @@ function createGitView({ send, redraw }) {
       lead.push(show)
     }
     if (right) {
-      const forecastSwitch = button('Forecast', toggleForecast)
+      const forecastSwitch = button('Forecast', toggleForecast, 'button git-forecast-switch')
       forecastSwitch.setAttribute('role', 'switch')
       forecastSwitch.setAttribute('aria-checked', String(forecastOn))
       forecastSwitch.title = 'Show a forecast of the right branch from its docs and tests'

@@ -643,7 +643,10 @@ test('draws calls solid, renders dotted, references thin dashed, and inferred wi
   await web.settled();
   const edge = id => web.cy.edges().find(edge => edge.target().id() === id);
   assert.equal(edge('D'), undefined);
-  byLabel(web.container, 'References').dispatch('click');
+  const arrowsMenu = web.container.find('select')[0];
+  arrowsMenu.value = 'all';
+  arrowsMenu.dispatch('change');
+  await web.settled();
   assert.deepEqual(['B', 'C', 'D', 'E'].map(id => edge(id).style('line-style')), ['solid', 'dotted', 'dashed', 'dashed']);
   assert.ok(edge('D').numericStyle('width') < edge('B').numericStyle('width'));
   assert.notEqual(edge('D').style('line-dash-pattern'), edge('E').style('line-dash-pattern'));
@@ -733,9 +736,7 @@ test('budgets each depth by call count, lists weaker neighbours, and keeps every
   lineTo(targets[14]).emit('mousemove');
   assert.ok(!lineTo(targets[14]).hasClass('unified-hub'));
   assert.doesNotMatch(container.querySelector('.unified-caption').textContent, /weaker relations hidden/);
-  const references = byLabel(container, 'References · 3 weaker relations hidden');
-  assert.match(references.title, /3 weaker relations hidden/);
-  assert.equal(references.querySelector('.unified-count-badge').textContent, '3');
+  assert.ok(!container.find('button').some(item => /^References/.test(item.getAttribute('aria-label') ?? '')), 'the References toggle is gone; Arrows: All shows weaker links');
   currentCard(container, 'Center').querySelector('.unified-box-title').dispatch('click');
   assert.ok(cy.edges().every(line => !line.hasClass('unified-hub')));
   assert.match(container.find('aside')[0].text, /Weaker relations hidden from the map.*Peer03.*Peer02.*Peer01/);
@@ -1602,7 +1603,7 @@ test('explain this level never runs on its own, asks via the caption button and 
   assert.ok(run().disabled);
   view.receive({ type: 'unified-explain-status', state: 'running-cli', agent: 'Claude CLI', startedAt: Date.now() - 65000,
     key: JSON.stringify([null, null, []]) });
-  assert.match(container.querySelector('.unified-explain-bar').text, /Running Claude CLI… 1:0[56]/);
+  assert.match(container.querySelector('.unified-explain-bar').text, /Claude CLI is writing the summary in the background \(usually 10–30 s\)… 1:0[56]/);
   byText(container.querySelector('.unified-explain-bar'), 'Cancel').dispatch('click');
   assert.equal(sent.at(-1).type, 'unified-explain-cancel');
   view.receive(explainResult(JSON.stringify([null, null, []]), { dropped: 2 }));
@@ -1611,7 +1612,7 @@ test('explain this level never runs on its own, asks via the caption button and 
   assert.equal(titles[0], 'Running system summary');
   assert.equal(titles[1], 'AI summary · claude · from 2 facts');
   const summary = panel.find('section')[1];
-  assert.match(summary.text, /The app is the entry point\..*What the facts do not show.*Nothing shows it works\./);
+  assert.match(summary.text, /The app is the entry point\..*Not established by these facts.*Nothing shows it works\./);
   assert.match(summary.text, /2 unsupported statements were removed\./);
   view.receive(explainResult(JSON.stringify([null, null, []]), { via: 'agent', engine: 'Claude Code',
     eli5: [{ text: 'One app is where people start.', refs: ['f1'], ai: true }] }));
@@ -1655,9 +1656,8 @@ test('a box gets its own explain button and its summary follows the Proof sectio
   assert.deepEqual(panel.find('section').map(section => section.children[0].textContent).slice(-2),
     ['Proof · tests', 'AI summary · claude · from 2 facts']);
   const header = panel.querySelector('.unified-explain-bar');
-  byText(header, 'Explain this box').dispatch('click');
-  assert.deepEqual(sent.at(-1).data.selected, 'App');
-  assert.equal(sent.at(-1).data.expanded.length, 0);
+  // Once the summary is shown the button is gone; the answer replaces it.
+  assert.equal(byText(header, 'Explain this box'), undefined);
   assert.equal(panel.querySelector('.unified-explain-ref').textContent, '1');
   // The level summary stays under its own key and is not shown for the selected box.
   assert.equal(container.find('aside')[0].find('section').filter(section => /^AI summary/.test(section.children[0].textContent)).length, 1);
@@ -2033,7 +2033,6 @@ test('the view state is published after 400 ms and restored once with only the i
   const menu = web.container.find('select')[0];
   menu.value = 'all';
   menu.dispatch('change');
-  byLabel(web.container, 'References').dispatch('click');
   await web.settled();
   assert.equal(web.timers.size, 1, 'rapid changes collapse into one pending message');
   assert.equal([...web.timers.values()][0].delay, 400);
@@ -2042,7 +2041,7 @@ test('the view state is published after 400 ms and restored once with only the i
   const states = web.sent.filter(item => item.type === 'unified-view-state');
   assert.equal(states.length, 1);
   assert.deepEqual(JSON.parse(JSON.stringify(states[0].data.state)), { expanded: ['Frame'], scope: null,
-    selected: ['Child'], edgeMode: 'all', showReferences: true });
+    selected: ['Child'], edgeMode: 'all', showReferences: false });
 
   const restored = webview({ t });
   restored.view.receive({ type: 'unified', model, viewState: { expanded: ['Frame', 'Ghost', 'Other'], scope: 'Missing',
@@ -2366,7 +2365,7 @@ test('the grouped toolbar keeps its action names and uses VS Code theme colours 
     const arrows = groups[1].find('select')[0];
     assert.match(arrows.parentElement.textContent, /^Arrows:Same levelFocusedAll$/);
     assert.equal(arrows.getAttribute('aria-label'), 'Arrows');
-    assert.equal(byLabel(groups[1], 'References').title, 'References');
+    assert.ok(!groups[1].find('button').some(item => item.getAttribute('aria-label') === 'References'));
     for (const [label, glyph] of [['Zoom out', '−'], ['Zoom in', '+'], ['Fit', '⤢'], ['Take a tour', '?']]) {
       const button = byLabel(groups[2], label);
       assert.equal(button.title, label);
@@ -2846,7 +2845,7 @@ const contrast = (a, b) => {
 };
 const unifiedCss = () => fs.readFileSync(path.join(__dirname, '..', 'media', 'unified.css'), 'utf8');
 
-test('the unified map has its own slate palette, one accent per box kind, mono labels and no glow or gradient', () => {
+test('the unified map has its own paper palette, one accent per box kind, mono labels and no glow or gradient', () => {
   const css = unifiedCss();
   const look = 'body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .unified-view';
   const rule = selector => {
@@ -2855,8 +2854,8 @@ test('the unified map has its own slate palette, one accent per box kind, mono l
     return css.slice(at, css.indexOf('}', at));
   };
   const root = rule(look);
-  for (const value of ['#020617', '#0f172a', '#1e293b', '#e2e8f0', '#94a3b8']) assert.ok(root.includes(value), value);
-  const accents = { app: '#38bdf8', service: '#a78bfa', store: '#34d399', external: '#f59e0b', actor: '#f472b6', other: '#64748b' };
+  for (const value of ['#f7f5f0', '#ffffff', '#e3dfd6', '#1f2933', '#5b6472']) assert.ok(root.includes(value), value);
+  const accents = { app: '#0369a1', service: '#6d28d9', store: '#047857', external: '#b45309', actor: '#be185d', other: '#64748b' };
   for (const [kind, hex] of Object.entries(accents)) {
     assert.ok(css.includes(`--unified-kind-${kind}: ${hex}`), kind);
     assert.match(css, new RegExp(`\\.unified-card\\[data-kind="${kind}"\\]`));
@@ -2865,12 +2864,12 @@ test('the unified map has its own slate palette, one accent per box kind, mono l
   assert.match(mono.slice(0, mono.indexOf('}')), /\.unified-count-badge[^}]*font-family: ui-monospace, "JetBrains Mono", Menlo, monospace/);
   assert.doesNotMatch(css.slice(css.indexOf('/* Unified map look')), /gradient|text-shadow|drop-shadow|box-shadow:(?!\s*none)/);
   // Text colours keep WCAG AA (4.5:1) on the panel and on the canvas.
-  for (const text of ['#e2e8f0', '#94a3b8', accents.app, accents.service, accents.store, accents.external, accents.actor]) {
-    assert.ok(contrast(text, '#0f172a') >= 4.5, `${text} on panel ${contrast(text, '#0f172a')}`);
-    assert.ok(contrast(text, '#020617') >= 4.5, `${text} on canvas`);
+  for (const text of ['#1f2933', '#5b6472', accents.app, accents.service, accents.store, accents.external, accents.actor]) {
+    assert.ok(contrast(text, '#ffffff') >= 4.5, `${text} on panel ${contrast(text, '#ffffff')}`);
+    assert.ok(contrast(text, '#f7f5f0') >= 4.5, `${text} on canvas`);
   }
   // Lines and borders only need 3:1 against the canvas.
-  assert.ok(contrast(accents.other, '#020617') >= 3);
+  assert.ok(contrast(accents.other, '#f7f5f0') >= 3);
 });
 
 test('cards carry their box kind for the accent, and arrows carry their kind for the line colour', async t => {
@@ -3054,9 +3053,11 @@ async function answerPage(t, extra = {}) {
     const list = currentCard(web.container, id).className.split(' ');
     return [id, list.includes('unified-step-lit') ? 'lit' : list.includes('unified-step-dim') ? 'dim' : 'none'];
   }));
-  const control = name => byLabel(page(), name);
-  const counter = () => page().querySelector('.unified-explain-counter').textContent;
-  return { ...web, page, classes, control, counter };
+  // Step through floats over the map in its own dock.
+  const dock = () => web.container.querySelector('.unified-step-dock');
+  const control = name => byLabel(dock(), name);
+  const counter = () => dock().querySelector('.unified-explain-counter').textContent;
+  return { ...web, page, dock, classes, control, counter };
 }
 
 test('the answer page runs Answer, Why, Step through, Check, Ask and keeps proof links', async t => {
@@ -3064,9 +3065,9 @@ test('the answer page runs Answer, Why, Step through, Check, Ask and keeps proof
   const text = web.page().text;
   const at = word => text.indexOf(word);
   assert.ok(at('People use the App.') >= 0 && at('People use the App.') < at('First thing.'));
-  assert.ok(at('First thing.') < at('Step through · 3 steps'));
-  assert.ok(at('Step through · 3 steps') < at('What the facts do not show'));
-  assert.ok(at('What the facts do not show') < at('Copy question for your agent'));
+  assert.ok(at('First thing.') < at('Not established by these facts'));
+  assert.ok(at('Not established by these facts') < at('Copy question for your agent'));
+  assert.match(web.dock().text, /Step through · 3 steps/);
   assert.doesNotMatch(text, /In short/);
   const why = web.page().querySelector('.unified-explain-why');
   assert.equal(why.tag, 'ol');
@@ -3092,23 +3093,23 @@ test('Next, Prev and the numbered chips move the step and light only its boxes o
   web.control('Next step').dispatch('click');
   assert.equal(web.counter(), '1 / 3');
   assert.deepEqual(web.classes(), { App: 'lit', Api: 'dim', Store: 'dim' });
-  assert.match(web.page().querySelector('.unified-explain-step-text').text, /A person opens the App\./);
+  assert.match(web.dock().querySelector('.unified-explain-step-text').text, /A person opens the App\./);
   web.control('Next step').dispatch('click');
   assert.equal(web.counter(), '2 / 3');
   assert.deepEqual(web.classes(), { App: 'lit', Api: 'lit', Store: 'dim' });
-  assert.equal(web.page().querySelector('.unified-explain-step-text').querySelectorAll('.unified-explain-ref').length, 2);
+  assert.equal(web.dock().querySelector('.unified-explain-step-text').querySelectorAll('.unified-explain-ref').length, 2);
   web.control('Previous step').dispatch('click');
   assert.equal(web.counter(), '1 / 3');
   web.control('Go to step 3').dispatch('click');
   assert.equal(web.counter(), '3 / 3');
   assert.deepEqual(web.classes(), { App: 'dim', Api: 'lit', Store: 'lit' });
   assert.equal(web.control('Next step').disabled, true);
-  assert.equal(web.page().querySelector('.unified-explain-step-text').getAttribute('aria-live'), 'polite');
+  assert.equal(web.dock().querySelector('.unified-explain-step-text').getAttribute('aria-live'), 'polite');
 });
 
 test('arrow keys on the step controls move between steps', async t => {
   const web = await answerPage(t);
-  const group = web.page().querySelector('.unified-explain-steps');
+  const group = web.dock().querySelector('.unified-explain-steps');
   let prevented = 0;
   const key = name => group.dispatch('keydown', { key: name, preventDefault: () => prevented++ });
   key('ArrowRight'); key('ArrowRight');
@@ -3117,34 +3118,6 @@ test('arrow keys on the step controls move between steps', async t => {
   assert.equal(web.counter(), '1 / 3');
   key('Enter');
   assert.equal(prevented, 3);
-});
-
-test('Play steps every 2.5 s and stops at the end; Stop, a redraw and a level change clear timer and classes', async t => {
-  const web = await answerPage(t);
-  const tick = () => { const [id, timer] = [...web.timers].find(([, entry]) => entry.delay === 2500); web.timers.delete(id); timer.callback(); };
-  const pending = () => [...web.timers.values()].filter(entry => entry.delay === 2500).length;
-  web.control('Play steps').dispatch('click');
-  assert.equal(web.control('Stop steps').textContent, 'Stop');
-  assert.equal(web.counter(), '1 / 3');
-  assert.equal(pending(), 1);
-  tick();
-  assert.equal(web.counter(), '2 / 3');
-  tick();
-  assert.equal(web.counter(), '3 / 3');
-  assert.equal(pending(), 0, 'it stops at the end');
-  assert.equal(web.control('Play steps').textContent, 'Play');
-  web.control('Play steps').dispatch('click');
-  assert.equal(web.counter(), '1 / 3', 'Play from the end starts over');
-  web.control('Stop steps').dispatch('click');
-  assert.equal(pending(), 0);
-  assert.equal(web.counter(), '1 / 3');
-  assert.deepEqual(web.classes(), { App: 'lit', Api: 'dim', Store: 'dim' });
-  web.control('Play steps').dispatch('click');
-  assert.equal(pending(), 1);
-  currentCard(web.container, 'Api').querySelector('.unified-box-title').dispatch('click');
-  assert.equal(pending(), 0, 'selecting another level of the map stops the timer');
-  assert.deepEqual(web.classes(), { App: 'none', Api: 'none', Store: 'none' });
-  assert.equal(web.page(), undefined);
 });
 
 test('Ask copies a question with the level, request key, current step, box IDs and fact IDs', async t => {
@@ -3222,18 +3195,6 @@ test('a CLI explanation without a valid request key leaves the key line out', as
   assert.match(copied[0], /Explain this level again in Alpha Architecture to get a request key\./);
 });
 
-test('Play that lands on the last step stops at once; steps with no visible box do not dim the map', async t => {
-  const web = await answerPage(t, { steps: [
-    { text: 'One.', boxes: ['App'], refs: ['f1'], ai: true }, { text: 'Two.', boxes: ['Store'], refs: ['f3'], ai: true },
-    { text: 'Ghost.', boxes: ['Missing'], refs: ['f1'], ai: true }] });
-  web.control('Go to step 2').dispatch('click');
-  web.control('Play steps').dispatch('click');
-  assert.equal(web.counter(), '3 / 3');
-  assert.equal(web.control('Play steps').textContent, 'Play');
-  assert.equal([...web.timers.values()].filter(entry => entry.delay === 2500).length, 0);
-  assert.deepEqual(web.classes(), { App: 'none', Api: 'none', Store: 'none' }, 'no matching box: nothing is dimmed');
-});
-
 const healthReport = (boxes, extra = {}) => ({ version: 1, score: 90, counts: { long: 0, cycles: 0, unused: 0, imports: 0 },
   boxes, files: {}, ...extra });
 const zeroCounts = { long: 0, cycles: 0, unused: 0, imports: 0 };
@@ -3248,8 +3209,8 @@ test('health dots follow the score bands and carry the score as their title', as
   assert.ok(dot('cb:good').classList.contains('unified-health-good'));
   assert.ok(dot('cb:warn').classList.contains('unified-health-warn'));
   assert.ok(dot('cb:bad').classList.contains('unified-health-bad'));
-  assert.equal(dot('cb:good').title, 'Health 80');
-  assert.equal(dot('cb:bad').title, 'Health 49');
+  assert.match(dot('cb:good').title, /^Health 80\/100 \(good\)\n/);
+  assert.match(dot('cb:bad').title, /^Health 49\/100 \(risky\)\n/);
   assert.equal(dot('cb:none'), undefined, 'a box the report does not know gets no dot');
 });
 
@@ -3261,10 +3222,10 @@ test('the level line follows the copy, omits zero parts and says no issues when 
     counts: { long: 3, cycles: 1, unused: 12, imports: 0 } }) });
   await web.settled();
   assert.equal(line().hidden, false);
-  assert.equal(line().textContent, 'Health 72 · 3 long functions · 1 package cycle · 12 possibly unused');
+  assert.equal(line().textContent, 'Health 72/100 (worth a look) · 3 functions over 150 lines · 1 import loop between packages · 12 functions nothing seems to call');
   web.view.receive({ type: 'unified', model, health: healthReport({}, { score: 100, counts: zeroCounts }) });
   await web.settled();
-  assert.equal(line().textContent, 'Health 100 · no issues found');
+  assert.equal(line().textContent, 'Health 100/100 (good) · no risk signs found');
 });
 
 test('inside a box the level line shows that box and the Health toggle hides dots and line and is remembered', async t => {
@@ -3276,7 +3237,7 @@ test('inside a box the level line shows that box and the Health toggle hides dot
   await web.settled();
   const toggle = byText(web.container, 'Health');
   assert.equal(toggle.getAttribute('aria-pressed'), 'true');
-  assert.equal(web.container.querySelector('.unified-health-line').textContent, 'Health 90 · no issues found');
+  assert.equal(web.container.querySelector('.unified-health-line').textContent, 'Health 90/100 (good) · no risk signs found');
   currentCard(web.container, 'cb:frame').querySelector('.unified-expand').dispatch('click');
   await web.settled();
   assert.ok(currentCard(web.container, 'cb:kid').querySelector('.unified-health-dot'));
@@ -3307,10 +3268,10 @@ test('a box with no analysed files gets a grey "not analysed" dot, and the level
   await web.settled();
   const dot = currentCard(web.container, 'cb:py').querySelector('.unified-health-dot');
   assert.ok(dot.classList.contains('unified-health-none'));
-  assert.equal(dot.title, 'Not analysed');
+  assert.match(dot.title, /^Health: not analysed\n/);
   assert.ok(!dot.classList.contains('unified-health-good'));
   assert.equal(web.container.querySelector('.unified-health-line').textContent,
-    'Health 98 · 1 possibly unused · 68 files not analysed (Python interpreter not found)');
+    'Health 98/100 (good) · 1 function nothing seems to call · 68 files not analysed (Python interpreter not found)');
   web.view.receive({ type: 'unified', model, health: healthReport({ py: { score: null, counts: zeroCounts } }, { score: null,
     counts: zeroCounts, skipped: ['py/a.py'], skippedReasons: { 'not analysed: Python interpreter not found': 1 } }) });
   await web.settled();
@@ -3439,7 +3400,7 @@ test('leaf + opens the file flow, file + opens the symbol flow, breadcrumb goes 
   assert.equal(area.querySelectorAll('.unified-flow-edge').length, 4, 'a call inside one file is not drawn at the file level');
   assert.equal(area.querySelectorAll('.is-back').length, 1);
   assert.deepEqual(area.querySelectorAll('.unified-flow-label').map(label => label.textContent),
-    ['Engine.run', 'save', 'get', 'Engine.run']);
+    ['1 · Engine.run', '2 · save', '3 · get', '4 · Engine.run']);
   assert.match(area.querySelector('.unified-flow-unreached').text, /util\.py/);
   assert.deepEqual(crumbTexts(web.container), ['Repository', 'App', 'Service']);
   assert.match(web.container.querySelector('.unified-caption').textContent, /Files of Service in call order from its entry points/);
@@ -3447,7 +3408,7 @@ test('leaf + opens the file flow, file + opens the symbol flow, breadcrumb goes 
   byLabel(web.container, 'Open the symbols of core.py').dispatch('click');
   assert.deepEqual(crumbTexts(web.container), ['Repository', 'App', 'Service', 'core.py']);
   assert.deepEqual(flowNodes(web.container).filter(([, step]) => step).map(([title]) => title).sort(), ['Engine', 'helper']);
-  assert.equal(web.container.querySelector('.unified-health-line').textContent, 'Health 60 · 1 long function');
+  assert.equal(web.container.querySelector('.unified-health-line').textContent, 'Health 60/100 (worth a look) · 1 function over 150 lines');
   const engine = web.container.querySelector('.unified-flow').querySelectorAll('.unified-flow-node')
     .find(node => node.querySelector('.unified-flow-title').textContent === 'Engine');
   engine.querySelector('.unified-flow-title').dispatch('click');
@@ -3528,7 +3489,7 @@ test('names with markup stay text in the box view and the flow drawing; a flow l
   assert.equal(title.innerHTML, undefined, 'set as text, never as markup');
   byLabel(web.container, `Open the files of ${evil}`).dispatch('click');
   const label = web.container.querySelector('.unified-flow').querySelectorAll('.unified-flow-label')[0];
-  assert.equal(label.textContent.startsWith('<img src=x onerror'), true);
+  assert.equal(label.textContent.startsWith('1 · <img src=x onerror'), true);
   assert.equal(label.innerHTML, undefined);
   assert.ok(!fs.readFileSync(require.resolve('../media/unified-view.js'), 'utf8').includes('innerHTML'));
   for (const name of ['Zoom in', 'Zoom out', 'Fit']) assert.equal(byLabel(web.container, name).disabled, true, name);

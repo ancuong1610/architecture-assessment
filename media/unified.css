@@ -178,7 +178,7 @@
 .unified-workspace {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(250px, 27%, 365px);
+  grid-template-columns: minmax(0, 1fr) var(--panel-width, clamp(250px, 27%, 365px));
   grid-template-rows: minmax(0, 1fr);
   flex: 1 1 0;
   min-height: min(410px, 55dvh);
@@ -480,7 +480,8 @@
 .unified-doc-list { list-style: none; margin: 0; padding: 0; }
 .unified-doc-claim { padding-block: 6px; border-bottom: 1px solid var(--rule); }
 .unified-doc-claim > .unified-doc-status { margin-inline-end: 6px; }
-.unified-doc-quote { margin: 4px 0; overflow-wrap: anywhere; }
+.unified-doc-quote { margin: 4px 0; padding: 4px 8px; overflow-wrap: anywhere; color: var(--ink);
+  background: var(--unified-frame, transparent); border-inline-start: 3px solid var(--rule); }
 
 .unified-panel {
   min-width: 0;
@@ -665,69 +666,69 @@
 .unified-explain-eli5 { font-size: 14px; font-weight: 600; margin: 0 0 8px; }
 .unified-explain-elapsed { font-variant-numeric: tabular-nums; }
 
-/* Unified map look: a calm slate palette of its own, independent of the VS Code theme (high-contrast themes keep
+/* Unified map look: a calm paper palette of its own, independent of the VS Code theme (high-contrast themes keep
    theirs). One accent per box kind and per arrow kind; thin borders; monospace labels and counts; flat fills only. */
 body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .unified-view {
-  color-scheme: dark;
-  --paper: #0f172a;
-  --surface: #0f172a;
-  --ink: #e2e8f0;
-  --quiet: #94a3b8;
-  --rule: #1e293b;
-  --node-border: #1e293b;
+  color-scheme: light;
+  --paper: #ffffff;
+  --surface: #ffffff;
+  --ink: #1f2933;
+  --quiet: #5b6472;
+  --rule: #e3dfd6;
+  --node-border: #e3dfd6;
   --edge: #64748b;
   --speckle: transparent;
-  --accent: #38bdf8;
-  --focus: #38bdf8;
-  --button: #1e293b;
-  --on-accent: #e2e8f0;
-  --selected: #1e293b;
-  --on-selected: #e2e8f0;
-  --hover: #1e293b;
+  --accent: #0369a1;
+  --focus: #0369a1;
+  --button: #e3dfd6;
+  --on-accent: #ffffff;
+  --selected: #e3dfd6;
+  --on-selected: #1f2933;
+  --hover: #e3dfd6;
   --mono: ui-monospace, "JetBrains Mono", Menlo, monospace;
-  --unified-bg: #020617;
-  --unified-card: #0f172a;
-  --unified-frame: #0b1222;
-  --unified-outside: #0f172a;
-  --unified-accent: #38bdf8;
-  --unified-border: #1e293b;
+  --unified-bg: #f7f5f0;
+  --unified-card: #ffffff;
+  --unified-frame: #efece5;
+  --unified-outside: #ffffff;
+  --unified-accent: #0369a1;
+  --unified-border: #e3dfd6;
   --unified-edge: #64748b;
-  --unified-edge-http: #60a5fa;
-  --unified-edge-db: #34d399;
-  --unified-edge-llm: #a78bfa;
-  --unified-edge-queue: #f59e0b;
-  --unified-edge-storage: #f59e0b;
+  --unified-edge-http: #1d4ed8;
+  --unified-edge-db: #047857;
+  --unified-edge-llm: #6d28d9;
+  --unified-edge-queue: #b45309;
+  --unified-edge-storage: #b45309;
   --unified-edge-runs: #64748b;
-  --unified-kind-app: #38bdf8;
-  --unified-kind-service: #a78bfa;
-  --unified-kind-store: #34d399;
-  --unified-kind-external: #f59e0b;
-  --unified-kind-actor: #f472b6;
+  --unified-kind-app: #0369a1;
+  --unified-kind-service: #6d28d9;
+  --unified-kind-store: #047857;
+  --unified-kind-external: #b45309;
+  --unified-kind-actor: #be185d;
   --unified-kind-other: #64748b;
-  --unified-added: #34d399;
-  --unified-modified: #fbbf24;
-  --unified-deleted: #f87171;
-  --added: #34d399;
-  --modified: #fbbf24;
-  --deleted: #f87171;
+  --unified-added: #047857;
+  --unified-modified: #b45309;
+  --unified-deleted: #b91c1c;
+  --added: #047857;
+  --modified: #b45309;
+  --deleted: #b91c1c;
   padding: 10px;
   border-radius: 8px;
-  background: #020617;
-  color: #e2e8f0;
+  background: #f7f5f0;
+  color: #1f2933;
 }
 body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .unified-view :is(.unified-tools .button, .unified-context-actions .button) {
-  background: #0f172a;
-  color: #e2e8f0;
-  border-color: #1e293b;
+  background: #ffffff;
+  color: #1f2933;
+  border-color: #e3dfd6;
 }
 body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .unified-view .unified-tools .button:enabled:hover,
 body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .unified-view .unified-context-actions .button:enabled:hover {
-  background: #1e293b;
+  background: #e3dfd6;
 }
 body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .unified-view .unified-mode select {
-  color: #e2e8f0;
-  background: #0f172a;
-  border-color: #1e293b;
+  color: #1f2933;
+  background: #ffffff;
+  border-color: #e3dfd6;
 }
 body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .unified-view button:enabled:hover { box-shadow: none; border-color: var(--unified-accent); }
 body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .unified-view :is(.unified-kind, .unified-count, .unified-count-badge,
@@ -735,8 +736,8 @@ body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .unified-view :
   font-family: ui-monospace, "JetBrains Mono", Menlo, monospace;
 }
 body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .unified-view .unified-tour { box-shadow: none; }
-body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .unified-view .unified-count-badge { background: #1e293b; color: #e2e8f0; }
-body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .unified-view .unified-workspace { border-color: #1e293b; background: #0f172a; }
+body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .unified-view .unified-count-badge { background: #e3dfd6; color: #1f2933; }
+body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .unified-view .unified-workspace { border-color: #e3dfd6; background: #ffffff; }
 body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .unified-view .unified-board { background-image: none; }
 
 /* A thin left border and the badge carry the box kind. */
@@ -774,3 +775,38 @@ button.unified-doc-contradicted:hover { text-decoration: underline; }
 .unified-health-dot.unified-health-none { --unified-health: var(--vscode-disabledForeground, #8a8a8a); }
 .unified-health-line { margin: 2px 0 0; font-size: 12px; color: var(--quiet); }
 .unified-health-toggle[aria-pressed="true"] { background: var(--selected); color: var(--on-selected); }
+
+/* Inspector resize handle on its left edge. */
+.unified-panel-resizer {
+  position: absolute; top: 0; bottom: 0; width: 6px; z-index: 6;
+  right: calc(var(--panel-width, clamp(250px, 27%, 365px)) - 3px);
+  cursor: col-resize; touch-action: none;
+}
+.unified-panel-resizer:hover { background: var(--vscode-focusBorder, #3794ff); opacity: .6; }
+/* Step through floats over the map, bottom left. */
+.unified-step-dock {
+  position: absolute; left: 12px; bottom: 12px; z-index: 5;
+  width: min(440px, calc(100% - 24px)); max-height: 45%; overflow: auto;
+  padding: 10px 12px; font-size: 12.5px; line-height: 1.5;
+  background: var(--paper); border: 1px solid var(--rule); border-radius: 8px;
+}
+.unified-step-dock[hidden] { display: none; }
+.unified-explain-gaps > summary { cursor: pointer; margin: 8px 0 4px; }
+
+/* Health line: a score pill, then quiet issue tags. */
+.unified-health-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 0; }
+.unified-health-score { padding: 1px 8px; border-radius: 999px; font-weight: 600; color: #ffffff;
+  background: var(--unified-health, #047857); }
+.unified-health-score.unified-health-good { --unified-health: #047857; }
+.unified-health-score.unified-health-warn { --unified-health: #b45309; }
+.unified-health-score.unified-health-bad { --unified-health: #b91c1c; }
+.unified-health-score.unified-health-none { --unified-health: #64748b; }
+.unified-health-sep { color: var(--quiet); padding: 0 4px; }
+.unified-health-item { color: var(--ink); }
+
+/* Sequence lifelines under each part of a file or symbol level. */
+.unified-flow-lifeline { fill: none; stroke: var(--unified-border, #e3dfd6); stroke-width: 1.5; stroke-dasharray: 4 4; }
+.unified-arrow-note { margin: 2px 0 0; font-size: 12px; color: var(--quiet); }
+.unified-arrow-note[hidden] { display: none; }
+
+.unified-compare-explain { margin: 0 0 4px; font-size: 12px; color: var(--ink, inherit); }
