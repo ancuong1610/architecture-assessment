@@ -10,6 +10,7 @@ const vm = require('node:vm');
 const cytoscape = require('cytoscape');
 const ELK = require('elkjs');
 const UnifiedModel = require('../src/unified-model.cjs');
+const StructuralModel = require('../src/structural-model.cjs');
 const { createUnifiedTab } = require('../src/unified-tab.cjs');
 const { MODEL_PATH } = require('../src/system-model.cjs');
 const { analysis } = require('./fixtures/unified-map.cjs');
@@ -157,6 +158,7 @@ function webview({ t, tourSeen = true, rememberTour, map = false, layoutError, m
     MutationObserver: class { observe() {} },
     ResizeObserver: class { observe() {} disconnect() {} },
     UnifiedModel: renderError ? { visibleGraph: () => { throw renderError; } } : (t ? UnifiedModel : { visibleGraph: () => ({ nodes: [], edges: [] }) }),
+    StructuralModel,
     getComputedStyle: () => ({
       fontFamily: 'sans-serif',
       getPropertyValue: name => name === '--mono' ? 'monospace' : palette[name.slice(10)] ?? '#333333'
@@ -3694,11 +3696,15 @@ test('SampleLib unified payload renders on wide and narrow viewports without thr
     web.window.dispatch('message', { data: structuredClone(message) });
     await web.settled();
     assert.deepEqual(web.errors, []);
-    assert.equal(web.container.querySelector('.unified-overlay').querySelectorAll('.unified-card').length, 4);
+    // SampleLib has missing docs, so it defaults to Structural (1 collapsed `src` folder card); Semantic shows the 4 boxes.
+    assert.equal(web.container.querySelector('.unified-overlay').querySelectorAll('.unified-card').length, 1);
     const card = web.container.querySelector('.unified-glance-card');
     assert.ok(card, `glance card renders at width ${width}`);
     assert.equal(card.querySelector('.unified-health-ring').textContent, '96');
     assert.equal(card.querySelector('.unified-readiness-outcome').textContent, 'poor');
+    web.container.querySelector('.unified-perspective-semantic').dispatch('click');
+    await web.settled();
+    assert.equal(web.container.querySelector('.unified-overlay').querySelectorAll('.unified-card').length, 4);
   }
 });
 
@@ -3711,4 +3717,137 @@ test('a render failure shows a plain error message with the error text instead o
   assert.match(notice.textContent, /Layout graph exploded/);
   assert.equal(notice.find('p')[0].getAttribute('role'), 'alert');
   assert.deepEqual(web.errors, [['Could not display the architecture map.', error]]);
+});
+
+test('perspective toggle defaults to Structural when docs are missing, persists, and renders folder/file structure without AI text', async t => {
+  const root = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(tmpdir(), 'samplelib-struct-')));
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true }));
+  await fs.promises.cp(path.join(__dirname, 'fixtures', 'samplelib'), root, { recursive: true });
+  const posted = [];
+  const vscode = {
+    Uri: { file: fsPath => ({ fsPath }), from: uri => uri },
+    RelativePattern: class { constructor(base, pattern) { Object.assign(this, { base, pattern }); } },
+    Position: class { constructor(line, character) { Object.assign(this, { line, character }); } },
+    Range: class { constructor(start, end) { Object.assign(this, { start, end }); } },
+    ViewColumn: { Beside: 2 },
+    workspace: {
+      getConfiguration: () => ({ get: (_name, fallback) => fallback, inspect: () => ({}) }),
+      createFileSystemWatcher: () => ({ onDidCreate() {}, onDidChange() {}, onDidDelete() {}, dispose() {} }),
+      openTextDocument: async () => ({})
+    },
+    window: { showTextDocument: async () => {}, showWarningMessage() {}, showQuickPick: async () => {} }
+  };
+  const tab = createUnifiedTab({ vscode, root, post: message => posted.push(message), runNative: async () => {}, buildRuntime: async () => null });
+  t.after(() => tab.dispose());
+  await tab.receive({ type: 'unified-ready' });
+  const message = posted.find(item => item.type === 'unified');
+  assert.ok(message?.structural, 'SampleLib unified payload includes structural model');
+  // Add a sample docstring on demohub.py to verify Info panel rendering.
+  const chNode = message.structural.nodes.find(n => n.path === 'src/demohub.py');
+  chNode.docstring = 'Public DemoHub facade for connecting and controlling BLE hubs.';
+
+  const web = webview({ t, map: true, width: 1000 });
+  web.window.dispatch('message', { data: structuredClone(message) });
+  await web.settled();
+
+  // Default perspective is Structural because docs layer is missing.
+  const structBtn = web.container.querySelector('.unified-perspective-structural');
+  const semBtn = web.container.querySelector('.unified-perspective-semantic');
+  assert.ok(structBtn && semBtn, 'perspective toggle buttons exist');
+  assert.equal(structBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(semBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(
+    web.container.querySelector('.unified-caption').textContent,
+    'No docs found — showing the code structure. Switch to Semantic for guessed groupings.'
+  );
+  // Structural starts with depth-1 folder collapsed: 1 `src` container, no Semantic AI box titles.
+  const cards = web.container.querySelector('.unified-overlay').querySelectorAll('.unified-card');
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].dataset.node, 'dir:src');
+  assert.doesNotMatch(web.container.textContent, /Light \(light\.py\)/);
+
+  // Expand `src` in place: 1 folder + 10 peer file nodes with `in N · out M`.
+  cards[0].querySelector('.unified-expand').dispatch('click');
+  await web.settled();
+  const expandedCards = web.container.querySelector('.unified-overlay').querySelectorAll('.unified-card');
+  assert.equal(expandedCards.length, 11);
+  const demohubCard = expandedCards.find(c => c.dataset.node === 'file:src/demohub.py');
+  assert.ok(demohubCard, 'demohub.py file card rendered');
+  assert.match(demohubCard.textContent, /in \d+ · out \d+/);
+
+  // Clicking a file opens it and shows docstring, symbols with lines, imports, imported-by in Info panel.
+  demohubCard.querySelector('.unified-box-title').dispatch('click');
+  const openMsg = web.messages.find(m => m.type === 'unified-open-code' && m.file === 'src/demohub.py');
+  assert.ok(openMsg, 'clicking a file in Structural opens it');
+  const panelText = web.container.querySelector('.unified-panel').textContent;
+  assert.match(panelText, /Public DemoHub facade/);
+  assert.match(panelText, /DemoHub\.connect/);
+  assert.match(panelText, /demo_transport\.py/);
+
+  // Switching to Semantic persists view state and renders the 4 Semantic boxes.
+  semBtn.dispatch('click');
+  await web.settled();
+  assert.equal(semBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(web.container.querySelector('.unified-overlay').querySelectorAll('.unified-card').length, 4);
+  const stateMsg = web.messages.filter(m => m.type === 'unified-view-state').at(-1);
+  assert.equal(stateMsg?.state?.perspective, 'semantic');
+});
+
+test('Trace picker lists symbols with entries first and renders file-lifeline sequence in both perspectives', async t => {
+  const root = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(tmpdir(), 'samplelib-trace-')));
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true }));
+  await fs.promises.cp(path.join(__dirname, 'fixtures', 'samplelib'), root, { recursive: true });
+  const posted = [];
+  const vscode = {
+    Uri: { file: fsPath => ({ fsPath }), from: uri => uri },
+    RelativePattern: class { constructor(base, pattern) { Object.assign(this, { base, pattern }); } },
+    Position: class { constructor(line, character) { Object.assign(this, { line, character }); } },
+    Range: class { constructor(start, end) { Object.assign(this, { start, end }); } },
+    ViewColumn: { Beside: 2 },
+    workspace: {
+      getConfiguration: () => ({ get: (_name, fallback) => fallback, inspect: () => ({}) }),
+      createFileSystemWatcher: () => ({ onDidCreate() {}, onDidChange() {}, onDidDelete() {}, dispose() {} }),
+      openTextDocument: async () => ({})
+    },
+    window: { showTextDocument: async () => {}, showWarningMessage() {}, showQuickPick: async () => {} }
+  };
+  const tab = createUnifiedTab({ vscode, root, post: message => posted.push(message), runNative: async () => {}, buildRuntime: async () => null });
+  t.after(() => tab.dispose());
+  await tab.receive({ type: 'unified-ready' });
+  const message = posted.find(item => item.type === 'unified');
+
+  const web = webview({ t, map: true, width: 1000 });
+  web.window.dispatch('message', { data: structuredClone(message) });
+  await web.settled();
+
+  const traceBtn = web.container.querySelector('.unified-trace-toggle');
+  assert.ok(traceBtn && !traceBtn.hidden, 'Trace… button is visible in Structural');
+  traceBtn.dispatch('click');
+  const picker = web.container.querySelector('.unified-trace-picker');
+  assert.ok(picker && !picker.hidden, 'Trace picker opens');
+  const firstRow = picker.querySelector('.unified-trace-item');
+  assert.ok(firstRow, 'Trace picker lists candidates');
+  assert.match(firstRow.textContent, /DemoHub/);
+
+  // Filter for DemoHub.connect and pick it.
+  const search = picker.querySelector('.unified-trace-search');
+  search.value = 'DemoHub.connect';
+  search.dispatch('input');
+  const connectBtn = picker.querySelectorAll('.unified-trace-item').find(el => el.textContent.includes('DemoHub.connect'));
+  assert.ok(connectBtn, 'DemoHub.connect appears in filtered trace list');
+  connectBtn.dispatch('click');
+
+  const flowArea = web.container.querySelector('.unified-flow');
+  assert.equal(flowArea.hidden, false, 'sequence view is shown');
+  const lifelines = flowArea.querySelectorAll('.unified-flow-lifeline');
+  assert.ok(lifelines.length >= 2, 'sequence diagram renders file lifelines');
+  assert.match(web.container.querySelector('.unified-caption').textContent, /DemoHub\.connect/);
+
+  // Returning via breadcrumb goes back to map, and Trace… also works in Semantic.
+  web.container.querySelector('.unified-breadcrumb').find('button')[0].dispatch('click');
+  await web.settled();
+  assert.equal(flowArea.hidden, true);
+  web.container.querySelector('.unified-perspective-semantic').dispatch('click');
+  await web.settled();
+  assert.equal(traceBtn.hidden, false, 'Trace… button is also visible in Semantic');
 });

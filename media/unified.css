@@ -985,3 +985,151 @@ button.unified-doc-contradicted:hover { text-decoration: underline; }
   overflow: hidden;
 }
 .unified-desc-toggle { font-size: 11.5px; }
+
+/* Perspective segmented toggle (Semantic | Structural) */
+.unified-perspective {
+  display: inline-flex;
+  gap: 0;
+}
+.unified-perspective[hidden] { display: none; }
+.unified-perspective-btn {
+  border-radius: 4px;
+  padding-inline: 9px;
+}
+.unified-perspective-btn + .unified-perspective-btn {
+  margin-inline-start: -1px;
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+}
+.unified-perspective-btn:first-child {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+.unified-perspective-btn[aria-pressed="true"] {
+  background: var(--vscode-inputOption-activeBackground, var(--selected));
+  color: var(--vscode-inputOption-activeForeground, var(--on-selected));
+  border-color: var(--unified-accent);
+  position: relative;
+  z-index: 1;
+}
+
+/* Structural view: UML-ish package folders & monospace files, neutral palette */
+.unified-structural-card {
+  background: var(--unified-card);
+  border: 1px solid var(--unified-border);
+  border-radius: 3px;
+}
+.unified-structural-folder {
+  background: var(--unified-frame);
+  border-color: color-mix(in srgb, var(--unified-border) 85%, var(--ink));
+  border-top-left-radius: 0;
+}
+.unified-folder-tab {
+  position: absolute;
+  top: -8px;
+  left: -1px;
+  width: 34px;
+  height: 8px;
+  background: var(--unified-frame);
+  border: 1px solid color-mix(in srgb, var(--unified-border) 85%, var(--ink));
+  border-bottom: none;
+  border-radius: 3px 3px 0 0;
+  pointer-events: none;
+}
+.unified-structural-title {
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  font-weight: 600;
+}
+.unified-structural-meta {
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--quiet);
+}
+.unified-panel-docstring {
+  margin: 6px 0 10px;
+  padding: 6px 8px;
+  border-left: 2px solid var(--unified-border);
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--unified-frame);
+}
+.unified-structural-symbol-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+/* Trace-from-anywhere picker */
+.unified-trace-picker {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 30;
+  width: min(360px, calc(100% - 16px));
+  max-height: min(360px, calc(100% - 16px));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  background: var(--paper);
+  border: 1px solid var(--unified-border);
+  border-radius: 6px;
+}
+.unified-trace-picker[hidden] { display: none; }
+.unified-trace-search {
+  width: 100%;
+  box-sizing: border-box;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+  color: var(--vscode-input-foreground, var(--ink));
+  background: var(--vscode-input-background, var(--surface));
+  border: 1px solid var(--vscode-input-border, var(--rule));
+  border-radius: 4px;
+}
+.unified-trace-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.unified-trace-item {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+  padding: 5px 7px;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: var(--ink);
+  cursor: pointer;
+}
+.unified-trace-item:hover, .unified-trace-item:focus-visible {
+  background: var(--hover);
+  border-color: var(--unified-border);
+}
+.unified-trace-name {
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  font-weight: 600;
+}
+.unified-trace-badge {
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--selected);
+  color: var(--on-selected);
+}
+.unified-trace-where {
+  font-size: 11px;
+  color: var(--quiet);
+  margin-inline-start: auto;
+}

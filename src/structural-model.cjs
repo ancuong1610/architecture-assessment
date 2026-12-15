@@ -14,7 +14,7 @@
 
   function getFromMapOrObject(container, key) {
     if (!container) return undefined;
-    if (container instanceof Map) return container.get(key);
+    if (typeof container.get === 'function') return container.get(key);
     return Object.hasOwn(container, key) ? container[key] : undefined;
   }
 
@@ -196,7 +196,7 @@
   function visibleStructuralGraph(structural, { expanded = new Set() } = {}) {
     if (!structural || !Array.isArray(structural.nodes)) return { nodes: [], edges: [] };
     const byIdMap = new Map(structural.nodes.map(n => [n.id, n]));
-    const isExpanded = id => expanded instanceof Set ? expanded.has(id) : Array.isArray(expanded) && expanded.includes(id);
+    const isExpanded = id => typeof expanded?.has === 'function' ? expanded.has(id) : Array.isArray(expanded) && expanded.includes(id);
 
     const visibleNodes = [];
     const visibleIds = new Set();

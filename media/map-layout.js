@@ -18,13 +18,27 @@
     'elk.layered.spacing.edgeEdgeBetweenLayers': '12'
   };
 
-  function elkGraph(graph, sizes, extraWidth = new Map()) {
+  function elkGraph(graph, sizes, extraWidth = new Map(), options = {}) {
+    const structural = Boolean(options?.structural);
+    const childCounts = new Map();
+    if (structural) {
+      for (const node of graph.nodes) {
+        if (node.parent) childCounts.set(node.parent, (childCounts.get(node.parent) ?? 0) + 1);
+      }
+    }
     const boxes = new Map(graph.nodes.map(node => {
       const { width, height } = sizes.get(node.id);
       const box = { id: node.id, width, height };
       if (node.expanded) {
         box.children = [];
-        box.layoutOptions = {
+        box.layoutOptions = structural ? {
+          'elk.algorithm': 'rectpacking',
+          'elk.aspectRatio': (childCounts.get(node.id) ?? 0) <= 6 ? '12' : '4',
+          'elk.spacing.nodeNode': '20',
+          'elk.padding': `[top=${height + 12},left=18,bottom=18,right=${18 + (extraWidth.get(node.id) ?? 0)}]`,
+          'elk.nodeSize.constraints': 'MINIMUM_SIZE',
+          'elk.nodeSize.minimum': `(${width}, ${height})`
+        } : {
           'elk.padding': `[top=${height + 8},left=18,bottom=18,right=${18 + (extraWidth.get(node.id) ?? 0)}]`,
           'elk.nodeSize.constraints': 'MINIMUM_SIZE',
           'elk.nodeSize.minimum': `(${width}, ${height})`
@@ -37,7 +51,8 @@
       const siblings = node.parent ? boxes.get(node.parent).children : children;
       siblings.push(boxes.get(node.id));
     }
-    return { id: 'unified-root', layoutOptions, children,
+    const rootOptions = structural ? { ...layoutOptions, 'elk.hierarchyHandling': 'SEPARATE_CHILDREN' } : layoutOptions;
+    return { id: 'unified-root', layoutOptions: rootOptions, children,
       edges: graph.edges.map(edge => ({ id: edge.id, sources: [edge.from], targets: [edge.to] })) };
   }
 
@@ -56,8 +71,8 @@
     return result;
   }
 
-  async function arrangeGraph(elk, graph, sizes, aspectRatio) {
-    let layout = await elk.layout(elkGraph(graph, sizes));
+  async function arrangeGraph(elk, graph, sizes, aspectRatio, options = {}) {
+    let layout = await elk.layout(elkGraph(graph, sizes, new Map(), options));
     const positions = graphPositions(layout);
     const extraWidth = new Map();
     for (const node of graph.nodes) {
@@ -66,7 +81,7 @@
       if (missing > 0) extraWidth.set(node.id, missing);
     }
     // The layered algorithm can ignore a compound minimum when it lays out the hierarchy together.
-    if (extraWidth.size) layout = await elk.layout(elkGraph(graph, sizes, extraWidth));
+    if (extraWidth.size) layout = await elk.layout(elkGraph(graph, sizes, extraWidth, options));
     if (aspectRatio) {
       // Pack the independent top-level frames after ELK has sized their children.
       const packed = await elk.layout({ id: layout.id, layoutOptions: {

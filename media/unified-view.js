@@ -1,9 +1,10 @@
-/* global cytoscape, ELK, UnifiedModel, renderMarkdown */
+/* global cytoscape, ELK, UnifiedModel, StructuralModel, renderMarkdown */
 'use strict';
 
 (function () {
   // ELK placement and arrow routing are shared with the Git tab (media/map-layout.js).
   const { arrangeGraph, elkRoutes, routeStyle, routeEdges } = typeof require === 'function' ? require('./map-layout.js') : globalThis.mapLayout ?? {};
+  const structuralLib = () => globalThis.StructuralModel ?? (typeof require === 'function' ? require('../src/structural-model.cjs') : undefined);
   const outside = 'box:@cb-outside';
   const kindOnly = new Set(['actor', 'external', 'store']);
   const stepStatusLabels = { 'module has no analysed code': 'module not in analysed code' };
@@ -936,6 +937,13 @@
     let readiness = null;
     // File and symbol levels below a leaf box: the engine's entry points, the analysis call graph, the open level and its pick.
     let flows = null, callGraph = null, flowData, flowAt, flowPick;
+    // Structural perspective and Trace-from-anywhere state.
+    let structural = null;
+    let perspective = 'semantic';
+    let perspectiveExplicit = false;
+    const structuralExpanded = new Set();
+    let structuralSelected;
+    let traceAt, tracePick, tracePickerOpen = false;
     // The scoped model with each box level cut to 12 boxes (the rest listed as "N more"); rebuilt when scope or selection changes.
     let drawnModel, drawnFrom, drawnKeep;
     let model, structureSource, scoped, status, compareStatus, activeEdge, hoveredEdge, scope, elk, cy;
@@ -1043,6 +1051,109 @@
     context.append(captionRow, arrowNote, contextActions, legendBody);
     const controls = element('div', 'unified-tools');
     const compareGroup = element('div', 'unified-tool-group');
+    const perspectiveGroup = element('div', 'unified-tool-group unified-perspective');
+    perspectiveGroup.setAttribute('role', 'group');
+    perspectiveGroup.setAttribute('aria-label', 'Architecture perspective');
+    perspectiveGroup.hidden = true;
+    const setPerspective = next => {
+      if (next !== 'semantic' && next !== 'structural') return;
+      if (next === 'structural' && (!structural || model?.comparison)) return;
+      const changed = perspective !== next || !!traceAt || !!flowAt;
+      perspective = next;
+      perspectiveExplicit = true;
+      traceAt = tracePick = undefined;
+      tracePickerOpen = false;
+      tracePicker.hidden = true;
+      if (flowAt) closeFlow();
+      if (changed) {
+        activeEdge = hoveredEdge = undefined;
+        placedKey = layoutKey = undefined;
+        cardsDirty = true;
+        pendingFit = {};
+        refresh();
+        publishViewState(true);
+      }
+    };
+    const semanticBtn = button('Semantic', () => setPerspective('semantic'), 'button unified-perspective-btn unified-perspective-semantic');
+    semanticBtn.dataset.perspective = 'semantic';
+    semanticBtn.title = 'Grouped architecture boxes (for overview and documentation)';
+    const structuralBtn = button('Structural', () => setPerspective('structural'), 'button unified-perspective-btn unified-perspective-structural');
+    structuralBtn.dataset.perspective = 'structural';
+    structuralBtn.title = 'Folders and files exactly as on disk, with recorded imports and calls';
+    perspectiveGroup.append(semanticBtn, structuralBtn);
+
+    const tracePicker = element('div', 'unified-trace-picker');
+    tracePicker.hidden = true;
+    tracePicker.setAttribute('role', 'dialog');
+    tracePicker.setAttribute('aria-label', 'Trace calls from symbol');
+    const traceSearch = element('input', 'unified-trace-search');
+    traceSearch.type = 'search';
+    traceSearch.placeholder = 'Filter functions, methods, classes…';
+    traceSearch.setAttribute('aria-label', 'Search symbols to trace');
+    const traceList = element('ul', 'unified-trace-list');
+    const traceEmpty = element('p', 'unified-panel-note');
+    traceEmpty.hidden = true;
+    tracePicker.append(traceSearch, traceList, traceEmpty);
+
+    function renderTracePicker() {
+      const lib = structuralLib();
+      const all = lib && callGraph ? lib.traceCandidates(callGraph, flows) : [];
+      const query = String(traceSearch.value ?? '').trim().toLowerCase();
+      const filtered = query ? all.filter(item =>
+        item.qualifiedName.toLowerCase().includes(query) || item.file.toLowerCase().includes(query)
+      ) : all;
+      traceList.replaceChildren();
+      const limit = 60;
+      for (const item of filtered.slice(0, limit)) {
+        const li = element('li');
+        const row = button('', () => {
+          tracePickerOpen = false;
+          tracePicker.hidden = true;
+          traceToggle.setAttribute('aria-expanded', 'false');
+          flowAt = flowPick = undefined;
+          traceAt = { symbolId: item.id, name: item.qualifiedName, file: item.file, line: item.line };
+          tracePick = undefined;
+          refresh();
+        }, 'unified-trace-item');
+        const head = element('span', 'unified-trace-name', item.qualifiedName);
+        row.append(head);
+        if (item.isEntry) row.append(element('span', 'unified-trace-badge', 'entry'));
+        row.append(element('span', 'unified-trace-where', `${item.file}:${item.line}`));
+        li.append(row);
+        traceList.append(li);
+      }
+      if (!filtered.length) {
+        traceEmpty.hidden = false;
+        traceEmpty.textContent = all.length ? 'No matching symbols.' : 'No symbols recorded for tracing.';
+      } else if (filtered.length > limit) {
+        traceEmpty.hidden = false;
+        traceEmpty.textContent = `Showing ${limit} of ${filtered.length} matching symbols. Type to narrow.`;
+      } else {
+        traceEmpty.hidden = true;
+      }
+    }
+    traceSearch.addEventListener('input', renderTracePicker);
+    traceSearch.addEventListener('keydown', event => {
+      if (event.key === 'Escape') {
+        tracePickerOpen = false;
+        tracePicker.hidden = true;
+        traceToggle.setAttribute('aria-expanded', 'false');
+      }
+    });
+    const traceToggle = button('Trace…', () => {
+      tracePickerOpen = !tracePickerOpen;
+      tracePicker.hidden = !tracePickerOpen;
+      traceToggle.setAttribute('aria-expanded', String(tracePickerOpen));
+      if (tracePickerOpen) {
+        traceSearch.value = '';
+        renderTracePicker();
+        traceSearch.focus?.();
+      }
+    }, 'button unified-trace-toggle');
+    traceToggle.title = 'Trace calls reachable from any function, method or class';
+    traceToggle.setAttribute('aria-expanded', 'false');
+    traceToggle.hidden = true;
+
     const viewGroup = element('div', 'unified-tool-group unified-view-controls');
     const zoomGroup = element('div', 'unified-tool-group');
     const zoomButtons = element('div', 'unified-zoom-buttons');
@@ -1090,7 +1201,7 @@
       icon('⤢', 'Fit', () => fit(undefined, { whole: true })));
     const tourButton = icon('?', 'Take a tour', startTour);
     compareGroup.append(compare, swap, stop);
-    viewGroup.append(modeLabel, healthToggle);
+    viewGroup.append(perspectiveGroup, traceToggle, modeLabel, healthToggle);
     zoomGroup.append(zoomButtons, tourButton);
     controls.append(compareGroup, viewGroup, zoomGroup);
     toolbar.append(crumbs, structureSourceLabel, controls);
@@ -1129,7 +1240,7 @@
     const flowArea = element('div', 'unified-flow');
     flowArea.hidden = true;
     flowArea.setAttribute('aria-label', 'Call flow');
-    viewport.append(canvas, overlay, flowArea, measuringArea, state, help);
+    viewport.append(canvas, overlay, flowArea, tracePicker, measuringArea, state, help);
     // Step through floats over the map, bottom left, so the lit boxes and the explanation are seen together.
     const stepDock = element('div', 'unified-step-dock');
     stepDock.hidden = true;
@@ -1478,18 +1589,21 @@
     }
 
     const viewStateOf = () => ({ expanded: [...expanded], scope: scope ?? null, selected: [...picked], edgeMode: mode,
-      showReferences, ...(flowAt && { flow: { ...flowAt } }) });
+      showReferences, ...(flowAt && { flow: { ...flowAt } }),
+      ...(perspectiveExplicit && { perspective }),
+      ...(structuralExpanded.size && { structuralExpanded: [...structuralExpanded] }) });
     const viewStateKey = () => JSON.stringify(viewStateOf());
 
     // Tell the host what the user has open (debounced) so a reload or a narrow re-layout can bring it back.
-    function publishViewState() {
+    function publishViewState(immediate = false) {
       if (!model || model.comparison || !viewRestored) return;
       const key = viewStateKey();
-      if (key === viewKey) return;
+      if (!immediate && key === viewKey) return;
       viewKey = key;
       clearTimeout(viewTimer);
       const state = viewStateOf();
-      viewTimer = setTimeout(() => send('unified-view-state', { state }), 400);
+      if (immediate) send('unified-view-state', { state });
+      else viewTimer = setTimeout(() => send('unified-view-state', { state }), 400);
     }
 
     // Keep only what still exists in this analysis, then fit the restored view.
@@ -1517,6 +1631,15 @@
       if (flow && canFlow(nodes.get(flow.box)) && inScope(flow.box)) {
         flowAt = typeof flow.file === 'string' && nodes.get(flow.box).files.includes(flow.file) && flowData.files.has(flow.file) ?
           { box: flow.box, file: flow.file } : { box: flow.box };
+      }
+      if (saved.perspective === 'semantic' || (saved.perspective === 'structural' && structural)) {
+        perspective = saved.perspective;
+        perspectiveExplicit = true;
+      }
+      structuralExpanded.clear();
+      if (structural && Array.isArray(saved.structuralExpanded)) {
+        const folderIds = new Set(structural.nodes.filter(n => n.kind === 'folder').map(n => n.id));
+        for (const id of saved.structuralExpanded) if (folderIds.has(id)) structuralExpanded.add(id);
       }
       pendingFit = {};
       if (picked.size) onSelection([...picked]);
@@ -1797,6 +1920,580 @@
         const row = add(host, 'li', 'unified-doc-claim');
         if (Number.isSafeInteger(finding.line) && finding.line >= 1) where(row, finding.file ?? node.file, finding.line);
         add(row, 'p', 'unified-panel-note', String(finding.text ?? ''));
+      });
+    }
+
+    function drawTrace(updateInspector) {
+      const lib = structuralLib();
+      const level = lib && callGraph && traceAt ? lib.traceFromSymbol(callGraph, traceAt.symbolId, { maxDepth: 8 }) :
+        { nodes: [], edges: [], unreached: [], more: 0, overflow: [], startedFrom: 'trace', root: traceAt };
+      const layout = sequenceLayout(level);
+      canvas.hidden = overlay.hidden = true;
+      flowArea.hidden = false;
+      state.hidden = true;
+      arrowNote.hidden = true;
+
+      crumbs.replaceChildren(
+        button(perspective === 'structural' ? 'Code structure' : 'Repository', () => {
+          traceAt = tracePick = undefined;
+          pendingFit = {};
+          placedKey = layoutKey = undefined;
+          refresh();
+        }, 'unified-crumb'),
+        element('span', 'unified-crumb-divider', '›'),
+        button(`Trace: ${traceAt.name}`, () => {}, 'unified-crumb')
+      );
+      crumbs.lastElementChild.setAttribute('aria-current', 'location');
+      caption.textContent = `Calls reachable from ${traceAt.name} (${traceAt.file}:${traceAt.line}) · max depth 8 · lifelines per file.`;
+      caption.title = caption.textContent;
+
+      menu.disabled = references.disabled = true;
+      modeLabel.hidden = perspective === 'structural';
+      for (const control of zoomButtons.children) control.disabled = true;
+      explainBar.hidden = true;
+      viewCounts.boxes.textContent = String(level.nodes.length);
+      viewCounts.arrows.textContent = String(level.edges.length);
+      healthToggle.hidden = !health;
+      healthToggle.setAttribute('aria-pressed', String(!!healthOn));
+      const levelHealth = health && healthOn ? flowFileHealth(traceAt.file) : undefined;
+      paintGlanceBadge(glanceBadge, { levelHealth, delta: undefined, readiness });
+
+      const pick = id => { tracePick = id; drawTrace(true); };
+      const stage = element('div', 'unified-flow-stage');
+      stage.style.width = layout.width + 'px';
+      stage.style.height = layout.height + 'px';
+      const svgNs = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(svgNs, 'svg');
+      svg.classList.add('unified-flow-lines');
+      svg.setAttribute('width', layout.width);
+      svg.setAttribute('height', layout.height);
+      svg.setAttribute('aria-hidden', 'true');
+      const defs = document.createElementNS(svgNs, 'defs');
+      for (const [id, cls] of [['unified-flow-arrow', ''], ['unified-flow-arrow-back', 'unified-flow-head-back']]) {
+        const marker = document.createElementNS(svgNs, 'marker');
+        for (const [name, value] of [['id', id], ['viewBox', '0 0 10 10'], ['refX', '9'], ['refY', '5'], ['markerWidth', '7'],
+          ['markerHeight', '7'], ['orient', 'auto-start-reverse']]) marker.setAttribute(name, value);
+        const head = document.createElementNS(svgNs, 'path');
+        head.setAttribute('d', 'M 0 0 L 10 5 L 0 10 z');
+        head.classList.add('unified-flow-head');
+        if (cls) head.classList.add(cls);
+        marker.append(head);
+        defs.append(marker);
+      }
+      svg.append(defs);
+      for (const lane of layout.lifelines ?? []) {
+        const line = document.createElementNS(svgNs, 'path');
+        line.setAttribute('d', `M ${lane.x} ${lane.y1} L ${lane.x} ${lane.y2}`);
+        line.classList.add('unified-flow-lifeline');
+        svg.append(line);
+      }
+      for (const edge of layout.edges) {
+        const line = document.createElementNS(svgNs, 'path');
+        line.setAttribute('d', edge.path);
+        line.classList.add('unified-flow-edge');
+        if (edge.back) line.classList.add('is-back');
+        if (tracePick && (edge.from === tracePick || edge.to === tracePick)) line.classList.add('is-active');
+        line.setAttribute('marker-end', `url(#${edge.back ? 'unified-flow-arrow-back' : 'unified-flow-arrow'})`);
+        const label = document.createElementNS(svgNs, 'text');
+        label.classList.add('unified-flow-label');
+        label.setAttribute('x', edge.labelAt.x);
+        label.setAttribute('y', edge.labelAt.y);
+        label.setAttribute('text-anchor', edge.anchor ?? 'middle');
+        const limit = FLOW_NODE.label + 6;
+        const short = edge.label.length > limit ? edge.label.slice(0, limit - 1) + '…' : edge.label;
+        label.textContent = short;
+        if (short !== edge.label) {
+          const full = document.createElementNS(svgNs, 'title');
+          full.textContent = edge.label;
+          label.append(full);
+        }
+        svg.append(line, label);
+      }
+      stage.append(svg);
+      for (const node of level.nodes) {
+        const at = layout.positions.get(node.id);
+        const item = element('div', `unified-flow-node${node.id === tracePick ? ' is-picked' : ''}`);
+        item.dataset.flowNode = node.id;
+        const size = layout.node ?? FLOW_NODE;
+        Object.assign(item.style, { left: at.x + 'px', top: at.y + 'px', width: size.width + 'px', height: size.height + 'px' });
+        if (node.step) item.append(element('span', 'unified-flow-step', String(node.step)));
+        const copy = element('div', 'unified-flow-copy');
+        const title = button(node.title, () => {
+          pick(node.id);
+          if (node.file) send('unified-open-code', evidencePayload(node.file, node.line ?? 1, 'head'));
+        }, 'unified-flow-title');
+        title.title = `${node.file} (click to open the code)`;
+        copy.append(title, element('span', 'unified-flow-where', node.file));
+        item.append(copy);
+        stage.append(item);
+      }
+      flowArea.replaceChildren(stage);
+      if (!level.edges.length) {
+        flowArea.append(element('p', 'unified-panel-note', `No outgoing calls were recorded from ${traceAt.name}.`));
+      }
+      if (updateInspector) renderTraceInspector(level);
+    }
+
+    function renderTraceInspector(level) {
+      panel.replaceChildren();
+      const add = (parent, tag, cls, text) => { const el = element(tag, cls, text); parent.append(el); return el; };
+      const section = title => { const el = add(panel, 'section', 'unified-panel-section'); add(el, 'h3', 'unified-panel-heading', title); return el; };
+      const openCode = (file, line) => send('unified-open-code', evidencePayload(file, line, 'head'));
+      const node = level.nodes.find(item => item.id === tracePick);
+      if (!node) {
+        const el = section(`Trace: ${traceAt.name}`);
+        el.append(button(`${traceAt.file}:${traceAt.line}`, () => openCode(traceAt.file, traceAt.line), 'unified-panel-location'));
+        add(el, 'p', 'unified-panel-note', `${level.nodes.length} ${level.nodes.length === 1 ? 'file' : 'files'} · ${level.edges.length} ${level.edges.length === 1 ? 'call' : 'calls'} reachable within depth 8.`);
+        if (level.edges.length) {
+          const holder = add(el, 'div', 'unified-panel-group');
+          add(holder, 'h4', 'unified-doc-heading', 'Call sequence');
+          const rows = add(holder, 'ul', 'unified-doc-list');
+          const byNode = new Map(level.nodes.map(n => [n.id, n]));
+          level.edges.forEach((edge, idx) => {
+            const fromFile = byNode.get(edge.from)?.title ?? edge.from;
+            const toNode = byNode.get(edge.to);
+            const li = add(rows, 'li', '');
+            const text = `${idx + 1}. ${fromFile} → ${toNode?.title ?? edge.to} · ${edge.label}`;
+            if (toNode?.file) li.append(button(text, () => openCode(toNode.file, edge.line || toNode.line || 1), 'unified-panel-link'));
+            else li.textContent = text;
+          });
+        }
+        return;
+      }
+      const el = section(node.title);
+      el.append(button(`${node.file}:${node.line}`, () => openCode(node.file, node.line), 'unified-panel-location'));
+      const named = id => level.nodes.find(item => item.id === id)?.title ?? id;
+      const calls = level.edges.filter(edge => edge.from === node.id);
+      const callers = level.edges.filter(edge => edge.to === node.id);
+      for (const [title, list, other] of [['Calls in trace', calls, edge => edge.to], ['Called in trace by', callers, edge => edge.from]]) {
+        if (!list.length) continue;
+        const holder = add(el, 'div', 'unified-panel-group');
+        add(holder, 'h4', 'unified-doc-heading', title);
+        const rows = add(holder, 'ul', 'unified-doc-list');
+        for (const edge of list) add(rows, 'li', '', `${named(other(edge))} · ${edge.label}`);
+      }
+    }
+
+    function structuralFolderHealth(folderPath) {
+      if (!health?.files) return undefined;
+      const prefix = folderPath + '/';
+      let min = Infinity;
+      let count = 0;
+      for (const [file, info] of Object.entries(health.files)) {
+        if (file.startsWith(prefix) && Number.isFinite(info?.score)) {
+          min = Math.min(min, info.score);
+          count++;
+        }
+      }
+      return count ? { score: min } : undefined;
+    }
+
+    function measureStructuralCard(node, measureFn) {
+      const label = node.name;
+      const meta = node.kind === 'folder' ?
+        `${node.fileCount} ${node.fileCount === 1 ? 'file' : 'files'} · in ${node.fanIn} · out ${node.fanOut}` :
+        `in ${node.fanIn} · out ${node.fanOut}`;
+      const titleWidth = measureFn(label, 'title');
+      const metaWidth = measureFn(meta, 'counts');
+      const toolWidth = node.canExpand ? 34 : 0;
+      const width = Math.max(150, Math.min(260, Math.ceil(Math.max(titleWidth + toolWidth, metaWidth) + 28)));
+      const height = node.kind === 'folder' ? 58 : 50;
+      return { width, height, meta };
+    }
+
+    function structuralCard(node, size, measuring = false) {
+      const isFolder = node.kind === 'folder';
+      const entry = element('div', `unified-card unified-structural-card ${isFolder ? 'unified-structural-folder' : 'unified-structural-file'}${node.expanded ? ' unified-frame' : ''}`);
+      entry.dataset.node = node.id;
+      entry.dataset.kind = node.kind;
+      if (!measuring) entry.style.height = `${size.height}px`;
+      if (isFolder) entry.append(element('span', 'unified-folder-tab', ''));
+      const text = element('div', 'unified-card-copy');
+      const heading = element('div', 'unified-card-heading');
+      const title = button(node.name, () => {
+        structuralSelected = node.id;
+        if (!isFolder) send('unified-open-code', evidencePayload(node.path, 1, 'head'));
+        highlightStructural();
+        renderStructuralInspector();
+      }, 'unified-box-title unified-structural-title');
+      title.title = node.path;
+      title.setAttribute('aria-label', `${node.path} · ${size.meta}`);
+      title.addEventListener('dblclick', () => {
+        if (isFolder && node.canExpand) toggleStructural(node.id);
+      });
+      heading.append(title);
+      if (healthOn && !measuring) {
+        const info = isFolder ? structuralFolderHealth(node.path) : health?.files?.[node.path];
+        if (info && Number.isFinite(info.score) && info.score < 100) {
+          const dot = element('span', `unified-health-dot unified-health-${healthBand(info.score)}`);
+          dot.title = `Health ${info.score}/100`;
+          heading.append(dot);
+        }
+      }
+      text.append(heading, element('div', 'unified-count unified-structural-meta', size.meta));
+      entry.append(text);
+      if (isFolder && node.canExpand) {
+        const buttons = element('div', 'unified-card-tools');
+        const expand = icon(node.expanded ? '−' : '+', `${node.expanded ? 'Collapse' : 'Expand'} ${node.name}`,
+          event => { event?.stopPropagation?.(); toggleStructural(node.id); }, 'unified-icon unified-expand');
+        expand.setAttribute('aria-expanded', String(node.expanded));
+        buttons.append(expand);
+        entry.append(buttons);
+      }
+      return entry;
+    }
+
+    function toggleStructural(id) {
+      if (structuralExpanded.has(id)) structuralExpanded.delete(id);
+      else structuralExpanded.add(id);
+      focusBox = id;
+      placedKey = layoutKey = undefined;
+      cardsDirty = true;
+      refresh();
+      publishViewState(true);
+    }
+
+    function highlightStructural() {
+      if (!cy) return;
+      const sel = structuralSelected;
+      const connected = new Set();
+      if (sel) {
+        connected.add(sel);
+        for (const edge of graph.edges) {
+          if (edge.from === sel || edge.to === sel) {
+            connected.add(edge.from);
+            connected.add(edge.to);
+          }
+        }
+      }
+      cy.batch(() => {
+        cy.nodes().forEach(node => {
+          const id = node.id();
+          const dimmed = Boolean(sel && !connected.has(id));
+          node.toggleClass('unified-dim', dimmed);
+          const el = cards.get(id);
+          el?.classList.toggle('unified-dim', dimmed);
+          el?.classList.toggle('unified-card-active', id === sel);
+          el?.querySelector('.unified-box-title')?.setAttribute('aria-pressed', String(id === sel));
+        });
+        overlay.querySelectorAll('.unified-edge-badge').forEach(el => el.remove());
+        badges.clear();
+        for (const edge of graph.edges) {
+          const line = cy.getElementById(edge.id);
+          const active = Boolean(sel && (edge.from === sel || edge.to === sel));
+          const dim = Boolean(sel && !active);
+          line.toggleClass('unified-active', active);
+          line.toggleClass('unified-accent-edge', active);
+          line.toggleClass('unified-dim', dim);
+          if (!line.length || !edge.count) continue;
+          const badge = element('div', 'unified-edge-badge unified-structural-edge-badge');
+          const marker = element('div', 'unified-edge-marker');
+          marker.append(element('span', 'unified-edge-number', String(edge.count)));
+          badge.append(marker);
+          badge.classList.toggle('unified-dim', dim);
+          badge.setAttribute('aria-hidden', 'true');
+          overlay.append(badge);
+          badges.set(edge.id, badge);
+        }
+      });
+      placeOverlays();
+    }
+
+    function renderStructuralInspector() {
+      panel.replaceChildren();
+      if (!structural) return;
+      const add = (parent, tag, cls, text) => { const el = element(tag, cls, text); parent.append(el); return el; };
+      const section = title => { const el = add(panel, 'section', 'unified-panel-section'); add(el, 'h3', 'unified-panel-heading', title); return el; };
+      const openCode = (file, line = 1) => send('unified-open-code', evidencePayload(file, line, 'head'));
+      const byIdMap = new Map(structural.nodes.map(n => [n.id, n]));
+      const node = structuralSelected ? byIdMap.get(structuralSelected) : undefined;
+
+      if (!node) {
+        if ((health && healthOn) || readiness) {
+          renderGlanceCard(panel, { health: health && healthOn ? health : null, delta: undefined, readiness });
+        }
+        const folders = structural.nodes.filter(n => n.kind === 'folder');
+        const files = structural.nodes.filter(n => n.kind === 'file');
+        const el = section('Code structure');
+        add(el, 'p', 'unified-panel-note',
+          `${folders.length} ${folders.length === 1 ? 'folder' : 'folders'} · ${files.length} ${files.length === 1 ? 'file' : 'files'} · ${structural.edges.length} file ${structural.edges.length === 1 ? 'dependency' : 'dependencies'}. ` +
+          'Click + on a folder to expand it in place. Click a file to open it and inspect its symbols and imports.');
+        const top = structural.nodes.filter(n => n.parent === null);
+        if (top.length) {
+          const holder = add(el, 'div', 'unified-panel-group');
+          add(holder, 'h4', 'unified-doc-heading', 'Top level');
+          const list = add(holder, 'ul', 'unified-doc-list');
+          capped(list, top, (item, host) => {
+            const li = add(host, 'li', '');
+            li.append(button(item.kind === 'folder' ? `${item.name}/ (${item.fileCount})` : item.name, () => {
+              structuralSelected = item.id;
+              if (item.kind === 'file') openCode(item.path, 1);
+              highlightStructural();
+              renderStructuralInspector();
+            }, 'unified-panel-link'));
+          }, 20);
+        }
+        return;
+      }
+
+      if (node.kind === 'folder') {
+        const el = section(node.path + '/');
+        add(el, 'p', 'unified-panel-note', `${node.fileCount} ${node.fileCount === 1 ? 'file' : 'files'} · in ${node.fanIn} · out ${node.fanOut}`);
+        el.append(button(structuralExpanded.has(node.id) ? 'Collapse folder' : 'Expand folder', () => toggleStructural(node.id), 'button'));
+        const kids = (node.children ?? []).map(id => byIdMap.get(id)).filter(Boolean);
+        if (kids.length) {
+          const holder = add(el, 'div', 'unified-panel-group');
+          add(holder, 'h4', 'unified-doc-heading', 'Contents');
+          const list = add(holder, 'ul', 'unified-doc-list');
+          capped(list, kids, (child, host) => {
+            const li = add(host, 'li', '');
+            li.append(button(child.kind === 'folder' ? `${child.name}/` : child.name, () => {
+              structuralSelected = child.id;
+              if (child.kind === 'file') openCode(child.path, 1);
+              highlightStructural();
+              renderStructuralInspector();
+            }, 'unified-panel-link'));
+          }, 30);
+        }
+        return;
+      }
+
+      // File inspector: docstring, symbols with lines, imports, imported-by, tests, health findings.
+      const el = section(node.name);
+      el.append(button(node.path, () => openCode(node.path, 1), 'unified-panel-location'));
+      add(el, 'p', 'unified-panel-note', `in ${node.fanIn} · out ${node.fanOut}`);
+      if (node.docstring) {
+        add(el, 'p', 'unified-panel-docstring', node.docstring);
+      }
+
+      if (node.symbols?.length) {
+        const holder = add(el, 'div', 'unified-panel-group');
+        add(holder, 'h4', 'unified-doc-heading', `Symbols (${node.symbols.length})`);
+        const list = add(holder, 'ul', 'unified-doc-list');
+        const hasCallGraph = Boolean(callGraph?.methods?.length);
+        capped(list, node.symbols, (sym, host) => {
+          const li = add(host, 'li', 'unified-structural-symbol-row');
+          li.append(button(`${sym.name} :${sym.line}`, () => openCode(node.path, sym.line), 'unified-panel-link'));
+          if (hasCallGraph) {
+            li.append(' ', button('Trace', () => {
+              traceAt = { symbolId: sym.id, name: sym.name, file: node.path, line: sym.line };
+              tracePick = undefined;
+              refresh();
+            }, 'unified-panel-location'));
+          }
+        }, 30);
+      }
+
+      const outgoing = structural.edges.filter(e => e.from === node.id);
+      if (outgoing.length) {
+        const holder = add(el, 'div', 'unified-panel-group');
+        add(holder, 'h4', 'unified-doc-heading', `Imports / calls (${outgoing.length})`);
+        const list = add(holder, 'ul', 'unified-doc-list');
+        capped(list, outgoing, (edge, host) => {
+          const target = byIdMap.get(edge.to);
+          const li = add(host, 'li', '');
+          if (target) {
+            li.append(button(`${target.path} (${edge.count})`, () => {
+              structuralSelected = target.id;
+              openCode(target.path, 1);
+              highlightStructural();
+              renderStructuralInspector();
+            }, 'unified-panel-link'));
+          }
+        }, 20);
+      }
+
+      const incoming = structural.edges.filter(e => e.to === node.id);
+      if (incoming.length) {
+        const holder = add(el, 'div', 'unified-panel-group');
+        add(holder, 'h4', 'unified-doc-heading', `Imported by (${incoming.length})`);
+        const list = add(holder, 'ul', 'unified-doc-list');
+        capped(list, incoming, (edge, host) => {
+          const src = byIdMap.get(edge.from);
+          const li = add(host, 'li', '');
+          if (src) {
+            li.append(button(`${src.path} (${edge.count})`, () => {
+              structuralSelected = src.id;
+              openCode(src.path, 1);
+              highlightStructural();
+              renderStructuralInspector();
+            }, 'unified-panel-link'));
+          }
+        }, 20);
+      }
+
+      if (node.testFiles?.length) {
+        const holder = add(el, 'div', 'unified-panel-group');
+        add(holder, 'h4', 'unified-doc-heading', `Tests (${node.testFiles.length})`);
+        const list = add(holder, 'ul', 'unified-doc-list');
+        capped(list, node.testFiles, (testFile, host) => {
+          const li = add(host, 'li', '');
+          li.append(button(testFile, () => openCode(testFile, 1), 'unified-panel-link'));
+        }, 10);
+      }
+
+      const fileHealth = healthOn ? flowFileHealth(node.path) : undefined;
+      if (fileHealth?.findings?.length) {
+        const findings = section('Health');
+        add(findings, 'p', 'unified-panel-note', healthLine(fileHealth.score, fileHealth.counts));
+        const list = add(findings, 'ul', 'unified-doc-list');
+        capped(list, fileHealth.findings, (finding, host) => {
+          const row = add(host, 'li', 'unified-doc-claim');
+          if (Number.isSafeInteger(finding.line) && finding.line >= 1) {
+            row.append(button(`${finding.file ?? node.path}:${finding.line}`, () => openCode(finding.file ?? node.path, finding.line), 'unified-panel-location'));
+          }
+          add(row, 'p', 'unified-panel-note', String(finding.text ?? ''));
+        });
+      }
+    }
+
+    function drawStructural() {
+      if (!cy) initGraph();
+      const geometryChanged = canvas.dataset.layout !== placedKey;
+      const rebuild = geometryChanged || cardsDirty;
+      cy.batch(() => {
+        if (geometryChanged) cy.elements().remove();
+        if (rebuild) {
+          overlay.replaceChildren();
+          cards.clear();
+          for (const node of graph.nodes) {
+            const el = structuralCard(node, cardSizes.get(node.id));
+            cards.set(node.id, el);
+            overlay.append(el);
+          }
+          cardsDirty = false;
+        }
+        if (geometryChanged) {
+          cy.add(graph.nodes.map(node => {
+            const p = positions.get(node.id);
+            return { group: 'nodes', data: { id: node.id, width: p.width, height: p.height, depth: p.depth },
+              classes: ['unified-structural-node', node.expanded ? 'unified-frame' : ''].filter(Boolean).join(' ') };
+          }));
+        }
+        cy.edges().remove();
+        cy.add(graph.edges.map(edge => ({
+          group: 'edges', data: { id: edge.id, source: edge.from, target: edge.to, width: Math.min(4, 1.2 + Math.log2(1 + (edge.count ?? 1))) }
+        })));
+      });
+      if (geometryChanged) {
+        cy.layout({ name: 'preset', fit: false, positions: node => positions.get(node.id()) }).run();
+        canvas.dataset.layout = placedKey;
+      }
+      cy.batch(() => routeEdges(cy, routes));
+      applyPendingFit();
+      highlightStructural();
+      if (focusBox) {
+        cards.get(focusBox)?.querySelector('.unified-expand')?.focus({ preventScroll: true });
+        focusBox = undefined;
+      }
+    }
+
+    function refreshStructural(updateInspector = true) {
+      const lib = structuralLib();
+      if (!flowArea.hidden) {
+        flowArea.hidden = true;
+        flowArea.replaceChildren();
+        canvas.hidden = overlay.hidden = false;
+        for (const control of zoomButtons.children) control.disabled = false;
+        cardsDirty = true;
+      }
+      modeLabel.hidden = true;
+      explainBar.hidden = true;
+      arrowNote.hidden = true;
+      runtimeLegend.hidden = true;
+      compareNotice.hidden = true;
+      crumbs.replaceChildren(button('Code structure', () => {
+        if (structuralExpanded.size) {
+          structuralExpanded.clear();
+          structuralSelected = undefined;
+          placedKey = layoutKey = undefined;
+          cardsDirty = true;
+          pendingFit = {};
+          refresh();
+          publishViewState(true);
+        }
+      }, 'unified-crumb'));
+      crumbs.lastElementChild.setAttribute('aria-current', 'location');
+      const docsStatus = readiness?.layers?.find(layer => layer.id === 'docs')?.status;
+      caption.textContent = docsStatus === 'missing' ?
+        'No docs found — showing the code structure. Switch to Semantic for guessed groupings.' :
+        'Code structure by folder · files in one folder sit on the same level; arrows are recorded imports and calls.';
+      caption.title = caption.textContent;
+
+      graph = lib.visibleStructuralGraph(structural, { expanded: structuralExpanded });
+      healthToggle.hidden = !health;
+      healthToggle.setAttribute('aria-pressed', String(!!healthOn));
+      const levelHealth = health && healthOn ? health : undefined;
+      paintGlanceBadge(glanceBadge, { levelHealth, delta: undefined, readiness });
+      viewCounts.boxes.textContent = String(graph.nodes.length);
+      viewCounts.arrows.textContent = String(graph.edges.length);
+      if (updateInspector) renderStructuralInspector();
+
+      if (!graph.nodes.length) {
+        layoutKey = placedKey = undefined;
+        cy?.elements().remove();
+        overlay.replaceChildren();
+        cards.clear();
+        badges.clear();
+        state.hidden = false;
+        state.textContent = 'No source files were recorded for the structural view.';
+        return;
+      }
+
+      const style = getComputedStyle(root);
+      const mono = style.getPropertyValue('--mono').trim() || style.fontFamily;
+      const fonts = { title: `600 12.5px ${mono}`, counts: `11px ${style.fontFamily}` };
+      const sizes = new Map(graph.nodes.map(node => [
+        node.id,
+        measureStructuralCard(node, (text, part) => {
+          measure.font = fonts[part];
+          return measure.measureText(text).width;
+        })
+      ]));
+      const topology = [graph.nodes.map(n => [n.id, n.parent, n.expanded]), graph.edges.map(e => [e.id, e.from, e.to, e.count])];
+      const ratio = hasIndependentRoots(graph) ? canvasAspectRatio() : undefined;
+      const key = 'structural:' + JSON.stringify([[...sizes.values()].map(s => [s.width, s.height]), topology, ratio]);
+      if (layoutKey === key && layoutPending) return;
+      if (placedKey === key) {
+        layoutKey = key;
+        try { drawStructural(); state.hidden = true; } catch { /* handled below */ }
+        return;
+      }
+      layoutKey = key;
+      state.hidden = false;
+      state.textContent = 'Arranging the code structure…';
+      if (typeof ELK !== 'function' || typeof cytoscape !== 'function') {
+        state.textContent = 'Map layout libraries could not load. Reload the map or reinstall the extension.';
+        return;
+      }
+      const graphToArrange = graph;
+      const pending = Promise.resolve().then(() => {
+        elk ??= new ELK();
+        return arrangeGraph(elk, graphToArrange, sizes, ratio, { structural: true });
+      });
+      layoutPending = pending;
+      pending.then(placement => {
+        if (layoutPending !== pending) return;
+        layoutPending = undefined;
+        if (layoutKey !== key) return;
+        ({ positions, routes } = placement);
+        cardSizes = sizes;
+        placedKey = key;
+        try {
+          drawStructural();
+          state.hidden = true;
+        } catch (error) {
+          console.error('Could not draw the map.', error);
+          state.hidden = false;
+          state.textContent = 'Could not draw the map. Refresh the map.';
+        }
+      }, () => {
+        if (layoutPending !== pending) return;
+        layoutPending = undefined;
+        if (layoutKey !== key) return;
+        placedKey = undefined;
+        state.hidden = false;
+        state.textContent = 'Could not arrange this graph. Collapse a folder or refresh the analysis and try again.';
       });
     }
 
@@ -2365,6 +3062,20 @@
     function refresh(updateInspector = true) {
       if (!root.isConnected || !scoped) return;
       publishViewState();
+      const canStructural = Boolean(structural && !model?.comparison);
+      perspectiveGroup.hidden = !canStructural;
+      semanticBtn.setAttribute('aria-pressed', String(perspective === 'semantic'));
+      structuralBtn.setAttribute('aria-pressed', String(perspective === 'structural'));
+      traceToggle.hidden = !(callGraph?.methods?.length && !model?.comparison);
+      if (traceAt) {
+        drawTrace(updateInspector);
+        return;
+      }
+      if (perspective === 'structural' && canStructural) {
+        refreshStructural(updateInspector);
+        return;
+      }
+      modeLabel.hidden = false;
       if (flowAt) {
         drawFlow(updateInspector);
         return;
@@ -2739,6 +3450,17 @@
         compareHealth = sent && model.comparison ? sent : null;
         const sentReadiness = message.readiness && typeof message.readiness === 'object' && Array.isArray(message.readiness.layers) ? message.readiness : null;
         readiness = sentReadiness && !model.comparison ? sentReadiness : null;
+        const sentStructural = message.structural && typeof message.structural === 'object' && Array.isArray(message.structural.nodes) ? message.structural : null;
+        structural = sentStructural && !model.comparison ? sentStructural : null;
+        if (!structural) {
+          structuralExpanded.clear();
+          structuralSelected = undefined;
+          if (perspective === 'structural') perspective = 'semantic';
+        } else {
+          const validIds = new Set(structural.nodes.map(n => n.id));
+          for (const id of structuralExpanded) if (!validIds.has(id)) structuralExpanded.delete(id);
+          if (structuralSelected && !validIds.has(structuralSelected)) structuralSelected = undefined;
+        }
         structureSource = typeof message.structureSource === 'string' ? message.structureSource : undefined;
         overview = message.overview ?? model.overview;
         ({ intent, intentError, intentNote, comparisonId, comparisonKind, imported } = message);
@@ -2764,6 +3486,9 @@
         const sentFlows = message.flows && typeof message.flows === 'object' && Array.isArray(message.flows.entries) ? message.flows : null;
         flows = model.comparison ? null : sentFlows;
         callGraph = flows ? message.callGraph : null;
+        if (traceAt && (!callGraph || !callGraph.methods?.some(m => m[0] === traceAt.symbolId))) {
+          traceAt = tracePick = undefined;
+        }
         flowData = flows ? UnifiedModel.flowSource?.(model, callGraph) : undefined;
         let flowFallback;
         if (flowAt && !canFlow(nodes.get(flowAt.box))) {
@@ -2799,7 +3524,14 @@
         if (!viewRestored) {
           viewRestored = true;
           if (message.viewState && !model.comparison) restoreView(message.viewState);
+          if (!perspectiveExplicit && structural && !model.comparison &&
+              readiness?.layers?.find(layer => layer.id === 'docs')?.status === 'missing') {
+            perspective = 'structural';
+          }
           viewKey = viewStateKey();
+        } else if (!perspectiveExplicit && structural && !model.comparison &&
+            readiness?.layers?.find(layer => layer.id === 'docs')?.status === 'missing') {
+          perspective = 'structural';
         }
         if (legendOpen === undefined) {
           try { legendOpen = JSON.parse(globalThis.localStorage?.getItem('unified-legend') ?? 'null') ?? undefined; } catch { /* Optional. */ }
@@ -2810,8 +3542,15 @@
         model = undefined;
         health = null;
         readiness = null;
+        structural = null;
+        structuralExpanded.clear();
+        structuralSelected = undefined;
+        perspective = 'semantic';
+        perspectiveExplicit = false;
         flows = callGraph = null;
-        flowData = flowAt = flowPick = undefined;
+        flowData = flowAt = flowPick = traceAt = tracePick = undefined;
+        tracePickerOpen = false;
+        tracePicker.hidden = true;
         compareHealth = null;
         structureSource = undefined;
         focusBinding = undefined;
