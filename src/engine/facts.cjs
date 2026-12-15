@@ -24,6 +24,7 @@ const WALK_SKIP = new Set(['.git', 'node_modules']);
 // Unambiguous key input for the module pseudo-symbol, so a member named like the module cannot collide.
 const MODULE_KEY = '<module>';
 const DOC_DIRECTORY = /(?:^|\/)(?:docs?|examples?)\//i;
+const HARNESS_DIRECTORY = /(?:^|\/)\.(?:specify|kiro|claude|github|cursor)\//i;
 const PYTHON_MISSING = 'not analysed: Python interpreter not found';
 
 const sha256 = data => crypto.createHash('sha256').update(data).digest('hex');
@@ -156,7 +157,7 @@ async function collectFacts(root, { signal, python } = {}) {
     signal?.throwIfAborted();
     const ext = path.posix.extname(file).toLowerCase();
     const language = SUPPORTED.get(ext);
-    if (ignored(rules, file)) { facts.notAnalysed.push({ file, reason: 'ignored' }); continue; }
+    if (ignored(rules, file) || HARNESS_DIRECTORY.test(file)) { facts.notAnalysed.push({ file, reason: 'ignored' }); continue; }
     if ((language || OTHER.has(ext)) && (evidenceOnlyFile(file) || DOC_DIRECTORY.test(file))) {
       facts.notAnalysed.push({ file, reason: evidenceOnlyFile(file) ? 'test or test support' : 'docs or examples' });
       continue;
@@ -259,7 +260,7 @@ async function collectFacts(root, { signal, python } = {}) {
   }
   for (const r of graph.references ?? []) {
     if (facts.files.has(r.file)) { facts.references.set(r.file, new Set(r.names)); facts.decorated.set(r.file, new Set(r.decorated ?? [])); }
-    else for (const name of r.names ?? []) facts.outsideReferences.add(name); // tests and other files kept off the map
+    else if (!HARNESS_DIRECTORY.test(r.file)) for (const name of r.names ?? []) facts.outsideReferences.add(name); // tests and other files kept off the map
   }
   if (graph.referencesIncomplete) facts.referencesIncomplete = true;
   for (const d of graph.defaultExports ?? []) if (facts.files.has(d.file)) facts.defaultExports.set(d.file, d.name);
@@ -268,4 +269,4 @@ async function collectFacts(root, { signal, python } = {}) {
   return facts;
 }
 
-module.exports = { collectFacts, symbolKey, readRepoText };
+module.exports = { collectFacts, symbolKey, readRepoText, HARNESS_DIRECTORY };

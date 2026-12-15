@@ -138,6 +138,32 @@ test('tests, test support, docs and examples are not analysed', async () => {
   assert.equal(facts.totalFiles, facts.files.size + facts.notAnalysed.length);
 });
 
+test('harness dot-folders (.specify, .kiro, .claude, .github, .cursor) are not analysed', async () => {
+  const root = gitRepo({
+    'app.py': 'def main():\n    return 1\n',
+    '.specify/scripts/bash/markdown_sections.py': 'def run():\n    return 1\n',
+    '.kiro/hooks/check.js': 'function run() { return 1; }\n',
+    '.claude/scripts/helper.py': 'def help_me():\n    return 1\n',
+    '.github/scripts/release.mjs': 'export function rel() { return 1; }\n',
+    '.cursor/rules/gen.ts': 'export function gen() { return 1; }\n',
+  });
+  const harnessFiles = [
+    '.specify/scripts/bash/markdown_sections.py',
+    '.kiro/hooks/check.js',
+    '.claude/scripts/helper.py',
+    '.github/scripts/release.mjs',
+    '.cursor/rules/gen.ts',
+  ];
+  const facts = await collectFacts(root);
+  assert.ok(facts.files.has('app.py'));
+  for (const rel of harnessFiles) {
+    assert.ok(!facts.files.has(rel), `should not analyse ${rel}`);
+    assert.ok(!facts.shallow.has(rel), `should not shallow-analyse ${rel}`);
+    assert.ok(facts.notAnalysed.some(n => n.file === rel), `should record ${rel} in notAnalysed`);
+  }
+  assert.equal(facts.totalFiles, facts.files.size + facts.notAnalysed.length);
+});
+
 function gitRepo(files, links = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-facts-git-'));
   for (const [file, text] of Object.entries(files)) {
