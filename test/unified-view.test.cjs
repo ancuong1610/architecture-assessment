@@ -2887,7 +2887,9 @@ test('the unified map has its own paper palette, one accent per box kind, mono l
   }
   const mono = css.slice(css.indexOf(`${look} :is(.unified-kind`));
   assert.match(mono.slice(0, mono.indexOf('}')), /\.unified-count-badge[^}]*font-family: ui-monospace, "JetBrains Mono", Menlo, monospace/);
-  assert.doesNotMatch(css.slice(css.indexOf('/* Unified map look')), /gradient|text-shadow|drop-shadow|box-shadow:(?!\s*none)/);
+  // The perspective switch thumb is the one deliberate glow (owner's Dribbble reference); nothing else glows.
+  const flatCss = css.slice(css.indexOf('/* Unified map look')).replace(/\.unified-switch-thumb \{[^}]*\}/, '');
+  assert.doesNotMatch(flatCss, /gradient|text-shadow|drop-shadow|box-shadow:(?!\s*none)/);
   // Text colours keep WCAG AA (4.5:1) on the panel and on the canvas.
   for (const text of ['#1f2933', '#5b6472', accents.app, accents.service, accents.store, accents.external, accents.actor]) {
     assert.ok(contrast(text, '#ffffff') >= 4.5, `${text} on panel ${contrast(text, '#ffffff')}`);
@@ -3766,7 +3768,8 @@ test('perspective toggle defaults to Structural when docs are missing, persists,
   assert.equal(toggleSwitch.getAttribute('role'), 'switch');
   assert.equal(toggleSwitch.getAttribute('aria-checked'), 'false');
   assert.equal(web.container.querySelector('.unified-perspective-btn'), undefined, 'old two-button group is gone');
-  assert.match(toggleSwitch.textContent, /Structure.*Meaning/);
+  assert.match(toggleSwitch.getAttribute('aria-label'), /Structure.*Meaning/);
+  assert.equal(toggleSwitch.querySelector('.unified-switch-mode').textContent, 'Structure', 'the current mode is named beside the switch');
   assert.equal(
     web.container.querySelector('.unified-caption').textContent,
     'No docs found — showing the code structure. Switch to Meaning for guessed groupings.'

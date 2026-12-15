@@ -996,59 +996,73 @@ button.unified-doc-contradicted:hover { text-decoration: underline; }
 .unified-perspective-switch {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  height: 30px;
-  padding: 0 11px;
-  border: 1px solid var(--unified-border);
-  border-radius: 15px;
-  background: var(--unified-card);
+  gap: 10px;
+  height: 36px;
+  padding: 0 4px 0 12px;
+  border: 0;
+  background: transparent;
   color: var(--ink);
   font: inherit;
-  font-size: 12px;
   cursor: pointer;
   user-select: none;
 }
-.unified-perspective-switch:hover {
-  border-color: var(--unified-accent);
-}
-.unified-perspective-switch:focus-visible {
+.unified-perspective-switch:focus-visible { outline: none; }
+.unified-perspective-switch:focus-visible .unified-switch-track {
   outline: 2px solid var(--vscode-focusBorder, var(--unified-accent));
-  outline-offset: 1px;
+  outline-offset: 2px;
 }
-.unified-switch-label {
-  color: var(--quiet);
-  font-weight: 500;
-  transition: color 150ms ease;
-}
-.unified-switch-label.is-active {
-  color: var(--ink);
+.unified-switch-mode {
+  min-width: 70px;
+  text-align: right;
+  font-size: 14px;
   font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink);
 }
 .unified-switch-track {
   position: relative;
-  display: inline-block;
-  width: 30px;
-  height: 16px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--ink) 18%, transparent);
-  transition: background-color 150ms ease;
+  display: inline-flex;
+  align-items: center;
+  width: 84px;
+  height: 34px;
+  padding: 3px;
+  border-radius: 17px;
+  background: color-mix(in srgb, var(--unified-card) 70%, var(--unified-border));
+  border: 1px solid var(--unified-border);
+  box-sizing: border-box;
+  transition: border-color 160ms ease;
 }
-.unified-perspective-switch.is-meaning .unified-switch-track {
-  background: var(--unified-accent);
-}
+.unified-perspective-switch:hover .unified-switch-track { border-color: color-mix(in srgb, var(--unified-accent) 55%, var(--unified-border)); }
 .unified-switch-thumb {
   position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: var(--unified-card);
+  top: 3px;
+  left: 3px;
+  width: 42px;
+  height: 26px;
+  border-radius: 13px;
+  background: var(--unified-accent);
+  /* The one lit element on the toolbar: a soft glow says which side is on. */
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--unified-accent) 55%, transparent);
   transform: translateX(0);
-  transition: transform 150ms ease;
+  transition: transform 180ms cubic-bezier(.3, 1.4, .5, 1), width 180ms ease;
 }
-.unified-perspective-switch.is-meaning .unified-switch-thumb {
-  transform: translateX(14px);
+.unified-perspective-switch.is-meaning .unified-switch-thumb { transform: translateX(34px); }
+.unified-perspective-switch:active .unified-switch-thumb { width: 48px; }
+.unified-perspective-switch.is-meaning:active .unified-switch-thumb { transform: translateX(28px); }
+.unified-switch-icon {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 39px;
+  height: 26px;
+  color: var(--quiet);
+  transition: color 160ms ease;
+}
+.unified-switch-icon.is-active { color: #fff; }
+@media (prefers-reduced-motion: reduce) {
+  .unified-switch-thumb { transition: none; }
 }
 
 /* Structural view: UML-ish package folders & monospace files, neutral palette */

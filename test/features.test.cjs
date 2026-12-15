@@ -267,3 +267,14 @@ test('resolveSymbolAtPosition picks the narrowest enclosing function/method and 
   ];
   assert.deepEqual(findFeaturesForSymbol(feats, helper).map(f => f.id), ['feature:m_connect']);
 });
+
+test('feature titles use short plain docstrings, else the symbol name with the docstring underneath', () => {
+  const { formatNameAndDescription } = require('../src/features.cjs');
+  const sym = qualifiedName => ({ qualifiedName });
+  assert.equal(formatNameAndDescription(sym('DemoHub.connect'), 'Connect to the hub.', []).name, 'Connect to the hub');
+  const long = formatNameAndDescription(sym('Light.off'), 'Turn the light off by sending a brightness of zero to it.', []);
+  assert.equal(long.name, 'Off (Light)');
+  assert.match(long.description, /^Turn the light off/);
+  assert.equal(formatNameAndDescription(sym('DemoHub.discover'), 'Find every nearby hub that is advertising the sample signal.', []).name,
+    'Discover (DemoHub)');
+});

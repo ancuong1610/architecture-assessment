@@ -1079,12 +1079,27 @@
     perspectiveSwitch.setAttribute('aria-checked', 'false');
     perspectiveSwitch.setAttribute('aria-label', 'Map perspective: Structure or Meaning');
     perspectiveSwitch.title = 'Switch between Structure (folders and files) and Meaning (grouped architecture boxes)';
-    const switchLeft = element('span', 'unified-switch-label unified-switch-left', 'Structure');
+    // A track with one icon per side and a glowing thumb that slides under the active one; the current mode is
+    // named in words beside it.
+    const switchIcon = (side, shapes) => {
+      const icon = element('span', `unified-switch-icon unified-switch-${side}`);
+      const svg = svgEl('svg', '', { viewBox: '0 0 16 16', width: 15, height: 15, fill: 'none', stroke: 'currentColor',
+        'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
+      for (const [tag, attrs] of shapes) svg.append(svgEl(tag, '', attrs));
+      icon.append(svg);
+      return icon;
+    };
+    const box = (x, y, width, height) => ['rect', { x, y, width, height, rx: 1.2 }];
+    // Structure: a folder tree. Meaning: grouped boxes.
+    const switchLeft = switchIcon('left', [box(1.5, 1.5, 5, 4), ['path', { d: 'M4 5.5v7h3.5M4 9h3.5' }],
+      box(8.5, 7, 6, 4), box(8.5, 11, 6, 3.5)]);
+    const switchRight = switchIcon('right', [box(1.5, 2, 5.5, 5), box(9, 2, 5.5, 5), box(5.2, 9.5, 5.6, 5),
+      ['path', { d: 'M4.3 7v1.3h7.4V7M8 8.3v1.2' }]]);
     const switchTrack = element('span', 'unified-switch-track');
     switchTrack.setAttribute('aria-hidden', 'true');
-    switchTrack.append(element('span', 'unified-switch-thumb'));
-    const switchRight = element('span', 'unified-switch-label unified-switch-right', 'Meaning');
-    perspectiveSwitch.append(switchLeft, switchTrack, switchRight);
+    switchTrack.append(element('span', 'unified-switch-thumb'), switchLeft, switchRight);
+    const switchMode = element('span', 'unified-switch-mode', 'Structure');
+    perspectiveSwitch.append(switchMode, switchTrack);
     perspectiveSwitch.addEventListener('click', () => setPerspective(perspective === 'semantic' ? 'structural' : 'semantic'));
     perspectiveSwitch.addEventListener('keydown', event => {
       if (event.key === 'ArrowLeft') { event.preventDefault?.(); setPerspective('structural'); }
@@ -3328,6 +3343,7 @@
       perspectiveSwitch.classList.toggle('is-meaning', isMeaning);
       switchLeft.classList.toggle('is-active', !isMeaning);
       switchRight.classList.toggle('is-active', isMeaning);
+      switchMode.textContent = isMeaning ? 'Meaning' : 'Structure';
       traceToggle.hidden = !(callGraph?.methods?.length && !model?.comparison);
       if (traceAt) {
         drawTrace(updateInspector);

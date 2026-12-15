@@ -19,6 +19,7 @@ const WALK_SKIP = new Set([
 ]);
 const MAX_SOURCE_BYTES = 512 * 1024;
 const MAX_NAME_LENGTH = 60;
+const MAX_TITLE_LENGTH = 32;
 const MAX_DESC_LENGTH = 140;
 
 const COMMON_BUILTINS = new Set([
@@ -326,7 +327,10 @@ function formatNameAndDescription(sym, docstring, evidenceFiles) {
   const firstNoDot = first.replace(/[.]+$/, '').trim();
   const evidenceText = evidenceFiles.length ? `Used in ${evidenceFiles[0]}` : '';
 
-  if (firstNoDot && firstNoDot.length <= MAX_NAME_LENGTH) {
+  // A short, plain docstring sentence makes the best title ("Connect to the hub"); a long or code-like one
+  // ("Turn the light off … brightness of zero") reads badly as a title, so the symbol name is used and the
+  // docstring explains it underneath.
+  if (firstNoDot && firstNoDot.length <= MAX_TITLE_LENGTH && !/[()_`=<>[\]{}]/.test(firstNoDot)) {
     const desc = rest ? truncate(rest, MAX_DESC_LENGTH) : evidenceText;
     return { name: firstNoDot, description: desc };
   }
@@ -777,6 +781,7 @@ module.exports = {
   resolveSymbolAtPosition,
   findFeaturesForSymbol,
   humaniseSymbolName,
+  formatNameAndDescription,
   extractSymbolDocstring,
   isHarnessFile,
   isExampleFile,
