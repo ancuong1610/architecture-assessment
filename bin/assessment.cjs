@@ -271,7 +271,7 @@ async function runReadiness(directory, options) {
   const summary = report.layers.map(layer => `${short[layer.id] ?? layer.label} ${mark[layer.status] ?? '?'}`).join(' \u00b7 ');
   const lines = [`Readiness: ${summary} (${report.outcome})`];
   for (const layer of report.layers) {
-    lines.push(`- ${layer.label}: ${layer.status} — ${layer.hint}`);
+    lines.push(`- ${layer.label}: ${layer.status}${layer.status === 'ok' ? '' : ` — ${layer.hint}`}`);
   }
   if (report.readingOrder.length) {
     lines.push('Read first: ' + report.readingOrder.slice(0, 8).map(item => `${item.file} (${item.kind})`).join(', '));

@@ -750,7 +750,7 @@
       row.append(
         element('strong', `unified-readiness-${layer.status}`, `${layer.label} ${READINESS_MARK[layer.status] ?? '?'}`),
         element('span', 'unified-readiness-evidence', readinessEvidenceText(layer)),
-        element('p', 'unified-readiness-hint', layer.hint ?? '')
+        ...(layer.status === 'ok' ? [] : [element('p', 'unified-readiness-hint', layer.hint ?? '')])
       );
       return row;
     });
