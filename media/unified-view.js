@@ -694,6 +694,74 @@
     'Long functions, import loops, unused code and unused imports lower it. ' +
     'Dots: green 80–100 good, amber 50–79 worth a look, red below 50 risky, grey not analysed.';
 
+  const READINESS_MARK = { ok: '\u2713', thin: '~', missing: '\u2717' };
+  const READINESS_SHORT = { code: 'Code', docs: 'Docs', tests: 'Tests' };
+  const READINESS_BAND = { good: 'good', partial: 'warn', poor: 'bad' };
+
+  function readinessEvidenceText(layer) {
+    const ev = layer?.evidence ?? {};
+    if (layer.id === 'code') {
+      const pct = Math.round((ev.ratio ?? 0) * 100);
+      return `${ev.documentedFiles ?? 0}/${ev.sourceFiles ?? 0} source files documented (${pct}%)`;
+    }
+    if (layer.id === 'docs') {
+      const count = ev.intentDocs ?? 0;
+      const parts = [`${count} intent ${count === 1 ? 'doc' : 'docs'}`];
+      if (Array.isArray(ev.harness) && ev.harness.length) parts.push(`harness: ${ev.harness.join(', ')}`);
+      parts.push(ev.note ? String(ev.note) : `${ev.commits ?? 0} ${ev.commits === 1 ? 'commit' : 'commits'}`);
+      return parts.join(' \u00b7 ');
+    }
+    if (layer.id === 'tests') {
+      const t = ev.testFiles ?? 0;
+      const s = ev.sourceFiles ?? 0;
+      return `${t} test ${t === 1 ? 'file' : 'files'} / ${s} source ${s === 1 ? 'file' : 'files'}`;
+    }
+    return '';
+  }
+
+  function paintReadiness(strip, panel, report, open) {
+    if (!report) {
+      strip.hidden = true;
+      panel.hidden = true;
+      strip.replaceChildren();
+      panel.replaceChildren();
+      return;
+    }
+    strip.hidden = false;
+    strip.setAttribute('aria-expanded', String(!!open));
+    const band = READINESS_BAND[report.outcome] ?? 'none';
+    const items = [element('span', `unified-health-score unified-health-${band}`, 'Readiness:')];
+    (report.layers ?? []).forEach((layer, index) => {
+      items.push(element('span', 'unified-health-sep', index === 0 ? ' ' : ' \u00b7 '));
+      const label = `${READINESS_SHORT[layer.id] ?? layer.label} ${READINESS_MARK[layer.status] ?? '?'}`;
+      items.push(element('span', `unified-readiness-layer unified-readiness-${layer.status}`, label));
+    });
+    items.push(element('span', 'unified-health-sep', ' \u00b7 '));
+    items.push(element('span', `unified-readiness-outcome unified-readiness-${band}`, String(report.outcome ?? '')));
+    strip.replaceChildren(...items);
+    strip.title = 'Click to see repository readiness details and document reading order';
+    panel.hidden = !open;
+    if (!open) {
+      panel.replaceChildren();
+      return;
+    }
+    const rows = (report.layers ?? []).map(layer => {
+      const row = element('div', 'unified-readiness-row');
+      row.append(
+        element('strong', `unified-readiness-${layer.status}`, `${layer.label} ${READINESS_MARK[layer.status] ?? '?'}`),
+        element('span', 'unified-readiness-evidence', readinessEvidenceText(layer)),
+        element('p', 'unified-readiness-hint', layer.hint ?? '')
+      );
+      return row;
+    });
+    if (Array.isArray(report.readingOrder) && report.readingOrder.length) {
+      const preview = report.readingOrder.slice(0, 6).map(item => `${item.file} (${item.kind})`).join(', ');
+      const extra = report.readingOrder.length > 6 ? ` (+${report.readingOrder.length - 6} more)` : '';
+      rows.push(element('p', 'unified-readiness-order', `Read first: ${preview}${extra}`));
+    }
+    panel.replaceChildren(...rows);
+  }
+
   // Health of a Git comparison: both sides must have a report, otherwise there is nothing to compare.
   function compareScores(pair) {
     const base = pair?.base?.score, head = pair?.head?.score;
@@ -771,6 +839,8 @@
     legendOpen, rememberLegend, healthOn = true, rememberHealth = () => {} }) {
     let health = null;
     let compareHealth = null;
+    let readiness = null;
+    let readinessOpen = false;
     // File and symbol levels below a leaf box: the engine's entry points, the analysis call graph, the open level and its pick.
     let flows = null, callGraph = null, flowData, flowAt, flowPick;
     // The scoped model with each box level cut to 12 boxes (the rest listed as "N more"); rebuilt when scope or selection changes.
@@ -869,12 +939,23 @@
     }
     const contextActions = element('div', 'unified-context-actions');
     contextActions.append(legendToggle, explainBar);
+    const readinessStrip = element('button', 'unified-readiness-line');
+    readinessStrip.type = 'button';
+    readinessStrip.hidden = true;
+    readinessStrip.setAttribute('aria-controls', 'unified-readiness-panel');
+    const readinessPanel = element('div', 'unified-readiness-panel');
+    readinessPanel.id = 'unified-readiness-panel';
+    readinessPanel.hidden = true;
+    readinessStrip.addEventListener('click', () => {
+      readinessOpen = !readinessOpen;
+      paintReadiness(readinessStrip, readinessPanel, readiness, readinessOpen);
+    });
     const healthSummary = element('p', 'unified-health-line');
     healthSummary.hidden = true;
     // Says when a busy level shows only its strongest arrows.
     const arrowNote = element('p', 'unified-arrow-note');
     arrowNote.hidden = true;
-    context.append(caption, healthSummary, arrowNote, contextActions, legendBody);
+    context.append(caption, readinessStrip, readinessPanel, healthSummary, arrowNote, contextActions, legendBody);
     const controls = element('div', 'unified-tools');
     const compareGroup = element('div', 'unified-tool-group');
     const viewGroup = element('div', 'unified-tool-group unified-view-controls');
@@ -1276,23 +1357,32 @@
       });
       crumbs.lastElementChild.setAttribute('aria-current', 'location');
       const current = path.at(-1);
-      caption.textContent = current ? (current.id === outside ? `${outsideCaption} · ` : '') +
-        `Inside ${titles.get(current.id)} · ${areaCount(current.children.length)} from static analysis; ` +
-        'arrows are calls, renders or references between them.' : rootCaption;
-      // Expanded frames show deeper levels in place; name them so the caption never describes only the scope's level.
-      if (open.length) {
-        const trail = id => {
-          const names = [];
-          for (let item = nodes.get(id); item && item.id !== scope; item = nodes.get(item.parent)) {
-            names.unshift(titles.get(item.id) ?? item.title);
-          }
-          return names.join(' › ');
-        };
-        const level = id => boxLevel(nodes, id);
-        caption.textContent += ` ${open.length === 1 ? '1 box' : `${open.length} boxes`} open in place.`;
-        caption.title = caption.textContent + ' Open in place: ' +
-          open.map(node => `${trail(node.id)} (level ${level(node.id)} inside)`).join(', ') + '.';
-      } else caption.title = caption.textContent;
+      const docsStatus = readiness?.layers?.find(layer => layer.id === 'docs')?.status;
+      if (docsStatus === 'missing') {
+        caption.textContent = 'No docs found — box names and descriptions are guessed from code.';
+        caption.title = caption.textContent;
+      } else if (docsStatus === 'thin') {
+        caption.textContent = 'Few docs found — some names are guessed from code.';
+        caption.title = caption.textContent;
+      } else {
+        caption.textContent = current ? (current.id === outside ? `${outsideCaption} · ` : '') +
+          `Inside ${titles.get(current.id)} · ${areaCount(current.children.length)} from static analysis; ` +
+          'arrows are calls, renders or references between them.' : rootCaption;
+        // Expanded frames show deeper levels in place; name them so the caption never describes only the scope's level.
+        if (open.length) {
+          const trail = id => {
+            const names = [];
+            for (let item = nodes.get(id); item && item.id !== scope; item = nodes.get(item.parent)) {
+              names.unshift(titles.get(item.id) ?? item.title);
+            }
+            return names.join(' › ');
+          };
+          const level = id => boxLevel(nodes, id);
+          caption.textContent += ` ${open.length === 1 ? '1 box' : `${open.length} boxes`} open in place.`;
+          caption.title = caption.textContent + ' Open in place: ' +
+            open.map(node => `${trail(node.id)} (level ${level(node.id)} inside)`).join(', ') + '.';
+        } else caption.title = caption.textContent;
+      }
     }
 
     const viewStateOf = () => ({ expanded: [...expanded], scope: scope ?? null, selected: [...picked], edgeMode: mode,
@@ -1450,6 +1540,7 @@
       healthToggle.hidden = !health;
       healthToggle.setAttribute('aria-pressed', String(!!healthOn));
       const levelHealth = health && healthOn ? (flowAt.file ? flowFileHealth(flowAt.file) : healthBox(health, box.id)) : undefined;
+      paintReadiness(readinessStrip, readinessPanel, readiness, readinessOpen);
       healthSummary.hidden = !hasScore(levelHealth);
       paintHealth(healthSummary, healthSummary.hidden ? '' : healthLine(levelHealth.score, levelHealth.counts), levelHealth?.score);
       healthSummary.title = HEALTH_HELP;
@@ -2234,6 +2325,7 @@
       healthToggle.setAttribute('aria-pressed', String(!!healthOn));
       const levelHealth = health && healthOn ? (scope ? healthBox(health, scope) : health) : undefined;
       const delta = model.comparison && compareScores(compareHealth);
+      paintReadiness(readinessStrip, readinessPanel, readiness, readinessOpen);
       healthSummary.hidden = !(delta || hasScore(levelHealth));
       paintHealth(healthSummary, healthSummary.hidden ? '' : delta ? compareLine(delta) :
         healthLine(levelHealth.score, levelHealth.counts, scope ? undefined : levelHealth), delta ? delta.head : levelHealth?.score);
@@ -2538,6 +2630,9 @@
         const sent = message.health && typeof message.health === 'object' ? message.health : null;
         health = sent && !model.comparison ? sent : null;
         compareHealth = sent && model.comparison ? sent : null;
+        const sentReadiness = message.readiness && typeof message.readiness === 'object' && Array.isArray(message.readiness.layers) ? message.readiness : null;
+        readiness = sentReadiness && !model.comparison ? sentReadiness : null;
+        if (!readiness) readinessOpen = false;
         structureSource = typeof message.structureSource === 'string' ? message.structureSource : undefined;
         overview = message.overview ?? model.overview;
         ({ intent, intentError, intentNote, comparisonId, comparisonKind, imported } = message);
@@ -2608,6 +2703,8 @@
       } else if (message.type === 'unified-missing' || message.type === 'unified-error') {
         model = undefined;
         health = null;
+        readiness = null;
+        readinessOpen = false;
         flows = callGraph = null;
         flowData = flowAt = flowPick = undefined;
         compareHealth = null;

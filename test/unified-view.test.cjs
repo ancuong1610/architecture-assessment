@@ -3499,3 +3499,48 @@ test('names with markup stay text in the box view and the flow drawing; a flow l
   await web.settled();
   for (const name of ['Zoom in', 'Zoom out', 'Fit']) assert.equal(byLabel(web.container, name).disabled, false, name);
 });
+
+test('readiness strip renders three marks, toggles its detail panel, and shows the docs caveat in the caption', async t => {
+  const web = webview({ t });
+  const model = modelFor([box('cb:a')]);
+  const readiness = {
+    version: 1,
+    layers: [
+      { id: 'code', label: 'Code + docstrings', status: 'ok', evidence: { sourceFiles: 4, documentedFiles: 3, ratio: 0.75, examples: ['src/a.js'] }, hint: 'Add docstrings to public functions; the map uses them as intent.' },
+      { id: 'docs', label: 'Docs + git', status: 'missing', evidence: { intentDocs: 0, harness: [], commits: 0, examples: [], note: 'not a git repository' }, hint: 'Write down what the code is for: a README section per module, or a spec-first workflow such as SpecKit.' },
+      { id: 'tests', label: 'Tests', status: 'thin', evidence: { testFiles: 1, sourceFiles: 10, ratio: 0.1, examples: ['test/a.test.js'] }, hint: 'Add tests; the map uses them as proof that a box does what its docs claim.' }
+    ],
+    outcome: 'poor',
+    readingOrder: [{ file: '.specify/memory/constitution.md', kind: 'rules', harness: 'speckit' }]
+  };
+  web.view.receive({ type: 'unified', model, readiness });
+  await web.settled();
+
+  const strip = web.container.querySelector('.unified-readiness-line');
+  assert.ok(strip);
+  assert.equal(strip.hidden, false);
+  assert.match(strip.textContent, /Readiness: Code ✓ · Docs ✗ · Tests ~/);
+  assert.match(strip.textContent, /poor/);
+
+  const caption = web.container.querySelector('.unified-caption');
+  assert.equal(caption.textContent, 'No docs found — box names and descriptions are guessed from code.');
+
+  const detail = web.container.querySelector('.unified-readiness-panel');
+  assert.ok(detail);
+  assert.equal(detail.hidden, true);
+  strip.dispatch('click');
+  assert.equal(detail.hidden, false);
+  assert.match(detail.textContent, /Code \+ docstrings/);
+  assert.match(detail.textContent, /not a git repository/);
+  assert.match(detail.textContent, /constitution\.md/);
+
+  // Thin docs shows the thin caveat.
+  const thin = {
+    ...readiness,
+    layers: readiness.layers.map(l => l.id === 'docs' ? { ...l, status: 'thin', evidence: { intentDocs: 1, harness: [], commits: 4, examples: ['README.md'] } } : l),
+    outcome: 'partial'
+  };
+  web.view.receive({ type: 'unified', model, readiness: thin });
+  await web.settled();
+  assert.equal(caption.textContent, 'Few docs found — some names are guessed from code.');
+});

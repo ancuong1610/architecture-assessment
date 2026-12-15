@@ -810,3 +810,25 @@ button.unified-doc-contradicted:hover { text-decoration: underline; }
 .unified-arrow-note[hidden] { display: none; }
 
 .unified-compare-explain { margin: 0 0 4px; font-size: 12px; color: var(--ink, inherit); }
+
+/* Readiness strip and collapsible detail panel, matching the light-theme Health strip. */
+.unified-readiness-line {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 0;
+  margin: 2px 0 0; padding: 0; border: 0; background: transparent;
+  font: inherit; font-size: 12px; color: var(--quiet); cursor: pointer; text-align: left;
+}
+.unified-readiness-line[hidden], .unified-readiness-panel[hidden] { display: none; }
+.unified-readiness-layer { color: var(--ink); font-weight: 500; }
+.unified-readiness-ok { color: #047857; }
+.unified-readiness-thin { color: #b45309; }
+.unified-readiness-missing { color: #b91c1c; }
+.unified-readiness-outcome { font-weight: 600; color: var(--ink); }
+.unified-readiness-panel {
+  margin: 6px 0 4px; padding: 8px 10px; font-size: 12px; line-height: 1.45;
+  background: var(--paper); border: 1px solid var(--rule); border-radius: 6px;
+}
+.unified-readiness-row { margin-bottom: 6px; }
+.unified-readiness-row:last-child { margin-bottom: 0; }
+.unified-readiness-evidence { margin-left: 8px; color: var(--quiet); }
+.unified-readiness-hint { margin: 2px 0 0; color: var(--ink); }
+.unified-readiness-order { margin: 6px 0 0; padding-top: 6px; border-top: 1px solid var(--rule); color: var(--quiet); }
