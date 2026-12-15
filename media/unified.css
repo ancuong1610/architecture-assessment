@@ -195,13 +195,11 @@
   overflow: hidden;
   isolation: isolate;
   background-color: var(--unified-bg);
-  background-image: radial-gradient(circle, var(--speckle) 0.7px, transparent 0.9px);
-  background-size: 20px 20px;
 }
 
 .unified-viewport {
   position: relative;
-  background-image: radial-gradient(circle, color-mix(in srgb, var(--vscode-foreground, #333) 22%, transparent) 1.1px, transparent 1.4px);
+  background-image: radial-gradient(circle, color-mix(in srgb, var(--vscode-foreground, #333) 35%, transparent) 1.4px, transparent 1.5px);
   background-size: 24px 24px;
   flex: 1 1 0;
   min-height: 0;
@@ -761,20 +759,17 @@ button.unified-doc-contradicted { font: inherit; background: none; cursor: point
 button.unified-doc-contradicted:hover { text-decoration: underline; }
 .unified-contradiction .unified-panel-location { margin-top: 2px; }
 
-/* Health: a dot on each box, the level summary line, and the toolbar toggle. Colour is never the only signal; the inspector has the text. */
-.unified-health-dot {
-  display: inline-block;
+/* Health: only cards scoring < 80 show a small amber or red warning triangle; healthy boxes show nothing. */
+.unified-health-flag {
+  display: inline-flex;
+  align-items: center;
   flex: none;
-  width: 9px;
-  height: 9px;
   margin-left: 6px;
-  border-radius: 50%;
-  background: var(--unified-health, #25754c);
+  pointer-events: auto;
 }
-.unified-health-dot.unified-health-good { --unified-health: var(--vscode-testing-iconPassed, #25754c); }
-.unified-health-dot.unified-health-warn { --unified-health: var(--vscode-editorWarning-foreground, #b7791f); }
-.unified-health-dot.unified-health-bad { --unified-health: var(--vscode-editorError-foreground, #c0392b); }
-.unified-health-dot.unified-health-none { --unified-health: var(--vscode-disabledForeground, #8a8a8a); }
+.unified-health-triangle { display: block; fill: var(--unified-health, #b7791f); }
+.unified-health-flag.unified-health-warn { --unified-health: var(--vscode-editorWarning-foreground, #b7791f); }
+.unified-health-flag.unified-health-bad { --unified-health: var(--vscode-editorError-foreground, #c0392b); }
 .unified-health-toggle[aria-pressed="true"] { background: var(--selected); color: var(--on-selected); }
 
 /* Inspector resize handle on its left edge. */
@@ -1045,6 +1040,10 @@ button.unified-doc-contradicted:hover { text-decoration: underline; }
   font-variant-numeric: tabular-nums;
   font-size: 11px;
   color: var(--quiet);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
 }
 .unified-panel-docstring {
   margin: 6px 0 10px;

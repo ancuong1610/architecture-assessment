@@ -505,14 +505,9 @@
     return `${a}${arrow}${b} · ${shown}`;
   }
 
-  function canvasLabel(edge, { emphasized = false, levelZero = false, titles } = {}) {
+  function canvasLabel(edge, { emphasized = false, titles } = {}) {
     if (emphasized) return { number: edge.number, text: endpointLabel(edge, titles) };
-    // A selection numbers its relations on the canvas; their wording lives in the inspector list so labels never pile up.
-    if (edge.number !== undefined) return { number: edge.number };
-    if (!levelZero) return {};
-    const kinds = [...new Set((edge.directions ?? [{ relations: [edge] }]).flatMap(({ relations }) =>
-      relations.map(relation => relation.kind).filter(kind => runtimeLabelKinds.has(kind))))];
-    return kinds.length ? { text: kinds.map(kindName).join(' / '), avoidBoxes: true } : {};
+    return {};
   }
 
   function labelFits(rect, boxes) {
@@ -614,7 +609,7 @@
         'border-width': 1, 'border-color': color('border'), width: 'data(width)', height: 'data(height)' } },
       { selector: 'node.unified-outside', style: { 'border-style': 'dotted', 'border-width': 2,
         'background-color': color('outside') } },
-      { selector: 'node.unified-frame', style: { 'background-color': color('frame'), 'background-opacity': 0.74,
+      { selector: 'node.unified-frame', style: { 'background-color': color('frame'), 'background-opacity': 0.22,
         'z-compound-depth': 'bottom', 'z-index': 'data(depth)' } },
       { selector: 'edge', style: { width: 'data(width)', 'curve-style': 'taxi', 'taxi-direction': 'vertical',
         'line-color': color('edge'), 'target-arrow-color': color('edge'), 'source-arrow-color': color('edge'),
@@ -2074,30 +2069,62 @@
       }
     }
 
+    function mainFindingText(report, files, counts, score) {
+      if (report?.files && Array.isArray(files)) {
+        for (const file of files) {
+          const first = report.files[file]?.findings?.[0]?.text;
+          if (first) return String(first);
+        }
+      }
+      if (counts) {
+        const part = (n, one, many) => n > 0 ? `${n} ${n === 1 ? one : many}` : '';
+        const found = part(counts.cycles, 'import loop between packages', 'import loops between packages') ||
+          part(counts.long, 'function over 150 lines', 'functions over 150 lines') ||
+          part(counts.unused, 'function nothing seems to call', 'functions nothing seems to call') ||
+          part(counts.imports, 'import never used', 'imports never used');
+        if (found) return found;
+      }
+      return `Health ${score}/100 (${HEALTH_WORD[healthBand(score)]})`;
+    }
+
+    function healthFlag(score, tooltip) {
+      if (!Number.isFinite(score) || score >= 80) return undefined;
+      const band = score >= 50 ? 'warn' : 'bad';
+      const flag = element('span', `unified-health-flag unified-health-${band}`);
+      flag.title = tooltip || `Health ${score}/100 (${HEALTH_WORD[band]})`;
+      flag.setAttribute('aria-label', flag.title);
+      const svg = svgEl('svg', 'unified-health-triangle', { width: 12, height: 11, viewBox: '0 0 12 11', 'aria-hidden': 'true' });
+      svg.append(svgEl('path', '', { d: 'M6 1L11.2 10H0.8L6 1Z' }));
+      flag.append(svg);
+      return flag;
+    }
+
     function structuralFolderHealth(folderPath) {
       if (!health?.files) return undefined;
       const prefix = folderPath + '/';
       let min = Infinity;
       let count = 0;
+      const matchedFiles = [];
       for (const [file, info] of Object.entries(health.files)) {
         if (file.startsWith(prefix) && Number.isFinite(info?.score)) {
           min = Math.min(min, info.score);
           count++;
+          matchedFiles.push(file);
         }
       }
-      return count ? { score: min } : undefined;
+      return count ? { score: min, files: matchedFiles } : undefined;
     }
 
     function measureStructuralCard(node, measureFn) {
       const label = node.name;
       const meta = node.kind === 'folder' ?
-        `${node.fileCount} ${node.fileCount === 1 ? 'file' : 'files'} · in ${node.fanIn} · out ${node.fanOut}` :
-        `in ${node.fanIn} · out ${node.fanOut}`;
+        `${node.fileCount} ${node.fileCount === 1 ? 'file' : 'files'}` :
+        (node.docstring ? node.docstring : '');
       const titleWidth = measureFn(label, 'title');
-      const metaWidth = measureFn(meta, 'counts');
+      const metaWidth = meta ? Math.min(220, measureFn(meta, 'counts')) : 0;
       const toolWidth = node.canExpand ? 34 : 0;
       const width = Math.max(150, Math.min(260, Math.ceil(Math.max(titleWidth + toolWidth, metaWidth) + 28)));
-      const height = node.kind === 'folder' ? 58 : 50;
+      const height = node.kind === 'folder' ? 56 : (meta ? 50 : 38);
       return { width, height, meta };
     }
 
@@ -2117,20 +2144,26 @@
         renderStructuralInspector();
       }, 'unified-box-title unified-structural-title');
       title.title = node.path;
-      title.setAttribute('aria-label', `${node.path} · ${size.meta}`);
+      title.setAttribute('aria-label', size.meta ? `${node.path} · ${size.meta}` : node.path);
       title.addEventListener('dblclick', () => {
         if (isFolder && node.canExpand) toggleStructural(node.id);
       });
       heading.append(title);
       if (healthOn && !measuring) {
         const info = isFolder ? structuralFolderHealth(node.path) : health?.files?.[node.path];
-        if (info && Number.isFinite(info.score) && info.score < 100) {
-          const dot = element('span', `unified-health-dot unified-health-${healthBand(info.score)}`);
-          dot.title = `Health ${info.score}/100`;
-          heading.append(dot);
+        if (info && Number.isFinite(info.score) && info.score < 80) {
+          const files = isFolder ? info.files : [node.path];
+          const tip = mainFindingText(health, files, info.counts, info.score);
+          const flag = healthFlag(info.score, `Health ${info.score}/100 · ${tip}`);
+          if (flag) heading.append(flag);
         }
       }
-      text.append(heading, element('div', 'unified-count unified-structural-meta', size.meta));
+      text.append(heading);
+      if (size.meta) {
+        const metaEl = element('div', 'unified-count unified-structural-meta', size.meta);
+        if (!isFolder) metaEl.title = size.meta;
+        text.append(metaEl);
+      }
       entry.append(text);
       if (isFolder && node.canExpand) {
         const buttons = element('div', 'unified-card-tools');
@@ -2180,17 +2213,18 @@
         badges.clear();
         for (const edge of graph.edges) {
           const line = cy.getElementById(edge.id);
-          const active = Boolean(sel && (edge.from === sel || edge.to === sel));
-          const dim = Boolean(sel && !active);
+          const hover = edge.id === hoveredEdge;
+          const active = hover || Boolean(sel && (edge.from === sel || edge.to === sel));
+          const dim = Boolean(sel && !active && !hover);
           line.toggleClass('unified-active', active);
           line.toggleClass('unified-accent-edge', active);
+          line.toggleClass('unified-hovered', hover);
           line.toggleClass('unified-dim', dim);
-          if (!line.length || !edge.count) continue;
-          const badge = element('div', 'unified-edge-badge unified-structural-edge-badge');
+          if (!hover || !line.length || !edge.count) continue;
+          const badge = element('div', 'unified-edge-badge unified-structural-edge-badge unified-hovered');
           const marker = element('div', 'unified-edge-marker');
           marker.append(element('span', 'unified-edge-number', String(edge.count)));
           badge.append(marker);
-          badge.classList.toggle('unified-dim', dim);
           badge.setAttribute('aria-hidden', 'true');
           overlay.append(badge);
           badges.set(edge.id, badge);
@@ -2372,7 +2406,7 @@
         }
         cy.edges().remove();
         cy.add(graph.edges.map(edge => ({
-          group: 'edges', data: { id: edge.id, source: edge.from, target: edge.to, width: Math.min(4, 1.2 + Math.log2(1 + (edge.count ?? 1))) }
+          group: 'edges', data: { id: edge.id, source: edge.from, target: edge.to, width: Math.max(1, Math.min(4, 1 + Math.log2(Math.max(1, edge.count ?? 1)))) }
         })));
       });
       if (geometryChanged) {
@@ -2620,7 +2654,8 @@
     function updateHover(id) {
       if (hoveredEdge === id) return;
       hoveredEdge = id;
-      highlight();
+      if (perspective === 'structural') highlightStructural();
+      else highlight();
     }
 
     function clearHover() {
@@ -2780,12 +2815,10 @@
       heading.append(title);
       if (kind) heading.append(element('span', 'unified-kind', kind));
       const boxHealth = healthOn && !measuring ? healthBox(health, node.id) : undefined;
-      if (boxHealth) {
-        const analysed = Number.isFinite(boxHealth.score);
-        const dot = element('span', `unified-health-dot unified-health-${analysed ? healthBand(boxHealth.score) : 'none'}`);
-        dot.title = (analysed ? `Health ${boxHealth.score}/100 (${HEALTH_WORD[healthBand(boxHealth.score)]})` : 'Health: not analysed') +
-          '\n' + HEALTH_HELP;
-        heading.append(dot);
+      if (boxHealth && Number.isFinite(boxHealth.score) && boxHealth.score < 80) {
+        const tip = mainFindingText(health, node.files ?? [], boxHealth.counts, boxHealth.score);
+        const flag = healthFlag(boxHealth.score, `Health ${boxHealth.score}/100 · ${tip}`);
+        if (flag) heading.append(flag);
       }
       text.append(heading);
       if (role) {
@@ -2807,7 +2840,7 @@
         }
         metadata.append(chip);
       }
-      summary.append(metadata, markStrip(strip));
+      summary.append(metadata);
       text.append(summary);
       if (node.expanded || node.id === outside) {
         const areas = node.expanded ? `${areaCount(node.children.length)} from static analysis · calls, renders or references` : '';

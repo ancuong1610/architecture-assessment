@@ -626,12 +626,10 @@ test('adds scope and expanded-frame captions, mutes outside code, and draws the 
   assert.ok(outsideCard.classList.contains('unified-outside'));
   assert.match(outsideCard.querySelector('.unified-frame-caption').textContent, /Outside the running system · no recorded calls/);
   assert.equal(appCard().querySelector('.unified-module-id').textContent, 'MOD-APP');
-  const marks = card => card.querySelector('.unified-marks');
-  assert.equal(marks(appCard()).title, 'Intent: documented · Code: no analysed files · Proof: 1 test file');
-  assert.deepEqual(marks(appCard()).children.map(mark => mark.className),
-    ['unified-mark unified-mark-intent is-documented', 'unified-mark unified-mark-code is-none',
-      'unified-mark unified-mark-proof is-tested']);
-  assert.equal(marks(outsideCard).title, 'Intent: no document · Code: outside the running system · Proof: no test file');
+  // I/C/P glyphs stay out of cards (they live in the Info panel only).
+  assert.equal(appCard().querySelector('.unified-marks'), undefined);
+  assert.equal(appCard().querySelector('.unified-mark'), undefined);
+  assert.equal(outsideCard.querySelector('.unified-marks'), undefined);
   assert.equal(appCard().querySelector('.unified-test-count'), undefined);
   assert.match(container.querySelector('.unified-mark-key').text, /Intent.*documented.*contradicted.*none.*Code.*analysed.*outside the running system.*Proof.*test file/);
   appCard().querySelector('.unified-expand').dispatch('click');
@@ -642,7 +640,7 @@ test('adds scope and expanded-frame captions, mutes outside code, and draws the 
   assert.match(container.querySelector('.unified-caption').textContent, /1 box open in place\./);
   assert.doesNotMatch(container.querySelector('.unified-caption').textContent, /level 1 inside/);
   assert.match(container.querySelector('.unified-caption').title, /Open in place: App \(level 1 inside\)\./);
-  assert.match(marks(currentCard(container, route.id)).title, /Proof: no test file/);
+  assert.equal(currentCard(container, route.id).querySelector('.unified-marks'), undefined);
   byText(appCard(), '↗').dispatch('click');
   await settled();
   assert.match(caption.textContent, /Inside App · 1 code area from static analysis; arrows are calls, renders or references between them\./);
@@ -687,11 +685,12 @@ test('merges every kind and direction, reverses a route when the visible directi
   assert.equal(edge().source().id(), 'A');
   assert.equal(edge().style('source-arrow-shape'), 'triangle');
   assert.equal(edge().style('target-arrow-shape'), 'triangle');
-  assert.equal(web.container.querySelector('.unified-edge-number').textContent, 1);
+  // No edge badges by default; hovering/tapping an edge reveals its badge and label.
+  assert.equal(web.container.querySelector('.unified-edge-badge'), undefined);
+  assert.equal(web.container.querySelector('.unified-edge-number'), undefined);
   // The stronger direction (three incoming flows against one reference) is listed first.
   const text = '← calls 1, renders 1, DB 1 · → references 1';
   assert.match(web.container.find('aside')[0].text, /Both directions/);
-  // The canvas carries the number; the wording is in the numbered inspector list.
   assert.equal(web.container.querySelector('.unified-edge-label'), undefined);
   const item = web.container.querySelector('.unified-panel-relation-summary');
   assert.equal(item.textContent, '1. B · ' + text);
@@ -700,6 +699,7 @@ test('merges every kind and direction, reverses a route when the visible directi
     assert.ok(byText(item.parentElement, snippet), snippet);
   }
   edge().emit('tap');
+  assert.equal(web.container.querySelector('.unified-edge-number').textContent, 1);
   const inspector = web.container.find('aside')[0];
   assert.match(inspector.text, /Relation evidence.*From.*A.*To.*B.*Reference.*From.*B.*To.*A/);
 });
@@ -763,16 +763,16 @@ test('budgets each depth by call count, lists weaker neighbours, and keeps every
   assert.equal(expanded.edges.filter(edge => edge.level === 1).length, 1);
 });
 
-test('canvas labels are contextual, with collision-checked HTTP, DB and LLM markers at level zero', () => {
+test('canvas labels stay hidden by default and show only when emphasized on hover', () => {
   const calls = { kind: 'calls', label: 'calls', siteCount: 3 };
   const http = { kind: 'http', evidenceCount: 2 };
   assert.deepEqual(canvasLabel(calls, { levelZero: true }), {});
   assert.deepEqual(canvasLabel({ kind: 'runs' }, { levelZero: true }), {});
   assert.deepEqual(canvasLabel(http), {});
-  assert.deepEqual(canvasLabel(http, { levelZero: true }), { text: 'HTTP', avoidBoxes: true });
+  assert.deepEqual(canvasLabel(http, { levelZero: true }), {});
   assert.deepEqual(canvasLabel(http, { emphasized: true }), { number: undefined, text: 'HTTP · 2 sites' });
-  // Selection shows numbers only; the hovered edge shows its wording.
-  assert.deepEqual(canvasLabel({ ...calls, number: 2 }), { number: 2 });
+  // No badges by default even when numbered; hovering/emphasizing shows number and wording.
+  assert.deepEqual(canvasLabel({ ...calls, number: 2 }), {});
   assert.deepEqual(canvasLabel({ ...calls, number: 2 }, { emphasized: true }), { number: 2, text: 'calls · 3 sites' });
   const label = { x1: 20, x2: 45, y1: 40, y2: 54 };
   assert.ok(labelFits(label, [{ x1: 3, x2: 19, y1: 12, y2: 56 }]));
@@ -897,7 +897,8 @@ test('collapsing a selected descendant publishes its frame once and preserves vi
   assert.deepEqual(selections.at(-1), ['Other', 'Frame']);
   assert.equal(currentCard(container, 'Child'), undefined);
   assert.match(container.find('aside')[0].text, /1\. Other/);
-  assert.equal(container.querySelector('.unified-edge-number').textContent, 1);
+  // Edge badges stay hidden on canvas until hovered.
+  assert.equal(container.querySelector('.unified-edge-badge'), undefined);
 });
 
 test('layout ignores selection, edge mode and relation order and updates on endpoint changes', async t => {
@@ -1993,11 +1994,15 @@ test('edge badges keep off frame headers and tool rows by sliding along the rout
   await web.settled();
   currentCard(web.container, 'Other').querySelector('.unified-box-title').dispatch('click');
   await web.settled();
+  // No edge badges are shown by default until an edge is hovered/tapped.
+  assert.equal(web.container.querySelectorAll('.unified-edge-badge').length, 0);
   const scale = web.cy.zoom();
   const frame = web.cy.getElementById('Frame').renderedBoundingBox({ includeLabels: false, includeOverlays: false });
   const headerHeight = parseFloat(currentCard(web.container, 'Frame').style.height) * scale;
+  // Tap an edge to display its badge and verify it keeps off the frame header.
+  web.cy.edges().first().emit('tap');
   const badges = web.container.querySelectorAll('.unified-edge-badge').filter(item => !item.hidden);
-  assert.ok(badges.length >= 2);
+  assert.equal(badges.length, 1);
   for (const badge of badges) {
     const x = parseFloat(badge.style.left), y = parseFloat(badge.style.top);
     const onHeader = x > frame.x1 && x < frame.x2 && y > frame.y1 - 11 && y < frame.y1 + headerHeight + 11;
@@ -3219,19 +3224,23 @@ const healthReport = (boxes, extra = {}) => ({ version: 1, score: 90, counts: { 
   boxes, files: {}, ...extra });
 const zeroCounts = { long: 0, cycles: 0, unused: 0, imports: 0 };
 
-test('health dots follow the score bands and carry the score as their title', async t => {
+test('no green dots anywhere: healthy boxes show nothing, boxes under 80 show amber or red warning triangles', async t => {
   const web = webview({ t });
   const model = modelFor([box('cb:good'), box('cb:warn'), box('cb:bad'), box('cb:none')]);
   web.view.receive({ type: 'unified', model, health: healthReport({
-    good: { score: 80, counts: zeroCounts }, warn: { score: 79, counts: zeroCounts }, bad: { score: 49, counts: zeroCounts } }) });
+    good: { score: 80, counts: zeroCounts },
+    warn: { score: 79, counts: { ...zeroCounts, long: 2 } },
+    bad: { score: 49, counts: { ...zeroCounts, cycles: 1 } }
+  }) });
   await web.settled();
-  const dot = id => currentCard(web.container, id).querySelector('.unified-health-dot');
-  assert.ok(dot('cb:good').classList.contains('unified-health-good'));
-  assert.ok(dot('cb:warn').classList.contains('unified-health-warn'));
-  assert.ok(dot('cb:bad').classList.contains('unified-health-bad'));
-  assert.match(dot('cb:good').title, /^Health 80\/100 \(good\)\n/);
-  assert.match(dot('cb:bad').title, /^Health 49\/100 \(risky\)\n/);
-  assert.equal(dot('cb:none'), undefined, 'a box the report does not know gets no dot');
+  assert.equal(web.container.querySelector('.unified-health-dot'), undefined, 'no green or health dots anywhere');
+  const flag = id => currentCard(web.container, id).querySelector('.unified-health-flag');
+  assert.equal(flag('cb:good'), undefined, 'healthy box (>= 80) shows nothing');
+  assert.ok(flag('cb:warn').classList.contains('unified-health-warn'));
+  assert.ok(flag('cb:bad').classList.contains('unified-health-bad'));
+  assert.match(flag('cb:warn').title, /Health 79\/100 · 2 functions over 150 lines/);
+  assert.match(flag('cb:bad').title, /Health 49\/100 · 1 import loop between packages/);
+  assert.equal(flag('cb:none'), undefined, 'a box the report does not know gets no flag');
 });
 
 test('the caption badge shows health ring and score without text issue counts, and details live in the Info panel fold', async t => {
@@ -3261,7 +3270,7 @@ test('the caption badge shows health ring and score without text issue counts, a
   assert.equal(badge().title, 'Health 100/100 \u2014 click for details');
 });
 
-test('the Health toggle hides box dots and caption health badge and is remembered', async t => {
+test('the Health toggle hides warning triangles and caption health badge and is remembered', async t => {
   const remembered = [];
   const web = webview({ t, rememberHealth: on => remembered.push(on) });
   const model = modelFor([box('cb:frame', ['cb:kid']), box('cb:kid', [], 'cb:frame')]);
@@ -3274,25 +3283,26 @@ test('the Health toggle hides box dots and caption health badge and is remembere
   assert.equal(web.container.querySelector('.unified-glance-badge-score').textContent, '90');
   currentCard(web.container, 'cb:frame').querySelector('.unified-expand').dispatch('click');
   await web.settled();
-  assert.ok(currentCard(web.container, 'cb:kid').querySelector('.unified-health-dot'));
+  assert.equal(currentCard(web.container, 'cb:kid').querySelector('.unified-health-dot'), undefined);
+  assert.ok(currentCard(web.container, 'cb:kid').querySelector('.unified-health-flag'));
   toggle.dispatch('click');
   await web.settled();
   assert.equal(toggle.getAttribute('aria-pressed'), 'false');
-  assert.equal(currentCard(web.container, 'cb:kid').querySelector('.unified-health-dot'), undefined);
+  assert.equal(currentCard(web.container, 'cb:kid').querySelector('.unified-health-flag'), undefined);
   assert.equal(web.container.querySelector('.unified-glance-badge').hidden, true);
   assert.deepEqual(remembered, [false]);
   toggle.dispatch('click');
   await web.settled();
-  assert.ok(currentCard(web.container, 'cb:kid').querySelector('.unified-health-dot'));
+  assert.ok(currentCard(web.container, 'cb:kid').querySelector('.unified-health-flag'));
   assert.deepEqual(remembered, [false, true]);
   const off = webview({ t, healthOn: false });
   off.view.receive({ type: 'unified', model, health: healthReport({ frame: { score: 60, counts: zeroCounts } }) });
   await off.settled();
-  assert.equal(currentCard(off.container, 'cb:frame').querySelector('.unified-health-dot'), undefined);
+  assert.equal(currentCard(off.container, 'cb:frame').querySelector('.unified-health-flag'), undefined);
   assert.equal(byText(off.container, 'Health').getAttribute('aria-pressed'), 'false');
 });
 
-test('a box with no analysed files gets a grey "not analysed" dot, and skipped files live in Health details', async t => {
+test('a box with no analysed files shows no dot on its card, and skipped files live in Health details', async t => {
   const web = webview({ t });
   const model = modelFor([box('cb:js'), box('cb:py')]);
   web.view.receive({ type: 'unified', model, health: healthReport({
@@ -3300,10 +3310,10 @@ test('a box with no analysed files gets a grey "not analysed" dot, and skipped f
     counts: { ...zeroCounts, unused: 1 }, skipped: Array.from({ length: 68 }, (_, i) => `py/f${i}.py`),
     skippedReasons: { 'not analysed: Python interpreter not found': 68 } }) });
   await web.settled();
-  const dot = currentCard(web.container, 'cb:py').querySelector('.unified-health-dot');
-  assert.ok(dot.classList.contains('unified-health-none'));
-  assert.match(dot.title, /^Health: not analysed\n/);
-  assert.ok(!dot.classList.contains('unified-health-good'));
+  assert.equal(currentCard(web.container, 'cb:py').querySelector('.unified-health-dot'), undefined);
+  assert.equal(currentCard(web.container, 'cb:py').querySelector('.unified-health-flag'), undefined);
+  assert.equal(currentCard(web.container, 'cb:js').querySelector('.unified-health-dot'), undefined);
+  assert.equal(currentCard(web.container, 'cb:js').querySelector('.unified-health-flag'), undefined);
   const panel = web.container.find('aside')[0];
   const fold = panel.querySelectorAll('.unified-panel-fold').find(el => /^Health details/.test(el.children[0].textContent));
   assert.match(fold.text, /68 files not analysed \(Python interpreter not found\)/);
@@ -3766,14 +3776,20 @@ test('perspective toggle defaults to Structural when docs are missing, persists,
   assert.equal(cards[0].dataset.node, 'dir:src');
   assert.doesNotMatch(web.container.textContent, /Light \(light\.py\)/);
 
-  // Expand `src` in place: 1 folder + 10 peer file nodes with `in N · out M`.
+  // Expand `src` in place: 1 folder ("10 files" only) + 10 peer file nodes (docstring, no `in N · out M`, no edge badges until hover).
   cards[0].querySelector('.unified-expand').dispatch('click');
   await web.settled();
   const expandedCards = web.container.querySelector('.unified-overlay').querySelectorAll('.unified-card');
   assert.equal(expandedCards.length, 11);
+  const srcCard = expandedCards.find(c => c.dataset.node === 'dir:src');
+  assert.match(srcCard.textContent, /10 files/);
+  assert.doesNotMatch(srcCard.textContent, /in \d+ · out \d+/);
   const demohubCard = expandedCards.find(c => c.dataset.node === 'file:src/demohub.py');
   assert.ok(demohubCard, 'demohub.py file card rendered');
-  assert.match(demohubCard.textContent, /in \d+ · out \d+/);
+  assert.doesNotMatch(demohubCard.textContent, /in \d+ · out \d+/);
+  assert.match(demohubCard.textContent, /Public DemoHub facade/);
+  assert.equal(web.container.querySelector('.unified-overlay').querySelectorAll('.unified-edge-badge').length, 0);
+  assert.equal(web.container.querySelector('.unified-health-dot'), undefined);
 
   // Clicking a file opens it and shows docstring, symbols with lines, imports, imported-by in Info panel.
   demohubCard.querySelector('.unified-box-title').dispatch('click');
