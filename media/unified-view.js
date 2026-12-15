@@ -2180,6 +2180,23 @@
       if (updateInspector) renderTraceInspector(level);
     }
 
+    function appendPartOfFeatures(parent, list, highlightFile, onOpen) {
+      if (!Array.isArray(list) || !list.length || !onOpen) return;
+      const holder = element('div', 'unified-panel-group unified-part-of-features');
+      holder.append(element('h4', 'unified-doc-heading', 'Part of these features'));
+      const ul = element('ul', 'unified-doc-list unified-feature-links');
+      capped(ul, list, (feat, host) => {
+        const li = element('li', '');
+        const targetFile = typeof highlightFile === 'function' ? highlightFile(feat) : highlightFile;
+        const link = button(feat.name, () => onOpen(feat, { highlightFile: targetFile }), 'unified-panel-link unified-feature-link');
+        link.title = `${feat.qualifiedName} · touches ${feat.filesTouched} ${feat.filesTouched === 1 ? 'file' : 'files'}`;
+        li.append(link);
+        host.append(li);
+      }, 10);
+      holder.append(ul);
+      parent.append(holder);
+    }
+
     function renderTraceInspector(level) {
       panel.replaceChildren();
       const add = (parent, tag, cls, text) => { const el = element(tag, cls, text); parent.append(el); return el; };
@@ -2208,6 +2225,8 @@
       }
       const el = section(node.title);
       el.append(button(`${node.file}:${node.line}`, () => openCode(node.file, node.line), 'unified-panel-location'));
+      const otherFeatures = features.filter(f => f.id !== traceAt?.featureId && (f.files?.includes(node.file) || f.file === node.file));
+      appendPartOfFeatures(el, otherFeatures, node.file, openFeature);
       const named = id => level.nodes.find(item => item.id === id)?.title ?? id;
       const calls = level.edges.filter(edge => edge.from === node.id);
       const callers = level.edges.filter(edge => edge.to === node.id);
@@ -2425,6 +2444,9 @@
         const el = section(node.path + '/');
         add(el, 'p', 'unified-panel-note', `${node.fileCount} ${node.fileCount === 1 ? 'file' : 'files'} · in ${node.fanIn} · out ${node.fanOut}`);
         el.append(button(structuralExpanded.has(node.id) ? 'Collapse folder' : 'Expand folder', () => toggleStructural(node.id), 'button'));
+        const folderPrefix = node.path + '/';
+        const folderFeatures = features.filter(f => (f.files ?? [f.file]).some(file => file.startsWith(folderPrefix)));
+        appendPartOfFeatures(el, folderFeatures, feat => (feat.files ?? [feat.file]).find(file => file.startsWith(folderPrefix)), openFeature);
         const kids = (node.children ?? []).map(id => byIdMap.get(id)).filter(Boolean);
         if (kids.length) {
           const holder = add(el, 'div', 'unified-panel-group');
@@ -2450,6 +2472,9 @@
       if (node.docstring) {
         add(el, 'p', 'unified-panel-docstring', node.docstring);
       }
+
+      const fileFeatures = features.filter(f => (f.files ?? [f.file]).includes(node.path));
+      appendPartOfFeatures(el, fileFeatures, node.path, openFeature);
 
       if (node.symbols?.length) {
         const holder = add(el, 'div', 'unified-panel-group');
@@ -3339,6 +3364,7 @@
           journeys: journeyReply(), journey: activeJourney, openJourney, closeJourney,
           edgeSelection: activeEdge, select, selectEdge, docStructure, docStructureNote,
           runtimeBuild, overview, health, compareHealth, readiness, moreBoxes: drawnModel.more ?? [],
+          features, onOpenFeature: openFeature,
           openCode: (file, line, side) => send('unified-open-code', evidencePayload(file, line, side, currentComparisonId)),
           openDocStructure: (file, line) => send('unified-open-doc-structure',
             { file, line, docStructureRevision: currentDocStructureRevision }),
@@ -4040,7 +4066,8 @@
   function renderUnifiedInspector(panel, { model, intent, intentError, intentNote, nodes, graph, selected, edgeSelection, select,
     selectEdge, openCode, openDocument, extractClaims, runtimeBuild, docStructure, docStructureNote, openDocStructure,
     overview = model.overview, explain, scope, openScope, answer, dismissAnswer, contradiction, closeContradiction, roleNames = new Map(),
-    journeys, journey, openJourney, closeJourney, health, compareHealth, readiness, moreBoxes = [] }) {
+    journeys, journey, openJourney, closeJourney, health, compareHealth, readiness, moreBoxes = [],
+    features = [], onOpenFeature }) {
     panel.replaceChildren();
     const add = (parent, tag, cls, text) => { const el = element(tag, cls, text); parent.append(el); return el; };
     const heading = (parent, title) => add(parent, 'h3', 'unified-panel-heading', title);
@@ -4914,6 +4941,22 @@
           actions.append(run);
         }
         appendExplainStatus(actions, explain);
+      }
+      const boxFileSet = new Set(node.files ?? []);
+      if (boxFileSet.size && Array.isArray(features) && features.length && onOpenFeature) {
+        const boxFeatures = features.filter(f => (f.files ?? [f.file]).some(file => boxFileSet.has(file)));
+        if (boxFeatures.length) {
+          const holder = add(panel, 'div', 'unified-panel-group unified-part-of-features');
+          add(holder, 'h4', 'unified-doc-heading', 'Part of these features');
+          const ul = add(holder, 'ul', 'unified-doc-list unified-feature-links');
+          capped(ul, boxFeatures, (feat, host) => {
+            const li = add(host, 'li', '');
+            const hitFile = (feat.files ?? [feat.file]).find(file => boxFileSet.has(file));
+            const link = button(feat.name, () => onOpenFeature(feat, { highlightFile: hitFile }), 'unified-panel-link unified-feature-link');
+            link.title = `${feat.qualifiedName} · touches ${feat.filesTouched} ${feat.filesTouched === 1 ? 'file' : 'files'}`;
+            li.append(link);
+          }, 10);
+        }
       }
       const summary = add(panel, 'div', 'unified-panel-summary');
       if (!scoped) connections(node);

@@ -3977,3 +3977,75 @@ test('Features rail lists top 12 features with search, Show all, collapse, seque
   traceFallback.dispatch('click');
   assert.equal(web.container.querySelector('.unified-trace-picker').hidden, false);
 });
+
+test('Info panel shows "Part of these features" first for selected files and boxes and opens the sequence with matching step highlighted', async t => {
+  const root = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(tmpdir(), 'samplelib-partof-')));
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true }));
+  await fs.promises.cp(path.join(__dirname, 'fixtures', 'samplelib'), root, { recursive: true });
+  const posted = [];
+  const vscode = {
+    Uri: { file: fsPath => ({ fsPath }), from: uri => uri },
+    RelativePattern: class { constructor(base, pattern) { Object.assign(this, { base, pattern }); } },
+    Position: class { constructor(line, character) { Object.assign(this, { line, character }); } },
+    Range: class { constructor(start, end) { Object.assign(this, { start, end }); } },
+    ViewColumn: { Beside: 2 },
+    workspace: {
+      getConfiguration: () => ({ get: (_name, fallback) => fallback, inspect: () => ({}) }),
+      createFileSystemWatcher: () => ({ onDidCreate() {}, onDidChange() {}, onDidDelete() {}, dispose() {} }),
+      openTextDocument: async () => ({})
+    },
+    window: { showTextDocument: async () => ({}), showWarningMessage: async () => undefined }
+  };
+  const { createUnifiedTab } = require('../src/unified-tab.cjs');
+  const tab = createUnifiedTab({
+    vscode, root, post: message => posted.push(message),
+    isVisible: () => true, isBusy: () => false, onAnalyze: async () => {},
+    runNative: async () => ({})
+  });
+  t.after(() => tab.dispose());
+  await tab.receive({ type: 'unified-ready' });
+  const message = posted.filter(m => m.type === 'unified').at(-1);
+
+  const web = webview({ t, map: true, width: 1100 });
+  web.window.dispatch('message', { data: structuredClone(message) });
+  await web.settled();
+
+  // Expand src folder and click src/demo_transport.py (touched by Connect and other features).
+  const srcCard = web.container.querySelector('.unified-overlay').querySelectorAll('.unified-card')[0];
+  srcCard.querySelector('.unified-expand').dispatch('click');
+  await web.settled();
+  const transportCard = web.container.querySelector('.unified-overlay').querySelectorAll('.unified-card')
+    .find(c => c.dataset.node === 'file:src/demo_transport.py');
+  assert.ok(transportCard, 'demo_transport.py card rendered');
+  transportCard.querySelector('.unified-box-title').dispatch('click');
+
+  const panel = web.container.querySelector('.unified-panel');
+  const partOf = panel.querySelector('.unified-part-of-features');
+  assert.ok(partOf, 'Info panel renders Part of these features section');
+  assert.match(partOf.textContent, /Part of these features/);
+  // Appears before Symbols list.
+  const panelText = panel.textContent;
+  assert.ok(panelText.indexOf('Part of these features') < panelText.indexOf('Symbols ('),
+    'Part of these features should appear before Symbols');
+  const firstFeatureLink = partOf.querySelector('.unified-feature-link');
+  assert.ok(firstFeatureLink, 'clickable feature link is present');
+  firstFeatureLink.dispatch('click');
+
+  // Sequence diagram opens with src/demo_transport.py highlighted as picked.
+  const flowArea = web.container.querySelector('.unified-flow');
+  assert.equal(flowArea.hidden, false);
+  const pickedNode = flowArea.querySelectorAll('.unified-flow-node').find(el => el.classList.contains('is-picked'));
+  assert.ok(pickedNode && pickedNode.dataset.flowNode === 'file:src/demo_transport.py',
+    'matching file node is highlighted in the sequence diagram');
+
+  // Back to map, switch to Meaning, select a box and verify Part of these features is shown there too.
+  flowArea.querySelector('.unified-back-to-map').dispatch('click');
+  await web.settled();
+  web.container.querySelector('.unified-perspective-switch').dispatch('click');
+  await web.settled();
+  const boxCard = web.container.querySelector('.unified-overlay').querySelectorAll('.unified-card')[0];
+  boxCard.querySelector('.unified-box-title').dispatch('click');
+  const boxPartOf = web.container.querySelector('.unified-panel').querySelector('.unified-part-of-features');
+  assert.ok(boxPartOf && boxPartOf.querySelector('.unified-feature-link'),
+    'Meaning box Info panel also shows Part of these features');
+});
