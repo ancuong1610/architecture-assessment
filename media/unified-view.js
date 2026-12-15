@@ -1188,7 +1188,7 @@
         controls.prepend(contextActions);
       } else {
         root.insertBefore(statusLine, context);
-        context.insertBefore(contextActions, caption.nextSibling ?? null);
+        context.insertBefore(contextActions, legendBody);
       }
     }
     if (narrowView) {
@@ -2590,49 +2590,64 @@
       menu.value = mode;
     }
 
+    let renderError;
     function render(container, { building = false } = {}) {
-      renderCompareControls();
-      if (!model) {
-        if (status) {
-          const notice = element('div', status.missing ? 'unified-fallback unified-first-run' : 'unified-fallback');
-          const message = element(status.missing ? 'h2' : 'p', '', status.reason);
-          if (status.missing) notice.setAttribute('aria-live', 'polite');
-          else message.setAttribute('role', 'status');
-          notice.append(message);
-          if (status.missing) {
-            const symbol = element('span', 'unified-first-run-icon');
-            symbol.setAttribute('aria-hidden', 'true');
-            notice.prepend(symbol);
-            const steps = element('ol', 'unified-first-run-steps');
-            for (const text of ['Reads the code on this computer, without AI', 'Groups it into boxes and labels what flows between them',
-              'Shows the map']) steps.append(element('li', '', text));
-            const next = element('div', 'unified-first-run-next');
-            next.append(element('h3', '', 'What happens'), steps);
-            notice.append(element('p', 'unified-fallback-detail',
-              'Runs on this computer without AI.'),
-            button('Analyze repository', () => send('unified-analyze'), 'button primary'), next);
+      renderError?.remove();
+      renderError = undefined;
+      try {
+        renderCompareControls();
+        if (!model) {
+          if (status) {
+            const notice = element('div', status.missing ? 'unified-fallback unified-first-run' : 'unified-fallback');
+            const message = element(status.missing ? 'h2' : 'p', '', status.reason);
+            if (status.missing) notice.setAttribute('aria-live', 'polite');
+            else message.setAttribute('role', 'status');
+            notice.append(message);
+            if (status.missing) {
+              const symbol = element('span', 'unified-first-run-icon');
+              symbol.setAttribute('aria-hidden', 'true');
+              notice.prepend(symbol);
+              const steps = element('ol', 'unified-first-run-steps');
+              for (const text of ['Reads the code on this computer, without AI', 'Groups it into boxes and labels what flows between them',
+                'Shows the map']) steps.append(element('li', '', text));
+              const next = element('div', 'unified-first-run-next');
+              next.append(element('h3', '', 'What happens'), steps);
+              notice.append(element('p', 'unified-fallback-detail',
+                'Runs on this computer without AI.'),
+              button('Analyze repository', () => send('unified-analyze'), 'button primary'), next);
+            }
+            notice.append(compareNotice);
+            container.append(notice);
           }
-          notice.append(compareNotice);
-          container.append(notice);
+          return false;
         }
-        return false;
+        runtimeBuild = !imported && !model.comparison && !model.nodes.some(node => node.source === 'runtime') ? {
+          build: () => send('build-system'), building, modelBuilt: !!focusBinding?.modelFingerprint
+        } : undefined;
+        runtimeLegend.hidden = !runtimeBuild;
+        runtimeLegend.replaceChildren(...(runtimeBuild ? [runtimeBuildNotice(runtimeBuild)] : []));
+        if (compareNotice.parentElement !== root) root.insertBefore(compareNotice, workspace);
+        const reattached = root.parentElement !== container;
+        if (reattached) container.append(root);
+        if (reattached && cy) {
+          cy.resize();
+          cy.style().fromJson(graphStyle(root)).update();
+        }
+        setScoped();
+        refresh();
+        maybeStartTour();
+        return true;
+      } catch (error) {
+        console.error('Could not display the architecture map.', error);
+        root.remove();
+        renderError = element('div', 'unified-fallback');
+        const detail = error?.message || String(error);
+        const message = element('p', '', `Could not display the architecture map. ${detail}`);
+        message.setAttribute('role', 'alert');
+        renderError.append(message);
+        container.append(renderError);
+        return true;
       }
-      runtimeBuild = !imported && !model.comparison && !model.nodes.some(node => node.source === 'runtime') ? {
-        build: () => send('build-system'), building, modelBuilt: !!focusBinding?.modelFingerprint
-      } : undefined;
-      runtimeLegend.hidden = !runtimeBuild;
-      runtimeLegend.replaceChildren(...(runtimeBuild ? [runtimeBuildNotice(runtimeBuild)] : []));
-      if (compareNotice.parentElement !== root) root.insertBefore(compareNotice, workspace);
-      const reattached = root.parentElement !== container;
-      if (reattached) container.append(root);
-      if (reattached && cy) {
-        cy.resize();
-        cy.style().fromJson(graphStyle(root)).update();
-      }
-      setScoped();
-      refresh();
-      maybeStartTour();
-      return true;
     }
 
     function receive(message) {

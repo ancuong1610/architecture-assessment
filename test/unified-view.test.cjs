@@ -10,6 +10,7 @@ const vm = require('node:vm');
 const cytoscape = require('cytoscape');
 const ELK = require('elkjs');
 const UnifiedModel = require('../src/unified-model.cjs');
+const { createUnifiedTab } = require('../src/unified-tab.cjs');
 const { MODEL_PATH } = require('../src/system-model.cjs');
 const { analysis } = require('./fixtures/unified-map.cjs');
 const { measureCard, measuredCardSize, cardMarks, edgeLabels, agentFocusTarget, documentCounts, evidencePayload, boxTitles,
@@ -50,6 +51,11 @@ class InspectorElement {
   }
   set textContent(value) { this.ownText = value; this.replaceChildren(); }
   get isConnected() { return !!this.parentElement; }
+  get nextSibling() {
+    if (!this.parentElement) return null;
+    const at = this.parentElement.children.indexOf(this);
+    return at >= 0 && at + 1 < this.parentElement.children.length ? this.parentElement.children[at + 1] : null;
+  }
   get lastElementChild() { return this.children.at(-1); }
   get clientWidth() { return 780; }
   get clientHeight() { return 510; }
@@ -57,9 +63,14 @@ class InspectorElement {
   getBoundingClientRect() { return { width: 200, height: 0 }; }
   focus() { this.focused = true; }
   insertBefore(child, before) {
+    if (before !== null && before !== undefined && !this.children.includes(before)) {
+      const error = new Error("Failed to execute 'insertBefore' on 'Node': The node before which the new node is to be inserted is not a child of this node.");
+      error.name = 'NotFoundError';
+      throw error;
+    }
     child.remove?.();
     child.parentElement = this;
-    const at = this.children.indexOf(before);
+    const at = before == null ? -1 : this.children.indexOf(before);
     this.children.splice(at < 0 ? this.children.length : at, 0, child);
   }
   prepend(...children) {
@@ -114,7 +125,7 @@ class InspectorElement {
   get text() { return [this.ownText, ...this.children.map(child => child.text ?? child)].join(' ').replace(/ {2,}/g, ' '); }
 }
 
-function webview({ t, tourSeen = true, rememberTour, map = false, layoutError, mountError, legendOpen, rememberLegend, healthOn, rememberHealth, width } = {}) {
+function webview({ t, tourSeen = true, rememberTour, map = false, layoutError, mountError, renderError, legendOpen, rememberLegend, healthOn, rememberHealth, width } = {}) {
   const filename = require.resolve('../media/unified-view.js');
   const container = new InspectorElement('main');
   const window = new InspectorElement('window');
@@ -145,7 +156,7 @@ function webview({ t, tourSeen = true, rememberTour, map = false, layoutError, m
     Element: InspectorElement,
     MutationObserver: class { observe() {} },
     ResizeObserver: class { observe() {} disconnect() {} },
-    UnifiedModel: t ? UnifiedModel : { visibleGraph: () => ({ nodes: [], edges: [] }) },
+    UnifiedModel: renderError ? { visibleGraph: () => { throw renderError; } } : (t ? UnifiedModel : { visibleGraph: () => ({ nodes: [], edges: [] }) }),
     getComputedStyle: () => ({
       fontFamily: 'sans-serif',
       getPropertyValue: name => name === '--mono' ? 'monospace' : palette[name.slice(10)] ?? '#333333'
@@ -3650,4 +3661,54 @@ test('repository description clamps to 3 lines with a More/Less toggle and New o
   const freshFold = panel.querySelectorAll('.unified-panel-fold').find(el => /^New on feature/.test(el.children[0].textContent));
   assert.ok(freshFold && !freshFold.open);
   assert.equal(freshFold.children[0].textContent, 'New on feature · 1');
+});
+
+test('SampleLib unified payload renders on wide and narrow viewports without throwing', async t => {
+  const root = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(tmpdir(), 'samplelib-unified-')));
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true }));
+  await fs.promises.cp(path.join(__dirname, 'fixtures', 'samplelib'), root, { recursive: true });
+  const posted = [];
+  const vscode = {
+    Uri: { file: fsPath => ({ fsPath }), from: uri => uri },
+    RelativePattern: class { constructor(base, pattern) { Object.assign(this, { base, pattern }); } },
+    Position: class { constructor(line, character) { Object.assign(this, { line, character }); } },
+    Range: class { constructor(start, end) { Object.assign(this, { start, end }); } },
+    ViewColumn: { Beside: 2 },
+    workspace: {
+      getConfiguration: () => ({ get: (_name, fallback) => fallback, inspect: () => ({}) }),
+      createFileSystemWatcher: () => ({ onDidCreate() {}, onDidChange() {}, onDidDelete() {}, dispose() {} }),
+      openTextDocument: async () => ({})
+    },
+    window: { showTextDocument: async () => {}, showWarningMessage() {}, showQuickPick: async () => {} }
+  };
+  const tab = createUnifiedTab({ vscode, root, post: message => posted.push(message), runNative: async () => {}, buildRuntime: async () => null });
+  t.after(() => tab.dispose());
+  await tab.receive({ type: 'unified-ready' });
+  const message = posted.find(item => item.type === 'unified');
+  assert.ok(message, 'unified-tab publishes a unified message for SampleLib');
+  assert.equal(message.model.nodes.length, 4);
+  assert.equal(message.readiness.outcome, 'poor');
+
+  for (const width of [1000, 540]) {
+    const web = webview({ t, map: true, width });
+    web.window.dispatch('message', { data: structuredClone(message) });
+    await web.settled();
+    assert.deepEqual(web.errors, []);
+    assert.equal(web.container.querySelector('.unified-overlay').querySelectorAll('.unified-card').length, 4);
+    const card = web.container.querySelector('.unified-glance-card');
+    assert.ok(card, `glance card renders at width ${width}`);
+    assert.equal(card.querySelector('.unified-health-ring').textContent, '96');
+    assert.equal(card.querySelector('.unified-readiness-outcome').textContent, 'poor');
+  }
+});
+
+test('a render failure shows a plain error message with the error text instead of a blank tab', t => {
+  const error = new Error('Layout graph exploded');
+  const web = webview({ t, renderError: error });
+  receiveModel(web.view, modelFor([box('Leaf')]));
+  const notice = web.container.querySelector('.unified-fallback');
+  assert.ok(notice, 'shows a fallback notice instead of a blank tab');
+  assert.match(notice.textContent, /Layout graph exploded/);
+  assert.equal(notice.find('p')[0].getAttribute('role'), 'alert');
+  assert.deepEqual(web.errors, [['Could not display the architecture map.', error]]);
 });
