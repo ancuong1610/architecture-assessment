@@ -773,7 +773,6 @@ button.unified-doc-contradicted:hover { text-decoration: underline; }
 .unified-health-dot.unified-health-warn { --unified-health: var(--vscode-editorWarning-foreground, #b7791f); }
 .unified-health-dot.unified-health-bad { --unified-health: var(--vscode-editorError-foreground, #c0392b); }
 .unified-health-dot.unified-health-none { --unified-health: var(--vscode-disabledForeground, #8a8a8a); }
-.unified-health-line { margin: 2px 0 0; font-size: 12px; color: var(--quiet); }
 .unified-health-toggle[aria-pressed="true"] { background: var(--selected); color: var(--on-selected); }
 
 /* Inspector resize handle on its left edge. */
@@ -793,17 +792,6 @@ button.unified-doc-contradicted:hover { text-decoration: underline; }
 .unified-step-dock[hidden] { display: none; }
 .unified-explain-gaps > summary { cursor: pointer; margin: 8px 0 4px; }
 
-/* Health line: a score pill, then quiet issue tags. */
-.unified-health-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 0; }
-.unified-health-score { padding: 1px 8px; border-radius: 999px; font-weight: 600; color: #ffffff;
-  background: var(--unified-health, #047857); }
-.unified-health-score.unified-health-good { --unified-health: #047857; }
-.unified-health-score.unified-health-warn { --unified-health: #b45309; }
-.unified-health-score.unified-health-bad { --unified-health: #b91c1c; }
-.unified-health-score.unified-health-none { --unified-health: #64748b; }
-.unified-health-sep { color: var(--quiet); padding: 0 4px; }
-.unified-health-item { color: var(--ink); }
-
 /* Sequence lifelines under each part of a file or symbol level. */
 .unified-flow-lifeline { fill: none; stroke: var(--unified-border, #e3dfd6); stroke-width: 1.5; stroke-dasharray: 4 4; }
 .unified-arrow-note { margin: 2px 0 0; font-size: 12px; color: var(--quiet); }
@@ -811,24 +799,187 @@ button.unified-doc-contradicted:hover { text-decoration: underline; }
 
 .unified-compare-explain { margin: 0 0 4px; font-size: 12px; color: var(--ink, inherit); }
 
-/* Readiness strip and collapsible detail panel, matching the light-theme Health strip. */
-.unified-readiness-line {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 0;
-  margin: 2px 0 0; padding: 0; border: 0; background: transparent;
-  font: inherit; font-size: 12px; color: var(--quiet); cursor: pointer; text-align: left;
+/* Caption row and compact Health/Readiness badge button. */
+.unified-caption-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
-.unified-readiness-line[hidden], .unified-readiness-panel[hidden] { display: none; }
-.unified-readiness-layer { color: var(--ink); font-weight: 500; }
-.unified-readiness-ok { color: #047857; }
-.unified-readiness-thin { color: #b45309; }
-.unified-readiness-missing { color: #b91c1c; }
-.unified-readiness-outcome { font-weight: 600; color: var(--ink); }
-.unified-readiness-panel {
-  margin: 6px 0 4px; padding: 8px 10px; font-size: 12px; line-height: 1.45;
-  background: var(--paper); border: 1px solid var(--rule); border-radius: 6px;
+.unified-caption-row .unified-caption { flex: 1 1 auto; min-width: 0; }
+.unified-glance-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--ink);
+  font: 500 11.5px/1 var(--mono);
+  cursor: pointer;
+  white-space: nowrap;
 }
-.unified-readiness-row { margin-bottom: 6px; }
-.unified-readiness-row:last-child { margin-bottom: 0; }
-.unified-readiness-evidence { margin-left: 8px; color: var(--quiet); }
-.unified-readiness-hint { margin: 2px 0 0; color: var(--ink); }
-.unified-readiness-order { margin: 6px 0 0; padding-top: 6px; border-top: 1px solid var(--rule); color: var(--quiet); }
+.unified-glance-badge:hover { border-color: var(--unified-accent); background: var(--surface); }
+.unified-glance-badge[hidden] { display: none; }
+.unified-glance-badge-score { font-variant-numeric: tabular-nums; }
+.unified-glance-badge-dots { display: inline-flex; align-items: center; gap: 3px; }
+.unified-readiness-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--readiness-color, #64748b);
+}
+.unified-readiness-dot.unified-readiness-ok { --readiness-color: var(--vscode-testing-iconPassed, #25754c); }
+.unified-readiness-dot.unified-readiness-thin { --readiness-color: var(--vscode-editorWarning-foreground, #b7791f); }
+.unified-readiness-dot.unified-readiness-missing { --readiness-color: var(--vscode-editorError-foreground, #c0392b); }
+
+/* Info panel fixed header. */
+.unified-info-header {
+  position: sticky;
+  top: -14px;
+  z-index: 2;
+  margin: -14px -14px 12px;
+  padding: 10px 14px 8px;
+  background: var(--paper);
+  border-bottom: 1px solid var(--rule);
+}
+.unified-info-title {
+  margin: 0;
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--quiet);
+}
+.unified-info-subject {
+  margin: 2px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Health SVG ring gauge (56px in at-a-glance card, 32px beside box title, 16px in caption badge). */
+.unified-health-ring {
+  display: block;
+  flex: none;
+  --ring-color: var(--vscode-testing-iconPassed, #25754c);
+}
+.unified-health-ring.unified-health-good { --ring-color: var(--vscode-testing-iconPassed, #25754c); }
+.unified-health-ring.unified-health-warn { --ring-color: var(--vscode-editorWarning-foreground, #b7791f); }
+.unified-health-ring.unified-health-bad { --ring-color: var(--vscode-editorError-foreground, #c0392b); }
+.unified-health-ring.unified-health-none { --ring-color: var(--vscode-disabledForeground, #8a8a8a); }
+.unified-health-ring-track { fill: none; stroke: var(--rule); }
+.unified-health-ring-arc { fill: none; stroke: var(--ring-color); stroke-linecap: round; }
+.unified-health-ring-value {
+  fill: var(--ink);
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 650;
+}
+.unified-box-health-ring .unified-health-ring-value { font-size: 10px; }
+
+/* Selected box title row with optional small health ring. */
+.unified-box-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+.unified-box-title-row .unified-panel-heading { margin: 0; font-size: 16px; min-width: 0; }
+.unified-box-health-ring { flex: none; display: inline-flex; }
+
+/* Repository at-a-glance card: Health ring on left, three-segment Readiness bar on right. */
+.unified-glance-card {
+  margin: 0 0 12px;
+  padding: 10px;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+}
+.unified-glance-card:focus { outline: 2px solid var(--unified-accent); outline-offset: 2px; }
+.unified-glance-row { display: flex; align-items: center; gap: 12px; }
+.unified-glance-health {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+.unified-glance-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--quiet);
+  letter-spacing: .02em;
+}
+.unified-glance-readiness { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.unified-glance-readiness-head { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.unified-readiness-outcome { font-size: 11.5px; font-weight: 650; }
+.unified-readiness-outcome.unified-readiness-good { color: var(--vscode-testing-iconPassed, #25754c); }
+.unified-readiness-outcome.unified-readiness-warn { color: var(--vscode-editorWarning-foreground, #b7791f); }
+.unified-readiness-outcome.unified-readiness-bad { color: var(--vscode-editorError-foreground, #c0392b); }
+.unified-readiness-bar { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+.unified-readiness-segment {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 2px 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  text-align: center;
+}
+.unified-readiness-segment.unified-readiness-ok { --seg-color: var(--vscode-testing-iconPassed, #25754c); }
+.unified-readiness-segment.unified-readiness-thin { --seg-color: var(--vscode-editorWarning-foreground, #b7791f); }
+.unified-readiness-segment.unified-readiness-missing { --seg-color: var(--vscode-editorError-foreground, #c0392b); }
+.unified-readiness-bar-fill {
+  display: block;
+  height: 7px;
+  border-radius: 4px;
+  background: var(--seg-color, #64748b);
+}
+.unified-readiness-seg-label {
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.unified-readiness-segment:hover .unified-readiness-seg-label,
+.unified-readiness-segment.is-active .unified-readiness-seg-label {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.unified-readiness-detail {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--rule);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.unified-readiness-detail[hidden] { display: none; }
+.unified-readiness-evidence { margin: 0; color: var(--quiet); }
+.unified-readiness-hint { margin: 4px 0 0; color: var(--ink); }
+.unified-readiness-order { margin: 4px 0 0; color: var(--quiet); font-size: 11.5px; }
+
+/* Clamped repository description with More/Less toggle. */
+.unified-repo-desc { margin-bottom: 10px; }
+.unified-desc-text { margin: 0 0 2px; }
+.unified-desc-text.is-clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
+.unified-desc-toggle { font-size: 11.5px; }
