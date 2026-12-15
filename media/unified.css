@@ -201,6 +201,8 @@
 
 .unified-viewport {
   position: relative;
+  background-image: radial-gradient(circle, color-mix(in srgb, var(--vscode-foreground, #333) 22%, transparent) 1.1px, transparent 1.4px);
+  background-size: 24px 24px;
   flex: 1 1 0;
   min-height: 0;
   overflow: hidden;

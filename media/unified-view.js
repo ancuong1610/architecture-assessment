@@ -1931,11 +1931,18 @@
     }
 
     function initGraph() {
+      // The dotted background follows pan and zoom, so the map reads as a sheet being moved.
+      const moveDotGrid = () => {
+        const step = 24 * Math.max(0.5, Math.min(2, cy.zoom()));
+        const { x, y } = cy.pan();
+        viewport.style.backgroundSize = `${step}px ${step}px`;
+        viewport.style.backgroundPosition = `${x % step}px ${y % step}px`;
+      };
       cy = cytoscape({ container: canvas, elements: [], style: graphStyle(root),
         layout: { name: 'preset', fit: false }, minZoom: 0.15, maxZoom: 3,
         autoungrabify: true, autounselectify: true, boxSelectionEnabled: false });
       cy.on('render', () => {
-        if (!frameRequest) frameRequest = requestAnimationFrame(() => { frameRequest = undefined; placeOverlays(); });
+        if (!frameRequest) frameRequest = requestAnimationFrame(() => { frameRequest = undefined; placeOverlays(); moveDotGrid(); });
       });
       cy.on('tap', event => { if (event.target === cy) select(); });
       cy.on('tap', 'node', event => select(event.target.id(), event.originalEvent?.ctrlKey || event.originalEvent?.metaKey));
