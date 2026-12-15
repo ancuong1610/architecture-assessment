@@ -40,6 +40,23 @@
 Arrows take the colour of the box they leave from, so you can follow a flow by its colour. Click an arrow to see the
 `file:line` that creates it. Use Back, Forward, the breadcrumb, **Fit**, Backspace, Alt+← and Alt+→ to move around.
 
+### Semantic and Structural views
+
+Use the **Semantic | Structural** toggle in the toolbar to switch perspectives. Your choice is remembered per workspace.
+
+- **Semantic** groups files into named architecture boxes for a high-level overview.
+- **Structural** shows folders and files exactly as they sit on disk, with no AI text. Files in the same folder appear
+  as peers on the same level, with `in N · out M` dependency counts. Click **+** on a folder to expand it in place;
+  collapsed folders roll up edge counts. Click a file to open it and inspect its docstring, symbols, imports and callers
+  in the **Info** panel.
+- When a repository has no docs, the Architecture tab opens in **Structural** by default and says so in the caption.
+
+### Trace from anywhere
+
+Click **Trace…** in the toolbar to pick any function, method or class from the codebase. Detected entry points appear at
+the top, and you can type to filter by name or file. Picking a symbol draws a sequence diagram of the calls reachable
+from it (up to depth 8), with one lifeline per file. **Trace…** works in both Semantic and Structural views.
+
 ### Info panel
 
 The **Info** panel on the right shows the repository overview when nothing is selected, or the selected box's details.
