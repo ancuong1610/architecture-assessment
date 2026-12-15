@@ -1511,3 +1511,28 @@ test('the working-tree map carries readiness.json and computes it live when miss
   await tab.reload();
   assert.equal(messages.at(-1).readiness?.version, 1, 'a symlink is not read'); assert.equal(messages.at(-1).readiness.layers.length, 3, 'a symlink is not read');
 });
+
+test('the working-tree map includes the structural model with docstrings and persists perspective view state', async t => {
+  const store = new Map();
+  const workspaceState = { get: key => store.get(key), update: (key, value) => { store.set(key, value); } };
+  const fx = await fixture(t, undefined, undefined, undefined, { workspaceState });
+  await fx.write(analysisPath, nativeAnalysis);
+  await fx.write('api/routes.js', '/**\n * HTTP route handlers.\n *\n * Extra details.\n */\nexport function handle() {}\n');
+  await fx.ready();
+  const msg = fx.messages.at(-1);
+  assert.equal(msg.type, 'unified');
+  assert.ok(msg.structural && Array.isArray(msg.structural.nodes) && Array.isArray(msg.structural.edges));
+  assert.ok(msg.structural.nodes.some(n => n.kind === 'folder' && n.id === 'dir:api'));
+  const routesNode = msg.structural.nodes.find(n => n.kind === 'file' && n.path === 'api/routes.js');
+  assert.ok(routesNode);
+  assert.equal(routesNode.docstring, 'HTTP route handlers.');
+
+  const saved = {
+    expanded: [], scope: null, selected: [], edgeMode: 'focused', showReferences: false,
+    perspective: 'structural', structuralExpanded: ['dir:api']
+  };
+  await fx.tab.receive({ type: 'unified-view-state', state: saved });
+  const later = await fixture(t, undefined, fx.root, undefined, { workspaceState });
+  await later.ready();
+  assert.deepEqual(later.messages[0].viewState, saved);
+});

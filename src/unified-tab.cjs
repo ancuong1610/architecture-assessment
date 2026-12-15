@@ -2,7 +2,7 @@
 
 const path = require('node:path');
 const { createHash } = require('node:crypto');
-const { realpath } = require('node:fs/promises');
+const { open, realpath } = require('node:fs/promises');
 const { parseAnalysis, readAnalysis, readAnalysisText, unifiedFingerprints } = require('./cb-analysis.cjs');
 const { localFile, localStat, readJson } = require('./snapshot.cjs');
 const { loadModel, MODEL_PATH } = require('./system-model.cjs');
@@ -23,6 +23,7 @@ const { sourceGraph } = require('./snapshot.cjs');
 const { runNativeEngineInWorker } = require('./engine/worker-run.cjs');
 const { HEALTH_VERSION } = require('./engine/health.cjs');
 const { READINESS_VERSION, readiness: computeReadiness } = require('./readiness.cjs');
+const { buildStructuralModel, extractDocstring } = require('./structural-model.cjs');
 
 const ANALYSIS_PATH = '.codeboarding/analysis.json';
 const STATE_PATH = '.architecture-assessment/boxes-state.json';
@@ -210,16 +211,56 @@ const VIEW_STATE_IDS = 500;
 const viewStateKey = root => 'architectureAssessment.unifiedViewState:' + root;
 const idList = value => Array.isArray(value) && value.length <= VIEW_STATE_IDS &&
   value.every(id => typeof id === 'string' && id.length > 0 && id.length <= 1000);
+const MAX_DOCSTRING_BYTES = 4096;
+const MAX_DOCSTRING_FILES = 500;
+
+async function loadDocstrings(root, files) {
+  const result = new Map();
+  const list = [...files].slice(0, MAX_DOCSTRING_FILES);
+  await Promise.all(list.map(async file => {
+    let handle;
+    try {
+      const target = await localFile(root, file);
+      if (!target) return;
+      handle = await open(target, 'r');
+      const buf = Buffer.alloc(MAX_DOCSTRING_BYTES);
+      const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
+      if (!bytesRead) return;
+      const doc = extractDocstring(file, buf.subarray(0, bytesRead).toString('utf8'));
+      if (doc) result.set(file, doc);
+    } catch { /* missing or unreadable file */ }
+    finally { await handle?.close().catch(() => {}); }
+  }));
+  return result;
+}
+
+function testFilesByTarget(model) {
+  const byFile = new Map();
+  for (const node of model?.nodes ?? []) {
+    for (const test of node.testFiles ?? []) {
+      if (!test?.targetFile || !test?.file) continue;
+      if (!byFile.has(test.targetFile)) byFile.set(test.targetFile, new Set());
+      byFile.get(test.targetFile).add(test.file);
+    }
+  }
+  return new Map([...byFile].map(([file, set]) => [file, [...set].sort()]));
+}
+
 // The map view the reader left: open boxes, level, selection and arrow mode. Anything else is dropped.
 function validViewState(state) {
   if (!state || typeof state !== 'object' || Array.isArray(state)) return;
-  const { expanded, scope, selected, edgeMode, showReferences, flow } = state;
+  const { expanded, scope, selected, edgeMode, showReferences, flow, perspective, structuralExpanded } = state;
   if (!idList(expanded) || !idList(selected) || !(scope === null || (typeof scope === 'string' && scope.length <= 1000)) ||
       typeof edgeMode !== 'string' || edgeMode.length > 40 || typeof showReferences !== 'boolean') return;
   // The file or symbol level open below a leaf box, if any.
   const validFlow = flow && typeof flow === 'object' && shortText(flow.box, 1000) && (flow.file === undefined || shortText(flow.file)) ?
     { box: flow.box, ...(flow.file !== undefined && { file: flow.file }) } : undefined;
-  return { expanded: [...expanded], scope, selected: [...selected], edgeMode, showReferences, ...(validFlow && { flow: validFlow }) };
+  const validPerspective = perspective === 'semantic' || perspective === 'structural' ? perspective : undefined;
+  const validStructuralExpanded = idList(structuralExpanded) ? [...structuralExpanded] : undefined;
+  return { expanded: [...expanded], scope, selected: [...selected], edgeMode, showReferences,
+    ...(validFlow && { flow: validFlow }),
+    ...(validPerspective && { perspective: validPerspective }),
+    ...(validStructuralExpanded && { structuralExpanded: validStructuralExpanded }) };
 }
 const EXPLAIN_IDS = 500;
 // Where the structure came from: our native engine stamps its version, anything else is a CodeBoarding file.
@@ -433,7 +474,10 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     if (disposed || current !== revision) return;
     const callGraph = loaded ? callGraphOf(analysis, loaded.calls) : null;
     const flows = callGraph ? { entries: loaded.entries, paths: loaded.paths } : null;
-    return publish({ type: 'unified', model, imported: !!imported, health, readiness, flows, callGraph, ...documents,
+    const docstrings = nextSource.workspaceVerified !== false ? await loadDocstrings(nextSource.root ?? root, analysis.files.keys()) : new Map();
+    if (disposed || current !== revision) return;
+    const structural = buildStructuralModel(analysis, loaded?.calls ?? [], { docstrings, testFiles: testFilesByTarget(model) });
+    return publish({ type: 'unified', model, structural, imported: !!imported, health, readiness, flows, callGraph, ...documents,
       overview: unifiedOverview(model, documents.intent, documents.docStructure), structureSource: provenance(analysis.metadata),
       ...unifiedFingerprints(analysis, stored) }, current, evidence, nextSource);
   }
