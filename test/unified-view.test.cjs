@@ -3712,7 +3712,7 @@ test('SampleLib unified payload renders on wide and narrow viewports without thr
     assert.ok(card, `glance card renders at width ${width}`);
     assert.equal(card.querySelector('.unified-health-ring').textContent, '96');
     assert.equal(card.querySelector('.unified-readiness-outcome').textContent, 'poor');
-    web.container.querySelector('.unified-perspective-semantic').dispatch('click');
+    web.container.querySelector('.unified-perspective-switch').dispatch('click');
     await web.settled();
     assert.equal(web.container.querySelector('.unified-overlay').querySelectorAll('.unified-card').length, 4);
   }
@@ -3760,15 +3760,16 @@ test('perspective toggle defaults to Structural when docs are missing, persists,
   web.window.dispatch('message', { data: structuredClone(message) });
   await web.settled();
 
-  // Default perspective is Structural because docs layer is missing.
-  const structBtn = web.container.querySelector('.unified-perspective-structural');
-  const semBtn = web.container.querySelector('.unified-perspective-semantic');
-  assert.ok(structBtn && semBtn, 'perspective toggle buttons exist');
-  assert.equal(structBtn.getAttribute('aria-pressed'), 'true');
-  assert.equal(semBtn.getAttribute('aria-pressed'), 'false');
+  // Default perspective is Structure (aria-checked="false") because docs layer is missing.
+  const toggleSwitch = web.container.querySelector('.unified-perspective-switch');
+  assert.ok(toggleSwitch, 'perspective switch exists');
+  assert.equal(toggleSwitch.getAttribute('role'), 'switch');
+  assert.equal(toggleSwitch.getAttribute('aria-checked'), 'false');
+  assert.equal(web.container.querySelector('.unified-perspective-btn'), undefined, 'old two-button group is gone');
+  assert.match(toggleSwitch.textContent, /Structure.*Meaning/);
   assert.equal(
     web.container.querySelector('.unified-caption').textContent,
-    'No docs found — showing the code structure. Switch to Semantic for guessed groupings.'
+    'No docs found — showing the code structure. Switch to Meaning for guessed groupings.'
   );
   // Structural starts with depth-1 folder collapsed: 1 `src` container, no Semantic AI box titles.
   const cards = web.container.querySelector('.unified-overlay').querySelectorAll('.unified-card');
@@ -3800,13 +3801,17 @@ test('perspective toggle defaults to Structural when docs are missing, persists,
   assert.match(panelText, /DemoHub\.connect/);
   assert.match(panelText, /demo_transport\.py/);
 
-  // Switching to Semantic persists view state and renders the 4 Semantic boxes.
-  semBtn.dispatch('click');
+  // Switching to Meaning via the switch persists view state and renders the 4 Meaning boxes.
+  toggleSwitch.dispatch('click');
   await web.settled();
-  assert.equal(semBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(toggleSwitch.getAttribute('aria-checked'), 'true');
   assert.equal(web.container.querySelector('.unified-overlay').querySelectorAll('.unified-card').length, 4);
   const stateMsg = web.messages.filter(m => m.type === 'unified-view-state').at(-1);
   assert.equal(stateMsg?.state?.perspective, 'semantic');
+  // Keyboard ArrowLeft returns to Structure.
+  toggleSwitch.dispatch('keydown', { key: 'ArrowLeft' });
+  await web.settled();
+  assert.equal(toggleSwitch.getAttribute('aria-checked'), 'false');
 });
 
 test('Trace picker lists symbols with entries first and renders file-lifeline sequence in both perspectives', async t => {
@@ -3859,11 +3864,14 @@ test('Trace picker lists symbols with entries first and renders file-lifeline se
   assert.ok(lifelines.length >= 2, 'sequence diagram renders file lifelines');
   assert.match(web.container.querySelector('.unified-caption').textContent, /DemoHub\.connect/);
 
-  // Returning via breadcrumb goes back to map, and Trace… also works in Semantic.
+  // Perspective switch is hidden while a sequence is shown.
+  assert.equal(web.container.querySelector('.unified-perspective').hidden, true);
+  // Returning via breadcrumb goes back to map, and Trace… also works in Meaning.
   web.container.querySelector('.unified-breadcrumb').find('button')[0].dispatch('click');
   await web.settled();
   assert.equal(flowArea.hidden, true);
-  web.container.querySelector('.unified-perspective-semantic').dispatch('click');
+  assert.equal(web.container.querySelector('.unified-perspective').hidden, false);
+  web.container.querySelector('.unified-perspective-switch').dispatch('click');
   await web.settled();
   assert.equal(traceBtn.hidden, false, 'Trace… button is also visible in Semantic');
 });

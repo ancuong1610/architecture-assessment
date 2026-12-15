@@ -984,28 +984,65 @@ button.unified-doc-contradicted:hover { text-decoration: underline; }
 /* Perspective segmented toggle (Semantic | Structural) */
 .unified-perspective {
   display: inline-flex;
-  gap: 0;
+  align-items: center;
 }
 .unified-perspective[hidden] { display: none; }
-.unified-perspective-btn {
-  border-radius: 4px;
-  padding-inline: 9px;
+.unified-perspective-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--unified-border);
+  border-radius: 15px;
+  background: var(--unified-card);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
 }
-.unified-perspective-btn + .unified-perspective-btn {
-  margin-inline-start: -1px;
-  border-start-start-radius: 0;
-  border-end-start-radius: 0;
-}
-.unified-perspective-btn:first-child {
-  border-start-end-radius: 0;
-  border-end-end-radius: 0;
-}
-.unified-perspective-btn[aria-pressed="true"] {
-  background: var(--vscode-inputOption-activeBackground, var(--selected));
-  color: var(--vscode-inputOption-activeForeground, var(--on-selected));
+.unified-perspective-switch:hover {
   border-color: var(--unified-accent);
+}
+.unified-perspective-switch:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder, var(--unified-accent));
+  outline-offset: 1px;
+}
+.unified-switch-label {
+  color: var(--quiet);
+  font-weight: 500;
+  transition: color 150ms ease;
+}
+.unified-switch-label.is-active {
+  color: var(--ink);
+  font-weight: 600;
+}
+.unified-switch-track {
   position: relative;
-  z-index: 1;
+  display: inline-block;
+  width: 30px;
+  height: 16px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ink) 18%, transparent);
+  transition: background-color 150ms ease;
+}
+.unified-perspective-switch.is-meaning .unified-switch-track {
+  background: var(--unified-accent);
+}
+.unified-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--unified-card);
+  transform: translateX(0);
+  transition: transform 150ms ease;
+}
+.unified-perspective-switch.is-meaning .unified-switch-thumb {
+  transform: translateX(14px);
 }
 
 /* Structural view: UML-ish package folders & monospace files, neutral palette */

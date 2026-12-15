@@ -1047,8 +1047,6 @@
     const controls = element('div', 'unified-tools');
     const compareGroup = element('div', 'unified-tool-group');
     const perspectiveGroup = element('div', 'unified-tool-group unified-perspective');
-    perspectiveGroup.setAttribute('role', 'group');
-    perspectiveGroup.setAttribute('aria-label', 'Architecture perspective');
     perspectiveGroup.hidden = true;
     const setPerspective = next => {
       if (next !== 'semantic' && next !== 'structural') return;
@@ -1069,13 +1067,24 @@
         publishViewState(true);
       }
     };
-    const semanticBtn = button('Semantic', () => setPerspective('semantic'), 'button unified-perspective-btn unified-perspective-semantic');
-    semanticBtn.dataset.perspective = 'semantic';
-    semanticBtn.title = 'Grouped architecture boxes (for overview and documentation)';
-    const structuralBtn = button('Structural', () => setPerspective('structural'), 'button unified-perspective-btn unified-perspective-structural');
-    structuralBtn.dataset.perspective = 'structural';
-    structuralBtn.title = 'Folders and files exactly as on disk, with recorded imports and calls';
-    perspectiveGroup.append(semanticBtn, structuralBtn);
+    const perspectiveSwitch = element('button', 'unified-perspective-switch');
+    perspectiveSwitch.type = 'button';
+    perspectiveSwitch.setAttribute('role', 'switch');
+    perspectiveSwitch.setAttribute('aria-checked', 'false');
+    perspectiveSwitch.setAttribute('aria-label', 'Map perspective: Structure or Meaning');
+    perspectiveSwitch.title = 'Switch between Structure (folders and files) and Meaning (grouped architecture boxes)';
+    const switchLeft = element('span', 'unified-switch-label unified-switch-left', 'Structure');
+    const switchTrack = element('span', 'unified-switch-track');
+    switchTrack.setAttribute('aria-hidden', 'true');
+    switchTrack.append(element('span', 'unified-switch-thumb'));
+    const switchRight = element('span', 'unified-switch-label unified-switch-right', 'Meaning');
+    perspectiveSwitch.append(switchLeft, switchTrack, switchRight);
+    perspectiveSwitch.addEventListener('click', () => setPerspective(perspective === 'semantic' ? 'structural' : 'semantic'));
+    perspectiveSwitch.addEventListener('keydown', event => {
+      if (event.key === 'ArrowLeft') { event.preventDefault?.(); setPerspective('structural'); }
+      else if (event.key === 'ArrowRight') { event.preventDefault?.(); setPerspective('semantic'); }
+    });
+    perspectiveGroup.append(perspectiveSwitch);
 
     const tracePicker = element('div', 'unified-trace-picker');
     tracePicker.hidden = true;
@@ -2450,7 +2459,7 @@
       crumbs.lastElementChild.setAttribute('aria-current', 'location');
       const docsStatus = readiness?.layers?.find(layer => layer.id === 'docs')?.status;
       caption.textContent = docsStatus === 'missing' ?
-        'No docs found — showing the code structure. Switch to Semantic for guessed groupings.' :
+        'No docs found — showing the code structure. Switch to Meaning for guessed groupings.' :
         'Code structure by folder · files in one folder sit on the same level; arrows are recorded imports and calls.';
       caption.title = caption.textContent;
 
@@ -3096,9 +3105,12 @@
       if (!root.isConnected || !scoped) return;
       publishViewState();
       const canStructural = Boolean(structural && !model?.comparison);
-      perspectiveGroup.hidden = !canStructural;
-      semanticBtn.setAttribute('aria-pressed', String(perspective === 'semantic'));
-      structuralBtn.setAttribute('aria-pressed', String(perspective === 'structural'));
+      perspectiveGroup.hidden = !canStructural || Boolean(traceAt);
+      const isMeaning = perspective === 'semantic';
+      perspectiveSwitch.setAttribute('aria-checked', String(isMeaning));
+      perspectiveSwitch.classList.toggle('is-meaning', isMeaning);
+      switchLeft.classList.toggle('is-active', !isMeaning);
+      switchRight.classList.toggle('is-active', isMeaning);
       traceToggle.hidden = !(callGraph?.methods?.length && !model?.comparison);
       if (traceAt) {
         drawTrace(updateInspector);
