@@ -53,6 +53,7 @@ repository ──static analysis──▶ facts (imports, calls, routes, DB/LLM 
 ```sh
 node bin/assessment.cjs structure <repo> [--full]                            # boxes, flows, health
 node bin/assessment.cjs health    <repo> [--format markdown|json]            # health report
+node bin/assessment.cjs readiness [repo] [--json]                            # readiness across code, docs and tests
 node bin/assessment.cjs model     <repo> [--engine claude|codex] [--no-llm]  # build the running-system model
 node bin/assessment.cjs review    <repo> --base main [--format markdown|json] # architecture change report
 node bin/assessment.cjs pr-report <repo> --base main [--output report.md]    # Markdown + Mermaid for a pull request
@@ -64,7 +65,7 @@ node bin/assessment.cjs --help
 ## Agent tools (MCP)
 
 The Claude Code plugin in `plugin/` starts the MCP server and adds these tools: `get_overview`, `get_component`,
-`get_element`, `get_dependencies`, `get_changes`, `compare_branches` and `focus_view`. Hooks record which files each
+`get_element`, `get_dependencies`, `get_changes`, `compare_branches`, `focus_view` and `readiness`. Hooks record which files each
 agent turn touched; **Last turn** on the map shows them.
 
 ## Privacy
@@ -81,9 +82,22 @@ Everything goes through the AI CLI you chose, with your own account. The extensi
 
 ## Documents the map reads
 
-The map reads Markdown under `docs/` and at the repository root, package READMEs, and module arrows in PlantUML under
-`docs/`. It reads at most 400 documents, up to 2 MiB each and 32 MiB in total, and skips symlinks and dependency
-folders.
+The map reads Markdown under `docs/` and at the repository root, package READMEs, module arrows in PlantUML under
+`docs/`, and known agentic harness outputs. It reads at most 400 documents, up to 2 MiB each and 32 MiB in total, and
+skips symlinks and dependency folders. Dot-folders `.specify`, `.kiro`, `.github` and `.cursor` are walked only for the
+harness paths below.
+
+| Harness | Detected by | Files read (kind) |
+|---|---|---|
+| SpecKit | `.specify/` or `specs/*/spec.md` | `.specify/memory/constitution.md` (rules), `specs/*/spec.md` (spec), `specs/*/plan.md` (plan), `specs/*/data-model.md`, `specs/*/research.md`, `specs/*/quickstart.md`, `specs/*/contracts/**/*.md` (design), `specs/*/tasks.md` (tasks) |
+| Kiro | `.kiro/` | `.kiro/steering/*.md` (rules), `.kiro/specs/*/requirements.md` (spec), `.kiro/specs/*/design.md` (design), `.kiro/specs/*/tasks.md` (tasks) |
+| Superpowers | `docs/superpowers/` | `docs/superpowers/specs/*.md` (spec), `docs/superpowers/plans/*.md` (plan) |
+| BMAD | `.bmad-core/` or `docs/prd.md` | `docs/prd.md` (spec), `docs/architecture.md` (design), `docs/stories/*.md` (tasks) |
+| ADR | `docs/adr/`, `doc/adr/`, `adr/`, `docs/decisions/` | `*.md` in those folders (design) |
+| Agent rules | file present | `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` at any depth, `.github/copilot-instructions.md`, `.cursor/rules/*.md(c)` (rules) |
+
+**Reading order** (applied before the 400-file cap, then sorted by path): rules (0) → spec (1) → design (2) → plan (3) →
+root/`docs/` README (4) → other `docs/` or root Markdown (5) → package README (6) → tasks (7) → PlantUML (8).
 
 - A directory catalog row attaches to the highest box that lies wholly inside the folder it describes.
 - A README summary attaches to the deepest box with the same folder.
