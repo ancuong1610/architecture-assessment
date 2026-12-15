@@ -3875,3 +3875,105 @@ test('Trace picker lists symbols with entries first and renders file-lifeline se
   await web.settled();
   assert.equal(traceBtn.hidden, false, 'Trace… button is also visible in Semantic');
 });
+
+test('Features rail lists top 12 features with search, Show all, collapse, sequence header, Back to map, and empty state', async t => {
+  const root = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(tmpdir(), 'samplelib-rail-')));
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true }));
+  await fs.promises.cp(path.join(__dirname, 'fixtures', 'samplelib'), root, { recursive: true });
+  const posted = [];
+  const vscode = {
+    Uri: { file: fsPath => ({ fsPath }), from: uri => uri },
+    RelativePattern: class { constructor(base, pattern) { Object.assign(this, { base, pattern }); } },
+    Position: class { constructor(line, character) { Object.assign(this, { line, character }); } },
+    Range: class { constructor(start, end) { Object.assign(this, { start, end }); } },
+    ViewColumn: { Beside: 2 },
+    workspace: {
+      getConfiguration: () => ({ get: (_name, fallback) => fallback, inspect: () => ({}) }),
+      createFileSystemWatcher: () => ({ onDidCreate() {}, onDidChange() {}, onDidDelete() {}, dispose() {} }),
+      openTextDocument: async () => ({})
+    },
+    window: { showTextDocument: async () => ({}), showWarningMessage: async () => undefined }
+  };
+  const { createUnifiedTab } = require('../src/unified-tab.cjs');
+  const tab = createUnifiedTab({
+    vscode, root, post: message => posted.push(message),
+    isVisible: () => true, isBusy: () => false, onAnalyze: async () => {},
+    runNative: async () => ({})
+  });
+  t.after(() => tab.dispose());
+  await tab.receive({ type: 'unified-ready' });
+  const message = posted.filter(m => m.type === 'unified').at(-1);
+  assert.ok(Array.isArray(message.features) && message.features.length > 0);
+
+  // Add extra synthetic features so we exceed 12 and exercise "Show all (N)".
+  const extra = Array.from({ length: 14 }, (_, i) => ({
+    ...message.features[0],
+    id: `feature:extra-${i}`,
+    name: `Extra action ${i + 1}`,
+    description: `Used in example/extra_${i + 1}.py`,
+    rank: 1
+  }));
+  const payload = { ...structuredClone(message), features: [...message.features, ...extra] };
+
+  const web = webview({ t, map: true, width: 1100 });
+  web.window.dispatch('message', { data: payload });
+  await web.settled();
+
+  const rail = web.container.querySelector('.unified-features-rail');
+  assert.ok(rail && !rail.hidden, 'features rail is visible');
+  assert.match(rail.textContent, /What this code does/);
+  assert.equal(rail.querySelectorAll('.unified-feature-row').length, 12, 'shows top 12 by default');
+  const showAllBtn = rail.querySelector('.unified-features-more');
+  assert.ok(showAllBtn && showAllBtn.textContent.includes(`Show all (${payload.features.length})`));
+
+  // Clicking Show all reveals all features.
+  showAllBtn.dispatch('click');
+  assert.equal(rail.querySelectorAll('.unified-feature-row').length, payload.features.length);
+
+  // Search box filters the list.
+  const search = rail.querySelector('.unified-features-search');
+  search.value = 'Extra action 3';
+  search.dispatch('input');
+  assert.equal(rail.querySelectorAll('.unified-feature-row').length, 1);
+  search.value = '';
+  search.dispatch('input');
+
+  // Clicking a feature opens its sequence diagram with the sequence header and Back to map.
+  const firstRow = rail.querySelector('.unified-feature-row');
+  assert.match(firstRow.textContent, /touches \d+ files?/);
+  firstRow.dispatch('click');
+  const flowArea = web.container.querySelector('.unified-flow');
+  assert.equal(flowArea.hidden, false);
+  const header = flowArea.querySelector('.unified-sequence-header');
+  assert.ok(header, 'sequence header is rendered above the diagram');
+  assert.ok(header.querySelector('.unified-sequence-entry'), 'entry symbol link is rendered');
+  assert.match(header.querySelector('.unified-sequence-stats').textContent, /Steps \d+ · Files \d+/);
+  const backBtn = header.querySelector('.unified-back-to-map');
+  assert.ok(backBtn && backBtn.textContent === 'Back to map');
+
+  // Clicking the entry symbol opens the code.
+  header.querySelector('.unified-sequence-entry').dispatch('click');
+  assert.ok(web.messages.some(m => m.type === 'unified-open-code' && m.file === payload.features[0].file));
+
+  // Back to map closes the sequence and restores the perspective switch.
+  backBtn.dispatch('click');
+  await web.settled();
+  assert.equal(flowArea.hidden, true);
+  assert.equal(web.container.querySelector('.unified-perspective').hidden, false);
+
+  // Collapsing the rail toggles is-collapsed.
+  const collapseBtn = rail.querySelector('.unified-features-toggle');
+  collapseBtn.dispatch('click');
+  assert.ok(rail.classList.contains('is-collapsed'));
+  collapseBtn.dispatch('click');
+  assert.ok(!rail.classList.contains('is-collapsed'));
+
+  // Empty features state offers "Trace from a function…".
+  web.window.dispatch('message', { data: { ...structuredClone(message), features: [] } });
+  await web.settled();
+  assert.match(rail.textContent, /No features found/i);
+  const traceFallback = rail.querySelector('.unified-features-trace-btn');
+  assert.ok(traceFallback && traceFallback.textContent.includes('Trace from a function'));
+  traceFallback.dispatch('click');
+  assert.equal(web.container.querySelector('.unified-trace-picker').hidden, false);
+});

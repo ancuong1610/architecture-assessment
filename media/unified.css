@@ -186,6 +186,12 @@
   border: 1px solid var(--rule);
   border-radius: 8px;
 }
+.unified-workspace.has-features-rail {
+  grid-template-columns: 280px minmax(0, 1fr) var(--panel-width, clamp(250px, 27%, 365px));
+}
+.unified-workspace.has-features-rail.is-rail-collapsed {
+  grid-template-columns: 36px minmax(0, 1fr) var(--panel-width, clamp(250px, 27%, 365px));
+}
 
 .unified-board {
   display: flex;
@@ -1095,6 +1101,181 @@ button.unified-doc-contradicted:hover { text-decoration: underline; }
   align-items: baseline;
   justify-content: space-between;
   gap: 6px;
+}
+
+/* Features rail ("What this code does") & sequence header */
+.unified-features-rail {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--paper);
+  border-right: 1px solid var(--rule);
+  overflow: hidden;
+}
+.unified-features-rail[hidden] { display: none; }
+.unified-features-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 10px 10px 8px 12px;
+  border-bottom: 1px solid var(--rule);
+  flex: none;
+}
+.unified-features-rail.is-collapsed .unified-features-head {
+  justify-content: center;
+  padding: 8px 4px;
+  border-bottom: none;
+}
+.unified-features-rail.is-collapsed .unified-features-heading { display: none; }
+.unified-features-heading {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+  color: var(--quiet);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.unified-features-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+  padding: 8px;
+  gap: 8px;
+  overflow: hidden;
+}
+.unified-features-body[hidden] { display: none; }
+.unified-features-search {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 5px 8px;
+  font-size: 12px;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--ink);
+}
+.unified-features-search[hidden] { display: none; }
+.unified-features-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  flex: 1 1 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.unified-feature-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+.unified-feature-row:hover {
+  background: var(--unified-frame);
+  border-color: var(--rule);
+}
+.unified-feature-row.is-active {
+  background: color-mix(in srgb, var(--unified-accent) 10%, var(--paper));
+  border-color: var(--unified-accent);
+}
+.unified-feature-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--ink);
+  width: 100%;
+}
+.unified-feature-desc {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--quiet);
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.unified-feature-meta {
+  font-size: 10.5px;
+  font-family: var(--mono);
+  color: var(--quiet);
+}
+.unified-features-more {
+  flex: none;
+  width: 100%;
+  justify-content: center;
+  font-size: 11.5px;
+}
+.unified-features-more[hidden] { display: none; }
+.unified-features-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 2px;
+}
+.unified-features-empty[hidden] { display: none; }
+
+.unified-sequence-header {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  background: var(--paper);
+  border-bottom: 1px solid var(--rule);
+}
+.unified-sequence-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+.unified-sequence-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.unified-sequence-entry {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: 11.5px var(--mono);
+  color: var(--unified-accent);
+  cursor: pointer;
+}
+.unified-sequence-entry:hover { text-decoration: underline; }
+.unified-sequence-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+.unified-sequence-stats {
+  font: 11.5px var(--mono);
+  color: var(--quiet);
+  white-space: nowrap;
 }
 
 /* Trace-from-anywhere picker */

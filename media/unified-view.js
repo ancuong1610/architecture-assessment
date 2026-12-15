@@ -932,13 +932,18 @@
     let readiness = null;
     // File and symbol levels below a leaf box: the engine's entry points, the analysis call graph, the open level and its pick.
     let flows = null, callGraph = null, flowData, flowAt, flowPick;
-    // Structural perspective and Trace-from-anywhere state.
+    // Structural perspective, Features rail, and Trace-from-anywhere state.
     let structural = null;
+    let features = [];
+    let hasFeaturesPayload = false;
+    let featuresCollapsed = false;
+    let featuresShowAll = false;
+    let featuresQuery = '';
     let perspective = 'semantic';
     let perspectiveExplicit = false;
     const structuralExpanded = new Set();
     let structuralSelected;
-    let traceAt, tracePick, tracePickerOpen = false;
+    let traceAt, tracePick, traceHighlightSymbol, tracePickerOpen = false;
     // The scoped model with each box level cut to 12 boxes (the rest listed as "N more"); rebuilt when scope or selection changes.
     let drawnModel, drawnFrom, drawnKeep;
     let model, structureSource, scoped, status, compareStatus, activeEdge, hoveredEdge, scope, elk, cy;
@@ -1210,6 +1215,134 @@
     controls.append(compareGroup, viewGroup, zoomGroup);
     toolbar.append(crumbs, structureSourceLabel, controls);
     const workspace = element('div', 'unified-workspace');
+    const featuresRail = element('nav', 'unified-features-rail');
+    featuresRail.setAttribute('aria-label', 'What this code does');
+    featuresRail.hidden = true;
+    const featuresHead = element('div', 'unified-features-head');
+    const featuresTitle = element('h2', 'unified-features-heading', 'What this code does');
+    const featuresToggle = icon('«', 'Collapse features rail', () => {
+      featuresCollapsed = !featuresCollapsed;
+      updateFeaturesRailState();
+    }, 'unified-icon unified-features-toggle');
+    featuresToggle.setAttribute('aria-expanded', 'true');
+    featuresHead.append(featuresTitle, featuresToggle);
+    const featuresBody = element('div', 'unified-features-body');
+    const featuresSearch = element('input', 'unified-features-search');
+    featuresSearch.type = 'search';
+    featuresSearch.placeholder = 'Filter features…';
+    featuresSearch.setAttribute('aria-label', 'Filter features');
+    const featuresList = element('ul', 'unified-features-list');
+    const featuresMore = button('', () => {
+      featuresShowAll = !featuresShowAll;
+      renderFeaturesRail();
+    }, 'button unified-features-more');
+    featuresMore.hidden = true;
+    const featuresEmpty = element('div', 'unified-features-empty');
+    featuresEmpty.hidden = true;
+    const featuresEmptyNote = element('p', 'unified-panel-note', 'No features found automatically.');
+    const featuresTraceBtn = button('Trace from a function…', () => {
+      tracePickerOpen = true;
+      tracePicker.hidden = false;
+      traceSearch.value = '';
+      renderTracePicker();
+      traceSearch.focus?.();
+    }, 'button unified-features-trace-btn');
+    featuresEmpty.append(featuresEmptyNote, featuresTraceBtn);
+    featuresBody.append(featuresSearch, featuresList, featuresMore, featuresEmpty);
+    featuresRail.append(featuresHead, featuresBody);
+    featuresSearch.addEventListener('input', () => {
+      featuresQuery = featuresSearch.value;
+      renderFeaturesRail();
+    });
+
+    function updateFeaturesRailState() {
+      const visible = Boolean(!model?.comparison && (hasFeaturesPayload || features.length > 0));
+      featuresRail.hidden = !visible;
+      featuresRail.classList.toggle('is-collapsed', featuresCollapsed);
+      workspace.classList.toggle('has-features-rail', visible);
+      workspace.classList.toggle('is-rail-collapsed', visible && featuresCollapsed);
+      featuresToggle.textContent = featuresCollapsed ? '»' : '«';
+      featuresToggle.title = featuresCollapsed ? 'Expand features rail' : 'Collapse features rail';
+      featuresToggle.setAttribute('aria-label', featuresToggle.title);
+      featuresToggle.setAttribute('aria-expanded', String(!featuresCollapsed));
+      featuresBody.hidden = featuresCollapsed;
+    }
+
+    function openFeature(feature, { highlightFile, highlightSymbol } = {}) {
+      if (!feature) return;
+      traceAt = {
+        symbolId: feature.symbolId,
+        name: feature.qualifiedName,
+        title: feature.name,
+        file: feature.file,
+        line: feature.line || 1,
+        featureId: feature.id
+      };
+      tracePick = highlightFile ? `file:${highlightFile}` : undefined;
+      traceHighlightSymbol = highlightSymbol;
+      tracePickerOpen = false;
+      tracePicker.hidden = true;
+      if (flowAt) closeFlow();
+      renderFeaturesRail();
+      refresh();
+    }
+
+    function closeTrace() {
+      traceAt = tracePick = traceHighlightSymbol = undefined;
+      pendingFit = {};
+      placedKey = layoutKey = undefined;
+      renderFeaturesRail();
+      refresh();
+    }
+
+    function renderFeaturesRail() {
+      updateFeaturesRailState();
+      if (featuresRail.hidden) return;
+      featuresList.replaceChildren();
+      if (!features.length) {
+        featuresSearch.hidden = true;
+        featuresMore.hidden = true;
+        featuresEmpty.hidden = false;
+        featuresTraceBtn.hidden = !(callGraph?.methods?.length);
+        return;
+      }
+      featuresSearch.hidden = false;
+      featuresEmpty.hidden = true;
+      const q = featuresQuery.trim().toLowerCase();
+      const filtered = q ? features.filter(f =>
+        (f.name || '').toLowerCase().includes(q) ||
+        (f.description || '').toLowerCase().includes(q) ||
+        (f.qualifiedName || '').toLowerCase().includes(q) ||
+        (f.file || '').toLowerCase().includes(q)
+      ) : features;
+      if (!filtered.length) {
+        const li = element('li', 'unified-panel-note', 'No features match your filter.');
+        featuresList.append(li);
+        featuresMore.hidden = true;
+        return;
+      }
+      const limit = (q || featuresShowAll) ? filtered.length : 12;
+      for (const f of filtered.slice(0, limit)) {
+        const li = element('li', 'unified-feature-item');
+        const active = Boolean(traceAt && (traceAt.featureId === f.id || traceAt.symbolId === f.symbolId));
+        const row = button('', () => openFeature(f), `unified-feature-row${active ? ' is-active' : ''}`);
+        row.dataset.featureId = f.id;
+        if (active) row.setAttribute('aria-current', 'true');
+        row.title = `${f.qualifiedName} (${f.file}:${f.line})`;
+        row.append(element('span', 'unified-feature-name', f.name));
+        if (f.description) row.append(element('span', 'unified-feature-desc', f.description));
+        row.append(element('span', 'unified-feature-meta', `touches ${f.filesTouched} ${f.filesTouched === 1 ? 'file' : 'files'}`));
+        li.append(row);
+        featuresList.append(li);
+      }
+      if (!q && filtered.length > 12) {
+        featuresMore.hidden = false;
+        featuresMore.textContent = featuresShowAll ? 'Show top 12' : `Show all (${filtered.length})`;
+      } else {
+        featuresMore.hidden = true;
+      }
+    }
+
     const board = element('div', 'unified-board');
     const viewport = element('div', 'unified-viewport');
     const canvas = element('div', 'unified-canvas');
@@ -1272,7 +1405,7 @@
       window.addEventListener('pointermove', move);
       window.addEventListener('pointerup', up);
     });
-    workspace.append(board, panel, resizer);
+    workspace.append(featuresRail, board, panel, resizer);
     const changeRow = element('div', 'unified-legend-row');
     changeRow.append(element('span', 'unified-legend-label', 'Changes'), changeKey);
     // Counts for the boxes and arrows shown right now; refresh() fills them in.
@@ -1938,14 +2071,9 @@
       arrowNote.hidden = true;
 
       crumbs.replaceChildren(
-        button(perspective === 'structural' ? 'Code structure' : 'Repository', () => {
-          traceAt = tracePick = undefined;
-          pendingFit = {};
-          placedKey = layoutKey = undefined;
-          refresh();
-        }, 'unified-crumb'),
+        button(perspective === 'structural' ? 'Code structure' : 'Repository', () => closeTrace(), 'unified-crumb'),
         element('span', 'unified-crumb-divider', '›'),
-        button(`Trace: ${traceAt.name}`, () => {}, 'unified-crumb')
+        button(traceAt.title ? traceAt.title : `Trace: ${traceAt.name}`, () => {}, 'unified-crumb')
       );
       crumbs.lastElementChild.setAttribute('aria-current', 'location');
       caption.textContent = `Calls reachable from ${traceAt.name} (${traceAt.file}:${traceAt.line}) · max depth 8 · lifelines per file.`;
@@ -1996,7 +2124,8 @@
         line.setAttribute('d', edge.path);
         line.classList.add('unified-flow-edge');
         if (edge.back) line.classList.add('is-back');
-        if (tracePick && (edge.from === tracePick || edge.to === tracePick)) line.classList.add('is-active');
+        const stepMatch = Boolean(traceHighlightSymbol && edge.label === traceHighlightSymbol);
+        if (stepMatch || (tracePick && (edge.from === tracePick || edge.to === tracePick))) line.classList.add('is-active');
         line.setAttribute('marker-end', `url(#${edge.back ? 'unified-flow-arrow-back' : 'unified-flow-arrow'})`);
         const label = document.createElementNS(svgNs, 'text');
         label.classList.add('unified-flow-label');
@@ -2031,7 +2160,20 @@
         item.append(copy);
         stage.append(item);
       }
-      flowArea.replaceChildren(stage);
+      const seqHeader = element('div', 'unified-sequence-header');
+      const seqMain = element('div', 'unified-sequence-main');
+      seqMain.append(element('h3', 'unified-sequence-title', traceAt.title || traceAt.name));
+      const entryLink = button(traceAt.name, () => send('unified-open-code', evidencePayload(traceAt.file, traceAt.line || 1, 'head')),
+        'unified-sequence-entry');
+      entryLink.title = `${traceAt.file}:${traceAt.line || 1} (click to open the code)`;
+      seqMain.append(entryLink);
+      const seqRight = element('div', 'unified-sequence-actions');
+      seqRight.append(
+        element('span', 'unified-sequence-stats', `Steps ${level.edges.length} · Files ${level.nodes.length}`),
+        button('Back to map', () => closeTrace(), 'button unified-back-to-map')
+      );
+      seqHeader.append(seqMain, seqRight);
+      flowArea.replaceChildren(seqHeader, stage);
       if (!level.edges.length) {
         flowArea.append(element('p', 'unified-panel-note', `No outgoing calls were recorded from ${traceAt.name}.`));
       }
@@ -3531,9 +3673,12 @@
         const sentFlows = message.flows && typeof message.flows === 'object' && Array.isArray(message.flows.entries) ? message.flows : null;
         flows = model.comparison ? null : sentFlows;
         callGraph = flows ? message.callGraph : null;
+        hasFeaturesPayload = Array.isArray(message.features) && !model.comparison;
+        features = hasFeaturesPayload ? message.features : [];
         if (traceAt && (!callGraph || !callGraph.methods?.some(m => m[0] === traceAt.symbolId))) {
-          traceAt = tracePick = undefined;
+          traceAt = tracePick = traceHighlightSymbol = undefined;
         }
+        renderFeaturesRail();
         flowData = flows ? UnifiedModel.flowSource?.(model, callGraph) : undefined;
         let flowFallback;
         if (flowAt && !canFlow(nodes.get(flowAt.box))) {
