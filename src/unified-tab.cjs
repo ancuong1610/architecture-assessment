@@ -22,7 +22,7 @@ const { buildDataJourneys } = require('./data-journey.cjs');
 const { sourceGraph } = require('./snapshot.cjs');
 const { runNativeEngineInWorker } = require('./engine/worker-run.cjs');
 const { HEALTH_VERSION } = require('./engine/health.cjs');
-const { READINESS_VERSION } = require('./readiness.cjs');
+const { READINESS_VERSION, readiness: computeReadiness } = require('./readiness.cjs');
 
 const ANALYSIS_PATH = '.codeboarding/analysis.json';
 const STATE_PATH = '.architecture-assessment/boxes-state.json';
@@ -106,11 +106,16 @@ function readinessShapeOk(report) {
     plainObject(layer.evidence) && typeof layer.hint === 'string');
 }
 
+// The cached report from the last analysis, else a fresh one: readiness needs no AI and no analysis, so a map
+// analysed before readiness existed still shows it.
 async function loadReadiness(root) {
   try {
     const file = await localFile(root, READINESS_PATH);
     const report = file && await readJson(file, MAX_READINESS_BYTES);
-    return readinessShapeOk(report) ? report : null;
+    if (readinessShapeOk(report)) return report;
+  } catch {}
+  try {
+    return await computeReadiness(root);
   } catch {
     return null;
   }

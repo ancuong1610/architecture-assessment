@@ -1481,7 +1481,7 @@ test('a refresh that starts while the runtime model is being built waits for it'
   assert.ok(fx.messages.some(m => m.type === 'unified'));
 });
 
-test('the working-tree map carries readiness.json and sends null when missing, unreadable, wrong version or symlink', async t => {
+test('the working-tree map carries readiness.json and computes it live when missing, unreadable, wrong version or symlink', async t => {
   const readinessPath = '.architecture-assessment/readiness.json';
   const report = {
     version: 1,
@@ -1496,18 +1496,18 @@ test('the working-tree map carries readiness.json and sends null when missing, u
   const { tab, write, messages, root } = await fixture(t);
   await write(analysisPath, nativeAnalysis);
   await tab.receive({ type: 'unified-ready' });
-  assert.equal(messages.at(-1).readiness, null, 'no file');
+  assert.equal(messages.at(-1).readiness?.version, 1, 'no file'); assert.equal(messages.at(-1).readiness.layers.length, 3, 'no file');
   await write(readinessPath, report);
   await tab.reload();
   assert.deepEqual(messages.at(-1).readiness, report);
   await write(readinessPath, '{ not json');
   await tab.reload();
-  assert.equal(messages.at(-1).readiness, null, 'unreadable');
+  assert.equal(messages.at(-1).readiness?.version, 1, 'unreadable'); assert.equal(messages.at(-1).readiness.layers.length, 3, 'unreadable');
   await write(readinessPath, { ...report, version: 99 });
   await tab.reload();
-  assert.equal(messages.at(-1).readiness, null, 'wrong version');
+  assert.equal(messages.at(-1).readiness?.version, 1, 'wrong version'); assert.equal(messages.at(-1).readiness.layers.length, 3, 'wrong version');
   await fs.rm(path.join(root, readinessPath));
   await fs.symlink(path.join(root, analysisPath), path.join(root, readinessPath));
   await tab.reload();
-  assert.equal(messages.at(-1).readiness, null, 'a symlink is not read');
+  assert.equal(messages.at(-1).readiness?.version, 1, 'a symlink is not read'); assert.equal(messages.at(-1).readiness.layers.length, 3, 'a symlink is not read');
 });
