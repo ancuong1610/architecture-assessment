@@ -1,0 +1,163 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { parseAnalysis } = require('../src/cb-analysis.cjs');
+const {
+  buildStructuralModel,
+  visibleStructuralGraph,
+  extractDocstring,
+  traceCandidates,
+  traceFromSymbol
+} = require('../src/structural-model.cjs');
+
+const samplelibDir = path.join(__dirname, 'fixtures', 'samplelib');
+const samplelibAnalysis = parseAnalysis(
+  fs.readFileSync(path.join(samplelibDir, '.codeboarding', 'analysis.json'), 'utf8')
+);
+const samplelibFlows = JSON.parse(
+  fs.readFileSync(path.join(samplelibDir, '.architecture-assessment', 'flows.json'), 'utf8')
+);
+
+test('buildStructuralModel on SampleLib produces one src container with 10 peer file nodes and call edges', () => {
+  const structural = buildStructuralModel(samplelibAnalysis, samplelibFlows);
+  const folders = structural.nodes.filter(n => n.kind === 'folder');
+  const files = structural.nodes.filter(n => n.kind === 'file');
+
+  assert.equal(folders.length, 1);
+  assert.equal(folders[0].id, 'dir:src');
+  assert.equal(folders[0].name, 'src');
+  assert.equal(folders[0].path, 'src');
+  assert.equal(folders[0].parent, null);
+
+  assert.equal(files.length, 10);
+  for (const file of files) {
+    assert.equal(file.parent, 'dir:src');
+    assert.equal(file.id, 'file:' + file.path);
+    assert.equal(typeof file.fanIn, 'number');
+    assert.equal(typeof file.fanOut, 'number');
+    assert.ok(Array.isArray(file.symbols));
+  }
+
+  // SampleLib has cross-file calls: e.g., src/demohub.py calls src/demo_transport.py, src/diagnostics.py, src/errors.py
+  assert.ok(structural.edges.length > 0, 'has cross-file edges');
+  const hasEdge = (from, to) => structural.edges.some(e => e.from === 'file:' + from && e.to === 'file:' + to && e.count > 0);
+  assert.ok(hasEdge('src/demohub.py', 'src/demo_transport.py'));
+  assert.ok(hasEdge('src/demohub.py', 'src/diagnostics.py'));
+  assert.ok(hasEdge('src/demohub.py', 'src/errors.py'));
+  assert.ok(!structural.edges.some(e => e.from === e.to), 'no self-edges');
+
+  // Fan-in / fan-out match the file edges.
+  const demohub = files.find(f => f.path === 'src/demohub.py');
+  const errors = files.find(f => f.path === 'src/errors.py');
+  assert.ok(demohub.fanOut >= 3);
+  assert.ok(errors.fanIn >= 1);
+  assert.equal(errors.fanOut, 0);
+
+  // Symbols omit MODULE pseudo-symbol and keep classes/functions/methods with line numbers.
+  assert.ok(demohub.symbols.some(s => s.name === 'DemoHub' && s.line === 286));
+  assert.ok(!demohub.symbols.some(s => s.kind === 'MODULE'));
+});
+
+test('buildStructuralModel nests multi-level folders exactly as on disk and merges imports', () => {
+  const analysis = {
+    files: new Map([
+      ['app/api/routes.js', { file: 'app/api/routes.js', methods: ['m1'] }],
+      ['app/core/service.js', { file: 'app/core/service.js', methods: ['m2'] }],
+      ['app/core/repo.js', { file: 'app/core/repo.js', methods: ['m3'] }],
+      ['index.js', { file: 'index.js', methods: ['m4'] }]
+    ]),
+    methods: new Map([
+      ['m1', { id: 'm1', qualifiedName: 'handle', file: 'app/api/routes.js', start: 1, end: 10, type: 'FUNCTION' }],
+      ['m2', { id: 'm2', qualifiedName: 'run', file: 'app/core/service.js', start: 1, end: 10, type: 'FUNCTION' }],
+      ['m3', { id: 'm3', qualifiedName: 'query', file: 'app/core/repo.js', start: 1, end: 10, type: 'FUNCTION' }],
+      ['m4', { id: 'm4', qualifiedName: 'main', file: 'index.js', start: 1, end: 10, type: 'FUNCTION' }]
+    ]),
+    edges: [
+      { id: 'e1', from: { id: 'm1', file: 'app/api/routes.js' }, to: { id: 'm2', file: 'app/core/service.js' }, sites: [{ line: 5 }] },
+      { id: 'e2', from: { id: 'm2', file: 'app/core/service.js' }, to: { id: 'm3', file: 'app/core/repo.js' }, sites: [{ line: 6 }] }
+    ]
+  };
+  const structural = buildStructuralModel(analysis, [], {
+    imports: [
+      { fromFile: 'index.js', toFile: 'app/api/routes.js' },
+      { fromFile: 'app/api/routes.js', toFile: 'app/core/repo.js' }
+    ]
+  });
+
+  const byId = new Map(structural.nodes.map(n => [n.id, n]));
+  assert.equal(byId.get('dir:app').parent, null);
+  assert.equal(byId.get('dir:app/api').parent, 'dir:app');
+  assert.equal(byId.get('dir:app/core').parent, 'dir:app');
+  assert.equal(byId.get('file:app/api/routes.js').parent, 'dir:app/api');
+  assert.equal(byId.get('file:index.js').parent, null);
+
+  // Collapsed top-level view: index.js -> dir:app (1 edge), internal edges inside app are hidden.
+  const collapsed = visibleStructuralGraph(structural, { expanded: new Set() });
+  assert.deepEqual(collapsed.nodes.map(n => n.id).sort(), ['dir:app', 'file:index.js']);
+  assert.deepEqual(collapsed.edges.map(e => [e.from, e.to, e.count]), [['file:index.js', 'dir:app', 1]]);
+
+  // Expanding dir:app shows dir:app/api and dir:app/core; edges from api -> core aggregate to count 2!
+  const mid = visibleStructuralGraph(structural, { expanded: new Set(['dir:app']) });
+  assert.deepEqual(mid.nodes.map(n => n.id).sort(), ['dir:app', 'dir:app/api', 'dir:app/core', 'file:index.js']);
+  const apiToCore = mid.edges.find(e => e.from === 'dir:app/api' && e.to === 'dir:app/core');
+  assert.ok(apiToCore);
+  assert.equal(apiToCore.count, 2);
+
+  // Expanding everything shows all file-level edges directly.
+  const full = visibleStructuralGraph(structural, { expanded: new Set(['dir:app', 'dir:app/api', 'dir:app/core']) });
+  assert.equal(full.edges.length, 4);
+});
+
+test('extractDocstring reads first paragraph from Python and JS/TS files', () => {
+  assert.equal(
+    extractDocstring('a.py', '#!/usr/bin/env python3\n# comment\n"""First line\nsecond line.\n\nSecond paragraph."""\nimport os\n'),
+    'First line second line.'
+  );
+  assert.equal(
+    extractDocstring('b.js', "'use strict';\n/**\n * Builds the graph.\n *\n * More details.\n */\nfunction x() {}\n"),
+    'Builds the graph.'
+  );
+  assert.equal(
+    extractDocstring('c.ts', '// Line one\n// line two\n\nconst x = 1;\n'),
+    'Line one line two'
+  );
+  assert.equal(extractDocstring('d.py', 'import os\nx = 1\n'), '');
+});
+
+test('traceCandidates puts detected entries first and traceFromSymbol builds file-lifeline sequence up to maxDepth', () => {
+  // Build callGraph shape like unified-tab.cjs callGraphOf()
+  const methods = [...samplelibAnalysis.methods.values()].map(({ id, qualifiedName, file, start, end, type }) =>
+    [id, qualifiedName, file, start, end, type]
+  );
+  const seen = new Set(samplelibAnalysis.edges.map(e => e.id));
+  const edges = samplelibAnalysis.edges.map(e => [e.from.id, e.to.id, e.sites[0]?.line ?? 0]);
+  for (const [from, to, line] of samplelibFlows.calls) {
+    const key = JSON.stringify([from, to]);
+    if (samplelibAnalysis.methods.has(from) && samplelibAnalysis.methods.has(to) && !seen.has(key)) {
+      seen.add(key);
+      edges.push([from, to, line]);
+    }
+  }
+  const callGraph = { methods, edges };
+
+  const candidates = traceCandidates(callGraph, samplelibFlows);
+  assert.ok(candidates.length > 20);
+  assert.equal(candidates[0].isEntry, true);
+  assert.equal(candidates[0].name, 'DemoHub');
+  assert.ok(!candidates.some(c => c.kind === 'MODULE'));
+
+  // Trace from DemoHub.connect
+  const connect = candidates.find(c => c.qualifiedName === 'DemoHub.connect');
+  assert.ok(connect, 'DemoHub.connect is a trace candidate');
+  const trace = traceFromSymbol(callGraph, connect.id, { maxDepth: 8 });
+  assert.equal(trace.startedFrom, 'trace');
+  assert.ok(trace.nodes.length >= 2, 'reaches multiple files');
+  assert.equal(trace.nodes[0].file, 'src/demohub.py');
+  assert.equal(trace.nodes[0].kind, 'file');
+  assert.ok(trace.nodes.some(n => n.file === 'src/demo_transport.py'));
+  assert.ok(trace.edges.length >= 2);
+  assert.ok(trace.nodes.every(n => n.depth <= 8));
+});
