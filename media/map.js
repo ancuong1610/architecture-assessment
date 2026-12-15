@@ -570,16 +570,47 @@ function renderProjectTree() {
 
   const box = element('div', 'project-tree')
   const lines = new Map()
-  // A folder without subfolders starts closed, so its first click shows its files.
-  const isOpen = row => state.treeOpen.has(row.path) ? state.treeOpen.get(row.path) : !!row.open && !!row.children?.length
+  // A folder without subfolders starts closed, so its first click opens it to show its file rows.
+  const hasSubfolders = row => (row.children ?? []).some(child => child.kind !== 'file')
+  const isOpen = row => state.treeOpen.has(row.path) ? state.treeOpen.get(row.path) : !!row.open && hasSubfolders(row)
   const sentenceOf = row => tree.sentences?.[row.path]
   function appendRow(parent, row, { go = true } = {}) {
+    if (row.kind === 'file') {
+      const line = element('div', 'tree-row tree-row-file')
+      line.dataset.path = row.path
+      line.dataset.kind = 'file'
+      const name = element('button', 'tree-name tree-file-name')
+      name.type = 'button'
+      name.title = `Open ${row.path}`
+      const icon = element('span', 'tree-icon tree-icon-file')
+      icon.setAttribute('aria-hidden', 'true')
+      name.append(element('span', 'tree-twisty tree-twisty-spacer', ''), icon, element('span', 'tree-label-name tree-file-label', row.name))
+      const sentence = sentenceOf(row)
+      const hasText = Boolean(sentence && sentence.text && sentence.from !== 'none')
+      const mean = element('span', 'tree-mean' + (hasText ? '' : ' tree-none'), hasText ? sentence.text : '—')
+      if (sentence?.from === 'docstring') {
+        mean.setAttribute('title', 'from docstring')
+        mean.append(element('span', 'tree-code tree-docstring', 'from docstring'))
+      } else if (sentence?.sources?.length) {
+        mean.setAttribute('title', sentence.sources.join(' · '))
+      }
+      line.append(name, mean)
+      const openFile = () => openPosition({ file: row.path, line: 1 })
+      line.addEventListener('click', openFile)
+      name.addEventListener('click', event => { event?.stopPropagation?.(); openFile() })
+      lines.set(row.path, name)
+      parent.append(line)
+      return
+    }
     const line = element('div', 'tree-row' + (row.test ? ' tree-row-test' : ''))
     line.dataset.path = row.path
+    line.dataset.kind = 'folder'
     const open = isOpen(row)
     const name = element('button', 'tree-name tree-toggle')
     name.type = 'button'
-    name.append(element('span', 'tree-twisty', open ? '▾' : '▸'))
+    const folderIcon = element('span', 'tree-icon tree-icon-folder')
+    folderIcon.setAttribute('aria-hidden', 'true')
+    name.append(element('span', 'tree-twisty', open ? '▾' : '▸'), folderIcon)
     if (row.boxKind) name.append(element('i', 'tree-dot tree-dot-' + row.boxKind))
     name.append(element('span', 'tree-label-name', row.name))
     if (row.chain) name.append(element('span', 'tree-chain', row.chain))
@@ -604,7 +635,13 @@ function renderProjectTree() {
       const opening = !isOpen(row)
       state.treeOpen.set(row.path, opening)
       // Levels past the first three are written by the AI only when the reader opens their parent.
-      const deeper = opening ? [row, ...(row.children ?? [])].filter(item => item.depth > 2 && sentenceOf(item)?.from !== 'ai').map(item => item.path) : []
+      const needsAi = item => {
+        const s = sentenceOf(item)
+        return !s || !['ai', 'docstring', 'model'].includes(s.from)
+      }
+      const deeper = opening ? [row, ...(row.children ?? [])].filter(item =>
+        (item.kind === 'file' ? item.depth > 3 : item.depth > 2) && needsAi(item)
+      ).map(item => item.path) : []
       if (deeper.length) send('project-tree-explain', { paths: deeper })
       paint()
       lines.get(row.path)?.focus?.()
@@ -615,38 +652,25 @@ function renderProjectTree() {
     name.addEventListener('click', event => { event?.stopPropagation?.(); toggle() })
     lines.set(row.path, name)
     parent.append(line)
-    const appendKids = () => {
-      if (!row.children?.length) return
-      const kids = element('div', 'tree-kids')
-      for (const child of row.children) appendRow(kids, child)
-      parent.append(kids)
-    }
     if (!open) return
-    // Files and sources appear only on rows the user opened, not on rows open by default.
-    if (state.treeOpen.get(row.path) !== true) return appendKids()
-    const direct = Array.isArray(row.direct) ? row.direct : undefined
-    const shown = direct ?? (row.sample || []).slice(0, 3)
-    const total = direct ? row.directCount ?? direct.length : row.files
-    // The sentence's evidence, once per place; it sits on its own line so it does not read as another file.
-    const sources = [...new Map((sentence?.sources || []).map(sourceLocation).filter(Boolean).map(source => [locationLabel(source), source])).values()]
-    if (shown.length || sources.length) {
-      const files = element('div', 'tree-files')
-      for (const file of shown) {
-        if (!direct) { files.append(element('span', 'tree-file', file)); continue }
-        const open = button(file, () => openPosition({ file: `${row.path}/${file}`, line: 1 }), 'tree-file tree-file-open')
-        open.title = `Open ${row.path}/${file}`
-        files.append(open)
-      }
-      if (total > shown.length) files.append(element('span', 'tree-file tree-more', `… ${total - shown.length} more files`))
-      parent.append(files)
+    // The sentence's evidence appears when the user opens the folder, on its own line.
+    if (state.treeOpen.get(row.path) === true) {
+      const sources = [...new Map((sentence?.sources || []).map(sourceLocation).filter(Boolean).map(source => [locationLabel(source), source])).values()]
       if (sources.length) {
-        const basis = element('div', 'tree-files tree-basis')
+        const basis = element('div', 'tree-basis')
         basis.append(element('span', 'tree-basis-label', 'Explanation based on'))
         for (const source of sources) basis.append(locationButton(source))
         parent.append(basis)
       }
     }
-    appendKids()
+    if (!row.children?.length) return
+    const kids = element('div', 'tree-kids')
+    for (const child of row.children) appendRow(kids, child)
+    const fileKids = row.children.filter(child => child.kind === 'file').length
+    if (row.directCount && row.directCount > fileKids) {
+      kids.append(element('div', 'tree-row-more', `… ${row.directCount - fileKids} more files`))
+    }
+    parent.append(kids)
   }
   function paint() {
     box.replaceChildren()

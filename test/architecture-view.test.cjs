@@ -1162,12 +1162,15 @@ test('Git tab: forecast and summary runs have distinct Cancel buttons', async ()
 });
 
 // Project tab: the explained folder tree.
-const treeRow = (path, fields = {}) => ({ path, name: path.split('/').at(-1), chain: null, files: 10, sample: [], children: [],
+const treeRow = (path, fields = {}) => ({ kind: 'folder', path, name: path.split('/').at(-1), chain: null, files: 10, sample: [], children: [],
   test: false, open: true, depth: path.split('/').length - 1, app: false, ...fields });
+const treeFileRow = (path, fields = {}) => ({ kind: 'file', path, name: path.split('/').at(-1), chain: null, children: [],
+  test: false, open: false, depth: path.split('/').length - 1, ...fields });
 const treeFrontend = treeRow('frontend', { files: 166, app: true, boxId: 'box:@runtime/frontend', boxKind: 'app',
-  sample: ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts'], children: [treeRow('frontend/apps', { files: 69, sample: ['x.ts'] })] });
+  sample: ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts'],
+  children: [treeRow('frontend/apps', { files: 69, sample: ['x.ts'] }), treeFileRow('frontend/a.ts')] });
 const treeApi = treeRow('backend', { files: 153, app: true, routes: 59, boxId: 'box:@runtime/api', boxKind: 'service', name: 'backend', chain: 'backend/src/cct' });
-const treeDocs = treeRow('docs', { files: 281, sample: ['README.md'] });
+const treeDocs = treeRow('docs', { files: 281, sample: ['README.md'], children: [treeFileRow('docs/README.md')] });
 const treeTools = treeRow('tools', { files: 12 });
 const treeMessage = (extra = {}) => ({ type: 'project-tree', fingerprint: 'revision', rows: [treeFrontend, treeApi, treeDocs, treeTools],
   rootFiles: { names: ['README.md', 'AGENTS.md'], count: 9 }, quickLinks: ['AGENTS.md', 'README.md'],
@@ -1237,12 +1240,16 @@ test('Project tab redraws badges when the map data arrives after the tree', asyn
   assert.match(treeRowOf(app, 'backend').textContent, /! 2 contradicted/);
 });
 
-test('Project tab: one click on a folder without subfolders shows its files', async () => {
+test('Project tab: one click on a folder without subfolders shows its file rows', async () => {
   const { app, receive } = await treeMount();
   receive(treeMessage());
   assert.equal(classOf(classOf(treeRowOf(app, 'docs'), 'tree-toggle'), 'tree-twisty').textContent, '▸');
+  assert.equal(treeRowOf(app, 'docs/README.md'), undefined);
   treeRowOf(app, 'docs').click();
-  assert.match(classOf(app, 'tree-files').textContent, /README\.md/);
+  const fileRow = treeRowOf(app, 'docs/README.md');
+  assert.ok(fileRow, 'file renders as a tree row');
+  assert.equal(fileRow.dataset.kind, 'file');
+  assert.equal(classOf(app, 'tree-files'), undefined, 'no chip container for files');
 });
 
 test('Project tab shows routes only on the folder that handles them', async () => {
@@ -1260,19 +1267,77 @@ test('Project tab quick links come from the tree, not the shortened root list', 
   assert.deepEqual(links, ['AGENTS.md', 'docs/run/local-development.md', 'README.md']);
 });
 
-test('Project tab rows toggle, and sample files show only on rows the user opened', async () => {
-  const { app, receive } = await treeMount();
-  receive(treeMessage());
+test('Project tab rows toggle and show file rows aligned under their folder with no chips', async () => {
+  const { app, receive, messages } = await treeMount();
+  receive(treeMessage({
+    sentences: {
+      ...treeMessage().sentences,
+      'frontend/a.ts': { text: 'Bootstraps the frontend.', sources: ['docstring:frontend/a.ts'], from: 'docstring' },
+      'docs/README.md': { text: '', sources: [], from: 'none' }
+    }
+  }));
   assert.ok(treeRowOf(app, 'frontend/apps'));
-  assert.equal(classOf(app, 'tree-files'), undefined, 'rows open by default show only child rows');
+  const fileRow = treeRowOf(app, 'frontend/a.ts');
+  assert.ok(fileRow, 'direct file renders as a tree row under its open folder');
+  assert.equal(fileRow.dataset.kind, 'file');
+  assert.ok(classOf(fileRow, 'tree-icon-file'), 'file row has a file icon');
+  assert.equal(classOf(fileRow, 'tree-chip'), undefined, 'no .tree-chip for files');
+  assert.match(classOf(fileRow, 'tree-mean').textContent, /Bootstraps the frontend\./);
+  assert.match(classOf(fileRow, 'tree-mean').textContent, /from docstring/);
+  assert.match(classOf(fileRow, 'tree-mean').attributes.title || '', /from docstring/);
+
+  // Clicking the file name opens the file in the editor
+  classOf(fileRow, 'tree-file-name').click();
+  assert.deepEqual(messages.at(-1), { type: 'open', file: 'frontend/a.ts', line: 1 });
+
+  // Collapsing and expanding toggles children
   treeRowOf(app, 'frontend').click();
   assert.equal(treeRowOf(app, 'frontend/apps'), undefined);
+  assert.equal(treeRowOf(app, 'frontend/a.ts'), undefined);
   treeRowOf(app, 'frontend').click();
   assert.ok(treeRowOf(app, 'frontend/apps'));
-  const files = classOf(app, 'tree-files');
-  assert.match(files.textContent, /a\.ts/);
-  assert.doesNotMatch(files.textContent, /d\.ts/);
-  assert.match(files.textContent, /… 163 more files/);
+  assert.ok(treeRowOf(app, 'frontend/a.ts'));
+
+  // File with no description shows muted em-dash
+  treeRowOf(app, 'docs').click();
+  const docRow = treeRowOf(app, 'docs/README.md');
+  assert.equal(classOf(docRow, 'tree-mean').textContent, '—');
+  assert.match(classOf(docRow, 'tree-mean').className, /tree-none/);
+});
+
+test('Project tab requests deep folder file explanations only on expand and skips docstrings', async () => {
+  const { app, receive, messages } = await treeMount();
+  const deepFolder = treeRow('a/b/c/d', {
+    depth: 3, open: false, files: 2,
+    children: [
+      treeFileRow('a/b/c/d/doc.py', { depth: 4 }),
+      treeFileRow('a/b/c/d/raw.py', { depth: 4 })
+    ]
+  });
+  const root = treeRow('a', {
+    depth: 0, open: true,
+    children: [treeRow('a/b', {
+      depth: 1, open: true,
+      children: [treeRow('a/b/c', { depth: 2, open: true, children: [deepFolder] })]
+    })]
+  });
+  receive(treeMessage({
+    rows: [root],
+    sentences: {
+      a: { text: 'Root.', sources: ['files'], from: 'ai' },
+      'a/b': { text: 'B.', sources: ['files'], from: 'ai' },
+      'a/b/c': { text: 'C.', sources: ['files'], from: 'ai' },
+      'a/b/c/d': { text: 'no description', sources: [], from: 'none' },
+      'a/b/c/d/doc.py': { text: 'Has docstring.', sources: ['docstring:a/b/c/d/doc.py'], from: 'docstring' },
+      'a/b/c/d/raw.py': { text: '', sources: [], from: 'none' }
+    }
+  }));
+  // Open a/b/c/d
+  treeRowOf(app, 'a/b/c/d').click();
+  const explainMsg = messages.find(m => m.type === 'project-tree-explain');
+  assert.ok(explainMsg, 'expanding deep folder sends project-tree-explain');
+  assert.ok(explainMsg.paths.includes('a/b/c/d/raw.py'));
+  assert.ok(!explainMsg.paths.includes('a/b/c/d/doc.py'), 'docstring file is not requested');
 });
 
 test('Project tab rows are keyboard operable through a real toggle button', async () => {

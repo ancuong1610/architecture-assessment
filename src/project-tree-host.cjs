@@ -97,11 +97,11 @@ function createProjectTreeHost({ root, post, snapshot, engine, run, loadModel = 
     }
   }
 
-  // The reader opened a folder below the levels written up front: write its subfolders now.
+  // The reader opened a folder below the levels written up front: write its subfolders and files now.
   async function explainDeeper(paths) {
     const entry = record;
     if (entry?.state !== 'done' || !Array.isArray(paths)) return;
-    const todo = paths.filter(path => typeof path === 'string' && entry.facts?.has(path) && entry.sentences[path]?.from !== 'ai');
+    const todo = paths.filter(path => typeof path === 'string' && entry.facts?.has(path) && !['ai', 'docstring', 'model'].includes(entry.sentences[path]?.from));
     if (!todo.length) return;
     const { engine: name, executable } = await engine();
     if (!executable || record !== entry) return;

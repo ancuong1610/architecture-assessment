@@ -23,7 +23,10 @@
   from the scan, without AI.
 - **Folder tree.** Chains of single folders are shown on one row, such as `backend/src/cct`. Each row says what the
   folder is for, and the links under it show which README or document the sentence is based on.
-- **Files.** Open a folder to list its files, then click a file to open it in the editor.
+- **Files.** Files appear as tree rows under their folder, sorted after subfolders. Each file row shows a one-line
+  description from its own docstring or header comment when present, or written by AI from its name and top-level
+  symbols. Files in the first three levels are preloaded, and deeper folders are explained when you open them. Click a
+  file to open it in the editor.
 - **Rewrite.** Asks the AI to write every sentence again. Folders that are not described yet are written the next
   time you open them.
 

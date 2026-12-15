@@ -6,7 +6,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { annotateTree, boxForFolder, buildFolderTree, listWorkspaceFiles, folderFacts, glanceFacts, treePrompt, validateTreeAnswer, TREE_SCHEMA, explainProjectTree, placeholderSentences, PROJECT_TREE_FILE } = require('../src/project-tree.cjs');
+const { annotateTree, boxForFolder, buildFolderTree, listWorkspaceFiles, folderFacts, glanceFacts, treePrompt, validateTreeAnswer, TREE_SCHEMA, explainProjectTree, placeholderSentences, PROJECT_TREE_FILE, extractFileDocstring, extractTopLevelNames } = require('../src/project-tree.cjs');
 
 const find = (rows, name) => rows.find(row => row.name === name);
 
@@ -16,7 +16,9 @@ test('buildFolderTree collapses single-folder chains', () => {
   assert.deepEqual(rows.map(row => row.name), ['backend']);
   const backend = rows[0];
   assert.equal(backend.chain, null);
-  assert.deepEqual(backend.children.map(row => row.name), ['cct', 'scripts']);
+  assert.deepEqual(backend.children.map(row => row.name), ['cct', 'scripts', 'README.md']);
+  assert.equal(find(backend.children, 'README.md').kind, 'file');
+  assert.equal(find(backend.children, 'README.md').depth, 1);
   const cct = find(backend.children, 'cct');
   assert.equal(cct.path, 'backend/src/cct');
   assert.equal(cct.chain, 'src/cct');
@@ -298,7 +300,8 @@ const stubEngine = () => {
     prompts.push(prompt);
     const sent = JSON.parse(prompt.split('\n').find(line => line.startsWith('{')));
     return {
-      folders: sent.folders.map(folder => ({ folder: folder.path, sentence: `About ${folder.path}.`, sources: [folder.facts[0].id], readmeOutdated: false })),
+      folders: (sent.folders || []).map(folder => ({ folder: folder.path, sentence: `About ${folder.path}.`, sources: [folder.facts[0].id], readmeOutdated: false })),
+      files: (sent.files || []).map(file => ({ file: file.path, sentence: `File ${file.path}.`, sources: [file.facts[0].id] })),
       glance: { conclusion: 'A project.', points: [], sources: sent.glance.map(fact => fact.id).slice(0, 1) }
     };
   };
@@ -462,4 +465,110 @@ test('explainProjectTree drops a cached glance with a foreign source', async () 
   const result = await explain(setup, run);
   assert.equal(prompts.length, 2);
   assert.ok(!result.glance.sources.includes('made-up'));
+});
+
+test('buildFolderTree creates file rows with kind file sorted after folders', () => {
+  const { rows } = buildFolderTree(['src/z.py', 'src/a.py', 'src/sub/deep.py', 'src/alpha/x.py']);
+  const src = rows[0];
+  assert.equal(src.kind, 'folder');
+  assert.deepEqual(src.children.map(r => [r.kind, r.name, r.depth]), [
+    ['folder', 'alpha', 1],
+    ['folder', 'sub', 1],
+    ['file', 'a.py', 1],
+    ['file', 'z.py', 1]
+  ]);
+  const sub = find(src.children, 'sub');
+  assert.deepEqual(sub.children.map(r => [r.kind, r.path, r.depth]), [['file', 'src/sub/deep.py', 2]]);
+});
+
+test('extractFileDocstring extracts first sentence per language and caps at 120 chars', () => {
+  // Python
+  assert.equal(extractFileDocstring('#!/usr/bin/env python3\n# -*- coding: utf-8 -*-\n"""Handles user login. Second sentence."""\nimport os\n', 'auth.py'), 'Handles user login.');
+  assert.equal(extractFileDocstring("'''Single-quoted module doc.'''\nx = 1\n", 'mod.py'), 'Single-quoted module doc.');
+  assert.equal(extractFileDocstring('import os\n"""Not a module docstring."""\n', 'no.py'), undefined);
+
+  // JS / TS / Java / Kotlin / C# / PHP
+  assert.equal(extractFileDocstring("'use strict';\n/**\n * Builds the project tree.\n * More details here.\n * @module tree\n */\nconst x = 1;\n", 'tree.js'), 'Builds the project tree.');
+  assert.equal(extractFileDocstring('/** Renders the user profile. */\nexport function Profile() {}\n', 'Profile.tsx'), 'Renders the user profile.');
+  assert.equal(extractFileDocstring('/**\n * Order service for checkout.\n * @author dev\n */\npublic class OrderService {}\n', 'OrderService.java'), 'Order service for checkout.');
+  assert.equal(extractFileDocstring('/** Token parser for Kotlin DSL. */\nclass Parser {}\n', 'Parser.kt'), 'Token parser for Kotlin DSL.');
+  assert.equal(extractFileDocstring('/** Manages billing invoices. */\npublic class Billing {}\n', 'Billing.cs'), 'Manages billing invoices.');
+  assert.equal(extractFileDocstring('<?php\n/** Handles webhook callbacks. */\nfunction handle() {}\n', 'hook.php'), 'Handles webhook callbacks.');
+
+  // Go / Rust / Swift
+  assert.equal(extractFileDocstring('//go:build linux\n\n// Package auth validates JWT tokens.\n// More info.\npackage auth\n', 'auth.go'), 'Package auth validates JWT tokens.');
+  assert.equal(extractFileDocstring('//! Core graph storage engine.\n//! Internal details.\npub struct Graph {}\n', 'lib.rs'), 'Core graph storage engine.');
+  assert.equal(extractFileDocstring('/// Network client for API requests.\nstruct Client {}\n', 'client.swift'), 'Network client for API requests.');
+
+  // Length limit 120 chars
+  const longDoc = '"""' + 'word '.repeat(40) + '"""\n';
+  const clipped = extractFileDocstring(longDoc, 'long.py');
+  assert.ok([...clipped].length <= 120);
+  assert.ok(clipped.endsWith('…'));
+});
+
+test('extractTopLevelNames reads only top-level names from the first 40 lines', () => {
+  const lines = [
+    'export function startServer() {}',
+    'export class AppRouter {}',
+    'const SECRET_BODY = "never send full code";',
+    ...Array.from({ length: 40 }, (_, i) => `// filler ${i}`),
+    'export function tooDeep() {}'
+  ].join('\n');
+  const names = extractTopLevelNames(lines, 'server.ts');
+  assert.ok(names.includes('startServer'));
+  assert.ok(names.includes('AppRouter'));
+  assert.ok(!names.includes('tooDeep'));
+  assert.ok(!names.some(n => n.includes('never send full code')));
+});
+
+test('treePrompt includes files and validateTreeAnswer accepts file answers', () => {
+  const fileFacts = [{ id: 'file', kind: 'file', text: 'auth.py in src' }, { id: 'symbols', kind: 'symbols', text: 'login, logout' }];
+  const prompt = treePrompt({ folders: [], files: [{ path: 'src/auth.py', facts: fileFacts }], glance: [] });
+  const payload = JSON.parse(prompt.split('\n').find(line => line.startsWith('{')));
+  assert.deepEqual(payload.files.map(f => f.path), ['src/auth.py']);
+  assert.ok(TREE_SCHEMA.required.includes('files'));
+
+  const sent = new Map([['src/auth.py', fileFacts]]);
+  const valid = validateTreeAnswer({
+    folders: [],
+    files: [
+      { file: 'src/auth.py', sentence: 'Handles user login and logout.', sources: ['file', 'symbols'] },
+      { file: 'src/ghost.py', sentence: 'Unknown file.', sources: ['file'] },
+      { file: 'src/auth.py', sentence: 'Duplicate ignored.', sources: ['file'] }
+    ],
+    glance: { conclusion: '', points: [], sources: [] }
+  }, sent, []);
+  assert.equal(valid.sentences.size, 1);
+  assert.equal(valid.sentences.get('src/auth.py').text, 'Handles user login and logout.');
+});
+
+test('explainProjectTree uses docstring without AI and only preloads files up to depth 3', async () => {
+  const setup = await treeSetup({
+    'a/documented.py': '"""Reads config files."""\ndef load(): pass\n',
+    'a/plain.py': 'def run(): pass\n',
+    'a/b/level1.py': 'def l1(): pass\n',
+    'a/b/c/mid.py': 'def mid(): pass\n',
+    'a/b/c/d/deep.py': 'def deep(): pass\n'
+  });
+  const { prompts, run } = stubEngine();
+  const result = await explain(setup, run);
+  const sentFiles = prompts.flatMap(p => JSON.parse(p.split('\n').find(l => l.startsWith('{'))).files || []).map(f => f.path);
+
+  assert.equal(result.sentences['a/documented.py'].from, 'docstring');
+  assert.equal(result.sentences['a/documented.py'].text, 'Reads config files.');
+  assert.ok(!sentFiles.includes('a/documented.py'), 'docstring file is never sent to AI');
+
+  assert.ok(sentFiles.includes('a/plain.py'), 'depth 1 file is preloaded');
+  assert.ok(sentFiles.includes('a/b/c/mid.py'), 'depth 3 file is preloaded');
+  assert.ok(!sentFiles.includes('a/b/c/d/deep.py'), 'depth 4 file is not preloaded');
+  assert.equal(result.sentences['a/b/c/d/deep.py'].from, 'none');
+  assert.equal(result.sentences['a/b/c/d/deep.py'].text, '');
+
+  // On expand (only), deep file is explained and cached
+  const deepResult = await explain(setup, run, { only: ['a/b/c/d', 'a/b/c/d/deep.py'] });
+  assert.equal(deepResult.sentences['a/b/c/d/deep.py'].from, 'ai');
+  const cachedAgain = await explain(setup, run, { only: ['a/b/c/d', 'a/b/c/d/deep.py'] });
+  assert.equal(prompts.length, 2, 'deep file explanation is cached');
+  assert.equal(cachedAgain.sentences['a/b/c/d/deep.py'].from, 'ai');
 });

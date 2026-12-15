@@ -153,3 +153,46 @@ test('project-tree-open accepts a folder whose name starts with two dots', async
   await host.receive({ type: 'project-tree-open', path: '..foo' });
   assert.deepEqual(revealed, [path.join(root, '..foo')]);
 });
+
+test('project-tree-explain describes deep files on expand and skips docstring files', async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'project-tree-host-deep-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.mkdir(path.join(root, 'a/b/c/d'), { recursive: true });
+  await fs.writeFile(path.join(root, 'a/f0.py'), 'def f0(): pass\n');
+  await fs.writeFile(path.join(root, 'a/b/f1.py'), 'def f1(): pass\n');
+  await fs.writeFile(path.join(root, 'a/b/c/f2.py'), 'def f2(): pass\n');
+  await fs.writeFile(path.join(root, 'a/b/c/d/doc.py'), '"""Documented deep file."""\n');
+  await fs.writeFile(path.join(root, 'a/b/c/d/raw.py'), 'def helper(): pass\n');
+  const posts = [];
+  const prompts = [];
+  const snapshot = { fingerprint: 'f1', nodes: [], edges: [], changes: { commit: '1234567' } };
+  const host = createProjectTreeHost({
+    root,
+    post: message => posts.push(message),
+    snapshot: () => snapshot,
+    engine: async () => ({ engine: 'claude', executable: '/bin/engine' }),
+    listFiles: async () => ['a/f0.py', 'a/b/f1.py', 'a/b/c/f2.py', 'a/b/c/d/doc.py', 'a/b/c/d/raw.py'],
+    loadModel: async () => null,
+    run: async (_engine, prompt) => {
+      prompts.push(prompt);
+      const sent = JSON.parse(prompt.split('\n').find(line => line.startsWith('{')));
+      return {
+        folders: (sent.folders || []).map(f => ({ folder: f.path, sentence: `Folder ${f.path}.`, sources: [f.facts[0].id], readmeOutdated: false })),
+        files: (sent.files || []).map(f => ({ file: f.path, sentence: `File ${f.path}.`, sources: [f.facts[0].id] })),
+        glance: { conclusion: 'Test.', points: [], sources: sent.glance.map(g => g.id).slice(0, 1) }
+      };
+    },
+    revealFolder: async () => {}
+  });
+  await host.receive({ type: 'project-tree-request', fingerprint: 'f1' });
+  const initialFiles = prompts.flatMap(p => JSON.parse(p.split('\n').find(l => l.startsWith('{'))).files || []).map(f => f.path);
+  assert.ok(!initialFiles.includes('a/b/c/d/raw.py'), 'deep file not sent initially');
+  assert.ok(!initialFiles.includes('a/b/c/d/doc.py'), 'docstring file not sent initially');
+  assert.equal(posts.at(-1).sentences['a/b/c/d/doc.py'].from, 'docstring');
+
+  await host.receive({ type: 'project-tree-explain', paths: ['a/b/c/d', 'a/b/c/d/doc.py', 'a/b/c/d/raw.py'] });
+  const lastPayload = JSON.parse(prompts.at(-1).split('\n').find(l => l.startsWith('{')));
+  assert.deepEqual((lastPayload.files || []).map(f => f.path), ['a/b/c/d/raw.py']);
+  assert.equal(posts.at(-1).sentences['a/b/c/d/raw.py'].from, 'ai');
+  assert.equal(posts.at(-1).sentences['a/b/c/d/raw.py'].text, 'File a/b/c/d/raw.py.');
+});
