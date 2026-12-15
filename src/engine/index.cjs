@@ -13,6 +13,7 @@ const { nameClusters, cleanBoxName } = require('./names.cjs');
 const { parseAnalysis } = require('../cb-analysis.cjs');
 const { ensureAssessmentIgnored } = require('../repository-hygiene.cjs');
 const { computeHealth, readHealthConfig } = require('./health.cjs');
+const { readiness } = require('../readiness.cjs');
 const { execFile } = require('node:child_process');
 
 const FLOWS_VERSION = 1;
@@ -337,6 +338,7 @@ async function runNativeEngine(root, { signal, onProgress, python, outputDir, na
   };
   const health = computeHealth(facts, clusters, entries, await readHealthConfig(root));
   const healthFile = { ...health, commit: await headCommit(root, signal), generatedAt: new Date().toISOString() };
+  const readinessReport = await readiness(root);
   const state = stateOf(facts, clusters, names, boxNaming);
   await writeAtomic([
     { dir, name: 'analysis.json', text: JSON.stringify(analysis, null, 2) + '\n', validate: true,
@@ -344,6 +346,8 @@ async function runNativeEngine(root, { signal, onProgress, python, outputDir, na
     { dir: flowsDir, name: 'flows.json', text: JSON.stringify(flows, null, 2) + '\n',
       owned: outputDir ? undefined : { root, name: '.architecture-assessment' } },
     { dir: flowsDir, name: 'health.json', text: JSON.stringify(healthFile, null, 2) + '\n',
+      owned: outputDir ? undefined : { root, name: '.architecture-assessment' } },
+    { dir: flowsDir, name: 'readiness.json', text: JSON.stringify(readinessReport, null, 2) + '\n',
       owned: outputDir ? undefined : { root, name: '.architecture-assessment' } },
     { dir: flowsDir, name: STATE_FILE, text: JSON.stringify(state, null, 2) + '\n',
       owned: outputDir ? undefined : { root, name: '.architecture-assessment' } }
@@ -353,7 +357,7 @@ async function runNativeEngine(root, { signal, onProgress, python, outputDir, na
     boxes: [...names.keys()].length, edges: analysis.edges.length, unresolvedCalls: facts.unresolvedCalls
   };
   const update = { rebuilt: placed.rebuilt, reason: placed.reason ?? null, ...placed.changed, kept: kept.size };
-  return { analysis, flows, health: healthFile, stats, warnings, update };
+  return { analysis, flows, health: healthFile, readiness: readinessReport, stats, warnings, update };
 }
 
 module.exports = { runNativeEngine, GENERATOR };

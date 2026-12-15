@@ -338,3 +338,16 @@ test('flows.json lists the calls that stay inside one box, which analysis.json e
   }
   assert.equal(new Set(flows.calls.map(([from, to]) => from + '\n' + to)).size, flows.calls.length, 'one row per pair');
 });
+
+test('runNativeEngine writes readiness.json beside health.json and returns it', async () => {
+  const root = await copyOfPyapp();
+  const { readiness } = await runNativeEngine(root);
+  const dir = path.join(root, '.architecture-assessment');
+  const written = await read(path.join(dir, 'readiness.json'));
+  assert.equal(written.version, 1);
+  assert.equal(written.outcome, readiness.outcome);
+  assert.equal(written.layers.length, 3);
+  const out = await temp();
+  await runNativeEngine(root, { outputDir: out });
+  assert.ok(await fs.stat(path.join(out, 'readiness.json')));
+});

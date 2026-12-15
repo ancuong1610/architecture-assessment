@@ -22,6 +22,7 @@ const { buildDataJourneys } = require('./data-journey.cjs');
 const { sourceGraph } = require('./snapshot.cjs');
 const { runNativeEngineInWorker } = require('./engine/worker-run.cjs');
 const { HEALTH_VERSION } = require('./engine/health.cjs');
+const { READINESS_VERSION } = require('./readiness.cjs');
 
 const ANALYSIS_PATH = '.codeboarding/analysis.json';
 const STATE_PATH = '.architecture-assessment/boxes-state.json';
@@ -65,6 +66,8 @@ async function verifiesWorkspaceImport(root, { analysis, importPath }) {
 
 const HEALTH_PATH = '.architecture-assessment/health.json';
 const MAX_HEALTH_BYTES = 8 * 1024 * 1024;
+const READINESS_PATH = '.architecture-assessment/readiness.json';
+const MAX_READINESS_BYTES = 2 * 1024 * 1024;
 
 const isNativeAnalysis = analysis => typeof analysis?.metadata?.generator === 'string' && analysis.metadata.generator.startsWith('alpha-native@');
 const plainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -87,6 +90,27 @@ async function loadHealth(root) {
     const file = await localFile(root, HEALTH_PATH);
     const report = file && await readJson(file, MAX_HEALTH_BYTES);
     return healthShapeOk(report) ? report : null;
+  } catch {
+    return null;
+  }
+}
+
+const READINESS_STATUSES = new Set(['ok', 'thin', 'missing']);
+const READINESS_OUTCOMES = new Set(['good', 'partial', 'poor']);
+
+function readinessShapeOk(report) {
+  if (!plainObject(report) || report.version !== READINESS_VERSION || !Array.isArray(report.layers) ||
+      !READINESS_OUTCOMES.has(report.outcome) || !Array.isArray(report.readingOrder)) return false;
+  return report.layers.every(layer => plainObject(layer) && typeof layer.id === 'string' &&
+    typeof layer.label === 'string' && READINESS_STATUSES.has(layer.status) &&
+    plainObject(layer.evidence) && typeof layer.hint === 'string');
+}
+
+async function loadReadiness(root) {
+  try {
+    const file = await localFile(root, READINESS_PATH);
+    const report = file && await readJson(file, MAX_READINESS_BYTES);
+    return readinessShapeOk(report) ? report : null;
   } catch {
     return null;
   }
@@ -398,11 +422,13 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     const native = isNativeAnalysis(analysis);
     const health = imported || !native ? null : await loadHealth(root);
     if (disposed || current !== revision) return;
+    const readiness = imported ? null : await loadReadiness(root);
+    if (disposed || current !== revision) return;
     const loaded = imported || !native ? null : await loadFlows(root);
     if (disposed || current !== revision) return;
     const callGraph = loaded ? callGraphOf(analysis, loaded.calls) : null;
     const flows = callGraph ? { entries: loaded.entries, paths: loaded.paths } : null;
-    return publish({ type: 'unified', model, imported: !!imported, health, flows, callGraph, ...documents,
+    return publish({ type: 'unified', model, imported: !!imported, health, readiness, flows, callGraph, ...documents,
       overview: unifiedOverview(model, documents.intent, documents.docStructure), structureSource: provenance(analysis.metadata),
       ...unifiedFingerprints(analysis, stored) }, current, evidence, nextSource);
   }

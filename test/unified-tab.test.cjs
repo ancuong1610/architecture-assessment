@@ -1480,3 +1480,34 @@ test('a refresh that starts while the runtime model is being built waits for it'
   assert.equal(calls, 1);
   assert.ok(fx.messages.some(m => m.type === 'unified'));
 });
+
+test('the working-tree map carries readiness.json and sends null when missing, unreadable, wrong version or symlink', async t => {
+  const readinessPath = '.architecture-assessment/readiness.json';
+  const report = {
+    version: 1,
+    layers: [
+      { id: 'code', label: 'Code + docstrings', status: 'ok', evidence: { sourceFiles: 2, documentedFiles: 2, ratio: 1, examples: [] }, hint: 'h1' },
+      { id: 'docs', label: 'Docs + git', status: 'missing', evidence: { intentDocs: 0, harness: [], commits: 0, examples: [] }, hint: 'h2' },
+      { id: 'tests', label: 'Tests', status: 'thin', evidence: { testFiles: 1, sourceFiles: 10, ratio: 0.1, examples: [] }, hint: 'h3' }
+    ],
+    outcome: 'poor',
+    readingOrder: []
+  };
+  const { tab, write, messages, root } = await fixture(t);
+  await write(analysisPath, nativeAnalysis);
+  await tab.receive({ type: 'unified-ready' });
+  assert.equal(messages.at(-1).readiness, null, 'no file');
+  await write(readinessPath, report);
+  await tab.reload();
+  assert.deepEqual(messages.at(-1).readiness, report);
+  await write(readinessPath, '{ not json');
+  await tab.reload();
+  assert.equal(messages.at(-1).readiness, null, 'unreadable');
+  await write(readinessPath, { ...report, version: 99 });
+  await tab.reload();
+  assert.equal(messages.at(-1).readiness, null, 'wrong version');
+  await fs.rm(path.join(root, readinessPath));
+  await fs.symlink(path.join(root, analysisPath), path.join(root, readinessPath));
+  await tab.reload();
+  assert.equal(messages.at(-1).readiness, null, 'a symlink is not read');
+});
