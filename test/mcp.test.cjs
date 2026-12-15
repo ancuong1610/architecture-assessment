@@ -482,7 +482,7 @@ test('serve exchanges MCP messages with a real client and advertises available t
   const { result: list } = await server.request('tools/list');
   assert.deepEqual(list.tools.map(tool => tool.name), [
     'get_overview', 'get_component', 'get_element', 'get_dependencies', 'get_changes', 'get_intent', 'get_view_state', 'focus_view', 'highlight',
-    'compare_branches', 'post_branch_summary', 'get_forecast', 'get_level_facts', 'post_explanation', 'get_naming_facts', 'post_box_names'
+    'compare_branches', 'post_branch_summary', 'get_forecast', 'get_level_facts', 'post_explanation', 'get_naming_facts', 'post_box_names', 'readiness'
   ]);
   assert.ok(list.tools.every(tool => tool.description && tool.inputSchema.type === 'object'));
 
@@ -978,5 +978,16 @@ test('an agent reads the naming facts by key and posts box names; unusable names
   assert.match(missing.error, /No naming request/);
   const other = await server.call('post_box_names', { key: 'b'.repeat(64), names: [{ id: 'a', name: 'Core' }] }, true);
   assert.equal(other.error, 'Call get_naming_facts first.');
+  await server.close();
+});
+
+test('readiness MCP tool returns the repository readiness report', async t => {
+  const { root } = await unifiedWorkspace(t);
+  const server = client(t, root);
+  const report = await server.call('readiness', {});
+  assert.equal(report.version, 1);
+  assert.ok(['good', 'partial', 'poor'].includes(report.outcome));
+  assert.deepEqual(report.layers.map(l => l.id), ['code', 'docs', 'tests']);
+  assert.ok(Array.isArray(report.readingOrder));
   await server.close();
 });

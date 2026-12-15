@@ -119,3 +119,17 @@ test('cli health never overwrites a CodeBoarding analysis.json and says where th
   run('health', fresh);
   assert.ok(await fs.stat(path.join(fresh, '.architecture-assessment', 'health.json')));
 });
+
+test('cli readiness prints plain text and --json report', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'assessment-cli-readiness-'));
+  await fs.mkdir(path.join(root, 'src'), { recursive: true });
+  await fs.writeFile(path.join(root, 'src', 'app.js'), '/** Main app. */\nexport function run() {}\n');
+  const text = run('readiness', root);
+  assert.match(text, /Readiness: Code ✓ · Docs ✗ · Tests ✗/);
+  assert.match(text, /poor/);
+  const data = JSON.parse(run('readiness', root, '--json'));
+  assert.equal(data.version, 1);
+  assert.equal(data.outcome, 'poor');
+  assert.equal(data.layers.length, 3);
+  assert.throws(() => run('readiness', root, '--bogus'));
+});

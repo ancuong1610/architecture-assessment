@@ -22,6 +22,7 @@ const { localGit } = require('./architecture-history.cjs');
 const { heartbeatFile } = require('./agent-link.cjs');
 const { validateExplanation, readExplainRequest, explainInstructions, EXPLANATION_DIR } = require('./level-explain.cjs');
 const { validateNames, readNamingRequest, writeBoxNames, namingInstructions, NAMING_DIR } = require('./engine/ai-names.cjs');
+const { readiness } = require('./readiness.cjs');
 
 const LIMIT = 200;
 const DETAIL_LIMIT = 12;
@@ -109,7 +110,9 @@ const TOOLS = new Map(Object.entries({
   post_box_names: tool('Publish names for the boxes of get_naming_facts: one {id, name, description} per box, a name of 2-5 words and at most 60 characters, unique among siblings.',
     { key: explanationKey, names: { type: 'array', minItems: 1, maxItems: 200, items: { type: 'object', additionalProperties: false,
       required: ['id', 'name'], properties: { id: string('Box ID from the boxes list.', 200), name: string('Box name, at most 60 characters.', 120),
-        description: string('One sentence about what the box is for.', 400) } } } }, postBoxNames, ['key', 'names'])
+        description: string('One sentence about what the box is for.', 400) } } } }, postBoxNames, ['key', 'names']),
+  readiness: tool('Check repository readiness across Code + docstrings, Docs + git, and Tests, plus the harness-aware document reading order.',
+    {}, getReadiness)
 }));
 
 class ToolError extends Error {
@@ -824,6 +827,10 @@ async function highlight(context, { nodes, note }) {
   const view = await getViewState(context);
   return publishView(context, { level: view.level, perspective: view.perspective, type: view.type,
     nodes, note, title: 'Architecture highlights', action: 'highlight' });
+}
+
+async function getReadiness(context) {
+  return readiness(context.root);
 }
 
 function toolResult(payload, isError = false) {

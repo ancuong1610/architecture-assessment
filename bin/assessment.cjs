@@ -254,6 +254,31 @@ async function runPrReport(directory, options) {
   }
 }
 
+async function runReadiness(directory, options) {
+  const json = options.includes('--json');
+  const unexpected = options.find(option => option !== '--json');
+  if (unexpected) throw new Error('Unexpected readiness option: ' + unexpected);
+  const root = await fs.realpath(path.resolve(directory ?? '.'));
+  if (!(await fs.stat(root)).isDirectory()) throw new Error('Select a repository directory.');
+  const { readiness } = require('../src/readiness.cjs');
+  const report = await readiness(root);
+  if (json) {
+    print(report);
+    return;
+  }
+  const mark = { ok: '\u2713', thin: '~', missing: '\u2717' };
+  const short = { code: 'Code', docs: 'Docs', tests: 'Tests' };
+  const summary = report.layers.map(layer => `${short[layer.id] ?? layer.label} ${mark[layer.status] ?? '?'}`).join(' \u00b7 ');
+  const lines = [`Readiness: ${summary} (${report.outcome})`];
+  for (const layer of report.layers) {
+    lines.push(`- ${layer.label}: ${layer.status} — ${layer.hint}`);
+  }
+  if (report.readingOrder.length) {
+    lines.push('Read first: ' + report.readingOrder.slice(0, 8).map(item => `${item.file} (${item.kind})`).join(', '));
+  }
+  process.stdout.write(lines.join('\n') + '\n');
+}
+
 async function main(args) {
   const [command, ...options] = args;
   if (['turn', 'serve', 'model', 'pr-report'].includes(command)) {
@@ -274,6 +299,7 @@ async function main(args) {
       'architecture-assessment extract <folder> [--engine codex|claude] [--executable path] [--model m] [--docs a.md,b.md | --max-docs n (default 15)] [--per-document|--single-call] [--max-claims n (1..1000, default 400)] [--concurrency n (1..4, default 3)] [--timeout seconds (default 600)] [--output file] [--dry-run]\n' +
       'architecture-assessment structure <folder> [--json] [--full]\n' +
       'architecture-assessment health [folder] [--format markdown|json]\n' +
+      'architecture-assessment readiness [folder] [--json]\n' +
       'architecture-assessment pr-report [folder] --base <ref> [--head <ref>] [--output <file>]\n' +
       'architecture-assessment model <repo> [--engine codex|claude] [--executable path] [--no-llm] [--dry-run]\n' +
       'architecture-assessment review [folder] [--base ref] [--format markdown|json] [--python path]\n' +
@@ -288,6 +314,7 @@ async function main(args) {
   if (command === 'model') return runModel(directory, options);
   if (command === 'structure') return runStructure(directory, options);
   if (command === 'health') return runHealth(directory ?? '.', options);
+  if (command === 'readiness') return runReadiness(directory ?? '.', options);
   if (command === 'pr-report') return runPrReport(directory ?? '.', options);
   if (!['snapshot', 'focus', 'upstream', 'review', 'render', 'intent'].includes(command)) {
     throw new Error('Unknown command. Run architecture-assessment --help.');
