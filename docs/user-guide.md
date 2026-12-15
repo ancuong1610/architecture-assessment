@@ -40,10 +40,12 @@
 Arrows take the colour of the box they leave from, so you can follow a flow by its colour. Click an arrow to see the
 `file:line` that creates it. Use Back, Forward, the breadcrumb, **Fit**, Backspace, Alt+← and Alt+→ to move around.
 
-### Box details
+### Info panel
 
-The panel on the right shows the box's role, its responsibilities, its technology, the tests that cover it, the
-documents that mention it, **Open code**, and **Explain this box**. Drag its edge to make it wider.
+The **Info** panel on the right shows the repository overview when nothing is selected, or the selected box's details.
+In the repository view, the top card shows Health and Readiness at a glance, followed by a short description and folded
+sections you can open when needed. For a selected box, it shows the box's role, responsibilities, connections,
+documents, tests, **Open code**, and **Explain this box**. Drag its left edge to make it wider.
 
 Every card ends with three marks:
 
@@ -53,11 +55,17 @@ Every card ends with three marks:
 | **C** code (square) | The box has analysed files. | Dimmed means outside the running system. |
 | **P** proof (diamond) | At least one test file targets the box. | It does not mean the tests pass. |
 
-### Health
+### Health and Readiness
 
-The score runs from 0 to 100; higher means fewer risks. It counts long functions (over 150 lines), cycles between
-packages, possibly unused code and unused imports. Each finding links to its line and says why it may be wrong. Add
-paths to `.healthignore` to leave them out.
+The compact badge above the map shows the Health ring and three dots for Readiness. Click it to jump to the at-a-glance
+card in the **Info** panel.
+
+- **Health** is a 0 to 100 ring gauge; higher means fewer risks. Open the **Health details** fold to see long functions
+  (over 150 lines), package cycles, possibly unused code and unused imports. Each finding links to its line and says
+  why it may be wrong. Add paths to `.healthignore` to leave them out.
+- **Readiness** is a three-segment bar for **Code**, **Docs** and **Tests**, coloured green (ok), amber (thin) or red
+  (missing). Click a segment to see its evidence and how to improve it. Clicking **Docs** also shows the document
+  reading order.
 
 ### Explain this box
 
