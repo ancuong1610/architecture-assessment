@@ -32,6 +32,21 @@
 
 ## Architecture tab
 
+### What this code does (Features)
+
+The collapsible **What this code does** rail on the left lists the main runtime features discovered from examples,
+tests, entry points and public methods. It shows the top 12 by rank, with a search box and **Show all** when more
+exist.
+
+- **Click a feature** to open its sequence diagram in the canvas. The header shows the feature name, a link to its entry
+  symbol, the step and file counts, and **Back to map**.
+- **Point at code to see its features.** Selecting a file, folder or box shows **Part of these features** at the top of
+  the **Info** panel. Clicking a feature opens its sequence with that file highlighted.
+- **Jump from the editor.** Right-click inside any function (or use the Command Palette) and run **Alpha Architecture:
+  Show features through this function**. The Architecture tab opens the feature that calls that function with the step
+  highlighted, or traces directly from that function if no feature reaches it.
+- When no feature can be found automatically, the rail offers **Trace from a function…**.
+
 ### Levels
 
 | Level | What it shows |
@@ -40,34 +55,36 @@
 | **Inside a box** | Its components, with only the main arrows. **Arrows → All** shows every relation. |
 | **Inside a file** | Its functions, hooks, classes and methods as a sequence: each call is a numbered arrow, in the order it happens. Click a name to open the code. |
 
-Arrows take the colour of the box they leave from, so you can follow a flow by its colour. Click an arrow to see the
+Arrows scale in thickness with call count, and hovering an arrow shows its count and label. Click an arrow to see the
 `file:line` that creates it. Use Back, Forward, the breadcrumb, **Fit**, Backspace, Alt+← and Alt+→ to move around.
 
-### Semantic and Structural views
+### Structure and Meaning views
 
-Use the **Semantic | Structural** toggle in the toolbar to switch perspectives. Your choice is remembered per workspace.
+Use the **Structure / Meaning** switch in the toolbar to change perspectives. Your choice is remembered per workspace,
+and the switch hides while a feature sequence is open.
 
-- **Semantic** groups files into named architecture boxes for a high-level overview.
-- **Structural** shows folders and files exactly as they sit on disk, with no AI text. Files in the same folder appear
-  as peers on the same level, with `in N · out M` dependency counts. Click **+** on a folder to expand it in place;
-  collapsed folders roll up edge counts. Click a file to open it and inspect its docstring, symbols, imports and callers
-  in the **Info** panel.
-- When a repository has no docs, the Architecture tab opens in **Structural** by default and says so in the caption.
+- **Structure** shows folders and files exactly as they sit on disk, with no AI text. Folder headers show the folder
+  name and file count, and file cards show a one-line docstring. Click **+** on a folder to expand it in place; click a
+  file to open it and inspect its features, dependency counts, symbols, imports and callers in the **Info** panel.
+- **Meaning** groups files into named architecture boxes for a high-level overview.
+- When a repository has no docs, the Architecture tab opens in **Structure** by default and says so in the caption.
 
 ### Trace from anywhere
 
 Click **Trace…** in the toolbar to pick any function, method or class from the codebase. Detected entry points appear at
 the top, and you can type to filter by name or file. Picking a symbol draws a sequence diagram of the calls reachable
-from it (up to depth 8), with one lifeline per file. **Trace…** works in both Semantic and Structural views.
+from it (up to depth 8), with one lifeline per file. **Trace…** works in both Structure and Meaning views.
 
 ### Info panel
 
-The **Info** panel on the right shows the repository overview when nothing is selected, or the selected box's details.
-In the repository view, the top card shows Health and Readiness at a glance, followed by a short description and folded
-sections you can open when needed. For a selected box, it shows the box's role, responsibilities, connections,
-documents, tests, **Open code**, and **Explain this box**. Drag its left edge to make it wider.
+The **Info** panel on the right shows the repository overview when nothing is selected, or the selected file's or box's
+details. In the repository view, the top card shows Health and Readiness at a glance, followed by a short description
+and folded sections you can open when needed. For a selected file or box, **Part of these features** appears first,
+followed by its role, connections, documents, tests, **Open code**, and **Explain this box**. Drag its left edge to
+make it wider.
 
-Every card ends with three marks:
+Healthy cards stay clean with no green dots; only boxes scoring under 80 show a small amber (50–79) or red (< 50)
+warning triangle naming the main finding. The **Info** panel also shows three status marks for a selected box:
 
 | Mark | Filled means | Notes |
 |---|---|---|
