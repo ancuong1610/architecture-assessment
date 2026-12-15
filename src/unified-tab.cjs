@@ -24,6 +24,7 @@ const { runNativeEngineInWorker } = require('./engine/worker-run.cjs');
 const { HEALTH_VERSION } = require('./engine/health.cjs');
 const { READINESS_VERSION, readiness: computeReadiness } = require('./readiness.cjs');
 const { buildStructuralModel, extractDocstring } = require('./structural-model.cjs');
+const { discoverFeatures, collectFeatureSources } = require('./features.cjs');
 
 const ANALYSIS_PATH = '.codeboarding/analysis.json';
 const STATE_PATH = '.architecture-assessment/boxes-state.json';
@@ -476,8 +477,11 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     const flows = callGraph ? { entries: loaded.entries, paths: loaded.paths } : null;
     const docstrings = nextSource.workspaceVerified !== false ? await loadDocstrings(nextSource.root ?? root, analysis.files.keys()) : new Map();
     if (disposed || current !== revision) return;
+    const featureSources = nextSource.workspaceVerified !== false ? await collectFeatureSources(nextSource.root ?? root, analysis.files.keys()) : new Map();
+    if (disposed || current !== revision) return;
+    const features = discoverFeatures({ analysis, flows: loaded, callGraph, sources: featureSources });
     const structural = buildStructuralModel(analysis, loaded?.calls ?? [], { docstrings, testFiles: testFilesByTarget(model) });
-    return publish({ type: 'unified', model, structural, imported: !!imported, health, readiness, flows, callGraph, ...documents,
+    return publish({ type: 'unified', model, structural, features, imported: !!imported, health, readiness, flows, callGraph, ...documents,
       overview: unifiedOverview(model, documents.intent, documents.docStructure), structureSource: provenance(analysis.metadata),
       ...unifiedFingerprints(analysis, stored) }, current, evidence, nextSource);
   }

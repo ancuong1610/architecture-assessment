@@ -1536,3 +1536,18 @@ test('the working-tree map includes the structural model with docstrings and per
   await later.ready();
   assert.deepEqual(later.messages[0].viewState, saved);
 });
+
+test('the working-tree map includes discovered runtime features', async t => {
+  const fx = await fixture(t);
+  await fx.write(analysisPath, nativeAnalysis);
+  await fx.write('api/routes.js', '\n\n\n\n/**\n * Handle incoming HTTP requests.\n */\nexport function route() {}\n');
+  await fx.write('example/demo.js', 'import { route } from "../api/routes.js";\nroute();\n');
+  await fx.ready();
+  const msg = fx.messages.at(-1);
+  assert.equal(msg.type, 'unified');
+  assert.ok(Array.isArray(msg.features), 'message should carry features array');
+  const found = msg.features.find(f => f.qualifiedName === 'route');
+  assert.ok(found, 'should include example-used function route');
+  assert.equal(found.name, 'Handle incoming HTTP requests');
+  assert.deepEqual(found.usedInExamples, ['example/demo.js']);
+});
