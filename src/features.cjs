@@ -727,9 +727,55 @@ function discoverFeatures({ analysis, flows, callGraph, root, sources } = {}) {
   return features;
 }
 
+function resolveSymbolAtPosition(analysisOrCallGraph, relFile, line) {
+  const normFile = normalizePath(relFile);
+  const lineNum = Number(line);
+  if (!normFile || !Number.isFinite(lineNum) || lineNum < 1) return null;
+
+  const methods = [];
+  if (analysisOrCallGraph && Array.isArray(analysisOrCallGraph.methods)) {
+    for (const row of analysisOrCallGraph.methods) {
+      if (!Array.isArray(row) || row.length < 6) continue;
+      const [id, qualifiedName, file, start, end, type] = row;
+      if (normalizePath(file) === normFile && String(type).toUpperCase() !== 'MODULE') {
+        methods.push({ id, qualifiedName, file: normFile, line: start | 0, endLine: end | 0, type: String(type).toUpperCase() });
+      }
+    }
+  } else {
+    const { methods: map } = normalizeGraph(analysisOrCallGraph, null, null);
+    for (const m of map.values()) {
+      if (m.file === normFile && m.type !== 'MODULE') {
+        methods.push({ id: m.id, qualifiedName: m.qualifiedName, file: m.file, line: m.start, endLine: m.end, type: m.type });
+      }
+    }
+  }
+
+  const enclosing = methods.filter(m => m.line <= lineNum && lineNum <= Math.max(m.endLine, m.line));
+  if (!enclosing.length) return null;
+  const rankKind = t => (t === 'METHOD' || t === 'FUNCTION') ? 0 : 1;
+  enclosing.sort((a, b) =>
+    rankKind(a.type) - rankKind(b.type) ||
+    (a.endLine - a.line) - (b.endLine - b.line) ||
+    a.line - b.line ||
+    byName(a.qualifiedName, b.qualifiedName)
+  );
+  return enclosing[0];
+}
+
+function findFeaturesForSymbol(features, symbol) {
+  if (!Array.isArray(features) || !symbol) return [];
+  const bySym = symbol.id ? features.filter(f => f.symbolId === symbol.id || (Array.isArray(f.symbols) && f.symbols.includes(symbol.id))) : [];
+  if (bySym.length) return bySym;
+  const normFile = normalizePath(symbol.file);
+  if (!normFile) return [];
+  return features.filter(f => f.file === normFile || (Array.isArray(f.files) && f.files.includes(normFile)));
+}
+
 module.exports = {
   discoverFeatures,
   collectFeatureSources,
+  resolveSymbolAtPosition,
+  findFeaturesForSymbol,
   humaniseSymbolName,
   extractSymbolDocstring,
   isHarnessFile,

@@ -5,7 +5,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { discoverFeatures, humaniseSymbolName, extractSymbolDocstring } = require('../src/features.cjs');
+const {
+  discoverFeatures,
+  humaniseSymbolName,
+  extractSymbolDocstring,
+  resolveSymbolAtPosition,
+  findFeaturesForSymbol
+} = require('../src/features.cjs');
 
 const SAMPLELIB_FIXTURE = path.join(__dirname, 'fixtures', 'samplelib');
 
@@ -224,4 +230,40 @@ test('discoverFeatures ranks example-used methods first, uses docstrings, and ex
   assert.ok(!names.includes('HubInfo'));
   assert.ok(!names.includes('DemoHub._open_ble'));
   assert.ok(!names.includes('parse_sections'));
+});
+
+test('resolveSymbolAtPosition picks the narrowest enclosing function/method and findFeaturesForSymbol matches features', () => {
+  const analysis = {
+    files: {
+      'src/hub.py': {
+        methods: {
+          'src.hub': [1, 50, 'MODULE', '', 'mod_hub'],
+          DemoHub: [10, 45, 'CLASS', '', 'c_hub'],
+          'DemoHub.connect': [12, 22, 'METHOD', '', 'm_connect'],
+          'DemoHub._open': [25, 35, 'METHOD', '', 'm_open'],
+        }
+      }
+    },
+    edges: [['m_connect', 'm_open']]
+  };
+
+  // Inside DemoHub.connect (lines 12..22), prefers the method over the enclosing class and module.
+  const sym = resolveSymbolAtPosition(analysis, 'src/hub.py', 15);
+  assert.ok(sym);
+  assert.equal(sym.id, 'm_connect');
+  assert.equal(sym.qualifiedName, 'DemoHub.connect');
+
+  // Inside DemoHub._open (lines 25..35)
+  const helper = resolveSymbolAtPosition(analysis, 'src/hub.py', 30);
+  assert.equal(helper.id, 'm_open');
+
+  // Outside any function/class (line 2) returns null.
+  assert.equal(resolveSymbolAtPosition(analysis, 'src/hub.py', 2), null);
+
+  // findFeaturesForSymbol returns features whose symbol list contains the target symbol.
+  const feats = [
+    { id: 'feature:m_connect', symbolId: 'm_connect', files: ['src/hub.py'], symbols: ['m_connect', 'm_open'] },
+    { id: 'feature:other', symbolId: 'm_other', files: ['src/other.py'], symbols: ['m_other'] }
+  ];
+  assert.deepEqual(findFeaturesForSymbol(feats, helper).map(f => f.id), ['feature:m_connect']);
 });

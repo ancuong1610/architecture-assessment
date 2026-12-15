@@ -1430,7 +1430,7 @@ function renderAssessment() {
 
 // Every host message the unified map view handles. A type missing here is silently dropped (test-guarded).
 const UNIFIED_MESSAGES = ['unified', 'unified-missing', 'unified-error', 'unified-compare-status', 'unified-explain',
-  'unified-explain-status', 'unified-journeys', 'unified-update-status']
+  'unified-explain-status', 'unified-journeys', 'unified-update-status', 'unified-show-feature']
 
 window.addEventListener('message', ({ data }) => {
   if (typeof data?.type === 'string' && data.type.startsWith('git-')) {
@@ -1439,7 +1439,7 @@ window.addEventListener('message', ({ data }) => {
     unifiedView?.receive(data)
   } else if (UNIFIED_MESSAGES.includes(data?.type)) {
     if (['unified', 'unified-missing', 'unified-error'].includes(data.type)) unifiedImport = !!data.imported
-    if (data.reveal && unifiedView) {
+    if ((data.reveal || data.type === 'unified-show-feature') && unifiedView) {
       state.tab = 'architecture'
       state.query = ''
       showLegacyArchitecture = false

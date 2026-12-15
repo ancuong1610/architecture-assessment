@@ -365,7 +365,7 @@ function shellQuote(value) {
   return "'" + value.replace(/'/g, "'\\''") + "'";
 }
 
-async function openPanel(context, mode, selectedFolder, initialBase, initialComparison) {
+async function openPanel(context, mode, selectedFolder, initialBase, initialComparison, initialFeature) {
   const folder = selectedFolder ?? await workspace();
   if (!folder) return;
   const root = await realpath(folder.uri.fsPath);
@@ -752,6 +752,11 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
           if (current) update('snapshot', current);
           else refresh();
           await unifiedTab?.receive({ type: 'unified-ready', tourSeen: message.unifiedTourSeen === true });
+          if (initialFeature) {
+            const target = initialFeature;
+            initialFeature = undefined;
+            panel.webview.postMessage({ type: 'unified-show-feature', ...target });
+          }
           break;
         case 'unified-ready':
         case 'unified-tour-seen':
@@ -1004,6 +1009,31 @@ function startAgentLink(context) {
     .catch(error => console.error('Alpha Architecture: agent link', error));
 }
 
+async function showFeaturesThroughFunction(context) {
+  const editor = vscode.window.activeTextEditor;
+  if (!editor || editor.document?.uri?.scheme !== 'file') {
+    vscode.window.showInformationMessage('Alpha Architecture: Open a source file and place the cursor inside a function first.');
+    return;
+  }
+  const folder = vscode.workspace.getWorkspaceFolder(editor.document.uri) ?? await workspace();
+  if (!folder) return;
+  const root = await realpath(folder.uri.fsPath);
+  const filePath = await realpath(editor.document.uri.fsPath);
+  const relFile = path.relative(root, filePath).split(path.sep).join('/');
+  if (!relFile || relFile.startsWith('..')) {
+    vscode.window.showInformationMessage('Alpha Architecture: The active file is outside the workspace folder.');
+    return;
+  }
+  const line = (editor.selection?.active?.line ?? 0) + 1;
+  const existing = [...unifiedTabs.values()].find(entry => entry.root === root && entry.isLocal());
+  if (existing) {
+    existing.panel.reveal();
+    existing.panel.webview.postMessage({ type: 'unified-show-feature', file: relFile, line });
+    return;
+  }
+  await openPanel(context, 'map', folder, undefined, undefined, { file: relFile, line });
+}
+
 function activateFull(context) {
   function register(name, mode) {
     return vscode.commands.registerCommand(name, () => openPanel(context, mode).catch(error =>
@@ -1049,6 +1079,8 @@ function activateFull(context) {
     vscode.commands.registerCommand('architectureAssessment.renderCodeBoardingDocs', () => renderDocumentation().catch(error =>
       vscode.window.showErrorMessage('Alpha Architecture: ' + error.message))),
     vscode.commands.registerCommand('architectureAssessment.compareCodeBoardingExports', () => openExportComparison().catch(error =>
+      vscode.window.showErrorMessage('Alpha Architecture: ' + error.message))),
+    vscode.commands.registerCommand('architectureAssessment.showFeaturesThroughFunction', () => showFeaturesThroughFunction(context).catch(error =>
       vscode.window.showErrorMessage('Alpha Architecture: ' + error.message)))
   );
 }

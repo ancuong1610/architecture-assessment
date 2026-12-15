@@ -4049,3 +4049,55 @@ test('Info panel shows "Part of these features" first for selected files and box
   assert.ok(boxPartOf && boxPartOf.querySelector('.unified-feature-link'),
     'Meaning box Info panel also shows Part of these features');
 });
+
+test('unified-show-feature opens the feature containing the cursor function or traces from it if none matches', async t => {
+  const root = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(tmpdir(), 'samplelib-cmd-')));
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true }));
+  await fs.promises.cp(path.join(__dirname, 'fixtures', 'samplelib'), root, { recursive: true });
+  const posted = [];
+  const vscode = {
+    Uri: { file: fsPath => ({ fsPath }), from: uri => uri },
+    RelativePattern: class { constructor(base, pattern) { Object.assign(this, { base, pattern }); } },
+    Position: class { constructor(line, character) { Object.assign(this, { line, character }); } },
+    Range: class { constructor(start, end) { Object.assign(this, { start, end }); } },
+    ViewColumn: { Beside: 2 },
+    workspace: {
+      getConfiguration: () => ({ get: (_name, fallback) => fallback, inspect: () => ({}) }),
+      createFileSystemWatcher: () => ({ onDidCreate() {}, onDidChange() {}, onDidDelete() {}, dispose() {} }),
+      openTextDocument: async () => ({})
+    },
+    window: { showTextDocument: async () => ({}), showWarningMessage: async () => undefined }
+  };
+  const { createUnifiedTab } = require('../src/unified-tab.cjs');
+  const tab = createUnifiedTab({
+    vscode, root, post: message => posted.push(message),
+    isVisible: () => true, isBusy: () => false, onAnalyze: async () => {},
+    runNative: async () => ({})
+  });
+  t.after(() => tab.dispose());
+  await tab.receive({ type: 'unified-ready' });
+  const message = posted.filter(m => m.type === 'unified').at(-1);
+
+  const web = webview({ t, map: true, width: 1100 });
+  web.window.dispatch('message', { data: structuredClone(message) });
+  await web.settled();
+
+  // Case 1: Cursor inside a method reached by a discovered feature opens that feature's sequence with step highlighted.
+  const targetFeature = message.features[0];
+  const reachedFile = targetFeature.files.find(f => f !== targetFeature.file) ?? targetFeature.file;
+  const methodRow = message.callGraph.methods.find(m => m[2] === reachedFile && m[5] !== 'MODULE' && targetFeature.symbols.includes(m[0]));
+  assert.ok(methodRow, 'found a reached method inside the feature');
+  web.window.dispatch('message', { data: { type: 'unified-show-feature', file: reachedFile, line: methodRow[3] } });
+  const flowArea = web.container.querySelector('.unified-flow');
+  assert.equal(flowArea.hidden, false);
+  const pickedNode = flowArea.querySelectorAll('.unified-flow-node').find(el => el.classList.contains('is-picked'));
+  assert.ok(pickedNode && pickedNode.dataset.flowNode === `file:${reachedFile}`, 'highlights the matching file step');
+
+  // Case 2: When no feature contains the function, traces directly from that function.
+  const standalonePayload = { ...structuredClone(message), features: [] };
+  web.window.dispatch('message', { data: standalonePayload });
+  await web.settled();
+  web.window.dispatch('message', { data: { type: 'unified-show-feature', file: methodRow[2], line: methodRow[3] } });
+  assert.equal(flowArea.hidden, false);
+  assert.match(flowArea.querySelector('.unified-sequence-header').textContent, new RegExp(methodRow[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+});

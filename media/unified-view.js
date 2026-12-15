@@ -944,6 +944,7 @@
     const structuralExpanded = new Set();
     let structuralSelected;
     let traceAt, tracePick, traceHighlightSymbol, tracePickerOpen = false;
+    let pendingShowFeature = null;
     // The scoped model with each box level cut to 12 boxes (the rest listed as "N more"); rebuilt when scope or selection changes.
     let drawnModel, drawnFrom, drawnKeep;
     let model, structureSource, scoped, status, compareStatus, activeEdge, hoveredEdge, scope, elk, cy;
@@ -1293,6 +1294,55 @@
       placedKey = layoutKey = undefined;
       renderFeaturesRail();
       refresh();
+    }
+
+    function resolveCallGraphSymbol(relFile, line) {
+      if (!callGraph?.methods?.length || !relFile) return null;
+      const norm = String(relFile).replace(/\\/g, '/').replace(/^\.\//, '');
+      const lineNum = Number(line) || 1;
+      const candidates = [];
+      for (const [id, qualifiedName, file, start, end, type] of callGraph.methods) {
+        if (file !== norm || type === 'MODULE') continue;
+        if (start <= lineNum && lineNum <= Math.max(end, start)) {
+          candidates.push({ id, qualifiedName, file, line: start, endLine: end, type });
+        }
+      }
+      if (!candidates.length) return null;
+      const kindRank = t => (t === 'METHOD' || t === 'FUNCTION') ? 0 : 1;
+      candidates.sort((a, b) => kindRank(a.type) - kindRank(b.type) || (a.endLine - a.line) - (b.endLine - b.line) || a.line - b.line);
+      return candidates[0];
+    }
+
+    function showFeatureAt({ file, line, symbolId } = {}) {
+      if (!file && !symbolId) return;
+      if (!model) {
+        pendingShowFeature = { file, line, symbolId };
+        return;
+      }
+      const normFile = file ? String(file).replace(/\\/g, '/').replace(/^\.\//, '') : undefined;
+      let sym = null;
+      if (symbolId && callGraph?.methods?.length) {
+        const row = callGraph.methods.find(m => m[0] === symbolId);
+        if (row) sym = { id: row[0], qualifiedName: row[1], file: row[2], line: row[3], endLine: row[4], type: row[5] };
+      }
+      if (!sym && normFile) sym = resolveCallGraphSymbol(normFile, line);
+      const matching = sym ?
+        features.filter(f => f.symbolId === sym.id || (Array.isArray(f.symbols) && f.symbols.includes(sym.id))) :
+        (normFile ? features.filter(f => f.file === normFile || (Array.isArray(f.files) && f.files.includes(normFile))) : []);
+      if (matching.length) {
+        openFeature(matching[0], { highlightFile: sym?.file ?? normFile, highlightSymbol: sym?.qualifiedName });
+        return;
+      }
+      if (sym) {
+        traceAt = { symbolId: sym.id, name: sym.qualifiedName, file: sym.file, line: sym.line || 1 };
+        tracePick = `file:${sym.file}`;
+        traceHighlightSymbol = sym.qualifiedName;
+        tracePickerOpen = false;
+        tracePicker.hidden = true;
+        if (flowAt) closeFlow();
+        renderFeaturesRail();
+        refresh();
+      }
     }
 
     function renderFeaturesRail() {
@@ -3582,6 +3632,10 @@
     }
 
     function receive(message) {
+      if (message.type === 'unified-show-feature') {
+        showFeatureAt(message);
+        return;
+      }
       if (message.type === 'unified-tour-seen') {
         tourSeen = true;
         return;
@@ -3754,6 +3808,11 @@
           if (legendOpen === undefined) { legendOpen = tourSeen !== true; legendByDefault = legendOpen; }
         }
         applyLegend();
+        if (pendingShowFeature) {
+          const req = pendingShowFeature;
+          pendingShowFeature = null;
+          showFeatureAt(req);
+        }
       } else if (message.type === 'unified-missing' || message.type === 'unified-error') {
         model = undefined;
         health = null;
