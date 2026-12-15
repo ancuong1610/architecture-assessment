@@ -290,3 +290,29 @@ test('a README that names a file describes the one box below it that holds the f
   assert.equal(result.byBox.b, undefined);
   assert.equal(result.byBox.other, undefined);
 });
+
+test('reads SpecKit constitution and specs and keeps rules/spec files ahead of the 400-file cap', async t => {
+  const { root, mkdir, write, load } = await fixture(t);
+  await mkdir('src/auth');
+  await mkdir('src/billing');
+  await write('.specify/memory/constitution.md', [
+    '| Module | Path | Responsibility |', '| --- | --- | --- |',
+    '| MOD-CONST | `src/auth` | Constitution rule |'
+  ].join('\n'));
+  await write('specs/001-billing/spec.md', [
+    '| Module | Path | Responsibility |', '| --- | --- | --- |',
+    '| MOD-SPEC | `src/billing` | Billing spec |'
+  ].join('\n'));
+  // Add > 400 lower-ranked docs so alphabetical order would drop specs/ and .specify/.
+  for (let i = 0; i < 405; i++) {
+    await write(`docs/a-${String(i).padStart(3, '0')}.md`, '# Filler\n');
+  }
+  // Unrelated dot-folder markdown must not be read.
+  await write('.github/ISSUE_TEMPLATE/README.md', '# Template\n\nShould not be read.');
+  const value = await load(root);
+  const ids = value.catalog.map(row => row.id);
+  assert.ok(ids.includes('MOD-CONST'), 'constitution.md should be read ahead of the 400-file cap');
+  assert.ok(ids.includes('MOD-SPEC'), 'specs/001-billing/spec.md should be read ahead of the 400-file cap');
+  assert.equal(value.readmes.some(r => r.doc.startsWith('.github/')), false);
+  assert.match(value.note, /partial/);
+});

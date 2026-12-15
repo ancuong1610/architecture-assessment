@@ -8,6 +8,7 @@ const { localGit } = require('./architecture-history.cjs');
 const { plainMarkdownLines } = require('./intent.cjs');
 const { hasLine } = require('./cb-compare.cjs');
 const { evidenceOnlyFile } = require('./unified-model.cjs');
+const { HARNESS_DOT_DIRS, walkHarnessDotDir, classifyDoc, docRank } = require('./harness-profiles.cjs');
 
 const MAX_FILES = 400;
 const MAX_BYTES = 2 * 1024 * 1024;
@@ -38,6 +39,10 @@ const STEP_STATUS = {
 };
 
 function docKind(file) {
+  const classified = classifyDoc(file);
+  if (classified) return classified.kind;
+  const top = file.split('/')[0];
+  if (HARNESS_DOT_DIRS.has(top)) return undefined;
   const name = path.posix.basename(file);
   if (file.startsWith('docs/') && /\.puml$/i.test(name)) return 'uml';
   if (/\.md$/i.test(name) && (parent(file) === '.' || file.startsWith('docs/') || name === 'README.md')) {
@@ -72,7 +77,10 @@ async function localInventory(root, select = docKind) {
     for (const entry of names) {
       const file = folder === '.' ? entry.name : folder + '/' + entry.name;
       if (!localPath(file)) continue;
-      if (entry.isDirectory()) children.push(file);
+      if (entry.isDirectory()) {
+        const top = file.split('/')[0];
+        if (!HARNESS_DOT_DIRS.has(top) || walkHarnessDotDir(file)) children.push(file);
+      }
       if (!entry.isFile() || !select(file)) continue;
       try {
         const stat = await fs.lstat(path.join(root, file));
@@ -83,10 +91,15 @@ async function localInventory(root, select = docKind) {
         partial = true;
       }
     }
-    // Scan docs first so a large package tree cannot displace the catalog and diagrams.
-    if (folder === '.' && children.includes('docs')) {
-      children.splice(children.indexOf('docs'), 1);
-      children.unshift('docs');
+    // Scan harness and docs folders first so a large package tree cannot displace rules, specs and diagrams.
+    if (folder === '.') {
+      for (const priorityDir of ['docs', 'specs', '.cursor', '.github', '.kiro', '.specify']) {
+        const index = children.indexOf(priorityDir);
+        if (index >= 0) {
+          children.splice(index, 1);
+          children.unshift(priorityDir);
+        }
+      }
     }
     for (const child of children) {
       if (entries > MAX_ENTRIES) break;
@@ -361,7 +374,7 @@ async function parseInventory(root, inventory, candidates, commit) {
       if (docKind(doc) === 'uml') diagrams.push({ doc, text });
       else {
         const lines = markdownLines(text);
-        if (doc.startsWith('docs/') || parent(doc) === '.') addRecords(catalog, catalogRows(doc, lines, resolve));
+        if (doc.startsWith('docs/') || parent(doc) === '.' || classifyDoc(doc)) addRecords(catalog, catalogRows(doc, lines, resolve));
         if (docKind(doc) === 'readme') {
           const readme = readmeParagraph(doc, lines);
           if (readme) readmes.push(readme);
@@ -386,8 +399,7 @@ function createDocStructureLoader() {
     const root = await fs.realpath(directory);
     if (commit && commitCache?.root === root && commitCache.commit === commit) return commitCache.structure;
     const inventory = await (commit ? gitInventory(root, commit) : localInventory(root));
-    const priority = file => file.startsWith('docs/') || parent(file) === '.' ? 0 : 1;
-    const candidates = [...inventory.files].sort(([a], [b]) => priority(a) - priority(b) || (a < b ? -1 : Number(a > b)));
+    const candidates = [...inventory.files].sort(([a], [b]) => docRank(a) - docRank(b) || (a < b ? -1 : Number(a > b)));
     if (commit) {
       const structure = await parseInventory(root, inventory, candidates, commit);
       commitCache = { root, commit, structure };
@@ -654,4 +666,4 @@ function attachDocStructure(unified, structure, analysis, siteKinds) {
 }
 
 module.exports = { createDocStructureLoader, attachDocStructure, commonFolder, localInventory, gitInventory,
-  readmeParagraph, readmeNames, markdownLines, OVERVIEW_READMES };
+  docKind, TEST_FOLDER, readmeParagraph, readmeNames, markdownLines, OVERVIEW_READMES };
