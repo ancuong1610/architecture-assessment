@@ -33,7 +33,10 @@ const HINTS = Object.freeze({
 
 const byName = (a, b) => (a < b ? -1 : Number(a > b));
 
+const GENERATED_FOLDER = /^(?:dist|build|out|vendor|coverage|target|third_party)$/i;
+
 function isSourceFile(file) {
+  if (file.split('/').slice(0, -1).some(part => GENERATED_FOLDER.test(part))) return false;
   return SOURCE_EXT.has(path.posix.extname(file).toLowerCase());
 }
 

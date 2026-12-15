@@ -150,3 +150,10 @@ test('tests layer recognises test folders and test filename conventions', async 
   assert.equal(tests.evidence.sourceFiles, 10);
   assert.equal(tests.status, 'ok');
 });
+
+test('generated folders are not counted as source', () => {
+  const { isSourceFile } = require('../src/readiness.cjs');
+  assert.equal(isSourceFile('dist/app.js'), false);
+  assert.equal(isSourceFile('pkg/vendor/lib.go'), false);
+  assert.equal(isSourceFile('src/app.js'), true);
+});
