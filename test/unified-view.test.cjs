@@ -265,7 +265,10 @@ function inspector(overrides) {
   const filename = require.resolve('../media/unified-view.js');
   const module = { exports: {} };
   vm.runInNewContext(fs.readFileSync(filename, 'utf8'), {
-    module, document: { createElement: tag => new InspectorElement(tag) }
+    module, document: {
+      createElement: tag => new InspectorElement(tag),
+      createElementNS: (_ns, tag) => new InspectorElement(tag)
+    }
   }, { filename });
   const panel = new InspectorElement('aside');
   const node = { id: 'cb:api', title: 'API', files: ['src/api.js'] };
@@ -580,8 +583,8 @@ test('overview cites its README and previews the first 20 entries in each unatta
   intent: { totals: { holds: 24 }, unlinkedCount: 24, unlinked: claims, byBox: {} },
   docStructure: { byBox: {}, withoutCode: modules, matchedCount: 0, stepCounts: {} },
   openDocStructure: (...args) => opened.push(args), openCode: (...args) => opened.push(args) });
-  assert.deepEqual(panel.find('section').slice(0, 3).map(section => section.children[0].textContent),
-    ['Running system summary', 'Documented modules', 'Proof summary']);
+  const topFolds = panel.children.filter(el => el.tag === 'details').map(el => el.children[0].textContent);
+  assert.deepEqual(topFolds.slice(0, 3), ['Running system · 0', 'Documents · 24', 'Proof · 32']);
   assert.match(panel.text, /8 test files attached · 24 not.*24 · No owner.*No test reports were found/);
   const notAttached = panel.querySelectorAll('.unified-panel-fold').find(item => /^Not attached/.test(item.children[0].textContent));
   assert.equal(notAttached.children[0].textContent, 'Not attached · 72');
@@ -1609,14 +1612,13 @@ test('explain this level never runs on its own, asks via the caption button and 
   view.receive(explainResult(JSON.stringify([null, null, []]), { dropped: 2 }));
   const panel = container.find('aside')[0];
   const titles = panel.find('section').map(section => section.children[0].textContent);
-  assert.equal(titles[0], 'Running system summary');
-  assert.equal(titles[1], 'AI summary · claude · from 2 facts');
-  const summary = panel.find('section')[1];
+  assert.equal(titles[0], 'AI summary · claude · from 2 facts');
+  const summary = panel.find('section')[0];
   assert.match(summary.text, /The app is the entry point\..*Not established by these facts.*Nothing shows it works\./);
   assert.match(summary.text, /2 unsupported statements were removed\./);
   view.receive(explainResult(JSON.stringify([null, null, []]), { via: 'agent', engine: 'Claude Code',
     eli5: [{ text: 'One app is where people start.', refs: ['f1'], ai: true }] }));
-  const agentSummary = container.find('aside')[0].find('section')[1];
+  const agentSummary = container.find('aside')[0].find('section')[0];
   assert.equal(agentSummary.children[0].textContent, 'AI summary · Claude Code · from 2 facts');
   const short = agentSummary.querySelector('.unified-explain-eli5');
   assert.match(short.text, /^\s*One app is where people start\./);
@@ -1815,11 +1817,11 @@ test('the repository overview is a few lines with its details folded and stays s
     assert.ok(panel.text.includes(line), line);
   }
   const folds = panel.querySelectorAll('.unified-panel-fold').map(item => item.children[0].textContent);
-  for (const title of ['Largest components · 8', 'Coverage details', 'Step status · 1', 'Not attached · 5', 'Test file details · 1']) {
+  for (const title of ['Running system · 2', 'Documents · 13', 'Proof · 60', 'Not attached · 5',
+    'Largest components · 8', 'File coverage · 157/590', 'Coverage details', 'Step status · 1', 'Test file details · 1']) {
     assert.ok(folds.includes(title), title);
   }
-  // 140 words for the sections plus the 8 of an empty Connections passport.
-  assert.ok(wordCount(panel) <= 148, `${wordCount(panel)} words`);
+  assert.ok(panel.querySelectorAll('.unified-panel-fold').every(item => !item.open), 'all repository folds start collapsed');
   assert.ok(panel.text.includes('Component 0'), 'folded content is still there');
 });
 
@@ -1880,8 +1882,11 @@ test('an opened scope with nothing selected shows its level, counts and a breadc
   crumbs[1].dispatch('click');
   assert.deepEqual(opened, [undefined, 'App']);
   assert.deepEqual(selected, []);
-  // Level 0 keeps the repository overview.
-  assert.match(render({ scope: undefined }).text, /Repository overview/);
+  // Level 0 shows the Info panel for Repository (no "Repository overview" heading).
+  const rootPanel = render({ scope: undefined });
+  assert.equal(rootPanel.querySelector('.unified-info-title').textContent, 'Info');
+  assert.equal(rootPanel.querySelector('.unified-info-subject').textContent, 'Repository');
+  assert.doesNotMatch(rootPanel.text, /Repository overview/);
 });
 
 test('opening a box as root places the whole map at readable zoom from the top-left margin, not on an arbitrary box', async t => {
@@ -2096,7 +2101,8 @@ test('the legend is a toggle that starts collapsed once the tour was seen and re
   const body = seen.container.querySelector('.unified-legend-body');
   assert.equal(body.hidden, true);
   assert.ok(seen.container.querySelector('.unified-caption'), 'the level caption stays outside the legend');
-  assert.equal(seen.container.querySelector('.unified-caption').parentElement, seen.container.querySelector('.unified-context'));
+  assert.equal(seen.container.querySelector('.unified-caption').parentElement.parentElement, seen.container.querySelector('.unified-context'));
+  assert.ok(!body.contains(seen.container.querySelector('.unified-caption')));
   assert.ok(body.querySelector('.unified-edge-key') && body.querySelector('.unified-mark-key'));
   // The comparison line (sides, safe mode) is not folded away with the colour keys.
   assert.ok(!body.querySelector('.unified-compare-legend'));
@@ -2212,7 +2218,7 @@ test('unanalysed files, the coverage note, document mentions and alternative cal
 
   assert.doesNotMatch(inspector({ model: { nodes: [], coverage: { total_files: 3 } } }).text, /ignored/);
   const overview = inspector({ model: { nodes: [], coverage: { total_files: 3 }, coverageNote: { text: '2 files are docs and were ignored.', counts: { docs: 2 } } } });
-  assert.match(overview.find('section').find(item => item.children[0].textContent === 'File coverage').text, /2 files are docs and were ignored\./);
+  assert.match(overview.querySelectorAll('.unified-panel-fold').find(item => /^File coverage/.test(item.children[0].textContent)).text, /2 files are docs and were ignored\./);
 
   const other = { id: 'cb:y', title: 'Y', files: [] };
   const edge = { id: 'e', kind: 'calls', from: 'cb:x', to: 'cb:y', number: 1, siteCount: 2, sites: [
@@ -2252,7 +2258,8 @@ test('an Ask answer focuses the unified map on its boxes and shows a dismissible
   const panel = container.find('aside')[0];
   const answer = panel.querySelector('.unified-answer');
   assert.ok(answer, 'the answer section exists');
-  assert.equal(panel.children[0], answer, 'the answer is the first section');
+  assert.equal(panel.find('section')[0], answer, 'the answer is the first section');
+  assert.equal(panel.children[1], answer, 'the answer sits directly under the Info header');
   assert.match(answer.text, /AI answer · Claude/);
   assert.match(answer.text, /Grounded in the facts of this map/);
   assert.deepEqual(answer.find('strong').map(node => node.text.trim()), ['Staff app']);
@@ -3214,21 +3221,34 @@ test('health dots follow the score bands and carry the score as their title', as
   assert.equal(dot('cb:none'), undefined, 'a box the report does not know gets no dot');
 });
 
-test('the level line follows the copy, omits zero parts and says no issues when all are zero', async t => {
+test('the caption badge shows health ring and score without text issue counts, and details live in the Info panel fold', async t => {
   const web = webview({ t });
   const model = modelFor([box('cb:a')]);
-  const line = () => web.container.querySelector('.unified-health-line');
+  const badge = () => web.container.querySelector('.unified-glance-badge');
   web.view.receive({ type: 'unified', model, health: healthReport({}, { score: 72,
     counts: { long: 3, cycles: 1, unused: 12, imports: 0 } }) });
   await web.settled();
-  assert.equal(line().hidden, false);
-  assert.equal(line().textContent, 'Health 72/100 (worth a look) · 3 functions over 150 lines · 1 import loop between packages · 12 functions nothing seems to call');
+  assert.equal(web.container.querySelector('.unified-health-line'), undefined, 'old text health line is gone');
+  assert.equal(web.container.querySelector('.unified-readiness-line'), undefined, 'old readiness text strip is gone');
+  assert.equal(badge().hidden, false);
+  assert.ok(badge().querySelector('.unified-health-ring').classList.contains('unified-health-warn'));
+  assert.equal(badge().querySelector('.unified-glance-badge-score').textContent, '72');
+  assert.equal(badge().title, 'Health 72/100 \u2014 click for details');
+  // Details and counts live only inside the collapsed Health details fold in the Info panel.
+  const panel = web.container.find('aside')[0];
+  const card = panel.querySelector('.unified-glance-card');
+  assert.doesNotMatch(card.text, /functions over 150 lines/);
+  const fold = panel.querySelectorAll('.unified-panel-fold').find(el => /^Health details/.test(el.children[0].textContent));
+  assert.ok(fold && !fold.open);
+  assert.match(fold.text, /3 functions over 150 lines/);
   web.view.receive({ type: 'unified', model, health: healthReport({}, { score: 100, counts: zeroCounts }) });
   await web.settled();
-  assert.equal(line().textContent, 'Health 100/100 (good) · no risk signs found');
+  assert.ok(badge().querySelector('.unified-health-ring').classList.contains('unified-health-good'));
+  assert.equal(badge().querySelector('.unified-glance-badge-score').textContent, '100');
+  assert.equal(badge().title, 'Health 100/100 \u2014 click for details');
 });
 
-test('inside a box the level line shows that box and the Health toggle hides dots and line and is remembered', async t => {
+test('the Health toggle hides box dots and caption health badge and is remembered', async t => {
   const remembered = [];
   const web = webview({ t, rememberHealth: on => remembered.push(on) });
   const model = modelFor([box('cb:frame', ['cb:kid']), box('cb:kid', [], 'cb:frame')]);
@@ -3237,7 +3257,8 @@ test('inside a box the level line shows that box and the Health toggle hides dot
   await web.settled();
   const toggle = byText(web.container, 'Health');
   assert.equal(toggle.getAttribute('aria-pressed'), 'true');
-  assert.equal(web.container.querySelector('.unified-health-line').textContent, 'Health 90/100 (good) · no risk signs found');
+  assert.equal(web.container.querySelector('.unified-glance-badge').hidden, false);
+  assert.equal(web.container.querySelector('.unified-glance-badge-score').textContent, '90');
   currentCard(web.container, 'cb:frame').querySelector('.unified-expand').dispatch('click');
   await web.settled();
   assert.ok(currentCard(web.container, 'cb:kid').querySelector('.unified-health-dot'));
@@ -3245,7 +3266,7 @@ test('inside a box the level line shows that box and the Health toggle hides dot
   await web.settled();
   assert.equal(toggle.getAttribute('aria-pressed'), 'false');
   assert.equal(currentCard(web.container, 'cb:kid').querySelector('.unified-health-dot'), undefined);
-  assert.equal(web.container.querySelector('.unified-health-line').hidden, true);
+  assert.equal(web.container.querySelector('.unified-glance-badge').hidden, true);
   assert.deepEqual(remembered, [false]);
   toggle.dispatch('click');
   await web.settled();
@@ -3258,7 +3279,7 @@ test('inside a box the level line shows that box and the Health toggle hides dot
   assert.equal(byText(off.container, 'Health').getAttribute('aria-pressed'), 'false');
 });
 
-test('a box with no analysed files gets a grey "not analysed" dot, and the level line names the skipped files', async t => {
+test('a box with no analysed files gets a grey "not analysed" dot, and skipped files live in Health details', async t => {
   const web = webview({ t });
   const model = modelFor([box('cb:js'), box('cb:py')]);
   web.view.receive({ type: 'unified', model, health: healthReport({
@@ -3270,30 +3291,34 @@ test('a box with no analysed files gets a grey "not analysed" dot, and the level
   assert.ok(dot.classList.contains('unified-health-none'));
   assert.match(dot.title, /^Health: not analysed\n/);
   assert.ok(!dot.classList.contains('unified-health-good'));
-  assert.equal(web.container.querySelector('.unified-health-line').textContent,
-    'Health 98/100 (good) · 1 function nothing seems to call · 68 files not analysed (Python interpreter not found)');
+  const panel = web.container.find('aside')[0];
+  const fold = panel.querySelectorAll('.unified-panel-fold').find(el => /^Health details/.test(el.children[0].textContent));
+  assert.match(fold.text, /68 files not analysed \(Python interpreter not found\)/);
   web.view.receive({ type: 'unified', model, health: healthReport({ py: { score: null, counts: zeroCounts } }, { score: null,
     counts: zeroCounts, skipped: ['py/a.py'], skippedReasons: { 'not analysed: Python interpreter not found': 1 } }) });
   await web.settled();
-  assert.equal(web.container.querySelector('.unified-health-line').textContent,
-    'Health not available · 1 file not analysed (Python interpreter not found)');
+  const badge = web.container.querySelector('.unified-glance-badge');
+  assert.ok(badge.querySelector('.unified-health-ring').classList.contains('unified-health-none'));
+  assert.equal(badge.title, 'Health not available \u2014 click for details');
+  assert.match(panel.querySelectorAll('.unified-panel-fold').find(el => /^Health details/.test(el.children[0].textContent)).text,
+    /1 file not analysed \(Python interpreter not found\)/);
   assert.deepEqual(web.errors, []);
 });
 
-test('without a health report there are no dots, no line and no toggle, and nothing throws', async t => {
+test('without a health report or readiness there are no dots, no badge and no toggle, and nothing throws', async t => {
   const web = webview({ t });
   web.view.receive({ type: 'unified', model: modelFor([box('cb:a')]), health: null });
   await web.settled();
   assert.equal(currentCard(web.container, 'cb:a').querySelector('.unified-health-dot'), undefined);
-  assert.equal(web.container.querySelector('.unified-health-line').hidden, true);
+  assert.equal(web.container.querySelector('.unified-glance-badge').hidden, true);
   assert.equal(byText(web.container, 'Health')?.hidden ?? true, true);
   assert.deepEqual(web.errors, []);
   web.view.receive({ type: 'unified', model: modelFor([box('cb:a')]) });
   await web.settled();
-  assert.equal(web.container.querySelector('.unified-health-line').hidden, true);
+  assert.equal(web.container.querySelector('.unified-glance-badge').hidden, true);
 });
 
-test('the inspector lists a box findings grouped by check and opens file:line', () => {
+test('the Info panel shows a small ring next to a box title under 100 and folds findings into Health details', () => {
   const opened = [];
   const finding = (check, line, text, file = 'src/api.js') => ({ check, severity: 'warn', file, line, text });
   const health = healthReport({ api: { score: 55, counts: { long: 1, cycles: 1, unused: 1, imports: 1 } } }, { files: {
@@ -3301,40 +3326,50 @@ test('the inspector lists a box findings grouped by check and opens file:line', 
       finding('H3', 40, 'helper — possibly unused (no static caller found; dynamic calls are not seen)')] },
     'src/other.js': { score: 90, findings: [finding('H2', 2, 'a imports b imports a', 'src/other.js')] } } });
   const panel = inspector({ selected: 'cb:api', health, openCode: (file, line, side) => opened.push([file, line, side]) });
-  const headings = panel.querySelectorAll('.unified-doc-heading').map(item => item.textContent);
+  assert.equal(panel.querySelector('.unified-info-title').textContent, 'Info');
+  assert.equal(panel.querySelector('.unified-info-subject').textContent, 'API');
+  const ring = panel.querySelector('.unified-box-title-row').querySelector('.unified-health-ring');
+  assert.ok(ring);
+  assert.equal(ring.getAttribute('width'), '32');
+  assert.ok(ring.classList.contains('unified-health-warn'));
+  assert.equal(ring.textContent, '55');
+  const fold = panel.querySelectorAll('.unified-panel-fold').find(el => /^Health details/.test(el.children[0].textContent));
+  assert.ok(fold && !fold.open, 'box findings live in a collapsed Health details fold');
+  const headings = fold.querySelectorAll('.unified-doc-heading').map(item => item.textContent);
   assert.deepEqual(headings.filter(text => ['Long functions', 'Package cycles', 'Possibly unused', 'Unused imports'].includes(text)),
     ['Long functions', 'Possibly unused', 'Unused imports'], 'only this box files, in the fixed order');
-  assert.ok(panel.querySelectorAll('.unified-panel-heading').some(item => item.textContent === 'Health'));
-  assert.match(panel.text, /Health 55/);
-  assert.match(panel.text, /handle is 180 lines/);
+  assert.match(fold.text, /Health 55/);
+  assert.match(fold.text, /handle is 180 lines/);
   byText(panel, 'src/api.js:10').dispatch('click');
   assert.deepEqual(opened, [['src/api.js', 10, 'head']]);
+  const perfect = inspector({ selected: 'cb:api', health: healthReport({ api: { score: 100, counts: zeroCounts } }) });
+  assert.equal(perfect.querySelector('.unified-box-title-row'), undefined, 'score 100 box gets no ring');
   const none = inspector({ selected: 'cb:api', health: null });
-  assert.ok(!none.querySelectorAll('.unified-panel-heading').some(item => item.textContent === 'Health'));
+  assert.equal(none.querySelectorAll('.unified-panel-fold').find(el => /^Health details/.test(el.children[0].textContent)), undefined);
 });
 
 const reportWith = (score, findings, extra = {}) => ({ version: 1, score, counts: zeroCounts, boxes: {},
   files: { 'src/api.js': { score, findings } }, ...extra });
 const found = (check, line, text, symbol) => ({ check, severity: 'warn', file: 'src/api.js', line, text, ...(symbol && { symbol }) });
 
-test('compare shows base → head score and sign', async t => {
+test('compare shows base → head score and sign in the caption badge', async t => {
   const web = webview({ t });
   const model = { ...modelFor([box('cb:a')]), comparison: { base: 'main', head: 'feature' } };
-  const line = () => web.container.querySelector('.unified-health-line');
+  const badge = () => web.container.querySelector('.unified-glance-badge');
   const send = (base, head) => web.view.receive({ type: 'unified', model, comparisonId: 1, comparisonKind: 'git', health: { base, head } });
   send(reportWith(82, []), reportWith(76, []));
   await web.settled();
-  assert.equal(line().hidden, false);
-  assert.equal(line().textContent, 'Health 82 → 76 (\u22126)');
+  assert.equal(badge().hidden, false);
+  assert.equal(badge().title, 'Health 82 \u2192 76 (\u22126) \u2014 click for details');
   send(reportWith(70, []), reportWith(75, []));
   await web.settled();
-  assert.equal(line().textContent, 'Health 70 → 75 (+5)');
+  assert.equal(badge().title, 'Health 70 \u2192 75 (+5) \u2014 click for details');
   send(reportWith(70, []), reportWith(70, []));
   await web.settled();
-  assert.equal(line().textContent, 'Health 70 → 70 (no change)');
+  assert.equal(badge().title, 'Health 70 \u2192 70 (no change) \u2014 click for details');
   send(null, reportWith(70, []));
   await web.settled();
-  assert.equal(line().hidden, true, 'no delta when a side has no report');
+  assert.equal(badge().hidden, true, 'no delta when a side has no report');
 });
 
 test('new findings are only those absent on base', () => {
@@ -3408,7 +3443,7 @@ test('leaf + opens the file flow, file + opens the symbol flow, breadcrumb goes 
   byLabel(web.container, 'Open the symbols of core.py').dispatch('click');
   assert.deepEqual(crumbTexts(web.container), ['Repository', 'App', 'Service', 'core.py']);
   assert.deepEqual(flowNodes(web.container).filter(([, step]) => step).map(([title]) => title).sort(), ['Engine', 'helper']);
-  assert.equal(web.container.querySelector('.unified-health-line').textContent, 'Health 60/100 (worth a look) · 1 function over 150 lines');
+  assert.equal(web.container.querySelector('.unified-glance-badge').title, 'Health 60/100 \u2014 click for details');
   const engine = web.container.querySelector('.unified-flow').querySelectorAll('.unified-flow-node')
     .find(node => node.querySelector('.unified-flow-title').textContent === 'Engine');
   engine.querySelector('.unified-flow-title').dispatch('click');
@@ -3500,9 +3535,10 @@ test('names with markup stay text in the box view and the flow drawing; a flow l
   for (const name of ['Zoom in', 'Zoom out', 'Fit']) assert.equal(byLabel(web.container, name).disabled, false, name);
 });
 
-test('readiness strip renders three marks, toggles its detail panel, and shows the docs caveat in the caption', async t => {
+test('at-a-glance card renders health ring, three readiness segments with layer toggles, caption badge, and docs caveat', async t => {
   const web = webview({ t });
   const model = modelFor([box('cb:a')]);
+  const health = healthReport({}, { score: 98, counts: { long: 1, cycles: 0, unused: 0, imports: 0 } });
   const readiness = {
     version: 1,
     layers: [
@@ -3511,36 +3547,107 @@ test('readiness strip renders three marks, toggles its detail panel, and shows t
       { id: 'tests', label: 'Tests', status: 'thin', evidence: { testFiles: 1, sourceFiles: 10, ratio: 0.1, examples: ['test/a.test.js'] }, hint: 'Add tests; the map uses them as proof that a box does what its docs claim.' }
     ],
     outcome: 'poor',
-    readingOrder: [{ file: '.specify/memory/constitution.md', kind: 'rules', harness: 'speckit' }]
+    readingOrder: [
+      { file: '.specify/memory/constitution.md', kind: 'rules', harness: 'speckit' },
+      { file: 'specs/001/spec.md', kind: 'spec', harness: 'speckit' },
+      { file: 'specs/001/plan.md', kind: 'plan', harness: 'speckit' },
+      { file: 'README.md', kind: 'readme', harness: null }
+    ]
   };
-  web.view.receive({ type: 'unified', model, readiness });
+  web.view.receive({ type: 'unified', model, health, readiness });
   await web.settled();
 
-  const strip = web.container.querySelector('.unified-readiness-line');
-  assert.ok(strip);
-  assert.equal(strip.hidden, false);
-  assert.match(strip.textContent, /Readiness: Code ✓ · Docs ✗ · Tests ~/);
-  assert.match(strip.textContent, /poor/);
+  // Caption badge replaces both the old health line and the old readiness strip.
+  assert.equal(web.container.querySelector('.unified-health-line'), undefined);
+  assert.equal(web.container.querySelector('.unified-readiness-line'), undefined);
+  assert.equal(web.container.querySelector('.unified-readiness-panel'), undefined);
+  const badge = web.container.querySelector('.unified-glance-badge');
+  assert.ok(badge && !badge.hidden);
+  assert.equal(badge.title, 'Health 98/100 \u00b7 Readiness: Code \u2713 Docs \u2717 Tests ~ \u2014 click for details');
+  assert.equal(badge.querySelector('.unified-health-ring').getAttribute('width'), '16');
+  const dots = badge.querySelectorAll('.unified-readiness-dot');
+  assert.equal(dots.length, 3);
+  assert.ok(dots[0].classList.contains('unified-readiness-ok'));
+  assert.ok(dots[1].classList.contains('unified-readiness-missing'));
+  assert.ok(dots[2].classList.contains('unified-readiness-thin'));
 
+  // Clicking the badge focuses the at-a-glance card without changing selection.
+  const panel = web.container.find('aside')[0];
+  const card = panel.querySelector('.unified-glance-card');
+  assert.ok(card);
+  const beforeSelections = web.selections.length;
+  badge.dispatch('click');
+  assert.equal(card.focused, true);
+  assert.equal(web.selections.length, beforeSelections);
+
+  // Health ring in the at-a-glance card: 56px, band class, score in centre, Health label, no issue counts.
+  const ring = card.querySelector('.unified-health-ring');
+  assert.equal(ring.getAttribute('width'), '56');
+  assert.ok(ring.classList.contains('unified-health-good'));
+  assert.equal(ring.textContent, '98');
+  assert.match(card.querySelector('.unified-glance-health').text, /Health/);
+  assert.doesNotMatch(card.text, /function over 150 lines/);
+
+  // Readiness bar: three segments with status classes and outcome word.
+  const segments = card.querySelectorAll('.unified-readiness-segment');
+  assert.equal(segments.length, 3);
+  assert.ok(segments[0].classList.contains('unified-readiness-ok'));
+  assert.ok(segments[1].classList.contains('unified-readiness-missing'));
+  assert.ok(segments[2].classList.contains('unified-readiness-thin'));
+  assert.equal(card.querySelector('.unified-readiness-outcome').textContent, 'poor');
+
+  // Detail starts hidden; clicking a segment toggles only that layer's detail.
+  const detail = card.querySelector('.unified-readiness-detail');
+  assert.equal(detail.hidden, true);
+  segments[0].dispatch('click');
+  assert.equal(detail.hidden, false);
+  assert.match(detail.textContent, /3\/4 source files documented/);
+  assert.doesNotMatch(detail.textContent, /Add docstrings/, 'ok layer shows no hint');
+  assert.doesNotMatch(detail.textContent, /Read first/, 'reading order only in Docs detail');
+
+  // Clicking Docs switches to Docs detail with evidence, hint, and reading order.
+  segments[1].dispatch('click');
+  assert.equal(detail.hidden, false);
+  assert.match(detail.textContent, /not a git repository/);
+  assert.match(detail.textContent, /SpecKit/);
+  assert.match(detail.textContent, /Read first: \.specify\/memory\/constitution\.md, specs\/001\/spec\.md, specs\/001\/plan\.md \(\+1 more\)/);
+
+  // Clicking Docs again collapses the detail.
+  segments[1].dispatch('click');
+  assert.equal(detail.hidden, true);
+
+  // Docs caveat stays in the level caption.
   const caption = web.container.querySelector('.unified-caption');
   assert.equal(caption.textContent, 'No docs found — box names and descriptions are guessed from code.');
-
-  const detail = web.container.querySelector('.unified-readiness-panel');
-  assert.ok(detail);
-  assert.equal(detail.hidden, true);
-  strip.dispatch('click');
-  assert.equal(detail.hidden, false);
-  assert.match(detail.textContent, /Code \+ docstrings/);
-  assert.match(detail.textContent, /not a git repository/);
-  assert.match(detail.textContent, /constitution\.md/);
-
-  // Thin docs shows the thin caveat.
   const thin = {
     ...readiness,
     layers: readiness.layers.map(l => l.id === 'docs' ? { ...l, status: 'thin', evidence: { intentDocs: 1, harness: [], commits: 4, examples: ['README.md'] } } : l),
     outcome: 'partial'
   };
-  web.view.receive({ type: 'unified', model, readiness: thin });
+  web.view.receive({ type: 'unified', model, health, readiness: thin });
   await web.settled();
   assert.equal(caption.textContent, 'Few docs found — some names are guessed from code.');
+});
+
+test('repository description clamps to 3 lines with a More/Less toggle and New on head is folded', () => {
+  const longDesc = 'This repository coordinates architecture analysis, documentation verification, and change tracking across multiple languages and services with deterministic static facts and optional summaries.';
+  const base = reportWith(80, []);
+  const head = reportWith(70, [found('H1', 10, 'new long', 'build')]);
+  const panel = inspector({
+    model: { nodes: [], description: longDesc, comparison: { base: 'main', head: 'feature' } },
+    compareHealth: { base, head }
+  });
+  const text = panel.querySelector('.unified-desc-text');
+  const toggle = panel.querySelector('.unified-desc-toggle');
+  assert.ok(text.classList.contains('is-clamped'));
+  assert.equal(toggle.textContent, 'More');
+  toggle.dispatch('click');
+  assert.ok(!text.classList.contains('is-clamped'));
+  assert.equal(toggle.textContent, 'Less');
+  toggle.dispatch('click');
+  assert.ok(text.classList.contains('is-clamped'));
+  assert.equal(toggle.textContent, 'More');
+  const freshFold = panel.querySelectorAll('.unified-panel-fold').find(el => /^New on feature/.test(el.children[0].textContent));
+  assert.ok(freshFold && !freshFold.open);
+  assert.equal(freshFold.children[0].textContent, 'New on feature · 1');
 });

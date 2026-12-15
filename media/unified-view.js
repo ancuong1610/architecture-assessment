@@ -682,12 +682,42 @@
       ...(parts.length || skipped ? [...parts, skipped].filter(Boolean) : ['no risk signs found'])].join(' · ');
   }
   const HEALTH_WORD = { good: 'good', warn: 'worth a look', bad: 'risky' };
-  // The level line as a coloured score pill followed by plain issue tags; the text stays the same as healthLine.
-  function paintHealth(el, text, score) {
-    const [head, ...items] = text ? text.split(' \u00b7 ') : [];
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  function svgEl(tag, className, attrs = {}) {
+    const el = document.createElementNS ? document.createElementNS(SVG_NS, tag) : document.createElement(tag);
+    if (className) for (const cls of className.split(' ')) if (cls) el.classList.add(cls);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+    return el;
+  }
+  function healthRing(score, size, { showNumber = true } = {}) {
     const band = Number.isFinite(score) ? healthBand(score) : 'none';
-    el.replaceChildren(...(head ? [element('span', `unified-health-score unified-health-${band}`, head)] : []),
-      ...items.flatMap(item => [element('span', 'unified-health-sep', ' \u00b7 '), element('span', 'unified-health-item', item)]));
+    const clamped = Number.isFinite(score) ? Math.max(0, Math.min(100, score)) : 0;
+    const stroke = size <= 20 ? 3 : size <= 36 ? 4 : 5;
+    const r = (size - stroke) / 2;
+    const cx = size / 2;
+    const cy = size / 2;
+    const circ = +(2 * Math.PI * r).toFixed(2);
+    const offset = +(circ * (1 - clamped / 100)).toFixed(2);
+    const svg = svgEl('svg', `unified-health-ring unified-health-${band}`, {
+      width: size, height: size, viewBox: `0 0 ${size} ${size}`, 'aria-hidden': 'true'
+    });
+    svg.append(
+      svgEl('circle', 'unified-health-ring-track', { cx, cy, r, 'stroke-width': stroke }),
+      svgEl('circle', 'unified-health-ring-arc', {
+        cx, cy, r, 'stroke-width': stroke,
+        'stroke-dasharray': circ,
+        'stroke-dashoffset': Number.isFinite(score) ? offset : circ,
+        transform: `rotate(-90 ${cx} ${cy})`
+      })
+    );
+    if (showNumber) {
+      const value = svgEl('text', 'unified-health-ring-value', {
+        x: cx, y: cy, 'text-anchor': 'middle', 'dominant-baseline': 'central'
+      });
+      value.textContent = Number.isFinite(score) ? String(score) : '\u2013';
+      svg.append(value);
+    }
+    return svg;
   }
   // What the score means, shown on hover wherever a score appears.
   const HEALTH_HELP = 'Health is a 0–100 score from the code itself: 100 means no risk signs were found. ' +
@@ -719,47 +749,111 @@
     return '';
   }
 
-  function paintReadiness(strip, panel, report, open) {
-    if (!report) {
-      strip.hidden = true;
-      panel.hidden = true;
-      strip.replaceChildren();
-      panel.replaceChildren();
+  function paintGlanceBadge(badge, { levelHealth, delta, readiness }) {
+    const showHealth = Boolean(delta || hasScore(levelHealth));
+    const showReadiness = Boolean(readiness && Array.isArray(readiness.layers) && readiness.layers.length);
+    if (!showHealth && !showReadiness) {
+      badge.hidden = true;
+      badge.replaceChildren();
+      badge.title = '';
       return;
     }
-    strip.hidden = false;
-    strip.setAttribute('aria-expanded', String(!!open));
-    const band = READINESS_BAND[report.outcome] ?? 'none';
-    const items = [element('span', `unified-health-score unified-health-${band}`, 'Readiness:')];
-    (report.layers ?? []).forEach((layer, index) => {
-      items.push(element('span', 'unified-health-sep', index === 0 ? ' ' : ' \u00b7 '));
-      const label = `${READINESS_SHORT[layer.id] ?? layer.label} ${READINESS_MARK[layer.status] ?? '?'}`;
-      items.push(element('span', `unified-readiness-layer unified-readiness-${layer.status}`, label));
-    });
-    items.push(element('span', 'unified-health-sep', ' \u00b7 '));
-    items.push(element('span', `unified-readiness-outcome unified-readiness-${band}`, String(report.outcome ?? '')));
-    strip.replaceChildren(...items);
-    strip.title = 'Click to see repository readiness details and document reading order';
-    panel.hidden = !open;
-    if (!open) {
-      panel.replaceChildren();
+    badge.hidden = false;
+    const items = [];
+    const titleParts = [];
+    if (showHealth) {
+      const score = delta ? delta.head : levelHealth.score;
+      items.push(healthRing(score, 16, { showNumber: false }));
+      const text = delta ? `${delta.base}\u2192${delta.head}` : (Number.isFinite(score) ? String(score) : '\u2013');
+      items.push(element('span', 'unified-glance-badge-score', text));
+      titleParts.push(delta ? compareLine(delta) : (Number.isFinite(score) ? `Health ${score}/100` : 'Health not available'));
+    }
+    if (showReadiness) {
+      const dots = element('span', 'unified-glance-badge-dots');
+      const marks = [];
+      for (const layer of readiness.layers) {
+        const dot = element('span', `unified-readiness-dot unified-readiness-${layer.status}`);
+        dot.setAttribute('aria-hidden', 'true');
+        dots.append(dot);
+        marks.push(`${READINESS_SHORT[layer.id] ?? layer.label} ${READINESS_MARK[layer.status] ?? '?'}`);
+      }
+      items.push(dots);
+      titleParts.push(`Readiness: ${marks.join(' ')}`);
+    }
+    badge.replaceChildren(...items);
+    badge.title = `${titleParts.join(' \u00b7 ')} \u2014 click for details`;
+    badge.setAttribute('aria-label', badge.title);
+  }
+
+  function renderReadinessDetail(detail, layer, readingOrder) {
+    if (!layer) {
+      detail.hidden = true;
+      detail.replaceChildren();
       return;
     }
-    const rows = (report.layers ?? []).map(layer => {
-      const row = element('div', 'unified-readiness-row');
-      row.append(
-        element('strong', `unified-readiness-${layer.status}`, `${layer.label} ${READINESS_MARK[layer.status] ?? '?'}`),
-        element('span', 'unified-readiness-evidence', readinessEvidenceText(layer)),
-        ...(layer.status === 'ok' ? [] : [element('p', 'unified-readiness-hint', layer.hint ?? '')])
-      );
-      return row;
-    });
-    if (Array.isArray(report.readingOrder) && report.readingOrder.length) {
-      const preview = report.readingOrder.slice(0, 6).map(item => `${item.file} (${item.kind})`).join(', ');
-      const extra = report.readingOrder.length > 6 ? ` (+${report.readingOrder.length - 6} more)` : '';
+    detail.hidden = false;
+    const rows = [element('p', 'unified-readiness-evidence', readinessEvidenceText(layer))];
+    if (layer.status !== 'ok' && layer.hint) rows.push(element('p', 'unified-readiness-hint', layer.hint));
+    if (layer.id === 'docs' && Array.isArray(readingOrder) && readingOrder.length) {
+      const preview = readingOrder.slice(0, 3).map(item => item.file).join(', ');
+      const extra = readingOrder.length > 3 ? ` (+${readingOrder.length - 3} more)` : '';
       rows.push(element('p', 'unified-readiness-order', `Read first: ${preview}${extra}`));
     }
-    panel.replaceChildren(...rows);
+    detail.replaceChildren(...rows);
+  }
+
+  function renderGlanceCard(parent, { health, delta, readiness }) {
+    const showHealth = Boolean(delta || hasScore(health));
+    const showReadiness = Boolean(readiness && Array.isArray(readiness.layers) && readiness.layers.length);
+    if (!showHealth && !showReadiness) return;
+    const card = element('div', 'unified-glance-card');
+    card.setAttribute('tabindex', '-1');
+    const row = element('div', 'unified-glance-row');
+    card.append(row);
+    if (showHealth) {
+      const slot = element('div', 'unified-glance-health');
+      slot.title = delta ? `${compareLine(delta)}\n${HEALTH_HELP}` : HEALTH_HELP;
+      slot.append(healthRing(delta ? delta.head : health.score, 56));
+      slot.append(element('span', 'unified-glance-label', delta ? `${delta.base} \u2192 ${delta.head}` : 'Health'));
+      row.append(slot);
+    }
+    if (showReadiness) {
+      const slot = element('div', 'unified-glance-readiness');
+      const head = element('div', 'unified-glance-readiness-head');
+      head.append(element('span', 'unified-glance-label', 'Readiness'));
+      const band = READINESS_BAND[readiness.outcome] ?? 'none';
+      head.append(element('span', `unified-readiness-outcome unified-readiness-${band}`, String(readiness.outcome ?? '')));
+      slot.append(head);
+      const bar = element('div', 'unified-readiness-bar');
+      const detail = element('div', 'unified-readiness-detail');
+      detail.hidden = true;
+      let openId = null;
+      const buttons = [];
+      for (const layer of readiness.layers) {
+        const seg = element('button', `unified-readiness-segment unified-readiness-${layer.status}`);
+        seg.type = 'button';
+        seg.setAttribute('aria-expanded', 'false');
+        seg.append(
+          element('span', 'unified-readiness-bar-fill'),
+          element('span', 'unified-readiness-seg-label', `${READINESS_SHORT[layer.id] ?? layer.label} ${READINESS_MARK[layer.status] ?? '?'}`)
+        );
+        seg.addEventListener('click', () => {
+          openId = openId === layer.id ? null : layer.id;
+          for (const [id, btn] of buttons) {
+            const active = id === openId;
+            btn.setAttribute('aria-expanded', String(active));
+            btn.classList.toggle('is-active', active);
+          }
+          renderReadinessDetail(detail, openId ? layer : null, readiness.readingOrder);
+        });
+        buttons.push([layer.id, seg]);
+        bar.append(seg);
+      }
+      slot.append(bar);
+      row.append(slot);
+      card.append(detail);
+    }
+    parent.append(card);
   }
 
   // Health of a Git comparison: both sides must have a report, otherwise there is nothing to compare.
@@ -840,7 +934,6 @@
     let health = null;
     let compareHealth = null;
     let readiness = null;
-    let readinessOpen = false;
     // File and symbol levels below a leaf box: the engine's entry points, the analysis call graph, the open level and its pick.
     let flows = null, callGraph = null, flowData, flowAt, flowPick;
     // The scoped model with each box level cut to 12 boxes (the rest listed as "N more"); rebuilt when scope or selection changes.
@@ -939,23 +1032,15 @@
     }
     const contextActions = element('div', 'unified-context-actions');
     contextActions.append(legendToggle, explainBar);
-    const readinessStrip = element('button', 'unified-readiness-line');
-    readinessStrip.type = 'button';
-    readinessStrip.hidden = true;
-    readinessStrip.setAttribute('aria-controls', 'unified-readiness-panel');
-    const readinessPanel = element('div', 'unified-readiness-panel');
-    readinessPanel.id = 'unified-readiness-panel';
-    readinessPanel.hidden = true;
-    readinessStrip.addEventListener('click', () => {
-      readinessOpen = !readinessOpen;
-      paintReadiness(readinessStrip, readinessPanel, readiness, readinessOpen);
-    });
-    const healthSummary = element('p', 'unified-health-line');
-    healthSummary.hidden = true;
+    const captionRow = element('div', 'unified-caption-row');
+    const glanceBadge = element('button', 'unified-glance-badge');
+    glanceBadge.type = 'button';
+    glanceBadge.hidden = true;
+    captionRow.append(caption, glanceBadge);
     // Says when a busy level shows only its strongest arrows.
     const arrowNote = element('p', 'unified-arrow-note');
     arrowNote.hidden = true;
-    context.append(caption, readinessStrip, readinessPanel, healthSummary, arrowNote, contextActions, legendBody);
+    context.append(captionRow, arrowNote, contextActions, legendBody);
     const controls = element('div', 'unified-tools');
     const compareGroup = element('div', 'unified-tool-group');
     const viewGroup = element('div', 'unified-tool-group unified-view-controls');
@@ -1019,7 +1104,14 @@
     const state = element('p', 'unified-state');
     state.setAttribute('role', 'status');
     const panel = element('aside', 'unified-panel');
-    panel.setAttribute('aria-label', 'Map inspector');
+    panel.setAttribute('aria-label', 'Info panel');
+    glanceBadge.addEventListener('click', () => {
+      panel.hidden = false;
+      panel.classList.remove('is-collapsed');
+      const target = panel.querySelector('.unified-glance-card') ?? panel;
+      target.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
+      target.focus?.();
+    });
     const help = element('div', 'unified-help');
     help.hidden = true;
     help.append(element('h3', '', 'Map controls'));
@@ -1540,10 +1632,7 @@
       healthToggle.hidden = !health;
       healthToggle.setAttribute('aria-pressed', String(!!healthOn));
       const levelHealth = health && healthOn ? (flowAt.file ? flowFileHealth(flowAt.file) : healthBox(health, box.id)) : undefined;
-      paintReadiness(readinessStrip, readinessPanel, readiness, readinessOpen);
-      healthSummary.hidden = !hasScore(levelHealth);
-      paintHealth(healthSummary, healthSummary.hidden ? '' : healthLine(levelHealth.score, levelHealth.counts), levelHealth?.score);
-      healthSummary.title = HEALTH_HELP;
+      paintGlanceBadge(glanceBadge, { levelHealth, delta: undefined, readiness });
 
       const pick = id => { flowPick = id; drawFlow(true); };
       const stage = element('div', 'unified-flow-stage');
@@ -2325,11 +2414,7 @@
       healthToggle.setAttribute('aria-pressed', String(!!healthOn));
       const levelHealth = health && healthOn ? (scope ? healthBox(health, scope) : health) : undefined;
       const delta = model.comparison && compareScores(compareHealth);
-      paintReadiness(readinessStrip, readinessPanel, readiness, readinessOpen);
-      healthSummary.hidden = !(delta || hasScore(levelHealth));
-      paintHealth(healthSummary, healthSummary.hidden ? '' : delta ? compareLine(delta) :
-        healthLine(levelHealth.score, levelHealth.counts, scope ? undefined : levelHealth), delta ? delta.head : levelHealth?.score);
-      healthSummary.title = HEALTH_HELP;
+      paintGlanceBadge(glanceBadge, { levelHealth, delta, readiness });
       const shownKinds = legendCounts(graph);
       viewCounts.boxes.textContent = shownKinds.boxes || 'None';
       viewCounts.arrows.textContent = shownKinds.arrows || 'None';
@@ -2348,7 +2433,7 @@
           scope, openScope, roleNames: roleLabels(),
           journeys: journeyReply(), journey: activeJourney, openJourney, closeJourney,
           edgeSelection: activeEdge, select, selectEdge, docStructure, docStructureNote,
-          runtimeBuild, overview, health, compareHealth, moreBoxes: drawnModel.more ?? [],
+          runtimeBuild, overview, health, compareHealth, readiness, moreBoxes: drawnModel.more ?? [],
           openCode: (file, line, side) => send('unified-open-code', evidencePayload(file, line, side, currentComparisonId)),
           openDocStructure: (file, line) => send('unified-open-doc-structure',
             { file, line, docStructureRevision: currentDocStructureRevision }),
@@ -2632,7 +2717,6 @@
         compareHealth = sent && model.comparison ? sent : null;
         const sentReadiness = message.readiness && typeof message.readiness === 'object' && Array.isArray(message.readiness.layers) ? message.readiness : null;
         readiness = sentReadiness && !model.comparison ? sentReadiness : null;
-        if (!readiness) readinessOpen = false;
         structureSource = typeof message.structureSource === 'string' ? message.structureSource : undefined;
         overview = message.overview ?? model.overview;
         ({ intent, intentError, intentNote, comparisonId, comparisonKind, imported } = message);
@@ -2704,7 +2788,6 @@
         model = undefined;
         health = null;
         readiness = null;
-        readinessOpen = false;
         flows = callGraph = null;
         flowData = flowAt = flowPick = undefined;
         compareHealth = null;
@@ -3006,7 +3089,7 @@
   function renderUnifiedInspector(panel, { model, intent, intentError, intentNote, nodes, graph, selected, edgeSelection, select,
     selectEdge, openCode, openDocument, extractClaims, runtimeBuild, docStructure, docStructureNote, openDocStructure,
     overview = model.overview, explain, scope, openScope, answer, dismissAnswer, contradiction, closeContradiction, roleNames = new Map(),
-    journeys, journey, openJourney, closeJourney, health, compareHealth, moreBoxes = [] }) {
+    journeys, journey, openJourney, closeJourney, health, compareHealth, readiness, moreBoxes = [] }) {
     panel.replaceChildren();
     const add = (parent, tag, cls, text) => { const el = element(tag, cls, text); parent.append(el); return el; };
     const heading = (parent, title) => add(parent, 'h3', 'unified-panel-heading', title);
@@ -3024,11 +3107,26 @@
       add(el, 'h4', 'unified-doc-heading', title);
       return el;
     };
-    // An AI answer to the user's question, shown above everything else and dismissible. It never replaces the map facts.
+    // Fixed Info panel header naming what the panel currently shows.
     const journeyData = journeys?.data;
     const endpointsById = new Map((Array.isArray(journeyData?.endpoints) ? journeyData.endpoints : [])
       .filter(item => item && typeof item.id === 'string').map(item => [item.id, item]));
     const journeyEndpoint = journey && openJourney ? endpointsById.get(journey.id) : undefined;
+    const selectedEdge = (graph.edges || []).find(edge => edge.id === edgeSelection);
+    const selectedNode = nodes.get(selected);
+    const scopedNode = !selectedNode && scope ? nodes.get(scope) : undefined;
+    const visibleForTitle = graph.nodes ?? [];
+    const headerSubject = contradiction
+      ? (contradiction.box === undefined ? 'Repository' : (nodes.get(contradiction.box)?.title ?? contradiction.box))
+      : journeyEndpoint ? journeyEndpoint.id
+      : selectedEdge ? edgeLabels(selectedEdge, true).full
+      : selectedNode ? (boxTitles([...visibleForTitle, selectedNode], nodes).get(selectedNode.id) ?? selectedNode.title)
+      : scopedNode ? `Inside ${boxTitles([...visibleForTitle, scopedNode], nodes).get(scopedNode.id) ?? scopedNode.title}`
+      : 'Repository';
+    const infoHeader = add(panel, 'header', 'unified-info-header');
+    add(infoHeader, 'h2', 'unified-info-title', 'Info');
+    add(infoHeader, 'p', 'unified-info-subject', headerSubject);
+    // An AI answer to the user's question, shown above everything else and dismissible. It never replaces the map facts.
     if (answer && !journeyEndpoint && !contradiction) {
       const box = add(panel, 'section', 'unified-panel-section unified-answer');
       box.setAttribute('aria-label', 'AI answer');
@@ -3114,7 +3212,7 @@
       contradictionCard();
       return;
     }
-    // What the health report found in this box (or the whole repository): score, then findings grouped by check.
+    // What the health report found in this box (or the whole repository): one collapsed fold with counts and findings.
     function healthSection(node) {
       if (!health || typeof health !== 'object') return;
       const own = node ? healthBox(health, node.id) : health;
@@ -3128,9 +3226,13 @@
       };
       if (node) collect(node);
       const findings = (node ? [...files] : Object.keys(health.files ?? {})).flatMap(file => health.files?.[file]?.findings ?? []);
-      // A clean box needs no Health section: nothing to act on.
+      // A clean box needs no Health details fold: nothing to act on.
       if (node && own.score === 100 && !findings.length) return;
-      const el = section('Health');
+      const hasCounts = Object.values(own.counts ?? {}).some(n => Number.isFinite(n) && n > 0);
+      const hasDetail = findings.length > 0 || hasCounts || own.score === null || (Array.isArray(own.skipped) && own.skipped.length > 0);
+      const count = findings.length || (hasDetail ? undefined : 0);
+      const el = fold(panel, 'Health details', count);
+      if (!hasDetail) return;
       const line = note(el, healthLine(own.score, own.counts, node ? undefined : own));
       line.title = HEALTH_HELP;
       for (const [check, title] of HEALTH_GROUPS) {
@@ -3162,7 +3264,7 @@
       if (node) collect(node);
       const fresh = newFindings(compareHealth, node ? [...files] : Object.keys(compareHealth.head.files ?? {}));
       if (!fresh.length) return;
-      const el = section('New on ' + model.comparison.head);
+      const el = node ? section('New on ' + model.comparison.head) : fold(panel, 'New on ' + model.comparison.head, fresh.length);
       const list = add(el, 'ul', 'unified-doc-list');
       for (const finding of fresh.slice(0, 10)) {
         const item = add(list, 'li', 'unified-doc-claim');
@@ -3308,8 +3410,7 @@
         });
       }
     }
-    function structureOverview() {
-      const overview = section('Documented modules');
+    function structureOverview(overview) {
       headNote(overview);
       if (docStructureNote) note(overview, docStructureNote);
       if (!docStructure) {
@@ -3829,7 +3930,17 @@
         add(crumb, 'span', '', ' / ');
         crumb.append(button(breadcrumbTitles.get(ancestor.id), () => go(ancestor.id), 'unified-panel-link'));
       }
-      heading(panel, scoped ? `Inside ${breadcrumbTitles.get(node.id)}` : breadcrumbTitles.get(node.id));
+      const boxTitle = scoped ? `Inside ${breadcrumbTitles.get(node.id)}` : breadcrumbTitles.get(node.id);
+      const boxHealth = healthBox(health, node.id);
+      if (boxHealth && boxHealth.score !== 100) {
+        const titleRow = add(panel, 'div', 'unified-box-title-row');
+        heading(titleRow, boxTitle);
+        const ringWrap = add(titleRow, 'span', 'unified-box-health-ring');
+        ringWrap.title = HEALTH_HELP;
+        ringWrap.append(healthRing(boxHealth.score, 32));
+      } else {
+        heading(panel, boxTitle);
+      }
       if (roleNames.has(node.id)) {
         const role = note(panel, `AI · ${roleNames.get(node.id)}`);
         role.className += ' unified-role';
@@ -4055,21 +4166,37 @@
       boxBody(scopeNode, true);
       return;
     }
-    heading(panel, 'Repository overview');
-    healthSection();
-    newOnHeadSection();
-    longNote(panel, model.description || 'The analysis recorded no repository description. Analyze the repository again to refresh it.', 40);
+    renderGlanceCard(panel, { health, delta: model.comparison && compareScores(compareHealth), readiness });
+    const descText = model.description || 'The analysis recorded no repository description. Analyze the repository again to refresh it.';
+    const descWrap = add(panel, 'div', 'unified-repo-desc');
+    const descEl = add(descWrap, 'p', 'unified-panel-note unified-desc-text', descText);
+    if (descText.length > 140) {
+      descEl.classList.add('is-clamped');
+      let expanded = false;
+      const toggle = button('More', () => {
+        expanded = !expanded;
+        descEl.classList.toggle('is-clamped', !expanded);
+        toggle.textContent = expanded ? 'Less' : 'More';
+      }, 'unified-panel-link unified-desc-toggle');
+      descWrap.append(toggle);
+    }
     if (model.fromDocs && model.descriptionSource) {
       const { file, line } = model.descriptionSource;
-      docLink(panel, { doc: file, line }, line, `From docs: ${file}:${line}`);
+      docLink(descWrap, { doc: file, line }, line, `From docs: ${file}:${line}`);
     }
-    const running = section('Running system summary');
+    healthSection();
+    newOnHeadSection();
+    if (explain) renderExplanation(panel, explain, { openCode, openDocStructure });
     const runtime = (model.nodes || []).filter(n => n.source === 'runtime');
+    const runtimeTotal = runtime.length + (model.flows || []).length;
+    const running = fold(panel, 'Running system', runtimeTotal || '0');
     if (runtimeBuild) running.append(runtimeBuildNotice(runtimeBuild));
     else note(running, `${runtime.length} runtime boxes · ${(model.flows || []).length} runtime flows`);
-    if (explain) renderExplanation(panel, explain, { openCode, openDocStructure });
-    documents(structureOverview());
-    const proof = section('Proof summary');
+    const documented = docStructure ? docStructure.matchedCount + (docStructure.withoutCode?.length ?? 0) : 0;
+    const docsFold = fold(panel, 'Documents', documented || '0');
+    documents(structureOverview(docsFold));
+    const proofTotal = model.testFiles ? (model.testFiles.attachedCount ?? 0) + (model.testFiles.unattachedCount ?? 0) : 0;
+    const proof = fold(panel, 'Proof', proofTotal || '0');
     if (!model.testFiles) note(proof, 'Test file inventory unavailable.');
     else {
       const { attachedCount, unattachedCount, unattachedReasons, reportCount, partial } = model.testFiles;
@@ -4092,7 +4219,10 @@
     }
     if (!components.length) note(largest, 'No analysis components were recorded. Analyze the repository again.');
     const c = model.coverage || {};
-    const coverage = section('File coverage');
+    const coverageCount = Number.isFinite(c.analyzed) && Number.isFinite(c.total_files)
+      ? `${c.analyzed}/${c.total_files}`
+      : (Number.isFinite(c.total_files) ? c.total_files : '0');
+    const coverage = fold(panel, 'File coverage', coverageCount);
     if (!Object.keys(c).length) note(coverage, 'Coverage was not reported. Analyze the repository again to refresh the analysis.');
     else note(coverage, Number.isFinite(c.analyzed) && Number.isFinite(c.total_files) ?
       `${c.analyzed} of ${countOf(c.total_files, 'file')} analysed` : 'Coverage was only partly reported.');
