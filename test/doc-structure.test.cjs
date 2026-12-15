@@ -316,3 +316,16 @@ test('reads SpecKit constitution and specs and keeps rules/spec files ahead of t
   assert.equal(value.readmes.some(r => r.doc.startsWith('.github/')), false);
   assert.match(value.note, /partial/);
 });
+
+test('tool cache folders are never read as documents', async t => {
+  const { localInventory } = require('../src/doc-structure.cjs');
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'doc-cache-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  for (const dir of ['.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox']) {
+    await fs.mkdir(path.join(root, dir), { recursive: true });
+    await fs.writeFile(path.join(root, dir, 'README.md'), '# cache\n');
+  }
+  await fs.writeFile(path.join(root, 'README.md'), '# real\n');
+  const { files } = await localInventory(root);
+  assert.deepEqual([...files.keys()], ['README.md']);
+});
