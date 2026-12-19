@@ -4165,8 +4165,8 @@ test('structure arrows: solid 1.75px in the source kind colour, 1.3x heads, full
   assert.equal(rule('edge.unified-structural-edge')?.width, 'data(width)');
   assert.equal(rule('edge.unified-structural-edge')?.['arrow-scale'], 1.2);
   assert.equal(rule('edge')['arrow-scale'], 0.9);
-  assert.equal(rule('edge.unified-structural-edge')?.opacity, 0.75);
-  assert.equal(rule('edge.unified-structural-edge.unified-active')?.width, 2.5);
+  assert.equal(rule('edge.unified-structural-edge')?.opacity, 0.9);
+  assert.equal(rule('edge.unified-structural-edge.unified-active')?.width, 'data(activeWidth)');
   assert.equal(rule('edge.unified-structural-edge.unified-active')?.opacity, 1);
   assert.equal(rule('edge.unified-structural-edge.unified-dim')?.opacity, 0.2);
   assert.ok(rule('edge.unified-structural-edge.unified-from-folder'));
@@ -4439,4 +4439,17 @@ test('Structure: expanding or collapsing a folder animates a fit onto it, never 
   await web.settled();
   await wait(300);
   assert.ok(web.cy.zoom() <= 1, 'zoom stays at or below 1 after collapsing');
+});
+
+test('structure arrows stay at least 1.5px wide on screen at a fitted zoom', async t => {
+  const lib = require('../media/unified-view.js');
+  assert.equal(lib.structuralRenderWidth(1.75, 1), 1.75);
+  assert.ok(lib.structuralRenderWidth(1.75, 0.3) * 0.3 >= 1.5 - 1e-9);
+  const { web } = await samplelibPayload(t);
+  web.container.querySelector('.unified-overlay').querySelectorAll('.unified-card')[0].querySelector('.unified-expand').dispatch('click');
+  await web.settled();
+  web.cy.zoom(0.2);
+  web.cy.emit('zoom');
+  const edge = web.cy.edges()[0];
+  assert.ok(edge.data('width') * 0.2 >= 1.5 - 1e-9, 'rendered width at zoom 0.2');
 });

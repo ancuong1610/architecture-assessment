@@ -587,6 +587,8 @@
 
   // Structure arrows are 1.75 px at one call and grow with the call count, capped at 4 px.
   const structuralFanText = node => [node.fanIn > 0 && `↓${node.fanIn}`, node.fanOut > 0 && `↑${node.fanOut}`].filter(Boolean).join(' ');
+  // Arrow width in model units so the drawn line is at least 1.5px at any zoom.
+  const structuralRenderWidth = (base, zoom) => Math.max(base, 1.5 / Math.max(0.05, zoom || 1));
   const structuralEdgeWidth = count => Math.min(4, 1.75 + Math.log2(Math.max(1, count ?? 1)) * 0.5);
 
   function hasIndependentRoots(graph) {
@@ -651,12 +653,12 @@
       { selector: 'edge.unified-faint', style: { opacity: 0.27 } },
       { selector: 'edge.unified-hovered', style: { width: 3.2, 'z-index': 2 } },
       // Structure arrows: solid, the source kind's colour, bigger heads, full strength on focus, 20% when dimmed.
-      { selector: 'edge.unified-structural-edge', style: { width: 'data(width)', 'line-style': 'solid', opacity: 0.75,
-        'arrow-scale': 1.2 } },
+      { selector: 'edge.unified-structural-edge', style: { width: 'data(width)', 'line-style': 'solid', opacity: 0.9,
+        'arrow-scale': 1.2, 'z-index-compare': 'manual', 'z-index': 5 } },
       ...['folder', 'file'].map(kind => ({ selector: `edge.unified-structural-edge.unified-from-${kind}`, style: {
         'line-color': color('kind-' + kind), 'target-arrow-color': color('kind-' + kind), 'source-arrow-color': color('kind-' + kind) } })),
-      { selector: 'edge.unified-structural-edge.unified-active', style: { width: 2.5, opacity: 1, 'z-index': 2 } },
-      { selector: 'edge.unified-structural-edge.unified-hovered', style: { width: 2.5, opacity: 1, 'z-index': 3 } },
+      { selector: 'edge.unified-structural-edge.unified-active', style: { width: 'data(activeWidth)', opacity: 1, 'z-index': 6 } },
+      { selector: 'edge.unified-structural-edge.unified-hovered', style: { width: 'data(activeWidth)', opacity: 1, 'z-index': 7 } },
       { selector: 'edge.unified-structural-edge.unified-dim', style: { opacity: 0.2 } }
     ];
     swatch?.remove();
@@ -2992,7 +2994,8 @@
         }
         cy.edges().remove();
         cy.add(graph.edges.map(edge => ({
-          group: 'edges', data: { id: edge.id, source: edge.from, target: edge.to, width: structuralEdgeWidth(edge.count) },
+          group: 'edges', data: { id: edge.id, source: edge.from, target: edge.to, base: structuralEdgeWidth(edge.count),
+            width: structuralRenderWidth(structuralEdgeWidth(edge.count), cy.zoom()), activeWidth: structuralRenderWidth(2.5, cy.zoom()) },
           classes: `unified-structural-edge unified-from-${edge.from.startsWith('dir:') ? 'folder' : 'file'}`
         })));
       });
@@ -3262,6 +3265,14 @@
         autoungrabify: true, autounselectify: true, boxSelectionEnabled: false });
       cy.on('render', () => {
         if (!frameRequest) frameRequest = requestAnimationFrame(() => { frameRequest = undefined; placeOverlays(); moveDotGrid(); });
+      });
+      cy.on('zoom', () => {
+        if (perspective !== 'structural') return;
+        const zoom = cy.zoom();
+        cy.batch(() => cy.edges('.unified-structural-edge').forEach(edge => {
+          edge.data('width', structuralRenderWidth(edge.data('base'), zoom));
+          edge.data('activeWidth', structuralRenderWidth(2.5, zoom));
+        }));
       });
       cy.on('tap', event => { if (event.target === cy) select(); });
       cy.on('tap', 'node', event => select(event.target.id(), event.originalEvent?.ctrlKey || event.originalEvent?.metaKey));
@@ -5729,7 +5740,7 @@
   if (typeof module === 'object' && module.exports) module.exports = {
     measureCard, measuredCardSize, cardMarks, edgeLabels, agentFocusTarget, agentFocusNodes, groupDocumentClaims, documentCounts, evidencePayload,
     renderUnifiedInspector, boxTitles, arrangeGraph, hasIndependentRoots, graphStyle, routeEdges, elkRoutes, routeStyle,
-    mapGraph, canvasLabel, labelFits, edgeKind, edgeWidth, structuralEdgeWidth, structuralFanText, badgePoint, renderedRoute
+    mapGraph, canvasLabel, labelFits, edgeKind, edgeWidth, structuralEdgeWidth, structuralRenderWidth, structuralFanText, badgePoint, renderedRoute
   };
   else globalThis.createUnifiedView = createUnifiedView;
 })();
