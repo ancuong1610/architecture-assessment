@@ -1136,10 +1136,18 @@ button.unified-doc-contradicted:hover { text-decoration: underline; }
 .unified-passport-heading { margin: 14px 0 6px; font: 700 11px var(--mono, monospace); letter-spacing: .06em; color: var(--quiet); text-transform: uppercase; }
 .unified-passport-row { display: flex; align-items: baseline; gap: 8px; padding: 5px 0; border-bottom: 1px dashed #e4dfd3; font-size: 13px; }
 .unified-passport-row em { flex: none; width: 44px; font: 700 10px var(--mono, monospace); font-style: normal; color: #2563eb; }
-.unified-passport-row small { margin-inline-start: auto; color: var(--quiet); font-size: 11px; text-align: end; }
-.unified-passport-link { padding: 0; border: 0; background: none; color: var(--ink); font: 600 12.5px var(--mono, monospace); cursor: pointer; text-align: start; overflow-wrap: anywhere; }
+.unified-passport-row small {
+  margin-inline-start: auto; min-width: 0; max-width: 58%; color: var(--quiet); font-size: 11px; text-align: end; overflow-wrap: break-word;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
+}
+.unified-passport-link {
+  flex: 0 1 auto; min-width: 0; padding: 0; border: 0; background: none; color: var(--ink); font: 600 12.5px var(--mono, monospace);
+  cursor: pointer; text-align: start; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .unified-passport-link:hover { text-decoration: underline; }
 .unified-passport-inside { margin-block: 14px 4px; }
+.unified-passport-inside.button.primary, .unified-passport-actions .button.primary { background: #1d2127; border-color: #1d2127; color: #fff; }
+.unified-passport-inside.button.primary:enabled:hover, .unified-passport-actions .button.primary:enabled:hover { background: #343a42; }
 .unified-panel-docstring {
   margin: 6px 0 10px;
   padding: 6px 8px;
@@ -1604,3 +1612,7 @@ text.unified-anatomy-class-name[role="button"] { cursor: pointer; }
 .unified-structural-card.is-quiet { opacity: .62; border-style: dashed; }
 .unified-structural-card.is-quiet .unified-structural-title { font-weight: 500; }
 
+
+/* The step panel's primary action keeps the ink colour of the mockup even when the host theme has no button colour. */
+.unified-step-open.button.primary { background: #1d2127; border-color: #1d2127; color: #fff; }
+.unified-step-open.button.primary:enabled:hover { background: #343a42; }

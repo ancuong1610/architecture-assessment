@@ -4021,7 +4021,7 @@ test('Features rail lists the top 5 features with evidence marks, search above 8
   assert.ok(header.querySelector('.unified-sequence-entry'), 'entry symbol link is rendered');
   assert.match(header.querySelector('.unified-sequence-stats').textContent, /Steps \d+ · Files \d+/);
   const backBtn = flowArea.querySelector('.unified-back-to-map');
-  assert.ok(backBtn && backBtn.textContent === 'Back');
+  assert.ok(backBtn && backBtn.textContent === 'Close');
 
   // Clicking the entry symbol opens the code.
   header.querySelector('.unified-sequence-entry').dispatch('click');
@@ -4268,7 +4268,8 @@ test('Structure map: labelled edges, click focus with fading, and the passport w
   assert.ok(pills().some(pill => / ⇄ /.test(pill.textContent)), 'mutual calls are one edge with both names');
   assert.equal(web.cy.edges().filter(edge => edge.hasClass('unified-bidirectional')).length, 2, 'light and demo_motor each talk both ways with demohub');
   const legend = web.container.querySelector('.unified-legend-dock').querySelectorAll('.unified-legend-chip').map(chip => chip.textContent);
-  assert.ok(legend.includes('errors 1') && legend.includes('entry 2') && legend.includes('data 4'), legend.join('|'));
+  assert.deepEqual(legend.slice(0, 5), ['entry 2', 'device 2', 'transport 2', 'data 3', 'errors 1'], legend.join('|'));
+  assert.ok(!legend.some(chip => /^module /.test(chip)), 'no file is left as a plain module');
   // Click a card: unrelated cards and edges fade, its own edges are active.
   cardOf('file:src/errors.py').querySelector('.unified-box-title').dispatch('click');
   await web.settled();
@@ -4574,7 +4575,7 @@ test('step-through: numbered steps, one current from the start, Next and Back mo
   assert.equal(area().querySelectorAll('.unified-step-dot').length, 0, 'no dot rolls along the arrow');
   assert.equal(web.container.find('button').filter(control => /^(Story|All calls|Back to map|Step through|Reset)$/.test(control.textContent)).length, 0);
   assert.equal(area().querySelectorAll('.unified-back-to-map').length, 1);
-  assert.equal(area().querySelector('.unified-back-to-map').textContent, 'Back');
+  assert.equal(area().querySelector('.unified-back-to-map').textContent, 'Close', 'the exit is not a second Back next to the step arrows');
 });
 
 test('step-through: Play advances every 2 s, becomes Pause and stops at the end', async t => {

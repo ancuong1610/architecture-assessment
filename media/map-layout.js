@@ -18,6 +18,19 @@
     'elk.layered.spacing.edgeEdgeBetweenLayers': '12'
   };
 
+  const structuralFrameOptions = {
+    'elk.algorithm': 'layered',
+    'elk.direction': 'DOWN',
+    'elk.edgeRouting': 'ORTHOGONAL',
+    'elk.spacing.nodeNode': '60',
+    'elk.layered.spacing.nodeNodeBetweenLayers': '120',
+    'elk.spacing.edgeNode': '24',
+    'elk.spacing.edgeEdge': '18',
+    'elk.layered.spacing.edgeNodeBetweenLayers': '24',
+    'elk.layered.spacing.edgeEdgeBetweenLayers': '18',
+    'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES'
+  };
+
   function elkGraph(graph, sizes, extraWidth = new Map(), options = {}) {
     const structural = Boolean(options?.structural);
     const childCounts = new Map();
@@ -31,13 +44,13 @@
       const box = { id: node.id, width, height };
       if (node.expanded) {
         box.children = [];
+        // A structural frame is its own layered layout: real room between cards and layers, orthogonal arrows, and only a slim
+        // top band because the name tag sits on the frame border.
         box.layoutOptions = structural ? {
-          'elk.algorithm': 'rectpacking',
-          'elk.aspectRatio': (childCounts.get(node.id) ?? 0) <= 6 ? '12' : '4',
-          'elk.spacing.nodeNode': '20',
-          'elk.padding': `[top=${height + 12},left=18,bottom=18,right=${18 + (extraWidth.get(node.id) ?? 0)}]`,
+          ...structuralFrameOptions,
+          'elk.padding': `[top=34,left=28,bottom=28,right=${28 + (extraWidth.get(node.id) ?? 0)}]`,
           'elk.nodeSize.constraints': 'MINIMUM_SIZE',
-          'elk.nodeSize.minimum': `(${width}, ${height})`
+          'elk.nodeSize.minimum': `(${width}, 40)`
         } : {
           'elk.padding': `[top=${height + 8},left=18,bottom=18,right=${18 + (extraWidth.get(node.id) ?? 0)}]`,
           'elk.nodeSize.constraints': 'MINIMUM_SIZE',
@@ -55,7 +68,7 @@
       siblings.push(boxes.get(node.id));
     }
     const partitioned = !structural && options?.partition instanceof Map && options.partition.size > 0;
-    const rootOptions = structural ? { ...layoutOptions, 'elk.hierarchyHandling': 'SEPARATE_CHILDREN' } :
+    const rootOptions = structural ? { ...structuralFrameOptions, 'elk.hierarchyHandling': 'SEPARATE_CHILDREN' } :
       partitioned ? { ...layoutOptions, 'elk.partitioning.activate': 'true' } : layoutOptions;
     return { id: 'unified-root', layoutOptions: rootOptions, children,
       edges: graph.edges.map(edge => ({ id: edge.id, sources: [edge.from], targets: [edge.to] })) };
@@ -115,7 +128,8 @@
       for (const node of layout.children) Object.assign(node, locations.get(node.id));
     }
     const placed = extraWidth.size || aspectRatio ? graphPositions(layout) : positions;
-    return { positions: placed, routes: elkRoutes(layout, placed) };
+    const routes = elkRoutes(layout, placed);
+    return { positions: placed, routes, labels: options?.edgeLabels instanceof Map ? placeLabels(graph, routes, placed, options.edgeLabels) : new Map() };
   }
 
   function elkRoutes(layout, positions) {
@@ -146,6 +160,38 @@
     }
     visit(layout);
     return routes;
+  }
+
+  // Arrow label pills: each sits centred on a straight stretch of its own route, clear of every card (frames count only by their
+  // tag band) and of the pills already placed. Returns edge id -> centre in graph coordinates.
+  function placeLabels(graph, routes, positions, sizes) {
+    const cards = graph.nodes.filter(node => !node.expanded).map(node => {
+      const p = positions.get(node.id);
+      return { x1: p.x - p.width / 2, x2: p.x + p.width / 2, y1: p.y - p.height / 2, y2: p.y + p.height / 2 };
+    });
+    const taken = [];
+    const places = new Map();
+    const hits = (rect, list, margin) => list.some(box => rect.x2 + margin > box.x1 && rect.x1 - margin < box.x2 && rect.y2 + margin > box.y1 && rect.y1 - margin < box.y2);
+    const edges = [...graph.edges].sort((a, b) => (routes.get(a.id)?.points.length ?? 0) - (routes.get(b.id)?.points.length ?? 0));
+    for (const edge of edges) {
+      const route = routes.get(edge.id);
+      const size = sizes.get(edge.id);
+      if (!route || !size) continue;
+      const candidates = [];
+      for (let i = 1; i < route.points.length; i++) {
+        const a = route.points[i - 1], b = route.points[i];
+        const length = Math.hypot(b.x - a.x, b.y - a.y);
+        for (const t of [0.5, 0.35, 0.65, 0.2, 0.8]) candidates.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, length, t });
+      }
+      candidates.sort((a, b) => (Math.abs(a.t - 0.5) - Math.abs(b.t - 0.5)) * 40 - (a.length - b.length) / 10);
+      const rectOf = ({ x, y }) => ({ x1: x - size.width / 2, x2: x + size.width / 2, y1: y - size.height / 2, y2: y + size.height / 2 });
+      const free = candidates.find(c => !hits(rectOf(c), cards, 4) && !hits(rectOf(c), taken, 4)) ??
+        candidates.find(c => !hits(rectOf(c), cards, 4)) ?? candidates[0];
+      if (!free) continue;
+      places.set(edge.id, { x: free.x, y: free.y, width: size.width, height: size.height });
+      taken.push(rectOf(free));
+    }
+    return places;
   }
 
   const CORNER_RADIUS = 8;

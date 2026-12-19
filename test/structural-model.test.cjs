@@ -211,7 +211,7 @@ test('top level shows the real repo layout; folders without analysed code are qu
   assert.ok(!model.nodes.some(n => n.path.startsWith('.github')));
 });
 
-test('every file node gets a role: errors, entry, data, test or module; folders are folders', () => {
+test('every file node gets a role (errors, entry, transport, data, device, test or module); folders are folders', () => {
   const structural = buildStructuralModel(samplelibAnalysis, samplelibFlows);
   const role = file => structural.nodes.find(n => n.path === file).role;
   assert.equal(role('src/errors.py'), 'errors');
@@ -219,9 +219,9 @@ test('every file node gets a role: errors, entry, data, test or module; folders 
   assert.equal(role('src/demohub.py'), 'entry', 'the file with the highest fan-out in its folder is the entry');
   assert.equal(role('src/hub_info.py'), 'data');
   assert.equal(role('src/port_info.py'), 'data');
-  assert.equal(role('src/transport.py'), 'data');
-  assert.equal(role('src/diagnostics.py'), 'module');
-  assert.equal(role('src/light.py'), 'module');
+  assert.equal(role('src/transport.py'), 'transport');
+  assert.equal(role('src/diagnostics.py'), 'data');
+  assert.equal(role('src/light.py'), 'device', 'it calls into the entry file');
   assert.equal(structural.nodes.find(n => n.id === 'dir:src').role, 'folder');
 });
 
@@ -267,4 +267,62 @@ test('structural edges carry the most-called target and a ×count label; mutual 
   assert.equal(mutual[0].count, 3);
   assert.equal(between('src/demohub.py', 'src/errors.py')[0].bidirectional, undefined);
   assert.match(between('src/demohub.py', 'src/errors.py')[0].label, / ×23$/);
+});
+
+// The real engine output of SampleLib (shape of .codeboarding/analysis.json + flows.json), with the per-file bases and imports
+// the host reads from the raw file (the parsed analysis drops them).
+const realDir = path.join(__dirname, 'fixtures', 'samplelib-real');
+const realRaw = JSON.parse(fs.readFileSync(path.join(realDir, 'analysis.json'), 'utf8'));
+const realAnalysis = parseAnalysis(JSON.stringify(realRaw));
+const realFlows = JSON.parse(fs.readFileSync(path.join(realDir, 'flows.json'), 'utf8'));
+const realExtras = Object.fromEntries(Object.entries(realRaw.files).map(([file, entry]) =>
+  [file, { ...(entry.imports && { imports: entry.imports }), ...(entry.bases && { bases: entry.bases }) }]));
+const realModel = () => buildStructuralModel(realAnalysis, realFlows, { extras: realExtras });
+
+test('real SampleLib roles come from exception bases, re-exports, fan-in/out, data-only files and names', () => {
+  const structural = realModel();
+  const role = file => structural.nodes.find(n => n.path === file).role;
+  assert.equal(role('src/errors.py'), 'errors');
+  assert.equal(role('src/demohub.py'), 'entry', 'what __init__ re-exports and the file with the most outgoing reach');
+  assert.equal(role('src/__init__.py'), 'entry');
+  for (const file of ['src/hub_info.py', 'src/port_info.py', 'src/diagnostics.py']) assert.equal(role(file), 'data', file);
+  for (const file of ['src/demo_transport.py', 'src/transport.py']) assert.equal(role(file), 'transport', file);
+  for (const file of ['src/light.py', 'src/demo_motor.py']) assert.equal(role(file), 'device', file);
+  const src = structural.nodes.filter(n => n.kind === 'file' && n.path.startsWith('src/'));
+  assert.equal(src.filter(n => n.role === 'module').length, 0, 'no file is left as a plain Module');
+});
+
+test('a file full of exception classes is errors, but a worker file that merely declares some is not', () => {
+  const rows = (file, names) => Object.fromEntries(names.map(([name, start, type]) => [name, [start, start + 3, type, 'h', file + name]]));
+  const analysis = { files: {
+    'a/oops.py': { methods: rows('o', [['Oops', 1, 'CLASS'], ['SubOops', 10, 'CLASS']]), bases: { Oops: ['Exception'], SubOops: ['Oops'] } },
+    'a/worker.py': { methods: rows('w', [['Failure', 1, 'CLASS'], ['Worker', 10, 'CLASS'], ['Worker.run', 12, 'METHOD'], ['Worker.stop', 16, 'METHOD'],
+      ['go', 20, 'FUNCTION'], ['halt', 25, 'FUNCTION']]), bases: { Failure: ['Exception'] } }
+  }, edges: [] };
+  const model = buildStructuralModel(analysis, [], { extras: {} });
+  const role = file => model.nodes.find(n => n.path === file).role;
+  assert.equal(role('a/oops.py'), 'errors');
+  assert.notEqual(role('a/worker.py'), 'errors');
+});
+
+test('real SampleLib edges name the callees that cross them: top two by count, raises for exceptions, one edge per pair', () => {
+  const structural = realModel();
+  const edge = (from, to) => structural.edges.find(e => e.from === 'file:' + from && e.to === 'file:' + to);
+  assert.equal(edge('src/demohub.py', 'src/errors.py').label, 'raises ×23');
+  assert.equal(edge('src/demohub.py', 'src/hub_info.py').label, 'HubInfo ×1');
+  const toBleak = edge('src/demohub.py', 'src/demo_transport.py');
+  assert.match(toBleak.label, /^\w+ · \w+ ×6$/, 'two callee names and the count');
+  assert.deepEqual(toBleak.names.length, 2);
+  for (const e of structural.edges) {
+    assert.doesNotMatch(e.label, /imports/, `${e.from} -> ${e.to} must name something real`);
+    assert.doesNotMatch(e.label, /\(\)/, 'short names, no call parentheses');
+  }
+  const graph = visibleStructuralGraph(structural, { expanded: new Set(['dir:src']) });
+  const mutual = graph.edges.filter(e => [e.from, e.to].sort().join() === ['file:src/demohub.py', 'file:src/light.py'].join());
+  assert.equal(mutual.length, 1);
+  assert.equal(mutual[0].bidirectional, true);
+  assert.match(mutual[0].label, /^\w+ ⇄ \w+$/, 'one name each way, no counts');
+  assert.doesNotMatch(mutual[0].label, /imports/);
+  const folderEdges = visibleStructuralGraph(structural, { expanded: new Set() }).edges;
+  assert.ok(folderEdges.every(e => !/imports/.test(e.label)));
 });

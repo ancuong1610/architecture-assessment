@@ -1626,6 +1626,17 @@ test('the unified payload carries cached folder one-liners, a lead sentence, and
   assert.deepEqual(payload.anatomy[file], { imports: { internal: [], external: ['bleak'], external_stdlib: ['asyncio'] }, bases: { Hub: ['Base'] } });
 });
 
+test('the structural roles read the raw per-file imports: a file built on a third-party library is transport', async t => {
+  const { write, ready, messages } = await fixture(t);
+  const raw = structuredClone(analysis);
+  const [file] = Object.keys(raw.files);
+  raw.files[file].imports = { internal: [], external: ['bleak'], external_stdlib: [] };
+  await write(analysisPath, raw);
+  await ready();
+  const payload = messages.find(message => message.type === 'unified');
+  assert.equal(payload.structural.nodes.find(node => node.kind === 'file' && node.path === file).role, 'transport');
+});
+
 test('the lead falls back to the first README paragraph, and is empty without either', async t => {
   const readme = await fixture(t);
   await readme.write(analysisPath, analysis);

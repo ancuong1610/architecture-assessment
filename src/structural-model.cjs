@@ -25,7 +25,17 @@
     return Object.hasOwn(container, key) ? container[key] : undefined;
   }
 
-  const baseList = entry => Array.isArray(entry?.bases) ? entry.bases.map(String) : [];
+  // Real analyses keep bases as { Class: [base, ...] }; older shapes keep one flat list.
+  const plainRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const baseList = entry => Array.isArray(entry?.bases) ? entry.bases.map(String) :
+    plainRecord(entry?.bases) ? Object.values(entry.bases).flat().map(String) : [];
+  const classBaseMap = entry => plainRecord(entry?.bases) ?
+    Object.fromEntries(Object.entries(entry.bases).map(([name, list]) => [name, Array.isArray(list) ? list.map(String) : []])) : {};
+  const importLists = entry => ({
+    internal: Array.isArray(entry?.imports?.internal) ? entry.imports.internal.map(normalizePath) : [],
+    external: Array.isArray(entry?.imports?.external) ? entry.imports.external.map(String) : []
+  });
+  const fileExtras = entry => ({ bases: baseList(entry), classBases: classBaseMap(entry), imports: importLists(entry) });
 
   function normalizeAnalysis(analysis) {
     const files = new Map();
@@ -37,7 +47,7 @@
       for (const [rawPath, entry] of analysis.files) {
         const file = normalizePath(rawPath);
         if (!file) continue;
-        files.set(file, { file, methods: Array.isArray(entry?.methods) ? [...entry.methods] : [], bases: baseList(entry) });
+        files.set(file, { file, methods: Array.isArray(entry?.methods) ? [...entry.methods] : [], ...fileExtras(entry) });
       }
       if (analysis.methods instanceof Map) {
         for (const [id, m] of analysis.methods) {
@@ -60,7 +70,7 @@
           methods.set(id, { id, qualifiedName, file, start, end, type, hash });
           memberIds.push(id);
         }
-        files.set(file, { file, methods: memberIds, bases: baseList(entry) });
+        files.set(file, { file, methods: memberIds, ...fileExtras(entry) });
       }
       for (const row of analysis.edges ?? []) {
         if (Array.isArray(row) && row.length >= 2) edges.push([row[0], row[1]]);
@@ -69,39 +79,91 @@
     return { files, methods, edges };
   }
 
-  // The most-called target symbol of a file pair, as it reads in code: `connect()` for functions and methods, `Light` for classes.
-  function topTarget(targets, methods) {
-    if (!targets?.size) return 'imports';
-    const [id] = [...targets].sort((a, b) => b[1] - a[1] || byId(methods.get(a[0])?.qualifiedName ?? '', methods.get(b[0])?.qualifiedName ?? ''))[0];
-    const method = methods.get(id);
-    const short = String(method?.qualifiedName ?? id).split('.').at(-1);
-    return method?.type === 'CLASS' ? short : short + '()';
+  // The host reads bases and imports from the raw analysis file (the parsed analysis drops them): merge them in.
+  function mergeExtras(norm, extras) {
+    for (const [rawPath, extra] of Object.entries(extras ?? {})) {
+      const entry = norm.files.get(normalizePath(rawPath));
+      if (!entry || !plainRecord(extra)) continue;
+      const add = fileExtras(extra);
+      if (!entry.bases.length) entry.bases = add.bases;
+      if (!Object.keys(entry.classBases).length) entry.classBases = add.classBases;
+      if (!entry.imports.internal.length && !entry.imports.external.length) entry.imports = add.imports;
+    }
+  }
+
+  const baseIsError = base => /(Error|Exception)$/.test(String(base).split('.').at(-1));
+  // Exception classes of one file: a class whose bases (directly, or through another class of the file) are exceptions.
+  function errorClassNames(entry, classNames) {
+    const found = new Set();
+    const bases = entry?.classBases ?? {};
+    for (let changed = true; changed;) {
+      changed = false;
+      for (const name of classNames) {
+        if (found.has(name)) continue;
+        const list = bases[name];
+        if (list ? list.some(base => baseIsError(base) || found.has(base)) : baseIsError(name)) { found.add(name); changed = true; }
+      }
+    }
+    return found;
+  }
+
+  // The callees that cross a file pair, as they read in code: `connect`, `HubInfo`. Constructing exception classes reads as `raises`.
+  function crossingNames(targets, methods, isErrorClass) {
+    if (!targets?.size) return [];
+    const byName = new Map();
+    let raised = 0;
+    let total = 0;
+    for (const [id, count] of targets) {
+      total += count;
+      const method = methods.get(id);
+      if (method?.type === 'CLASS' && isErrorClass(method)) { raised += count; continue; }
+      const short = String(method?.qualifiedName ?? id).split('.').at(-1);
+      byName.set(short, (byName.get(short) ?? 0) + count);
+    }
+    if (raised * 2 >= total) return [['raises', raised]];
+    if (raised) byName.set('raises', raised);
+    return [...byName].sort((a, b) => b[1] - a[1] || byId(a[0], b[0])).slice(0, 2);
   }
 
   const TEST_FILE = /(^|\/)(tests?|__tests__|spec)\//;
   const TEST_NAME = /^(test_|conftest)|_test\.|\.(test|spec)\./;
-  const DATA_NAME = /(info|types?|models?|schema|dto|state|config|transport)\b/;
+  const DATA_NAME = /(info|types?|models?|schema|dto|state|config|diagnostics?|records?|entities)$/;
+  const TRANSPORT_NAME = /(transport|adapter|client|driver|gateway|socket|bridge|network|storage|database|http)$/;
   const ENTRY_NAME = /^(__init__\.py|(main|index|app|cli|server)\.[^.]+)$/;
-  const baseIsError = base => /(Error|Exception)$/.test(String(base).split('.').at(-1));
 
-  // Deterministic role of a file: what part it plays, for colour and the one-word badge. Fan-out is needed for entries.
-  function fileRole(node, analysisFile, topFanOut) {
+  // Deterministic role of a file: what part it plays, for colour and the one-word badge.
+  //   errors    mostly exception classes (bases read from the analysis, or the name)
+  //   entry     __init__/main-style names, what an __init__ re-exports with the widest reach, or the widest reach of its folder
+  //   transport named like an adapter/transport, or built on a third-party library
+  //   data      named like info/types/diagnostics, or only enums, dataclasses and small records
+  //   device    depends on an entry file of its folder and is not one of the above
+  // ctx: { topFanOut, reExported (Set of paths an __init__ imports), reach (max fan-out among them), entries (Set of entry paths) }
+  function fileRole(node, info, ctx) {
     const stem = node.name.replace(/\.[^.]+$/, '');
     if (TEST_FILE.test(node.path) || TEST_NAME.test(node.name)) return 'test';
-    const bases = analysisFile?.bases ?? [];
-    if ((bases.length && bases.filter(baseIsError).length > bases.length / 2) || /errors?|exceptions?/i.test(stem)) return 'errors';
-    if (ENTRY_NAME.test(node.name) || (node.fanOut >= 3 && node.fanOut === topFanOut)) return 'entry';
     const symbols = node.symbols ?? [];
     const classes = symbols.filter(symbol => symbol.kind === 'CLASS');
+    const errorNames = errorClassNames(info, classes.map(klass => klass.name));
+    const inError = symbol => errorNames.has(symbol.name) || [...errorNames].some(name => symbol.name.startsWith(name + '.'));
+    const flatBases = info?.bases ?? [];
+    if ((classes.length && symbols.length && symbols.filter(inError).length / symbols.length >= 0.8) ||
+      (!Object.keys(info?.classBases ?? {}).length && flatBases.length && flatBases.filter(baseIsError).length > flatBases.length / 2) ||
+      /errors?|exceptions?/i.test(stem)) return 'errors';
+    if (ctx.entries.has(node.path)) return 'entry';
+    if (TRANSPORT_NAME.test(stem) || (info?.imports?.external?.length ?? 0) > 0) return 'transport';
     const plainClasses = classes.length > 0 && symbols.every(symbol => symbol.kind === 'CLASS' ||
       classes.some(klass => symbol.kind === 'METHOD' && symbol.name.startsWith(klass.name + '.') && !symbol.name.slice(klass.name.length + 1).includes('.'))) &&
       classes.every(klass => symbols.filter(symbol => symbol.kind === 'METHOD' && symbol.name.startsWith(klass.name + '.')).length <= 2);
-    if (DATA_NAME.test(stem) || plainClasses) return 'data';
+    const enumsOnly = classes.length > 0 && classes.every(klass => (info?.classBases?.[klass.name] ?? []).some(base => /^(Enum|IntEnum|Flag|IntFlag|StrEnum)$/.test(base.split('.').at(-1))));
+    if (DATA_NAME.test(stem) || plainClasses || enumsOnly) return 'data';
+    if ([...ctx.entries].some(entry => entry !== node.path && !ENTRY_NAME.test(baseName(entry)) &&
+      ((info?.imports?.internal ?? []).includes(entry) || (ctx.reaches.get(node.path)?.has(entry))))) return 'device';
     return 'module';
   }
 
   function buildStructuralModel(analysis, flowsOrCalls = [], options = {}) {
     const norm = normalizeAnalysis(analysis);
+    mergeExtras(norm, options.extras);
     const extraCalls = Array.isArray(flowsOrCalls) ? flowsOrCalls :
       Array.isArray(flowsOrCalls?.calls) ? flowsOrCalls.calls : [];
 
@@ -191,11 +253,24 @@
       if (!pairCounts.has(key)) pairCounts.set(key, 1);
     }
 
+    const isErrorClass = method => {
+      const entry = norm.files.get(method.file);
+      const names = [...norm.methods.values()].filter(m => m.file === method.file && m.type === 'CLASS').map(m => m.qualifiedName);
+      return errorClassNames(entry, names).has(method.qualifiedName);
+    };
+    const errorCache = new Map();
+    const cachedIsErrorClass = method => {
+      const key = method.file + '\n' + method.qualifiedName;
+      if (!errorCache.has(key)) errorCache.set(key, isErrorClass(method));
+      return errorCache.get(key);
+    };
     const edges = [...pairCounts.entries()]
       .map(([key, count]) => {
         const [fromFile, toFile] = key.split('\n');
-        const top = topTarget(pairTargets.get(key), norm.methods);
-        return { from: 'file:' + fromFile, to: 'file:' + toFile, count, top, label: `${top} ×${count}` };
+        const names = crossingNames(pairTargets.get(key), norm.methods, cachedIsErrorClass);
+        const top = names.map(([name]) => name).join(' · ') || 'imports';
+        return { from: 'file:' + fromFile, to: 'file:' + toFile, count, top, names,
+          label: names.length ? `${top} ×${count}` : 'imports' };
       })
       .sort((a, b) => byId(a.from, b.from) || byId(a.to, b.to));
 
@@ -235,7 +310,27 @@
 
     const topFanOut = new Map();
     for (const node of fileNodes.values()) topFanOut.set(node.parent, Math.max(topFanOut.get(node.parent) ?? 0, node.fanOut));
-    for (const node of fileNodes.values()) node.role = fileRole(node, norm.files.get(node.path), topFanOut.get(node.parent));
+    // Entries: main/__init__-style names; the file with the widest reach in its folder; what an __init__ re-exports with the widest reach.
+    const reExported = new Set();
+    for (const node of fileNodes.values()) {
+      if (node.name === '__init__.py') for (const target of norm.files.get(node.path)?.imports?.internal ?? []) reExported.add(target);
+    }
+    const reExportReach = new Map();
+    for (const node of fileNodes.values()) {
+      if (reExported.has(node.path)) reExportReach.set(node.parent, Math.max(reExportReach.get(node.parent) ?? 0, node.fanOut));
+    }
+    const entries = new Set();
+    for (const node of fileNodes.values()) {
+      if (ENTRY_NAME.test(node.name) || (node.fanOut >= 3 && node.fanOut === topFanOut.get(node.parent)) ||
+        (reExported.has(node.path) && node.fanOut >= 2 && node.fanOut === reExportReach.get(node.parent))) entries.add(node.path);
+    }
+    const reaches = new Map();
+    for (const edge of edges) {
+      const from = edge.from.slice(5);
+      if (!reaches.has(from)) reaches.set(from, new Set());
+      reaches.get(from).add(edge.to.slice(5));
+    }
+    for (const node of fileNodes.values()) node.role = fileRole(node, norm.files.get(node.path), { entries, reaches });
     for (const folder of folders.values()) folder.role = 'folder';
 
     // Quiet cards: folders and files with no analysed code stay visible but muted.
@@ -306,27 +401,34 @@
       const to = visibleAncestor(edge.to);
       if (!from || !to || from === to) continue;
       const key = from + '->' + to;
-      if (!agg.has(key)) agg.set(key, { id: key, from, to, count: 0, filePairs: 0, top: edge.top, topCount: -1 });
+      if (!agg.has(key)) agg.set(key, { id: key, from, to, count: 0, filePairs: 0, names: new Map() });
       const entry = agg.get(key);
       entry.count += edge.count ?? 1;
       entry.filePairs += 1;
-      if ((edge.count ?? 1) > entry.topCount) { entry.top = edge.top; entry.topCount = edge.count ?? 1; }
+      for (const [name, count] of edge.names ?? []) entry.names.set(name, (entry.names.get(name) ?? 0) + count);
     }
+    const topNames = (names, limit) => [...names].sort((a, b) => b[1] - a[1] || byId(a[0], b[0])).slice(0, limit);
 
-    // One edge per pair of boxes: arrows both ways merge into a bidirectional edge labelled `top ⇄ top`.
+    // One edge per pair of boxes: arrows both ways merge into one bidirectional edge labelled `forward ⇄ back`, each its top name.
     const directional = [...agg.values()].sort((a, b) => byId(a.from, b.from) || byId(a.to, b.to));
     const edges = [];
     const merged = new Set();
-    for (const edge of directional) {
-      if (merged.has(edge.id)) continue;
-      const { topCount, ...rest } = edge;
-      const back = agg.get(edge.to + '->' + edge.from);
-      if (back) {
-        merged.add(back.id);
-        edges.push({ ...rest, count: edge.count + back.count, filePairs: edge.filePairs + back.filePairs, bidirectional: true,
-          label: `${edge.top ?? 'imports'} ⇄ ${back.top ?? 'imports'}`, reverse: { count: back.count, top: back.top } });
+    const finish = ({ names, ...rest }) => {
+      const top2 = topNames(names, 2);
+      const top = top2.map(([name]) => name).join(' · ') || 'imports';
+      return { ...rest, names: top2, top, topName: top2[0]?.[0] ?? 'imports' };
+    };
+    for (const raw of directional) {
+      if (merged.has(raw.id)) continue;
+      const edge = finish(raw);
+      const backRaw = agg.get(raw.to + '->' + raw.from);
+      if (backRaw) {
+        merged.add(backRaw.id);
+        const back = finish(backRaw);
+        edges.push({ ...edge, count: edge.count + back.count, filePairs: edge.filePairs + back.filePairs, bidirectional: true,
+          label: `${edge.topName} ⇄ ${back.topName}`, reverse: { count: back.count, top: back.top } });
       } else {
-        edges.push({ ...rest, label: `${edge.top ?? 'imports'} ×${edge.count}` });
+        edges.push({ ...edge, label: edge.names.length ? `${edge.top} ×${edge.count}` : 'imports' });
       }
     }
     return { nodes: visibleNodes, edges };

@@ -586,9 +586,9 @@
   }
 
   // Structure map colours: what part a file plays, one colour each; folders are neutral.
-  const ROLE_COLORS = { entry: '#2563eb', module: '#059669', data: '#7c3aed', errors: '#e11d48', test: '#64748b', external: '#64748b', folder: '#a39b87' };
-  const ROLE_ORDER = ['entry', 'module', 'data', 'errors', 'test', 'external', 'folder'];
-  const ROLE_LINES = { entry: 'Entry point', module: '', data: 'Data types and records', errors: 'Exception types', test: 'Tests' };
+  const ROLE_COLORS = { entry: '#2563eb', device: '#059669', transport: '#d97706', data: '#7c3aed', errors: '#e11d48', module: '#0f766e', test: '#64748b', external: '#64748b', folder: '#a39b87' };
+  const ROLE_ORDER = ['entry', 'device', 'transport', 'data', 'errors', 'module', 'test', 'external', 'folder'];
+  const ROLE_LINES = { entry: 'Entry point', device: 'Device binding', transport: 'Transport and adapters', module: '', data: 'Data types and records', errors: 'Exception types', test: 'Tests' };
   const FOCUS_BLUE = '#2563eb';
   // Arrow width in model units so the drawn line is at least 1.5px at any zoom.
   const structuralRenderWidth = (base, zoom) => Math.max(base, 1.5 / Math.max(0.05, zoom || 1));
@@ -1119,7 +1119,7 @@
     let step = -1;
     let layoutKey, layoutPending, placedKey, frameRequest, focusBox, centreBox;
     let pendingFit = {}, lastToggled;
-    let positions = new Map(), routes = new Map(), cardSizes = new Map();
+    let positions = new Map(), routes = new Map(), cardSizes = new Map(), labelPlaces = new Map();
     let measuringKey, measuringCards = new Map();
     let cardsDirty = true;
     const cards = new Map();
@@ -2542,7 +2542,7 @@
       const playStep = button(sequencePlaying ? '❚❚ Pause' : '▶ Play', play, 'unified-step-play');
       playStep.disabled = !total;
       stepper.append(backStep, element('span', 'unified-step-count', total ? `${sequenceStep + 1} / ${total}` : '0 / 0'), nextStep, playStep);
-      stepHead.append(button('Back', () => closeTrace(), 'unified-back-to-map'), stepper);
+      stepHead.append(button('Close', () => closeTrace(), 'unified-back-to-map'), stepper);
       stepPanel.append(stepHead);
       const list = element('div', 'unified-step-list');
       layout.edges.forEach((edge, index) => {
@@ -3113,7 +3113,9 @@
       for (const item of reach) {
         const row = add(section, 'div', 'unified-passport-row');
         add(row, 'em', '', 'OUT →');
-        row.append(button(item.file.split('/').at(-1), () => openAnatomy(item.file), 'unified-passport-link'));
+        const link = button(item.file.split('/').at(-1), () => openAnatomy(item.file), 'unified-passport-link');
+        link.title = item.file;
+        row.append(link);
         add(row, 'small', '', `${item.name} ×${item.count}`);
       }
       const buttons = add(section, 'div', 'unified-passport-actions');
@@ -3242,7 +3244,10 @@
             const other = byIdMap.get(row.other);
             const line = add(parent, 'div', 'unified-passport-row');
             add(line, 'em', '', mark);
-            line.append(button(other?.kind === 'folder' ? `${other.name}/` : other?.name ?? row.other, () => selectStructural(row.other), 'unified-passport-link'));
+            const name = other?.kind === 'folder' ? `${other.name}/` : other?.name ?? row.other;
+            const link = button(name, () => selectStructural(row.other), 'unified-passport-link');
+            link.title = other?.path ?? name;
+            line.append(link);
             add(line, 'small', '', row.text).title = row.text;
           }
         }
@@ -3438,7 +3443,7 @@
       viewCounts.boxes.textContent = String(graph.nodes.length);
       viewCounts.arrows.textContent = String(graph.edges.length);
       const roleCounts = new Map();
-      for (const node of graph.nodes) if (!node.expanded) roleCounts.set(node.role ?? 'module', (roleCounts.get(node.role ?? 'module') ?? 0) + 1);
+      for (const node of graph.nodes) if (!node.expanded && node.analysed !== false) roleCounts.set(node.role ?? 'module', (roleCounts.get(node.role ?? 'module') ?? 0) + 1);
       paintLegendChips(ROLE_ORDER.filter(role => roleCounts.has(role)).map(role => [role, roleCounts.get(role), ROLE_COLORS[role]]));
       if (updateInspector) renderStructuralInspector();
 
@@ -3463,8 +3468,12 @@
           return measure.measureText(text).width;
         })
       ]));
-      const topology = [graph.nodes.map(n => [n.id, n.parent, n.expanded]), graph.edges.map(e => [e.id, e.from, e.to, e.count])];
+      const topology = [graph.nodes.map(n => [n.id, n.parent, n.expanded]), graph.edges.map(e => [e.id, e.from, e.to, e.count, e.label])];
       const ratio = hasIndependentRoots(graph) ? canvasAspectRatio() : undefined;
+      // Each arrow label is a pill; ELK gets its size so it keeps the pill clear of every card.
+      measure.font = `600 10.5px ${mono}`;
+      const edgeLabels = new Map(graph.edges.map(edge => [edge.id,
+        { width: Math.min(220, Math.ceil(measure.measureText(edge.label ?? '').width) + 18), height: 20 }]));
       const key = 'structural:' + JSON.stringify([[...sizes.values()].map(s => [s.width, s.height]), topology, ratio]);
       if (layoutKey === key && layoutPending) return;
       if (placedKey === key) {
@@ -3482,7 +3491,7 @@
       const graphToArrange = graph;
       const pending = Promise.resolve().then(() => {
         elk ??= new ELK();
-        return arrangeGraph(elk, graphToArrange, sizes, ratio, { structural: true });
+        return arrangeGraph(elk, graphToArrange, sizes, ratio, { structural: true, edgeLabels });
       });
       layoutPending = pending;
       pending.then(placement => {
@@ -3490,6 +3499,7 @@
         layoutPending = undefined;
         if (layoutKey !== key) return;
         ({ positions, routes } = placement);
+        labelPlaces = placement.labels ?? new Map();
         cardSizes = sizes;
         placedKey = key;
         try {
@@ -3955,7 +3965,12 @@
       for (const [id, el] of badges) {
         const line = cy.getElementById(id);
         let p = line.renderedMidpoint();
-        if (!el.classList.contains('unified-runtime-label')) {
+        const placed = el.classList.contains('unified-structural-pill') ? labelPlaces.get(id) : undefined;
+        if (placed) {
+          // ELK reserved room for this pill on a straight stretch of the route, clear of every card.
+          const zoom = cy.zoom(), pan = cy.pan();
+          p = { x: placed.x * zoom + pan.x, y: placed.y * zoom + pan.y };
+        } else if (!el.classList.contains('unified-runtime-label')) {
           const route = renderedRoute(cy, line, routes);
           const half = { x: 14 * Math.min(1, scale) + 2, y: 11 * Math.min(1, scale) + 2 };
           p = badgePoint(route, bands, half) ?? p;
@@ -4365,6 +4380,7 @@
         layoutPending = undefined;
         if (layoutKey !== key) return;
         ({ positions, routes } = placement);
+        labelPlaces = new Map();
         cardSizes = sizes;
         placedKey = key;
         mount();
