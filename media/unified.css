@@ -557,9 +557,9 @@
 @media (max-width: 760px) {
   .unified-view { min-height: 0; overflow-y: auto; gap: 6px; }
   .unified-context { gap: 4px; }
-  /* Legend and Explain join the toolbar so the canvas keeps its height. */
-  .unified-tools .unified-context-actions { display: flex; flex-wrap: nowrap; gap: 4px; }
   .unified-tools .unified-explain-bar { flex-wrap: nowrap; }
+  .unified-dock .unified-trace-search { width: 110px; }
+  .unified-legend-dock { max-width: calc(100% - 32px); inset-block-end: 64px; }
   /* The status line floats over the top of the canvas so it never pushes the map down. */
   .unified-viewport > .unified-status-line {
     position: absolute;
@@ -1592,12 +1592,64 @@ button.unified-anatomy-chip-file:hover { border-color: var(--unified-accent); }
 .unified-insight-file { font: 11.5px/1.4 var(--mono); }
 .unified-insight-next { font-size: 12px; color: var(--quiet); }
 .unified-insight-copy { align-self: flex-start; padding: 1px 8px; font-size: 11.5px; }
+/* Top bar: More ▾ opens a plain list of full-sentence actions. */
 .unified-more-menu { position: relative; display: inline-block; }
 .unified-more-menu[hidden] { display: none; }
-.unified-more-menu > summary { list-style: none; cursor: pointer; }
+.unified-more-summary {
+  display: inline-flex; align-items: center; height: 26px; padding: 0 12px; list-style: none; cursor: pointer;
+  border: 1px solid var(--rule); border-radius: 8px; background: #fff; color: var(--ink); font: 600 12px/1 inherit;
+}
 .unified-more-menu > summary::-webkit-details-marker { display: none; }
-.unified-more-item { position: absolute; inset-block-start: 100%; inset-inline-end: 0; z-index: 8; white-space: nowrap; }
-.unified-more-menu:not([open]) > .unified-more-item { display: none; }
+.unified-more-list {
+  position: absolute; inset-block-start: calc(100% + 6px); inset-inline-end: 0; z-index: 40; display: flex; flex-direction: column;
+  min-width: 260px; max-width: min(360px, 92vw); padding: 4px; background: #fff; border: 1px solid #e4dfd3;
+  border-radius: 10px; box-shadow: 0 6px 20px rgba(0, 0, 0, .12);
+}
+.unified-more-menu:not([open]) > .unified-more-list { display: none; }
+.unified-more-item, .unified-tools .unified-more-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; height: auto; min-height: 30px; padding: 6px 10px;
+  border: 0; border-radius: 6px; background: none; color: var(--ink); font: 12.5px/1.35 inherit; text-align: start; white-space: normal;
+}
+.unified-more-item:enabled:hover, .unified-tools .unified-more-item:enabled:hover { background: #f1eee7; }
+.unified-more-item[hidden] { display: none; }
+.unified-more-item[aria-pressed="true"]::after { content: "✓"; color: var(--unified-accent); }
+.unified-more-item:disabled { color: var(--quiet); }
+.unified-tools .button.primary, .unified-tools .unified-explain-run {
+  background: #1d2127; color: #fff; border-color: #1d2127; font-weight: 600; border-radius: 8px;
+}
+.unified-tools .button.primary:enabled:hover { background: #343a42; }
+.unified-tools .button.primary:disabled { opacity: .6; }
+.unified-glance-badge[title] { background: #fff; }
+
+/* Floating dock on the canvas: find a function to trace, Fit, zoom, tour. */
+.unified-dock {
+  position: absolute; inset-inline-end: 16px; inset-block-end: 16px; z-index: 12; display: flex; align-items: center; gap: 2px; padding: 4px;
+  background: #fff; border: 1px solid #e4dfd3; border-radius: 10px; box-shadow: 0 2px 8px rgba(0, 0, 0, .08);
+}
+.unified-dock .unified-trace-search {
+  width: 190px; height: 28px; padding: 0 8px; border: 0; outline: 0; background: transparent; color: var(--ink); font: 13px inherit;
+}
+.unified-dock-sep { width: 1px; height: 20px; margin-inline: 4px; background: #e4dfd3; }
+.unified-zoom-buttons { display: flex; align-items: center; gap: 2px; }
+.unified-dock-button {
+  min-width: 28px; height: 28px; padding: 0 8px; border: 0; border-radius: 6px; background: none; color: var(--ink); font: 600 12px inherit; cursor: pointer;
+}
+.unified-dock-button:enabled:hover { background: #f1eee7; }
+.unified-dock-button:disabled { color: var(--quiet); opacity: .5; cursor: default; }
+.unified-zoom-percent { min-width: 40px; text-align: center; font: 11.5px var(--mono); color: var(--quiet); font-variant-numeric: tabular-nums; }
+.unified-view .unified-trace-picker { inset: auto 16px 64px auto; }
+
+/* Legend dock, bottom left of the canvas. */
+.unified-legend-dock {
+  position: absolute; inset-inline-start: 16px; inset-block-end: 16px; z-index: 11; display: flex; flex-direction: column; gap: 6px;
+  max-width: min(520px, calc(100% - 340px)); padding: 8px 12px; background: #fffdf8; border: 1px solid #e4dfd3;
+  border-radius: 10px; color: var(--quiet); font-size: 12px;
+}
+.unified-legend-dock[hidden] { display: none; }
+.unified-legend-row-dock, .unified-legend-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.unified-legend-dock .unified-legend-toggle { height: 22px; padding: 0 8px; font-size: 11px; background: none; border: 1px solid #e4dfd3; border-radius: 6px; color: var(--quiet); }
+.unified-legend-chip { display: inline-flex; align-items: center; gap: 5px; text-transform: capitalize; }
+.unified-legend-swatch { display: inline-block; width: 10px; height: 10px; border: 2px solid; border-radius: 3px; background: #fff; }
 .unified-anatomy-small-title { cursor: pointer; font: 600 12px/1.3 var(--mono, monospace); color: var(--quiet); }
 .unified-anatomy-show-all { margin: 4px 12px 8px; font-size: 11.5px; cursor: pointer; }
 .unified-flow-note { font: 11px var(--mono, monospace); fill: var(--quiet); }

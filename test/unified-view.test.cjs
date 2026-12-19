@@ -238,14 +238,14 @@ test('the local map offers a runtime build in the overview and canvas legend', (
   const { view, container, messages } = webview();
   const model = { nodes: [], flows: [] };
   view.receive({ type: 'unified', model });
-  const buildButtons = () => container.find('button').filter(button => button.textContent === 'Add the running system (apps, services, databases)');
+  const buildButtons = () => container.find('button').filter(button => ['Add the running system (apps, services, databases)', 'Add the running system view (apps, services, databases)'].includes(button.textContent));
   assert.equal(buildButtons().length, 2);
   assert.match(container.find('aside')[0].text, /The running-system layer is unavailable for this workspace/);
   assert.equal(container.find('div').filter(el => /unified-runtime-notice/.test(el.className ?? '') && !container.find('aside')[0].find('div').includes(el)).length, 0, 'no banner above the map');
   for (const button of buildButtons()) button.callbacks.get('click')();
   assert.deepEqual(messages, ['build-system', 'build-system']);
   view.render(container, { building: true });
-  const busy = container.find('button').filter(button => button.textContent === 'Adding the running system…');
+  const busy = container.find('button').filter(button => /^Adding the running system/.test(button.textContent));
   assert.equal(busy.length, 2);
   assert.ok(busy.every(button => button.disabled));
   view.receive({ type: 'unified', model, modelFingerprint: 'built' });
@@ -260,7 +260,7 @@ test('the local map offers a runtime build in the overview and canvas legend', (
 test('comparison progress survives a same-ID document refresh and safe mode is Git-only', () => {
   const { view, container } = webview();
   const model = { nodes: [], flows: [], comparison: { base: 'base.json', head: 'head.json' } };
-  const controls = () => container.find('button').filter(button => ['Compare with…', 'Swap'].includes(button.textContent));
+  const controls = () => container.find('button').filter(button => ['Compare with another branch…', 'Swap sides'].includes(button.textContent));
   const compare = { type: 'unified', model, comparisonId: 1, comparisonKind: 'file' };
   view.receive(compare);
   assert.doesNotMatch(container.text, /Branch analyses use safe mode/);
@@ -507,6 +507,9 @@ const relation = (from, to, ...kinds) => ({
 const modelFor = (nodes, relations = [], flows = []) => ({ nodes, relations, flows, comparison: undefined });
 const receiveModel = (view, model) => view.receive({ type: 'unified', model, comparisonId: model.comparison && 1 });
 const byText = (container, text) => container.find('button').find(button => button.textContent === text);
+const showArrows = (container, which) => byText(container, `Arrows: show ${which}`).dispatch('click');
+const arrowsShown = container => ['all', 'focused', 'changes only'].find(which =>
+  byText(container, `Arrows: show ${which}`)?.getAttribute('aria-pressed') === 'true');
 const byLabel = (container, label) => container.find('button').find(button => button.getAttribute('aria-label') === label);
 const currentCard = (container, id) => container.querySelector('.unified-overlay')
   .querySelectorAll('.unified-card').find(card => card.dataset.node === id);
@@ -660,9 +663,7 @@ test('draws calls solid, renders dotted, references thin dashed, and inferred wi
   await web.settled();
   const edge = id => web.cy.edges().find(edge => edge.target().id() === id);
   assert.equal(edge('D'), undefined);
-  const arrowsMenu = web.container.find('select')[0];
-  arrowsMenu.value = 'all';
-  arrowsMenu.dispatch('change');
+  showArrows(web.container, 'all');
   await web.settled();
   assert.deepEqual(['B', 'C', 'D', 'E'].map(id => edge(id).style('line-style')), ['solid', 'dotted', 'dashed', 'dashed']);
   assert.ok(edge('D').numericStyle('width') < edge('B').numericStyle('width'));
@@ -741,9 +742,7 @@ test('budgets each depth by call count, lists weaker neighbours, and keeps every
     await web.settled();
   }
   // Arrows into the frames cross a level, so show all arrows.
-  const arrows = web.container.find('select')[0];
-  arrows.value = 'all';
-  arrows.dispatch('change');
+  showArrows(web.container, 'all');
   await web.settled();
   const { cy, container } = web;
   assert.equal(cy.edges().length, 12);
@@ -755,7 +754,7 @@ test('budgets each depth by call count, lists weaker neighbours, and keeps every
   lineTo(targets[14]).emit('mousemove');
   assert.ok(!lineTo(targets[14]).hasClass('unified-hub'));
   assert.doesNotMatch(container.querySelector('.unified-caption').textContent, /weaker relations hidden/);
-  assert.ok(!container.find('button').some(item => /^References/.test(item.getAttribute('aria-label') ?? '')), 'the References toggle is gone; Arrows: All shows weaker links');
+  assert.ok(container.find('button').find(item => /^References/.test(item.getAttribute('aria-label') ?? '')).disabled, 'References is built into Arrows: show all');
   currentCard(container, 'Center').querySelector('.unified-box-title').dispatch('click');
   assert.ok(cy.edges().every(line => !line.hasClass('unified-hub')));
   assert.match(container.find('aside')[0].text, /Weaker relations hidden from the map.*Peer03.*Peer02.*Peer01/);
@@ -912,9 +911,7 @@ test('layout ignores selection, edge mode and relation order and updates on endp
   receiveModel(view, modelFor(nodes, relations));
   await settled();
   assert.deepEqual(layouts, ['layered']);
-  const menu = container.find('select')[0];
-  menu.value = 'all';
-  menu.dispatch('change');
+  showArrows(container, 'all');
   currentCard(container, 'A').querySelector('.unified-box-title').dispatch('click');
   receiveModel(view, modelFor(nodes, [...relations].reverse()));
   await settled();
@@ -1008,7 +1005,7 @@ test('the edge mode select supports hold H and Escape and the tour handles a lea
   const { view, container, window, selections, settled } = webview({ t });
   receiveModel(view, modelFor([box('Leaf')]));
   await settled();
-  const target = container.find('select')[0];
+  const target = byText(container, 'Arrows: show all');
   target.focus();
   const press = key => window.dispatch('keydown', { key, target });
   const help = container.querySelector('.unified-help');
@@ -1153,7 +1150,7 @@ test('the missing-analysis state offers one primary action, hides Compare and ne
   assert.deepEqual(primary.map(button => button.textContent), ['Analyze repository']);
   assert.match(container.text, /Runs on this computer without AI\./);
   assert.doesNotMatch(container.text, /sets up the analysis engine/);
-  assert.equal(byText(container, 'Compare with…'), undefined);
+  assert.equal(byText(container, 'Compare with another branch…'), undefined);
   assert.equal(byText(container, 'Build architecture map'), undefined, 'no legacy card beside the unified call to action');
   assert.doesNotMatch(container.text, /analysis\.json|Analyze with CodeBoarding engine|Run Analyze Structure/);
   primary[0].dispatch('click');
@@ -1189,13 +1186,13 @@ test('Compare appears only once a map exists', () => {
   const { view, container } = webview();
   view.receive({ type: 'unified-missing', reason: 'This repository has not been analysed yet.' });
   view.render(container);
-  assert.equal(byText(container, 'Compare with…'), undefined);
+  assert.equal(byText(container, 'Compare with another branch…'), undefined);
   view.receive({ type: 'unified-missing', reason: 'The saved analysis must contain valid JSON. Run Analyze with CodeBoarding engine again.' });
   view.render(container);
-  assert.equal(byText(container, 'Compare with…'), undefined);
+  assert.equal(byText(container, 'Compare with another branch…'), undefined);
   assert.doesNotMatch(container.text, /analysis\.json/);
   receiveModel(view, modelFor([box('Leaf')]));
-  assert.ok(byText(container, 'Compare with…'));
+  assert.ok(byText(container, 'Compare with another branch…'));
 });
 
 test('the legend is open on the first run and folds away only after the tour', async t => {
@@ -1294,8 +1291,8 @@ test('a corrupt stored model is shown as an unavailable running-system layer', a
   await panel.receive(web.messages[0]);
   await web.settled();
   assert.equal(web.container.querySelector('.unified-runtime-notice'), undefined, 'no banner above the map');
-  assert.equal(web.container.querySelector('.unified-more-menu').hidden, false);
-  assert.ok(byText(web.container, 'Add the running system (apps, services, databases)'), 'the action moved into the More menu');
+  assert.ok(!web.container.querySelector('.unified-more-menu').hidden);
+  assert.ok(byText(web.container, 'Add the running system view (apps, services, databases)'), 'the action lives in the More menu');
   assert.equal(fs.readFileSync(modelFile, 'utf8'), 'corrupt model');
 });
 
@@ -1610,7 +1607,7 @@ test('explain this level never runs on its own, asks via the caption button and 
   view.receive({ type: 'unified', model: modelFor([app]), analysisFingerprint: 'a', modelFingerprint: 'm' });
   await settled();
   assert.deepEqual(sent, []);
-  const run = () => container.querySelector('.unified-explain-bar').find('button').find(item => item.textContent === 'Explain this level');
+  const run = () => container.querySelector('.unified-explain-bar').find('button').find(item => item.textContent === 'Explain this');
   assert.ok(run());
   run().dispatch('click');
   assert.deepEqual(sent.map(item => item.type), ['unified-explain']);
@@ -2030,7 +2027,7 @@ test('the tour covers levels, boxes as code, arrows, drill down, the inspector, 
     assert.ok((copy.match(/[.!?](?:\s|$)/g) ?? []).length <= 2, copy);
     if (step < 6) byText(tour, 'Next').dispatch('click');
   }
-  assert.deepEqual(titles, ['Levels', 'Boxes are code', 'Arrows', 'Drill down', 'Inspector', 'Explain this level', 'Compare with a branch']);
+  assert.deepEqual(titles, ['Levels', 'Boxes are code', 'Arrows', 'Drill down', 'Inspector', 'Explain this', 'Compare with a branch']);
   byText(tour, 'Done').dispatch('click');
   assert.equal(tour.hidden, true);
   const copyOf = index => {
@@ -2042,7 +2039,7 @@ test('the tour covers levels, boxes as code, arrows, drill down, the inspector, 
   assert.match(copyOf(1), /circle Intent \(documents\), square Code, diamond Proof \(tests\)/);
   assert.match(copyOf(2), /Arrows.*number its arrows.*References/);
   assert.match(copyOf(5), /Nothing is sent until you confirm/);
-  assert.match(copyOf(6), /Compare with…/);
+  assert.match(copyOf(6), /Compare with another branch…/);
   const css = fs.readFileSync(path.join(__dirname, '..', 'media', 'unified.css'), 'utf8');
   assert.match(css, /\.unified-tour \{[^}]*position: absolute[^}]*left: 8px[^}]*bottom: 8px[^}]*width: min\(300px,/);
 });
@@ -2058,9 +2055,7 @@ test('the view state is published after 400 ms and restored once with only the i
   await web.settled();
   currentCard(web.container, 'Child').querySelector('.unified-box-title').dispatch('click');
   await web.settled();
-  const menu = web.container.find('select')[0];
-  menu.value = 'all';
-  menu.dispatch('change');
+  showArrows(web.container, 'all');
   await web.settled();
   assert.equal(web.timers.size, 1, 'rapid changes collapse into one pending message');
   assert.equal([...web.timers.values()][0].delay, 400);
@@ -2077,12 +2072,12 @@ test('the view state is published after 400 ms and restored once with only the i
   await restored.settled();
   assert.ok(currentCard(restored.container, 'Child'), 'the expanded frame is open again');
   assert.deepEqual(restored.selections.at(-1), ['Child']);
-  assert.equal(restored.container.find('select')[0].value, 'all');
+  assert.equal(arrowsShown(restored.container), 'all');
   assert.equal(restored.timers.size, 0, 'restoring does not echo the state back');
   restored.view.receive({ type: 'unified', model, viewState: { expanded: [], selected: [], edgeMode: 'focused', showReferences: false } });
   await restored.settled();
   assert.ok(currentCard(restored.container, 'Child'), 'only the first message restores');
-  assert.equal(restored.container.find('select')[0].value, 'all');
+  assert.equal(arrowsShown(restored.container), 'all');
 
   const scoped = webview({ t });
   scoped.view.receive({ type: 'unified', model, viewState: { expanded: [], scope: 'Frame', selected: ['Other'], edgeMode: 'same-level' } });
@@ -2387,37 +2382,99 @@ test('the grouped toolbar keeps its action names and uses VS Code theme colours 
     const { container } = web;
     const caption = container.querySelector('.unified-caption');
     assert.equal(caption.title, caption.textContent, 'the full caption is the tooltip');
-    // Narrow, the Legend and Explain buttons join the toolbar as a first group; the three tool groups follow.
-    const all = container.querySelector('.unified-tools').children;
-    assert.equal(all.length, width < 760 ? 4 : 3);
-    const groups = width < 760 ? all.slice(1) : all;
-    assert.equal(groups[0].find('button')[0].textContent, 'Compare with…');
-    const arrows = groups[1].find('select')[0];
-    assert.match(arrows.parentElement.textContent, /^Arrows:Same levelFocusedAll$/);
-    assert.equal(arrows.getAttribute('aria-label'), 'Arrows');
-    assert.ok(!groups[1].find('button').some(item => item.getAttribute('aria-label') === 'References'));
-    for (const [label, glyph] of [['Zoom out', '−'], ['Zoom in', '+'], ['Fit', '⤢'], ['Take a tour', '?']]) {
-      const button = byLabel(groups[2], label);
-      assert.equal(button.title, label);
+    // The top bar keeps the Meaning/Structure toggle, the health badge, Explain this and More only.
+    const tools = container.querySelector('.unified-tools');
+    assert.ok(tools.contains(container.querySelector('.unified-perspective')));
+    assert.ok(tools.contains(container.querySelector('.unified-glance-badge')));
+    assert.ok(tools.contains(container.querySelector('.unified-explain-bar')));
+    const explain = byText(tools, 'Explain this');
+    assert.ok(explain && /primary/.test(explain.className), 'Explain this is the primary action');
+    const more = container.querySelector('.unified-more-menu');
+    assert.ok(tools.contains(more));
+    assert.ok(!more.hidden);
+    assert.equal(more.querySelector('.unified-more-summary').textContent, 'More ▾');
+    assert.deepEqual(more.find('button').map(item => item.textContent),
+      ['Compare with another branch…', 'Add the running system view (apps, services, databases)', 'Arrows: show all', 'Arrows: show focused', 'References']);
+    for (const name of ['Zoom out', 'Zoom in', 'Fit', 'Take a tour']) assert.ok(!tools.contains(byLabel(container, name)), `${name} left the top bar`);
+    assert.equal(container.querySelector('.unified-trace-toggle'), undefined, 'no visible Trace… button');
+    assert.equal(container.find('select').length, 0, 'the Arrows select is gone');
+    // The floating dock holds trace search, Fit, zoom and the tour.
+    const dock = container.querySelector('.unified-dock');
+    assert.ok(dock && dock.parentElement === container.querySelector('.unified-viewport'));
+    assert.equal(dock.querySelector('.unified-trace-search').placeholder, 'Find a function to trace…');
+    for (const [label, glyph] of [['Fit', 'Fit'], ['Zoom out', '−'], ['Zoom in', '+'], ['Take a tour', '?']]) {
+      const button = byLabel(dock, label);
+      assert.equal(button.title, label === 'Take a tour' ? 'How to read this map' : label);
       assert.equal(button.textContent, glyph);
     }
+    assert.match(dock.querySelector('.unified-zoom-percent').textContent, /^\d+%$/);
   }
 });
 
-test('below 760 px the Legend and Explain buttons join the toolbar row; wide, they stay in the context row', async t => {
-  for (const [width, inToolbar] of [[540, true], [1000, false]]) {
-    const web = webview({ t, width });
-    receiveModel(web.view, modelFor([box('Leaf')]));
-    await web.settled();
-    const tools = web.container.querySelector('.unified-tools');
-    const context = web.container.querySelector('.unified-context');
-    assert.equal(tools.contains(byText(web.container, 'Legend')), inToolbar);
-    assert.equal(tools.contains(web.container.querySelector('.unified-explain-bar')), inToolbar);
-    assert.equal(context.contains(byText(web.container, 'Legend')), !inToolbar);
-    assert.ok(byText(web.container, 'Explain this level'));
-  }
-  const css = fs.readFileSync(path.join(__dirname, '..', 'media', 'unified.css'), 'utf8');
-  assert.match(css.match(/@media \(max-width: 760px\) \{([\s\S]*?)\n\}/)?.[1] ?? '', /\.unified-tools \.unified-explain-bar \{ flex-wrap: nowrap/);
+test('More ▾ explains each action in a full sentence and flips health dots and arrows', async t => {
+  const web = webview({ t });
+  const model = modelFor([box('cb:a')]);
+  web.view.receive({ type: 'unified', model, health: healthReport({}, { score: 90, counts: zeroCounts }) });
+  await web.settled();
+  const more = web.container.querySelector('.unified-more-menu');
+  assert.deepEqual(more.find('button').map(item => item.textContent),
+    ['Compare with another branch…', 'Add the running system view (apps, services, databases)', 'Arrows: show all', 'Arrows: show focused', 'Hide health dots', 'References']);
+  assert.equal(byText(more, 'Arrows: show focused').getAttribute('aria-pressed'), 'true');
+  byText(more, 'Arrows: show all').dispatch('click');
+  await web.settled();
+  assert.equal(byText(more, 'Arrows: show all').getAttribute('aria-pressed'), 'true');
+  assert.equal(byText(more, 'Arrows: show focused').getAttribute('aria-pressed'), 'false');
+  web.view.receive({ type: 'unified', model: { ...modelFor([box('cb:a')]), comparison: { base: 'a', head: 'b' } }, comparisonId: 1 });
+  await web.settled();
+  assert.ok(byText(more, 'Swap sides') && byText(more, 'Stop comparing'));
+});
+
+test('the legend dock floats bottom-left and lists the box kinds present with counts', async t => {
+  const web = webview({ t, tourSeen: true });
+  receiveModel(web.view, modelFor([box('A'), box('B')]));
+  await web.settled();
+  const dock = web.container.querySelector('.unified-legend-dock');
+  assert.ok(dock && dock.parentElement === web.container.querySelector('.unified-viewport'));
+  const chips = dock.querySelectorAll('.unified-legend-chip');
+  assert.ok(chips.length >= 1);
+  assert.match(chips.map(chip => chip.textContent).join(' '), /\b2\b/);
+});
+
+test('typing in the dock search opens the trace picker above the dock', async t => {
+  const root = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(tmpdir(), 'samplelib-dock-')));
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true }));
+  await fs.promises.cp(path.join(__dirname, 'fixtures', 'samplelib'), root, { recursive: true });
+  const posted = [];
+  const vscode = {
+    Uri: { file: fsPath => ({ fsPath }), from: uri => uri },
+    RelativePattern: class { constructor(base, pattern) { Object.assign(this, { base, pattern }); } },
+    Position: class { constructor(line, character) { Object.assign(this, { line, character }); } },
+    Range: class { constructor(start, end) { Object.assign(this, { start, end }); } },
+    ViewColumn: { Beside: 2 },
+    workspace: {
+      getConfiguration: () => ({ get: (_name, fallback) => fallback, inspect: () => ({}) }),
+      createFileSystemWatcher: () => ({ onDidCreate() {}, onDidChange() {}, onDidDelete() {}, dispose() {} }),
+      openTextDocument: async () => ({})
+    },
+    window: { showTextDocument: async () => {}, showWarningMessage() {}, showQuickPick: async () => {} }
+  };
+  const tab = createUnifiedTab({ vscode, root, post: message => posted.push(message), runNative: async () => {}, buildRuntime: async () => null });
+  t.after(() => tab.dispose());
+  await tab.receive({ type: 'unified-ready' });
+  const web = webview({ t, map: true, width: 1000 });
+  web.window.dispatch('message', { data: structuredClone(posted.find(item => item.type === 'unified')) });
+  await web.settled();
+  const dock = web.container.querySelector('.unified-dock');
+  const picker = web.container.querySelector('.unified-trace-picker');
+  assert.equal(picker.hidden, true);
+  const input = dock.querySelector('.unified-trace-search');
+  input.value = 'connect';
+  input.dispatch('input');
+  assert.equal(picker.hidden, false);
+  assert.ok(picker.querySelectorAll('.unified-trace-item').every(row => /connect/i.test(row.textContent)));
+  assert.ok(!picker.querySelector('.unified-trace-search'), 'the search field lives in the dock');
+  input.dispatch('keydown', { key: 'Escape' });
+  assert.equal(picker.hidden, true);
 });
 
 test('every width shows Refresh and a keyboard-operable More actions menu', async t => {
@@ -2893,7 +2950,8 @@ test('the unified map has its own paper palette, one accent per box kind, mono l
   const mono = css.slice(css.indexOf(`${look} :is(.unified-kind`));
   assert.match(mono.slice(0, mono.indexOf('}')), /\.unified-count-badge[^}]*font-family: ui-monospace, "JetBrains Mono", Menlo, monospace/);
   // The perspective switch thumb is the one deliberate glow (owner's Dribbble reference); nothing else glows.
-  const flatCss = css.slice(css.indexOf('/* Unified map look')).replace(/\.unified-switch-thumb \{[^}]*\}/, '');
+  const flatCss = css.slice(css.indexOf('/* Unified map look')).replace(/\.unified-switch-thumb \{[^}]*\}/, '')
+    .replace(/\.unified-(?:dock|more-list|step-panel|legend-dock) \{[^}]*\}/g, '');
   assert.doesNotMatch(flatCss, /gradient|text-shadow|drop-shadow|box-shadow:(?!\s*none)/);
   // Text colours keep WCAG AA (4.5:1) on the panel and on the canvas.
   for (const text of ['#1f2933', '#5b6472', accents.app, accents.service, accents.store, accents.external, accents.actor]) {
@@ -3262,7 +3320,7 @@ test('the caption badge shows health ring and score without text issue counts, a
   assert.equal(badge().hidden, false);
   assert.ok(badge().querySelector('.unified-health-ring').classList.contains('unified-health-warn'));
   assert.equal(badge().querySelector('.unified-glance-badge-score').textContent, '72');
-  assert.equal(badge().title, 'Health 72/100 \u2014 click for details');
+  assert.equal(badge().title, 'Health 72/100 \u2014 3 functions over 150 lines, 1 import loop between packages, 12 functions nothing seems to call. Lower means harder to change safely.');
   // Details and counts live only inside the collapsed Health details fold in the Info panel.
   const panel = web.container.find('aside')[0];
   const card = panel.querySelector('.unified-glance-card');
@@ -3274,7 +3332,7 @@ test('the caption badge shows health ring and score without text issue counts, a
   await web.settled();
   assert.ok(badge().querySelector('.unified-health-ring').classList.contains('unified-health-good'));
   assert.equal(badge().querySelector('.unified-glance-badge-score').textContent, '100');
-  assert.equal(badge().title, 'Health 100/100 \u2014 click for details');
+  assert.equal(badge().title, 'Health 100/100 \u2014 no risk signs found. Lower means harder to change safely.');
 });
 
 test('the Health toggle hides warning triangles and caption health badge and is remembered', async t => {
@@ -3284,7 +3342,7 @@ test('the Health toggle hides warning triangles and caption health badge and is 
   web.view.receive({ type: 'unified', model, health: healthReport({
     frame: { score: 60, counts: { ...zeroCounts, long: 2 } }, kid: { score: 40, counts: { ...zeroCounts, imports: 1 } } }) });
   await web.settled();
-  const toggle = byText(web.container, 'Health');
+  const toggle = byText(web.container, 'Hide health dots');
   assert.equal(toggle.getAttribute('aria-pressed'), 'true');
   assert.equal(web.container.querySelector('.unified-glance-badge').hidden, false);
   assert.equal(web.container.querySelector('.unified-glance-badge-score').textContent, '90');
@@ -3295,6 +3353,7 @@ test('the Health toggle hides warning triangles and caption health badge and is 
   toggle.dispatch('click');
   await web.settled();
   assert.equal(toggle.getAttribute('aria-pressed'), 'false');
+  assert.equal(toggle.textContent, 'Show health dots');
   assert.equal(currentCard(web.container, 'cb:kid').querySelector('.unified-health-flag'), undefined);
   assert.equal(web.container.querySelector('.unified-glance-badge').hidden, true);
   assert.deepEqual(remembered, [false]);
@@ -3306,7 +3365,7 @@ test('the Health toggle hides warning triangles and caption health badge and is 
   off.view.receive({ type: 'unified', model, health: healthReport({ frame: { score: 60, counts: zeroCounts } }) });
   await off.settled();
   assert.equal(currentCard(off.container, 'cb:frame').querySelector('.unified-health-flag'), undefined);
-  assert.equal(byText(off.container, 'Health').getAttribute('aria-pressed'), 'false');
+  assert.equal(byText(off.container, 'Show health dots').getAttribute('aria-pressed'), 'false');
 });
 
 test('a box with no analysed files shows no dot on its card, and skipped files live in Health details', async t => {
@@ -3341,7 +3400,7 @@ test('without a health report or readiness there are no dots, no badge and no to
   await web.settled();
   assert.equal(currentCard(web.container, 'cb:a').querySelector('.unified-health-dot'), undefined);
   assert.equal(web.container.querySelector('.unified-glance-badge').hidden, true);
-  assert.equal(byText(web.container, 'Health')?.hidden ?? true, true);
+  assert.equal((byText(web.container, 'Hide health dots') ?? byText(web.container, 'Show health dots'))?.hidden ?? true, true);
   assert.deepEqual(web.errors, []);
   web.view.receive({ type: 'unified', model: modelFor([box('cb:a')]) });
   await web.settled();
@@ -3473,7 +3532,7 @@ test('leaf + opens the file flow, file + opens the symbol flow, breadcrumb goes 
   byLabel(web.container, 'Open the symbols of core.py').dispatch('click');
   assert.deepEqual(crumbTexts(web.container), ['Repository', 'App', 'Service', 'core.py']);
   assert.deepEqual(flowNodes(web.container).filter(([, step]) => step).map(([title]) => title).sort(), ['Engine', 'helper']);
-  assert.equal(web.container.querySelector('.unified-glance-badge').title, 'Health 60/100 \u2014 click for details');
+  assert.match(web.container.querySelector('.unified-glance-badge').title, /^Health 60\/100 \u2014 .*Lower means harder to change safely\.$/);
   const engine = web.container.querySelector('.unified-flow').querySelectorAll('.unified-flow-node')
     .find(node => node.querySelector('.unified-flow-title').textContent === 'Engine');
   engine.querySelector('.unified-flow-title').dispatch('click');
@@ -3593,7 +3652,7 @@ test('at-a-glance card renders health ring, three readiness segments with layer 
   assert.equal(web.container.querySelector('.unified-readiness-panel'), undefined);
   const badge = web.container.querySelector('.unified-glance-badge');
   assert.ok(badge && !badge.hidden);
-  assert.equal(badge.title, 'Health 98/100 \u00b7 Readiness: Code \u2713 Docs \u2717 Tests ~ \u2014 click for details');
+  assert.match(badge.title, /^Health 98\/100 \u2014 .*Lower means harder to change safely\. \u00b7 Readiness: Code \u2713 Docs \u2717 Tests ~ \u2014 click for details$/);
   assert.equal(badge.querySelector('.unified-health-ring').getAttribute('width'), '16');
   const dots = badge.querySelectorAll('.unified-readiness-dot');
   assert.equal(dots.length, 3);
@@ -3849,9 +3908,9 @@ test('Trace picker lists symbols with entries first and renders file-lifeline se
   web.window.dispatch('message', { data: structuredClone(message) });
   await web.settled();
 
-  const traceBtn = web.container.querySelector('.unified-trace-toggle');
-  assert.ok(traceBtn && !traceBtn.hidden, 'Trace… button is visible in Structural');
-  traceBtn.dispatch('click');
+  const traceInput = web.container.querySelector('.unified-dock').querySelector('.unified-trace-search');
+  assert.ok(traceInput && !traceInput.disabled, 'the dock search is usable in Structural');
+  traceInput.dispatch('focus');
   const picker = web.container.querySelector('.unified-trace-picker');
   assert.ok(picker && !picker.hidden, 'Trace picker opens');
   const firstRow = picker.querySelector('.unified-trace-item');
@@ -3859,7 +3918,7 @@ test('Trace picker lists symbols with entries first and renders file-lifeline se
   assert.match(firstRow.textContent, /DemoHub/);
 
   // Filter for DemoHub.connect and pick it.
-  const search = picker.querySelector('.unified-trace-search');
+  const search = traceInput;
   search.value = 'DemoHub.connect';
   search.dispatch('input');
   const connectBtn = picker.querySelectorAll('.unified-trace-item').find(el => el.textContent.includes('DemoHub.connect'));
@@ -3881,7 +3940,7 @@ test('Trace picker lists symbols with entries first and renders file-lifeline se
   assert.equal(web.container.querySelector('.unified-perspective').hidden, false);
   web.container.querySelector('.unified-perspective-switch').dispatch('click');
   await web.settled();
-  assert.equal(traceBtn.hidden, false, 'Trace… button is also visible in Semantic');
+  assert.equal(traceInput.disabled, false, 'the dock search is also usable in Semantic');
 });
 
 test('Features rail lists the top 5 features with evidence marks, search above 8,  Show all, collapse, sequence header, Back to map, and empty state', async t => {

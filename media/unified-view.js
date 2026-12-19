@@ -113,8 +113,8 @@
     ['Arrows', 'Hover an arrow for its label. Select a box to number its arrows; References adds weaker links.'],
     ['Drill down', 'Click + or double-click a box to open it. Use ↗ to open it as root and the breadcrumb to go back.'],
     ['Inspector', 'The panel sums up a box as Intent, Code and Proof. Click an evidence line to open the source.'],
-    ['Explain this level', 'This asks Claude or Codex to summarise the facts at this level. Nothing is sent until you confirm or send it in your agent\'s chat, and gaps are listed.'],
-    ['Compare with a branch', 'Compare with… marks what changed against another branch. Swap or stop from the same toolbar.']
+    ['Explain this', 'This asks Claude or Codex to summarise the facts at this level. Nothing is sent until you confirm or send it in your agent\'s chat, and gaps are listed.'],
+    ['Compare with a branch', 'More ▾ › Compare with another branch… marks what changed against another branch. Swap sides or stop from the same menu.']
   ];
   const tourArrowStep = 2, tourDrillStep = 3;
 
@@ -761,6 +761,15 @@
     return [`Health ${score}/100 (${HEALTH_WORD[healthBand(score)]})`,
       ...(parts.length || skipped ? [...parts, skipped].filter(Boolean) : ['no risk signs found'])].join(' · ');
   }
+  // What the badge number means: the risk signs behind it, then how to read it.
+  function healthMeaning(score, counts = {}) {
+    const part = (n, one, many) => n > 0 ? `${n} ${n === 1 ? one : many}` : '';
+    const parts = [part(counts?.long, 'function over 150 lines', 'functions over 150 lines'),
+      part(counts?.cycles, 'import loop between packages', 'import loops between packages'),
+      part(counts?.unused, 'function nothing seems to call', 'functions nothing seems to call'),
+      part(counts?.imports, 'import never used', 'imports never used')].filter(Boolean);
+    return `Health ${score}/100 \u2014 ${parts.length ? parts.join(', ') : 'no risk signs found'}. Lower means harder to change safely.`;
+  }
   const HEALTH_WORD = { good: 'good', warn: 'worth a look', bad: 'risky' };
   const SVG_NS = 'http://www.w3.org/2000/svg';
   function svgEl(tag, className, attrs = {}) {
@@ -846,7 +855,7 @@
       items.push(healthRing(score, 16, { showNumber: false }));
       const text = delta ? `${delta.base}\u2192${delta.head}` : (Number.isFinite(score) ? String(score) : '\u2013');
       items.push(element('span', 'unified-glance-badge-score', text));
-      titleParts.push(delta ? compareLine(delta) : (Number.isFinite(score) ? `Health ${score}/100` : 'Health not available'));
+      titleParts.push(delta ? compareLine(delta) : (Number.isFinite(score) ? healthMeaning(score, levelHealth.counts) : 'Health not available'));
     }
     if (showReadiness) {
       const dots = element('span', 'unified-glance-badge-dots');
@@ -861,7 +870,8 @@
       titleParts.push(`Readiness: ${marks.join(' ')}`);
     }
     badge.replaceChildren(...items);
-    badge.title = `${titleParts.join(' \u00b7 ')} \u2014 click for details`;
+    badge.title = showHealth && !delta && Number.isFinite(levelHealth.score) && !showReadiness ? titleParts[0] :
+      `${titleParts.join(' \u00b7 ')} \u2014 click for details`;
     badge.setAttribute('aria-label', badge.title);
   }
 
@@ -1172,22 +1182,36 @@
       legendToggle.classList.toggle('is-open', !!legendOpen);
       placeChangeKey();
     }
-    const contextActions = element('div', 'unified-context-actions');
-    contextActions.append(legendToggle, explainBar);
+    // The legend floats bottom-left of the canvas: colour chips with counts, and the full key behind the toggle.
+    const legendDock = element('div', 'unified-legend-dock');
+    const legendChips = element('div', 'unified-legend-chips');
+    const legendRowDock = element('div', 'unified-legend-row-dock');
+    legendRowDock.append(legendToggle, legendChips);
+    legendDock.append(legendBody, legendRowDock);
+    function paintLegendChips(items) {
+      legendChips.replaceChildren(...items.map(([label, count, color]) => {
+        const chip = element('span', 'unified-legend-chip');
+        const swatch = element('i', 'unified-legend-swatch');
+        swatch.style.setProperty('border-color', color);
+        chip.append(swatch, `${label} ${count}`);
+        return chip;
+      }));
+      legendDock.hidden = false;
+    }
     const captionRow = element('div', 'unified-caption-row');
+    // The health ring sits in the top bar; its title says what the number means.
     const glanceBadge = element('button', 'unified-glance-badge');
     glanceBadge.type = 'button';
     glanceBadge.hidden = true;
-    captionRow.append(caption, glanceBadge);
+    captionRow.append(caption);
     // Says when a busy level shows only its strongest arrows.
     const arrowNote = element('p', 'unified-arrow-note');
     arrowNote.hidden = true;
     // One sentence on what the app is for, from the cached project summary or the README; Meaning only.
     const leadLine = element('p', 'unified-lead');
     leadLine.hidden = true;
-    context.append(leadLine, captionRow, arrowNote, contextActions, legendBody);
+    context.append(leadLine, captionRow, arrowNote);
     const controls = element('div', 'unified-tools');
-    const compareGroup = element('div', 'unified-tool-group');
     const perspectiveGroup = element('div', 'unified-tool-group unified-perspective');
     perspectiveGroup.hidden = true;
     const setPerspective = next => {
@@ -1248,14 +1272,16 @@
     tracePicker.hidden = true;
     tracePicker.setAttribute('role', 'dialog');
     tracePicker.setAttribute('aria-label', 'Trace calls from symbol');
+    // The search field lives in the canvas dock; the picker opens above it while typing.
     const traceSearch = element('input', 'unified-trace-search');
     traceSearch.type = 'search';
-    traceSearch.placeholder = 'Filter functions, methods, classes…';
-    traceSearch.setAttribute('aria-label', 'Search symbols to trace');
+    traceSearch.placeholder = 'Find a function to trace…';
+    traceSearch.setAttribute('aria-label', 'Find a function to trace');
+    traceSearch.title = 'Type a function, method or class name to trace the calls it starts';
     const traceList = element('ul', 'unified-trace-list');
     const traceEmpty = element('p', 'unified-panel-note');
     traceEmpty.hidden = true;
-    tracePicker.append(traceSearch, traceList, traceEmpty);
+    tracePicker.append(traceList, traceEmpty);
 
     function renderTracePicker() {
       const lib = structuralLib();
@@ -1271,7 +1297,7 @@
         const row = button('', () => {
           tracePickerOpen = false;
           tracePicker.hidden = true;
-          traceToggle.setAttribute('aria-expanded', 'false');
+          traceSearch.value = '';
           flowAt = flowPick = undefined;
           traceAt = { symbolId: item.id, name: item.qualifiedName, file: item.file, line: item.line };
           tracePick = undefined;
@@ -1294,46 +1320,53 @@
         traceEmpty.hidden = true;
       }
     }
-    traceSearch.addEventListener('input', renderTracePicker);
+    const openTracePicker = () => {
+      if (traceSearch.disabled) return;
+      tracePickerOpen = true;
+      tracePicker.hidden = false;
+      renderTracePicker();
+    };
+    traceSearch.addEventListener('input', openTracePicker);
+    traceSearch.addEventListener('focus', openTracePicker);
     traceSearch.addEventListener('keydown', event => {
       if (event.key === 'Escape') {
         tracePickerOpen = false;
         tracePicker.hidden = true;
-        traceToggle.setAttribute('aria-expanded', 'false');
       }
     });
-    const traceToggle = button('Trace…', () => {
-      tracePickerOpen = !tracePickerOpen;
-      tracePicker.hidden = !tracePickerOpen;
-      traceToggle.setAttribute('aria-expanded', String(tracePickerOpen));
-      if (tracePickerOpen) {
-        traceSearch.value = '';
-        renderTracePicker();
-        traceSearch.focus?.();
-      }
-    }, 'button unified-trace-toggle');
-    traceToggle.title = 'Trace calls reachable from any function, method or class';
-    traceToggle.setAttribute('aria-expanded', 'false');
-    traceToggle.hidden = true;
 
-    const viewGroup = element('div', 'unified-tool-group unified-view-controls');
-    const zoomGroup = element('div', 'unified-tool-group');
-    const zoomButtons = element('div', 'unified-zoom-buttons');
-    const modeLabel = element('label', 'unified-mode', 'Arrows:');
-    const menu = element('select');
-    menu.setAttribute('aria-label', 'Arrows');
-    for (const [value, label] of modes) {
-      const option = element('option', '', label);
-      option.value = value;
-      menu.append(option);
-    }
+    // More ▾ holds every rarely used action as a full sentence, so the top bar stays quiet.
+    const moreMenu = element('details', 'unified-more-menu');
+    const moreSummary = element('summary', 'button unified-more-summary', 'More ▾');
+    moreSummary.title = 'Compare branches, add the running system, choose which arrows to show';
+    const moreList = element('div', 'unified-more-list');
+    const closeMore = () => { moreMenu.open = false; };
+    const moreItem = (text, action, title) => {
+      const item = button(text, () => { closeMore(); action(); }, 'unified-more-item');
+      if (title) item.title = title;
+      return item;
+    };
+    const arrowsAll = moreItem('Arrows: show all', () => { mode = 'all'; refresh(); },
+      'Draw every arrow at this level, including weaker links');
+    const arrowsFocused = moreItem('Arrows: show focused', () => { mode = 'focused'; refresh(); },
+      'Draw the key arrows; select a box to see its own');
+    const arrowsChanges = moreItem('Arrows: show changes only', () => { mode = 'changes'; refresh(); },
+      'Draw only the relations that changed between the two sides');
+    // The Arrows mode keeps its old name and states; the two items above are its controls.
+    const menu = {
+      get value() { return mode; },
+      set value(next) {
+        arrowsAll.setAttribute('aria-pressed', String(next === 'all'));
+        arrowsFocused.setAttribute('aria-pressed', String(next === 'focused' || next === 'same-level'));
+        arrowsChanges.setAttribute('aria-pressed', String(next === 'changes'));
+      },
+      set disabled(value) { arrowsAll.disabled = arrowsFocused.disabled = arrowsChanges.disabled = value; }
+    };
+    const modeLabel = { set hidden(value) { arrowsAll.hidden = arrowsFocused.hidden = value; } };
     menu.value = mode;
-    menu.addEventListener('change', () => { mode = menu.value; refresh(); });
-    const changesOption = element('option', '', 'Changes');
-    changesOption.value = 'changes';
-    const compare = button('Compare with…', () => send('unified-compare'));
-    const swap = button('Swap', () => send('unified-swap'));
-    const stop = button('Stop comparing', () => send('unified-stop'));
+    const compare = moreItem('Compare with another branch…', () => send('unified-compare'));
+    const swap = moreItem('Swap sides', () => send('unified-swap'));
+    const stop = moreItem('Stop comparing', () => send('unified-stop'));
     const legend = element('div', 'unified-compare-legend');
     legend.setAttribute('aria-label', 'Architecture comparison');
     const changeKey = element('ul', 'unified-compare-key');
@@ -1345,37 +1378,49 @@
     runtimeLegend.setAttribute('role', 'group');
     runtimeLegend.setAttribute('aria-label', 'Running-system layer');
     const compareNotice = element('p', 'unified-compare-notice');
-    const references = button('References', () => { showReferences = !showReferences; refresh(); }, 'button unified-references');
+    const references = moreItem('References', () => { showReferences = !showReferences; refresh(); });
+    references.className = 'button unified-more-item unified-references';
     const referenceCount = element('span', 'unified-count-badge');
     referenceCount.setAttribute('aria-hidden', 'true');
     references.append(referenceCount);
     references.setAttribute('aria-label', 'References');
-    const healthToggle = button('Health', () => {
+    const healthToggle = moreItem('Hide health dots', () => {
       healthOn = !healthOn;
       rememberHealth(healthOn);
       cardsDirty = true;
       refresh();
-    }, 'button unified-health-toggle');
-    healthToggle.title = 'Show or hide health dots and the health summary for this level';
+    }, 'Show or hide health dots and the health summary for this level');
     healthToggle.hidden = true;
-    modeLabel.append(menu);
-    zoomButtons.append(icon('−', 'Zoom out', () => zoom(1 / 1.25)), icon('+', 'Zoom in', () => zoom(1.25)),
-      icon('⤢', 'Fit', () => fit(undefined, { whole: true })));
-    const tourButton = icon('?', 'Take a tour', startTour);
-    compareGroup.append(compare, swap, stop);
-    viewGroup.append(perspectiveGroup, traceToggle, modeLabel, healthToggle);
-    // The running-system action lives here instead of a banner above the map.
-    const moreMenu = element('details', 'unified-more-menu');
-    moreMenu.hidden = true;
-    const moreSummary = element('summary', 'unified-icon', '⋯');
-    moreSummary.title = 'More';
-    moreSummary.setAttribute('aria-label', 'More');
-    const runtimeAction = button('Add the running system (apps, services, databases)', () => { moreMenu.open = false; runtimeBuildAction?.(); },
-      'unified-more-item');
-    moreMenu.append(moreSummary);
+    let healthAttached = false;
+    const paintHealthToggle = () => {
+      healthToggle.hidden = !health;
+      if (healthAttached !== !!health) paintMore();
+      healthToggle.textContent = healthOn ? 'Hide health dots' : 'Show health dots';
+      healthToggle.setAttribute('aria-pressed', String(!!healthOn));
+    };
+    const runtimeAction = moreItem('Add the running system view (apps, services, databases)', () => runtimeBuildAction?.());
     let runtimeBuildAction;
-    zoomGroup.append(zoomButtons, tourButton, moreMenu);
-    controls.append(compareGroup, viewGroup, zoomGroup);
+    // Which items the menu holds depends on the state: swap and stop only while comparing, the running system only when it can be built.
+    function paintMore() {
+      healthAttached = !!health;
+      moreList.replaceChildren(compare, ...(model?.comparison ? [swap, stop] : []), ...(runtimeBuildAction ? [runtimeAction] : []),
+        arrowsAll, arrowsFocused, ...(model?.comparison ? [arrowsChanges] : []), ...(healthAttached ? [healthToggle] : []), references);
+    }
+    moreMenu.append(moreSummary, moreList);
+    paintMore();
+    // The canvas dock: find a function to trace, then Fit, zoom and the tour.
+    const canvasDock = element('div', 'unified-dock');
+    const zoomButtons = element('div', 'unified-zoom-buttons');
+    const zoomPercent = element('span', 'unified-zoom-percent', '100%');
+    zoomPercent.title = 'Current zoom';
+    const updateZoomPercent = () => { zoomPercent.textContent = `${Math.round((cy ? cy.zoom() : 1) * 100)}%`; };
+    zoomButtons.append(icon('Fit', 'Fit', () => fit(undefined, { whole: true }), 'unified-dock-button'),
+      icon('−', 'Zoom out', () => zoom(1 / 1.25), 'unified-dock-button'), zoomPercent,
+      icon('+', 'Zoom in', () => zoom(1.25), 'unified-dock-button'));
+    const tourButton = icon('?', 'Take a tour', startTour, 'unified-dock-button');
+    tourButton.title = 'How to read this map';
+    canvasDock.append(traceSearch, element('span', 'unified-dock-sep'), zoomButtons, element('span', 'unified-dock-sep'), tourButton);
+    controls.append(perspectiveGroup, glanceBadge, explainBar, moreMenu);
     toolbar.append(crumbs, structureSourceLabel, controls);
     const workspace = element('div', 'unified-workspace');
     const featuresRail = element('nav', 'unified-features-rail');
@@ -1619,7 +1664,7 @@
     const flowArea = element('div', 'unified-flow');
     flowArea.hidden = true;
     flowArea.setAttribute('aria-label', 'Call flow');
-    viewport.append(canvas, overlay, flowArea, tracePicker, measuringArea, state, help);
+    viewport.append(canvas, overlay, flowArea, tracePicker, canvasDock, legendDock, measuringArea, state, help);
     // Step through floats over the map, bottom left, so the lit boxes and the explanation are seen together.
     const stepDock = element('div', 'unified-step-dock');
     stepDock.hidden = true;
@@ -1669,17 +1714,11 @@
 
     const narrowView = typeof window !== 'undefined' && typeof window.matchMedia === 'function' ?
       window.matchMedia('(max-width: 760px)') : undefined;
-    // Below 760 px the Legend and Explain buttons join the toolbar row and the status line overlays the canvas,
-    // so the map keeps its height; wide, they sit under the caption.
+    // Below 760 px the status line overlays the canvas so the map keeps its height; wide, it sits above the caption.
     legendToggle.setAttribute('data-glyph', '◧');
     function placeStatusLine() {
-      if (narrowView?.matches) {
-        viewport.append(statusLine);
-        controls.prepend(contextActions);
-      } else {
-        root.insertBefore(statusLine, context);
-        context.insertBefore(contextActions, legendBody);
-      }
+      if (narrowView?.matches) viewport.append(statusLine);
+      else root.insertBefore(statusLine, context);
     }
     if (narrowView) {
       narrowView.addEventListener?.('change', placeStatusLine);
@@ -1757,7 +1796,7 @@
       }
       legendToggle.classList.toggle('unified-tour-target', step === 0);
       explainBar.querySelector('.unified-explain-run')?.classList.toggle('unified-tour-target', step === 5);
-      compare.classList.toggle('unified-tour-target', step === 6);
+      moreSummary.classList.toggle('unified-tour-target', step === 6);
       updateTourCopy();
       if (step < 0) return;
       const [title] = tour[step];
@@ -1879,7 +1918,7 @@
       const view = explainView();
       explainBar.replaceChildren();
       const busy = explainBusy(view.state);
-      const run = button('Explain this level', view.run, 'button unified-explain-run');
+      const run = button('Explain this', view.run, 'button primary unified-explain-run');
       run.classList.toggle('unified-tour-target', step === 5);
       run.disabled = busy || !!view.disabled;
       if (view.disabled) run.title = view.disabled;
@@ -2131,8 +2170,7 @@
       explainBar.hidden = true;
       viewCounts.boxes.textContent = String([...level.nodes, ...level.overflow].filter(node => node.kind !== 'stub').length);
       viewCounts.arrows.textContent = String(level.edges.length);
-      healthToggle.hidden = !health;
-      healthToggle.setAttribute('aria-pressed', String(!!healthOn));
+      paintHealthToggle();
       const levelHealth = health && healthOn ? (flowAt.file ? flowFileHealth(flowAt.file) : healthBox(health, box.id)) : undefined;
       paintGlanceBadge(glanceBadge, { levelHealth, delta: undefined, readiness });
 
@@ -2334,8 +2372,7 @@
       explainBar.hidden = true;
       viewCounts.boxes.textContent = String(level.nodes.length);
       viewCounts.arrows.textContent = String(level.edges.length);
-      healthToggle.hidden = !health;
-      healthToggle.setAttribute('aria-pressed', String(!!healthOn));
+      paintHealthToggle();
       const levelHealth = health && healthOn ? flowFileHealth(traceAt.file) : undefined;
       paintGlanceBadge(glanceBadge, { levelHealth, delta: undefined, readiness });
 
@@ -2742,8 +2779,7 @@
       modeLabel.hidden = true;
       explainBar.hidden = true;
       for (const control of zoomButtons.children) control.disabled = true;
-      healthToggle.hidden = !health;
-      healthToggle.setAttribute('aria-pressed', String(!!healthOn));
+      paintHealthToggle();
       paintGlanceBadge(glanceBadge, { levelHealth: health && healthOn ? flowFileHealth(anatomy.file) : undefined, delta: undefined, readiness });
 
       const openAt = (file, line) => send('unified-open-code', evidencePayload(file, line || 1, 'head'));
@@ -3278,8 +3314,7 @@
       caption.title = caption.textContent;
 
       graph = lib.visibleStructuralGraph(structural, { expanded: structuralExpanded });
-      healthToggle.hidden = !health;
-      healthToggle.setAttribute('aria-pressed', String(!!healthOn));
+      paintHealthToggle();
       const levelHealth = health && healthOn ? health : undefined;
       paintGlanceBadge(glanceBadge, { levelHealth, delta: undefined, readiness });
       viewCounts.boxes.textContent = String(graph.nodes.length);
@@ -3499,6 +3534,7 @@
       cy.on('render', () => {
         if (!frameRequest) frameRequest = requestAnimationFrame(() => { frameRequest = undefined; placeOverlays(); moveDotGrid(); });
       });
+      cy.on('zoom', updateZoomPercent);
       cy.on('zoom', () => {
         if (perspective !== 'structural') return;
         const zoom = cy.zoom();
@@ -4008,7 +4044,10 @@
       switchLeft.classList.toggle('is-active', !isMeaning);
       switchRight.classList.toggle('is-active', isMeaning);
       switchMode.textContent = isMeaning ? 'Meaning' : 'Structure';
-      traceToggle.hidden = !(callGraph?.methods?.length && !model?.comparison);
+      traceSearch.disabled = !(callGraph?.methods?.length && !model?.comparison);
+      if (traceSearch.disabled && !tracePicker.hidden) { tracePickerOpen = false; tracePicker.hidden = true; }
+      legendChips.replaceChildren();
+      menu.value = mode;
       leadLine.textContent = leadText;
       leadLine.hidden = !(leadText && isMeaning && !traceAt && !anatomyAt && !flowAt && !model?.comparison);
       if (traceAt) {
@@ -4076,12 +4115,14 @@
       referenceCount.hidden = !weaker;
       referenceCount.textContent = weaker ? String(weaker) : '';
       visibleTitles = boxTitles(graph.nodes, nodes);
-      healthToggle.hidden = !health;
-      healthToggle.setAttribute('aria-pressed', String(!!healthOn));
+      paintHealthToggle();
       const levelHealth = health && healthOn ? (scope ? healthBox(health, scope) : health) : undefined;
       const delta = model.comparison && compareScores(compareHealth);
       paintGlanceBadge(glanceBadge, { levelHealth, delta, readiness });
       const shownKinds = legendCounts(graph);
+      const kindCounts = new Map();
+      for (const node of graph.nodes) kindCounts.set(node.kind || 'other', (kindCounts.get(node.kind || 'other') ?? 0) + 1);
+      paintLegendChips([...kindCounts].map(([kind, count]) => [kind, count, `var(--unified-kind-${kind}, var(--unified-kind-other))`]));
       viewCounts.boxes.textContent = shownKinds.boxes || 'None';
       viewCounts.arrows.textContent = shownKinds.arrows || 'None';
       if (step >= 0) updateTourCopy();
@@ -4230,7 +4271,6 @@
       compareNotice.textContent = compareStatus?.message ?? '';
       compareNotice.setAttribute('role', compareStatus?.state === 'error' ? 'alert' : 'status');
       if (sides) {
-        menu.append(changesOption);
         const names = element('div', 'unified-compare-sides');
         for (const role of ['base', 'head']) {
           const runtime = runtimeLabels[model.runtimeComparison?.[role]];
@@ -4251,11 +4291,10 @@
               `${loss.arrows === 1 ? 'is' : 'are'} not resolved` +
               (loss.examples?.length ? ` (for example ${loss.examples.join(', ')}).` : '.') : '')));
         }
-      } else {
-        changesOption.remove();
       }
       placeChangeKey();
       menu.value = mode;
+      paintMore();
     }
 
     let renderError;
@@ -4295,10 +4334,9 @@
         runtimeLegend.hidden = true;
         runtimeLegend.replaceChildren();
         runtimeBuildAction = runtimeBuild?.build;
-        moreMenu.hidden = !runtimeBuild;
-        moreMenu.replaceChildren(moreSummary, ...(runtimeBuild ? [runtimeAction] : []));
+        paintMore();
         runtimeAction.disabled = !!runtimeBuild?.building;
-        runtimeAction.textContent = runtimeBuild?.building ? 'Adding the running system…' : 'Add the running system (apps, services, databases)';
+        runtimeAction.textContent = runtimeBuild?.building ? 'Adding the running system view…' : 'Add the running system view (apps, services, databases)';
         if (compareNotice.parentElement !== root) root.insertBefore(compareNotice, workspace);
         const reattached = root.parentElement !== container;
         if (reattached) container.append(root);
