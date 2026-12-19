@@ -3928,6 +3928,8 @@ test('Features rail lists the top 5 features with evidence marks, search above 8
   await web.settled();
 
   const rail = web.container.querySelector('.unified-features-rail');
+  assert.equal(rail.hidden, true, 'the rail belongs to the Meaning lens, so Structure hides it');
+  await meaningLens(web);
   assert.ok(rail && !rail.hidden, 'features rail is visible');
   assert.match(rail.textContent, /What this code does/);
   assert.equal(rail.querySelectorAll('.unified-feature-row').length, 5, 'shows the top 5 by default');

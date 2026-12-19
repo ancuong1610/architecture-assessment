@@ -1351,7 +1351,7 @@
     });
 
     function updateFeaturesRailState() {
-      const visible = Boolean(!model?.comparison && (hasFeaturesPayload || features.length > 0));
+      const visible = Boolean(!model?.comparison && perspective !== 'structural' && (hasFeaturesPayload || features.length > 0));
       featuresRail.hidden = !visible;
       featuresRail.classList.toggle('is-collapsed', featuresCollapsed);
       workspace.classList.toggle('has-features-rail', visible);
@@ -3757,6 +3757,7 @@
       const canStructural = Boolean(structural && !model?.comparison);
       perspectiveGroup.hidden = !canStructural || Boolean(traceAt);
       const isMeaning = perspective === 'semantic';
+      updateFeaturesRailState();
       perspectiveSwitch.setAttribute('aria-checked', String(isMeaning));
       perspectiveSwitch.classList.toggle('is-meaning', isMeaning);
       switchLeft.classList.toggle('is-active', !isMeaning);
