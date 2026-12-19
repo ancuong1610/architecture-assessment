@@ -4539,3 +4539,14 @@ test('Inside a file: long method lists use an array of rows, because a real Node
   assert.doesNotMatch(src, /const rowEls = body\.querySelectorAll\(/);
   assert.match(src, /const rowEls = Array\.from\(body\.querySelectorAll\('\.unified-anatomy-row'\)\)/);
 });
+
+test('Inside a file: arrow repaint keeps <defs> using real DOM collections (HTMLCollection has no filter, tag is tagName)', () => {
+  const src = require('node:fs').readFileSync(require.resolve('../media/unified-view.js'), 'utf8');
+  assert.doesNotMatch(src, /svg\.children\.filter\(/);
+  assert.match(src, /Array\.from\(svg\.children\)\.filter\(child => \(child\.tag \?\? String\(child\.tagName\)\.toLowerCase\(\)\) === 'defs'\)/);
+});
+
+test('Inside a file: hidden method rows really hide even though rows use display:flex', () => {
+  const css = require('node:fs').readFileSync(require.resolve('../media/unified.css'), 'utf8');
+  assert.match(css, /\.unified-anatomy-row\[hidden\]\s*\{\s*display:\s*none/);
+});

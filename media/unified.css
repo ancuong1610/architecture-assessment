@@ -1551,3 +1551,5 @@ button.unified-anatomy-chip-file:hover { border-color: var(--unified-accent); }
 /* Structure: folders and files with no analysed code (docs, tests, examples) stay visible but quiet. */
 .unified-structural-card.is-quiet { opacity: .62; border-style: dashed; }
 .unified-structural-card.is-quiet .unified-structural-title { font-weight: 500; }
+
+.unified-anatomy-row[hidden] { display: none; }

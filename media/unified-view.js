@@ -2686,7 +2686,7 @@
       const rows = new Map();
       const paintArrows = () => {
         const svg = stage.querySelector('.unified-anatomy-arrows');
-        svg?.replaceChildren(...(svg.children.filter(child => child.tag === 'defs')));
+        svg?.replaceChildren(...(Array.from(svg.children).filter(child => (child.tag ?? String(child.tagName).toLowerCase()) === 'defs')));
         const active = anatomyHover ?? anatomyPick;
         for (const [id, el] of rows) {
           el.classList.toggle('is-active', id === active);
