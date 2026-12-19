@@ -4457,3 +4457,35 @@ test('structure arrows stay at least 1.5px wide on screen at a fitted zoom', asy
   const edge = web.cy.edges()[0];
   assert.ok(edge.data('width') * 0.2 >= 1.5 - 1e-9, 'rendered width at zoom 0.2');
 });
+
+test('Inside a file: public classes first, then functions, then private ones; errors and small types fold into one group', async t => {
+  const lib = require('../media/unified-view.js');
+  const klass = (name, methods, bases = []) => ({ name, bases, line: 1, methods: Array.from({ length: methods }, (_, i) => ({ id: name + i, name: `${name}.m${i}`, line: i })) });
+  const layout = lib.anatomyLayout({ classes: [klass('_Hidden', 2), klass('NotFound', 3, ['Exception']), klass('Empty', 0), klass('DemoHub', 20), klass('ApiError', 1, ['errors.BaseError'])] });
+  assert.deepEqual(layout.pub.map(c => c.name), ['DemoHub']);
+  assert.deepEqual(layout.priv.map(c => c.name), ['_Hidden']);
+  assert.deepEqual(layout.small.map(c => c.name), ['NotFound', 'Empty', 'ApiError']);
+
+  const { web } = await samplelibPayload(t);
+  web.window.dispatch('message', { data: { type: 'agent-focus', target: { kind: 'file', file: 'src/demohub.py' } } });
+  await web.settled();
+  const centre = web.container.querySelector('.unified-anatomy-centre');
+  const names = centre.querySelectorAll('.unified-anatomy-class-name').map(el => el.textContent);
+  assert.ok(names.indexOf('DemoHub') < names.indexOf('Functions') || !names.includes('Functions'), names.join());
+  const box = centre.querySelectorAll('.unified-anatomy-class').find(el => el.querySelector('.unified-anatomy-class-name').textContent === 'DemoHub');
+  const rows = box.querySelectorAll('.unified-anatomy-row');
+  const hiddenRows = rows.filter(el => el.hidden).length;
+  assert.equal(rows.length - hiddenRows, Math.min(rows.length, 12));
+  if (rows.length > 12) {
+    const more = box.querySelector('.unified-anatomy-show-all');
+    assert.match(more.textContent, new RegExp(`Show all ${rows.length}`));
+    more.dispatch('click');
+    assert.equal(rows.filter(el => el.hidden).length, 0);
+  }
+  web.window.dispatch('message', { data: { type: 'agent-focus', target: { kind: 'file', file: 'src/errors.py' } } });
+  await web.settled();
+  const group = web.container.querySelector('.unified-anatomy-small');
+  assert.ok(group, 'errors fold into a group');
+  assert.match(group.querySelector('.unified-anatomy-small-title').textContent, /^Errors and small types \(\d+\)$/);
+  assert.notEqual(group.open, true, 'collapsed by default');
+});

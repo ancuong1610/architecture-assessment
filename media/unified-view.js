@@ -589,6 +589,16 @@
   const structuralFanText = node => [node.fanIn > 0 && `↓${node.fanIn}`, node.fanOut > 0 && `↑${node.fanOut}`].filter(Boolean).join(' ');
   // Arrow width in model units so the drawn line is at least 1.5px at any zoom.
   const structuralRenderWidth = (base, zoom) => Math.max(base, 1.5 / Math.max(0.05, zoom || 1));
+  // Inside a file: public classes first, then module functions, then private ones; exceptions and method-less
+  // types fold into one small group.
+  const ANATOMY_ROWS = 12;
+  function anatomyLayout(anatomy) {
+    const small = klass => !klass.methods.length || (klass.bases ?? []).some(base => /(?:Exception|Error)$/.test(String(base).split('.').at(-1)));
+    const isPrivate = klass => klass.name.startsWith('_');
+    const classes = anatomy?.classes ?? [];
+    const rest = classes.filter(klass => !small(klass));
+    return { pub: rest.filter(klass => !isPrivate(klass)), priv: rest.filter(isPrivate), small: classes.filter(small) };
+  }
   const structuralEdgeWidth = count => Math.min(4, 1.75 + Math.log2(Math.max(1, count ?? 1)) * 0.5);
 
   function hasIndependentRoots(graph) {
@@ -2683,6 +2693,18 @@
         for (const item of items) row(body, item, strip ? item.name.slice(strip.length) : item.name);
         if (!items.length) body.append(element('p', 'unified-anatomy-empty', 'No methods'));
         box.append(body);
+        if (items.length > ANATOMY_ROWS) {
+          const rowEls = body.querySelectorAll('.unified-anatomy-row');
+          rowEls.slice(ANATOMY_ROWS).forEach(el => { el.hidden = true; });
+          const toggle = button(`Show all ${items.length}`, () => {
+            const open = toggle.getAttribute('aria-expanded') !== 'true';
+            rowEls.slice(ANATOMY_ROWS).forEach(el => { el.hidden = !open; });
+            toggle.setAttribute('aria-expanded', String(open));
+            toggle.textContent = open ? `Show first ${ANATOMY_ROWS}` : `Show all ${items.length}`;
+          }, 'unified-anatomy-show-all');
+          toggle.setAttribute('aria-expanded', 'false');
+          box.append(toggle);
+        }
         return box;
       };
 
@@ -2700,10 +2722,17 @@
       uses.append(usesList);
 
       const centre = element('div', 'unified-anatomy-centre');
-      for (const klass of anatomy.classes) {
-        centre.append(classBox(klass.name, klass.bases, klass.line, klass.methods, klass.name + '.'));
-      }
+      const layout = anatomyLayout(anatomy);
+      const classAt = klass => classBox(klass.name, klass.bases, klass.line, klass.methods, klass.name + '.');
+      for (const klass of layout.pub) centre.append(classAt(klass));
       if (anatomy.functions.length) centre.append(classBox('Functions', [], anatomy.functions[0].line, anatomy.functions));
+      for (const klass of layout.priv) centre.append(classAt(klass));
+      if (layout.small.length) {
+        const group = element('details', 'unified-anatomy-small');
+        group.append(element('summary', 'unified-anatomy-small-title', `Errors and small types (${layout.small.length})`));
+        for (const klass of layout.small) group.append(classAt(klass));
+        centre.append(group);
+      }
       if (!anatomy.classes.length && !anatomy.functions.length) {
         centre.append(element('p', 'unified-panel-note', 'No classes or functions were recorded for this file.'));
       }
@@ -5756,7 +5785,7 @@
   if (typeof module === 'object' && module.exports) module.exports = {
     measureCard, measuredCardSize, cardMarks, edgeLabels, agentFocusTarget, agentFocusNodes, groupDocumentClaims, documentCounts, evidencePayload,
     renderUnifiedInspector, boxTitles, arrangeGraph, hasIndependentRoots, graphStyle, routeEdges, elkRoutes, routeStyle,
-    mapGraph, canvasLabel, labelFits, edgeKind, edgeWidth, structuralEdgeWidth, structuralRenderWidth, structuralFanText, badgePoint, renderedRoute
+    mapGraph, canvasLabel, labelFits, edgeKind, edgeWidth, anatomyLayout, structuralEdgeWidth, structuralRenderWidth, structuralFanText, badgePoint, renderedRoute
   };
   else globalThis.createUnifiedView = createUnifiedView;
 })();

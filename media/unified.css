@@ -1543,3 +1543,6 @@ button.unified-anatomy-chip-file:hover { border-color: var(--unified-accent); }
 .unified-more-menu > summary::-webkit-details-marker { display: none; }
 .unified-more-item { position: absolute; inset-block-start: 100%; inset-inline-end: 0; z-index: 8; white-space: nowrap; }
 .unified-more-menu:not([open]) > .unified-more-item { display: none; }
+.unified-anatomy-small { margin-block: 8px; }
+.unified-anatomy-small-title { cursor: pointer; font: 600 12px var(--mono, monospace); color: var(--quiet); }
+.unified-anatomy-show-all { margin: 4px 8px 8px; font-size: 11px; }
