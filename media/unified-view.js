@@ -3456,6 +3456,11 @@
           return;
         }
       }
+      // A few boxes never fill the canvas at giant size: the whole map stops at 1.0, centred.
+      if (!frame && viewport.zoom > 1) {
+        placeAt(1);
+        return;
+      }
       // Opening a level uses the same fit threshold as the toolbar, with the readable view as its fallback.
       if ((!frame && viewport.zoom >= wholeMapZoom) || viewport.zoom >= readableZoom || readableZoom / viewport.zoom < 1.15) {
         cy.viewport(aboveTour(frame ?? cy.elements()) ?? viewport);

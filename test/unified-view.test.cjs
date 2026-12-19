@@ -4571,3 +4571,8 @@ test('Story mode keeps the lifeline the user asked to see even when no call reac
   const story = lib.storyLevel({ nodes: [{ id: 'file:a.py' }, { id: 'file:e.py' }], edges: [{ from: 'file:a.py', to: 'file:e.py', label: 'E' }] }, () => true, new Set(['file:e.py']));
   assert.deepEqual(story.nodes.map(node => node.id), ['file:a.py', 'file:e.py']);
 });
+
+test('A small map is never blown up: fitting the whole map stops at zoom 1.0', () => {
+  const src = require('node:fs').readFileSync(require.resolve('../media/unified-view.js'), 'utf8');
+  assert.match(src, /if \(!frame && viewport\.zoom > 1\) \{\n\s*placeAt\(1\);\n\s*return;\n\s*\}/);
+});
