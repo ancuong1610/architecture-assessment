@@ -4420,3 +4420,23 @@ test('fan-in/out text never shows zeros and is empty for an isolated card', () =
   assert.equal(lib.structuralFanText({ fanIn: 0, fanOut: 2 }), '↑2');
   assert.equal(lib.structuralFanText({ fanIn: 3, fanOut: 2 }), '↓3 ↑2');
 });
+
+test('Structure: expanding or collapsing a folder animates a fit onto it, never leaving a giant zoom', async t => {
+  const { web } = await samplelibPayload(t);
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const inside = id => {
+    const box = web.cy.getElementById(id).renderedBoundingBox({ includeLabels: false, includeOverlays: false });
+    return box.x1 >= -1 && box.x2 <= 1001 && box.w > 0;
+  };
+  web.cy.zoom(3);
+  web.container.querySelector('.unified-overlay').querySelectorAll('.unified-card')[0].querySelector('.unified-expand').dispatch('click');
+  await web.settled();
+  await wait(300);
+  assert.ok(web.cy.zoom() <= 1, `zoom ${web.cy.zoom()} stays at or below 1 after expanding`);
+  assert.ok(inside('dir:src'), 'the expanded folder is centred in the view');
+  web.cy.zoom(3);
+  web.container.querySelector('.unified-overlay').querySelectorAll('.unified-card')[0].querySelector('.unified-expand').dispatch('click');
+  await web.settled();
+  await wait(300);
+  assert.ok(web.cy.zoom() <= 1, 'zoom stays at or below 1 after collapsing');
+});

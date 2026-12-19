@@ -2752,6 +2752,7 @@
       focusBox = id;
       placedKey = layoutKey = undefined;
       cardsDirty = true;
+      pendingFit = { id };
       refresh();
       publishViewState(true);
     }
@@ -3343,6 +3344,12 @@
       const frame = visibleBox(id);
       const viewport = cy.getFitViewport(frame ?? cy.elements(), 38);
       if (!viewport) return;
+      if (frame && perspective === 'structural') {
+        // Expanding or collapsing a folder: glide onto it, fitted but never past 1.0 (180 ms).
+        cy.stop();
+        cy.animate({ zoom: Math.min(viewport.zoom, 1), center: { eles: frame } }, { duration: 180 });
+        return;
+      }
       if (whole && !frame && viewport.zoom < wholeMapZoom) {
         // The whole map cannot stay legible: show what fits around the selection and offer to open fewer boxes.
         placeAt(wholeMapZoom, visibleBox([...picked].at(-1)) ?? visibleBox(lastToggled));
