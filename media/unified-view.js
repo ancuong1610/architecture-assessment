@@ -2781,8 +2781,6 @@
 
       const detailFor = (item, info) => {
         const detail = element('div', 'unified-anatomy-detail');
-        const summary = docs[info.qualified];
-        if (summary) detail.append(element('p', 'unified-anatomy-doc', summary));
         const outgoing = [...new Set((anatomy.innerCalls ?? []).filter(call => call.from === item.id).map(call => call.to))];
         const incoming = [...new Set((anatomy.innerCalls ?? []).filter(call => call.to === item.id).map(call => call.from))];
         const addLine = (label, ids) => {

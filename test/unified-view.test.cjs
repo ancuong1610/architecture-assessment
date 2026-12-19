@@ -4340,6 +4340,10 @@ test('Inside a file: docs summaries arrive from the host and open rows show them
   const row = box.querySelectorAll('.unified-anatomy-row').find(el => el.dataset.symbol === 'sampleId0015');
   assert.equal(row.querySelector('.unified-anatomy-doc').textContent, 'Connect to the hub.');
   assert.equal(requests().length, 1, 'a delivered reply does not ask again');
+  row.dispatch('click');
+  await web.settled();
+  const picked = web.container.querySelector('.unified-anatomy').querySelectorAll('.unified-anatomy-row').find(el => el.dataset.symbol === 'sampleId0015');
+  assert.equal(picked.nextSibling.querySelector('.unified-anatomy-doc'), undefined, 'the detail does not repeat the row sentence');
 });
 
 test('Inside a file without recorded symbols says so and still goes back', async t => {
