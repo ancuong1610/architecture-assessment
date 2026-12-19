@@ -646,7 +646,8 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
     log: line => outputChannel(context).appendLine(`[${path.basename(root)}] ${line}`), globalState: context.globalState, workspaceState: context.workspaceState,
     storageDirectory: context.globalStorageUri?.fsPath,
     onTourSeen: () => Promise.allSettled([...unifiedTabs.keys()].map(tab => tab.notifyTourSeen())),
-    onAnalyze: () => vscode.commands.executeCommand(ANALYZE_CODEBOARDING, folder) }) : undefined;
+    onAnalyze: () => vscode.commands.executeCommand(ANALYZE_CODEBOARDING, folder),
+    revealPanel: () => panel.reveal(panel.viewColumn, true) }) : undefined;
   const projectTree = createProjectTreeHost({ root, post: message => panel.webview.postMessage(message), snapshot: () => current,
     engine: async () => selectEngine(vscode, folder.uri),
     revealFolder: absolute => vscode.commands.executeCommand('revealInExplorer', vscode.Uri.file(absolute)) });
