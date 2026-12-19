@@ -113,3 +113,10 @@ test('buildInsights does not flag a documented name that appears in source code 
   assert.ok(!titles.some(t => t.includes('client_factory')), titles.join(' | '));
   assert.ok(titles.some(t => t.includes('gone_helper')), titles.join(' | '));
 });
+
+test('buildInsights skips language literals, existing files and duplicate over-promise lines', () => {
+  const { buildInsights } = require('../src/insights.cjs');
+  const docs = [{ file: 'docs/usage.md', text: 'Run `example/demo.py`; values may be `NaN` or `None`. Run `example/demo.py` again. See `old_api`.' }];
+  const titles = buildInsights({ docs, analysis: { files: {} }, fileExists: file => file === 'example/demo.py' }).map(i => i.title);
+  assert.deepEqual(titles, ['Docs over-promise: old_api']);
+});

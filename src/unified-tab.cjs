@@ -248,7 +248,8 @@ async function meaningData({ root, analysis, features = [], sources, scope, anat
   const docs = await loadInsightDocs(root);
   return {
     insights: buildInsights({ features, docs, tests, analysis: withImports, scope,
-      sourceTexts: new Map([...sourceMap].filter(([file]) => !isTestFile(file))) }),
+      sourceTexts: new Map([...sourceMap].filter(([file]) => !isTestFile(file))),
+      fileExists: file => { const target = path.resolve(root, file); return target.startsWith(path.resolve(root) + path.sep) && require('node:fs').existsSync(target); } }),
     layers: detectLayers({ analysis: withImports, sources: sourceMap })
   };
 }
