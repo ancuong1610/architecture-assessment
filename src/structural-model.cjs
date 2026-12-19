@@ -12,6 +12,13 @@
     return idx > 0 ? file.slice(0, idx) : '';
   };
 
+  // Same ignore list and order as the Project tab (src/project-tree.cjs): the assessment folder is hidden,
+  // folders come before files, test folders last, then plain code-unit A-Z.
+  const ASSESSMENT = '.architecture-assessment';
+  const TEST_FOLDERS = new Set(['test', 'tests', '__tests__', 'spec']);
+  const isIgnoredPath = file => file === ASSESSMENT || file.startsWith(ASSESSMENT + '/');
+  const byName = (a, b) => a < b ? -1 : Number(a > b);
+
   function getFromMapOrObject(container, key) {
     if (!container) return undefined;
     if (typeof container.get === 'function') return container.get(key);
@@ -65,9 +72,9 @@
     const extraCalls = Array.isArray(flowsOrCalls) ? flowsOrCalls :
       Array.isArray(flowsOrCalls?.calls) ? flowsOrCalls.calls : [];
 
-    const fileList = options.files ?
-      [...new Set([...options.files].map(normalizePath).filter(Boolean))].sort(byId) :
-      [...norm.files.keys()].sort(byId);
+    const fileList = (options.files ?
+      [...new Set([...options.files].map(normalizePath).filter(Boolean))] :
+      [...norm.files.keys()]).filter(file => !isIgnoredPath(file)).sort(byName);
     const fileSet = new Set(fileList);
 
     // Build folder hierarchy exactly as on disk.
@@ -81,7 +88,8 @@
       const depth = folderPath.split('/').length;
       folders.set(id, {
         id, kind: 'folder', parent, name: baseName(folderPath), path: folderPath,
-        depth, fanIn: 0, fanOut: 0, fileCount: 0, children: []
+        depth, fanIn: 0, fanOut: 0, fileCount: 0, children: [],
+        ...(getFromMapOrObject(options.descriptions, folderPath) && { description: String(getFromMapOrObject(options.descriptions, folderPath)) })
       });
       return id;
     }
@@ -109,11 +117,13 @@
       }
     }
 
-    // Wire direct children on folders (folders first, then files).
-    for (const folder of [...folders.values()].sort((a, b) => byId(a.path, b.path))) {
+    // Wire direct children on folders (folders first, test folders last, then files; A-Z).
+    const folderRank = f => (TEST_FOLDERS.has(f.name) ? 1 : 0);
+    const folderOrder = (a, b) => folderRank(a) - folderRank(b) || byName(a.name, b.name);
+    for (const folder of [...folders.values()].sort(folderOrder)) {
       if (folder.parent && folders.has(folder.parent)) folders.get(folder.parent).children.push(folder.id);
     }
-    for (const fileNode of [...fileNodes.values()].sort((a, b) => byId(a.path, b.path))) {
+    for (const fileNode of [...fileNodes.values()].sort((a, b) => byName(a.name, b.name))) {
       if (fileNode.parent && folders.has(fileNode.parent)) folders.get(fileNode.parent).children.push(fileNode.id);
     }
 
@@ -186,10 +196,15 @@
       folder.fanOut = folderOut.get(id)?.size ?? 0;
     }
 
-    const nodes = [
-      ...[...folders.values()].sort((a, b) => a.depth - b.depth || byId(a.path, b.path)),
-      ...[...fileNodes.values()].sort((a, b) => byId(a.path, b.path))
+    // Depth-first in tree order: every parent comes before its children, siblings in Project-tab order.
+    const all = new Map([...folders, ...fileNodes]);
+    const roots = [
+      ...[...folders.values()].filter(f => !f.parent).sort(folderOrder),
+      ...[...fileNodes.values()].filter(f => !f.parent).sort((a, b) => byName(a.name, b.name))
     ];
+    const nodes = [];
+    const walk = node => { nodes.push(node); for (const id of node.children ?? []) walk(all.get(id)); };
+    roots.forEach(walk);
     return { nodes, edges };
   }
 
@@ -447,7 +462,7 @@
     };
   }
 
-  const api = { buildStructuralModel, visibleStructuralGraph, extractDocstring, traceCandidates, traceFromSymbol };
+  const api = { isIgnoredPath, buildStructuralModel, visibleStructuralGraph, extractDocstring, traceCandidates, traceFromSymbol };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else globalThis.StructuralModel = api;
 })();

@@ -161,3 +161,35 @@ test('traceCandidates puts detected entries first and traceFromSymbol builds fil
   assert.ok(trace.edges.length >= 2);
   assert.ok(trace.nodes.every(n => n.depth <= 8));
 });
+
+test('structure tree order and ignore rules match the Project tab', () => {
+  const { buildFolderTree } = require('../src/project-tree.cjs');
+  const files = ['zeta.md', 'README.md', 'src/b.js', 'src/a.js', 'src/lib/x.js', 'test/t.js', 'docs/g.md',
+    'app/m.js', '.architecture-assessment/out.json'];
+  const model = buildStructuralModel({ files: {}, edges: [] }, [], { files });
+  const topIds = model.nodes.filter(n => n.parent === null).map(n => n.path);
+  const treeRows = buildFolderTree(files.filter(f => !f.startsWith('.architecture-assessment'))).rows.map(r => r.path);
+  const rootFiles = ['README.md', 'zeta.md'];
+  assert.deepEqual(topIds, [...treeRows, ...rootFiles]);
+  assert.ok(!model.nodes.some(n => n.path.startsWith('.architecture-assessment')));
+  const src = model.nodes.find(n => n.path === 'src');
+  assert.deepEqual(src.children, ['dir:src/lib', 'file:src/a.js', 'file:src/b.js']);
+  assert.equal(src.fileCount, 3);
+});
+
+test('folder cards carry the Project tab one-line description when cached', () => {
+  const model = buildStructuralModel({ files: {}, edges: [] }, [], {
+    files: ['src/a.js', 'docs/g.md'], descriptions: { src: 'The code.' } });
+  assert.equal(model.nodes.find(n => n.path === 'src').description, 'The code.');
+  assert.equal(model.nodes.find(n => n.path === 'docs').description, undefined);
+});
+
+test('visible graph lists folders before files, and a collapsed folder aggregates its arrows', () => {
+  const model = buildStructuralModel({ files: {}, edges: [] }, [], {
+    files: ['a.js', 'lib/x.js', 'lib/y.js', 'b.js'],
+    imports: [['a.js', 'lib/x.js'], ['a.js', 'lib/y.js'], ['lib/x.js', 'b.js']] });
+  const graph = visibleStructuralGraph(model, { expanded: new Set() });
+  assert.deepEqual(graph.nodes.map(n => n.id), ['dir:lib', 'file:a.js', 'file:b.js']);
+  assert.deepEqual(graph.edges.map(e => [e.from, e.to, e.count]),
+    [['dir:lib', 'file:b.js', 1], ['file:a.js', 'dir:lib', 2]]);
+});
