@@ -58,7 +58,7 @@
       for (const name of Object.keys(entry?.methods ?? {})) symbols.add(name);
     }
     for (const [key, value] of entries(analysis?.methods)) symbols.add(value?.qualifiedName ?? key);
-    const packages = new Set(['bleak']);
+    const packages = new Set();
     for (const [, entry] of entries(analysis?.files)) {
       const imports = entry?.imports;
       for (const list of Array.isArray(imports) ? [imports] : [imports?.external, imports?.external_stdlib]) {
