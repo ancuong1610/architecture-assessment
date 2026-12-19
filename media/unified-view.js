@@ -118,6 +118,9 @@
   ];
   const tourArrowStep = 2, tourDrillStep = 3;
 
+  // The features rail shows this many by default, and offers a filter only when there are more than RAIL_SEARCH_OVER.
+  const RAIL_TOP = 5, RAIL_SEARCH_OVER = 8;
+
   function element(tag, className, text) {
     const el = document.createElement(tag);
     if (className) el.className = className;
@@ -958,7 +961,7 @@
     let traceAt, tracePick, traceHighlightSymbol, tracePickerOpen = false;
     let pendingShowFeature = null;
     // Inside a file: the open file, the hovered and selected rows, the host's per-file bases and imports, the agent's caption.
-    let anatomyAt, anatomyHover, anatomyPick, anatomyExtras = {}, anatomyInput, anatomyInputFrom, agentNote, pendingAgentTarget;
+    let leadText = '', layers = null, anatomyAt, anatomyHover, anatomyPick, anatomyExtras = {}, anatomyInput, anatomyInputFrom, agentNote, pendingAgentTarget;
     // The scoped model with each box level cut to 12 boxes (the rest listed as "N more"); rebuilt when scope or selection changes.
     let drawnModel, drawnFrom, drawnKeep;
     let model, structureSource, scoped, status, compareStatus, activeEdge, hoveredEdge, hoveredNode, scope, elk, cy;
@@ -1063,7 +1066,10 @@
     // Says when a busy level shows only its strongest arrows.
     const arrowNote = element('p', 'unified-arrow-note');
     arrowNote.hidden = true;
-    context.append(captionRow, arrowNote, contextActions, legendBody);
+    // One sentence on what the app is for, from the cached project summary or the README; Meaning only.
+    const leadLine = element('p', 'unified-lead');
+    leadLine.hidden = true;
+    context.append(leadLine, captionRow, arrowNote, contextActions, legendBody);
     const controls = element('div', 'unified-tools');
     const compareGroup = element('div', 'unified-tool-group');
     const perspectiveGroup = element('div', 'unified-tool-group unified-perspective');
@@ -1414,9 +1420,9 @@
         featuresTraceBtn.hidden = !(callGraph?.methods?.length);
         return;
       }
-      featuresSearch.hidden = false;
+      featuresSearch.hidden = features.length <= RAIL_SEARCH_OVER;
       featuresEmpty.hidden = true;
-      const q = featuresQuery.trim().toLowerCase();
+      const q = featuresSearch.hidden ? '' : featuresQuery.trim().toLowerCase();
       const filtered = q ? features.filter(f =>
         (f.name || '').toLowerCase().includes(q) ||
         (f.description || '').toLowerCase().includes(q) ||
@@ -1429,7 +1435,7 @@
         featuresMore.hidden = true;
         return;
       }
-      const limit = (q || featuresShowAll) ? filtered.length : 12;
+      const limit = (q || featuresShowAll) ? filtered.length : RAIL_TOP;
       for (const f of filtered.slice(0, limit)) {
         const li = element('li', 'unified-feature-item');
         const active = Boolean(traceAt && (traceAt.featureId === f.id || traceAt.symbolId === f.symbolId));
@@ -1439,13 +1445,15 @@
         row.title = `${f.qualifiedName} (${f.file}:${f.line})`;
         row.append(element('span', 'unified-feature-name', f.name));
         if (f.description) row.append(element('span', 'unified-feature-desc', f.description));
-        row.append(element('span', 'unified-feature-meta', `touches ${f.filesTouched} ${f.filesTouched === 1 ? 'file' : 'files'}`));
+        const evidence = element('span', 'unified-feature-evidence', f.usedInExamples?.length ? 'used in example' : f.usedInTests?.length ? 'tested' : '—');
+        evidence.title = `Touches ${f.filesTouched} ${f.filesTouched === 1 ? 'file' : 'files'}`;
+        row.append(evidence);
         li.append(row);
         featuresList.append(li);
       }
-      if (!q && filtered.length > 12) {
+      if (!q && filtered.length > RAIL_TOP) {
         featuresMore.hidden = false;
-        featuresMore.textContent = featuresShowAll ? 'Show top 12' : `Show all (${filtered.length})`;
+        featuresMore.textContent = featuresShowAll ? `Show top ${RAIL_TOP}` : `Show all (${filtered.length})`;
       } else {
         featuresMore.hidden = true;
       }
@@ -3360,6 +3368,40 @@
       return entry;
     }
 
+    // Soft horizontal lanes behind the Meaning map, one per detected layer, spanning the boxes that mostly hold its files.
+    function placeLayerBands() {
+      for (const old of overlay.querySelectorAll('.unified-layer-band')) old.remove();
+      if (!layers || perspective !== 'semantic' || model?.comparison || flowAt || traceAt) return;
+      const spans = new Map();
+      for (const [id] of cards) {
+        const files = nodes.get(id)?.files ?? [];
+        const votes = new Map();
+        for (const file of files) {
+          const layer = layers.byFile[file];
+          if (layer) votes.set(layer, (votes.get(layer) ?? 0) + 1);
+        }
+        const [winner, count] = [...votes].sort((a, b) => b[1] - a[1])[0] ?? [];
+        if (!winner || count * 2 < files.length) continue;
+        const box = cy.getElementById(id).renderedBoundingBox({ includeLabels: false, includeOverlays: false });
+        const span = spans.get(winner) ?? { y1: Infinity, y2: -Infinity };
+        span.y1 = Math.min(span.y1, box.y1);
+        span.y2 = Math.max(span.y2, box.y2);
+        spans.set(winner, span);
+      }
+      const pad = 14;
+      for (const band of [...layers.bands].reverse()) {
+        const span = spans.get(band.id);
+        if (!span || !Number.isFinite(span.y1)) continue;
+        const lane = element('div', 'unified-layer-band');
+        lane.dataset.layer = band.id;
+        lane.setAttribute('aria-hidden', 'true');
+        lane.style.top = `${span.y1 - pad}px`;
+        lane.style.height = `${span.y2 - span.y1 + 2 * pad}px`;
+        lane.append(element('span', 'unified-layer-label', band.label));
+        overlay.prepend(lane);
+      }
+    }
+
     function placeOverlays() {
       if (!cy) return;
       const scale = cy.zoom();
@@ -3377,6 +3419,7 @@
         bands.push(cards.get(id).classList.contains('unified-frame') && header ?
           { x1: box.x1, x2: box.x2, y1: box.y1, y2: box.y1 + header * scale } : box);
       }
+      placeLayerBands(scale);
       for (const [id, el] of badges) {
         const line = cy.getElementById(id);
         let p = line.renderedMidpoint();
@@ -3594,6 +3637,8 @@
       switchRight.classList.toggle('is-active', isMeaning);
       switchMode.textContent = isMeaning ? 'Meaning' : 'Structure';
       traceToggle.hidden = !(callGraph?.methods?.length && !model?.comparison);
+      leadLine.textContent = leadText;
+      leadLine.hidden = !(leadText && isMeaning && !traceAt && !anatomyAt && !flowAt && !model?.comparison);
       if (traceAt) {
         drawTrace(updateInspector);
         return;
@@ -4023,6 +4068,9 @@
         const sentFlows = message.flows && typeof message.flows === 'object' && Array.isArray(message.flows.entries) ? message.flows : null;
         flows = model.comparison ? null : sentFlows;
         callGraph = flows ? message.callGraph : null;
+        leadText = typeof message.lead === 'string' && !model.comparison ? message.lead.trim() : '';
+        layers = message.layers && typeof message.layers === 'object' && Array.isArray(message.layers.bands) && message.layers.byFile &&
+          !model.comparison ? message.layers : null;
         anatomyExtras = message.anatomy && typeof message.anatomy === 'object' && !Array.isArray(message.anatomy) && !model.comparison ? message.anatomy : {};
         if (anatomyAt && (!structural || !callGraph)) anatomyAt = anatomyHover = anatomyPick = undefined;
         hasFeaturesPayload = Array.isArray(message.features) && !model.comparison;

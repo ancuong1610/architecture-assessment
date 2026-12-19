@@ -3881,7 +3881,7 @@ test('Trace picker lists symbols with entries first and renders file-lifeline se
   assert.equal(traceBtn.hidden, false, 'Trace… button is also visible in Semantic');
 });
 
-test('Features rail lists top 12 features with search, Show all, collapse, sequence header, Back to map, and empty state', async t => {
+test('Features rail lists the top 5 features with evidence marks, search above 8,  Show all, collapse, sequence header, Back to map, and empty state', async t => {
   const root = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(tmpdir(), 'samplelib-rail-')));
   t.after(() => fs.promises.rm(root, { recursive: true, force: true }));
   await fs.promises.cp(path.join(__dirname, 'fixtures', 'samplelib'), root, { recursive: true });
@@ -3927,7 +3927,9 @@ test('Features rail lists top 12 features with search, Show all, collapse, seque
   const rail = web.container.querySelector('.unified-features-rail');
   assert.ok(rail && !rail.hidden, 'features rail is visible');
   assert.match(rail.textContent, /What this code does/);
-  assert.equal(rail.querySelectorAll('.unified-feature-row').length, 12, 'shows top 12 by default');
+  assert.equal(rail.querySelectorAll('.unified-feature-row').length, 5, 'shows the top 5 by default');
+  assert.equal(rail.querySelector('.unified-features-search').hidden, false, 'search appears above 8 features');
+  assert.ok(rail.querySelectorAll('.unified-feature-evidence').length === 5);
   const showAllBtn = rail.querySelector('.unified-features-more');
   assert.ok(showAllBtn && showAllBtn.textContent.includes(`Show all (${payload.features.length})`));
 
@@ -3945,7 +3947,7 @@ test('Features rail lists top 12 features with search, Show all, collapse, seque
 
   // Clicking a feature opens its sequence diagram with the sequence header and Back to map.
   const firstRow = rail.querySelector('.unified-feature-row');
-  assert.match(firstRow.textContent, /touches \d+ files?/);
+  assert.match(firstRow.querySelector('.unified-feature-evidence').textContent, /^(used in example|tested|—)$/);
   firstRow.dispatch('click');
   const flowArea = web.container.querySelector('.unified-flow');
   assert.equal(flowArea.hidden, false);
@@ -4181,6 +4183,15 @@ test('structure edge width is 1.75px at one call and caps at 4px', () => {
 });
 
 
+async function meaningLens(web) {
+  const mode = () => web.container.querySelector('.unified-switch-mode').textContent;
+  if (mode() !== 'Meaning') {
+    web.container.querySelector('.unified-perspective-switch').dispatch('click');
+    await web.settled();
+  }
+  assert.equal(mode(), 'Meaning');
+}
+
 async function samplelibPayload(t, tweak) {
   const root = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(tmpdir(), 'samplelib-anatomy-')));
   t.after(() => fs.promises.rm(root, { recursive: true, force: true }));
@@ -4275,4 +4286,42 @@ test('agent-focus with a feature target switches to Meaning, opens its sequence 
   web.window.dispatch('message', { data: { type: 'agent-focus', target: { kind: 'feature', key: 'feature:nope' } } });
   await web.settled();
   assert.ok(web.container.querySelector('.unified-sequence-header'), 'an unknown key changes nothing');
+});
+
+
+test('Meaning lens: a quiet rail for few features, evidence marks, a lead sentence and layer bands only when detected', async t => {
+  const { web, message } = await samplelibPayload(t, payload => {
+    payload.features = payload.features.slice(0, 6).map((feature, index) => ({
+      ...feature, usedInExamples: index === 0 ? ['example/a.py'] : [], usedInTests: index === 1 ? ['tests/t.py'] : [] }));
+    payload.lead = 'SampleLib drives model trains over Bluetooth.';
+    payload.layers = null;
+  });
+  await meaningLens(web);
+  const rail = web.container.querySelector('.unified-features-rail');
+  assert.equal(rail.querySelectorAll('.unified-feature-row').length, 5);
+  assert.equal(rail.querySelector('.unified-features-search').hidden, true, 'no search for 8 features or fewer');
+  assert.match(rail.querySelector('.unified-features-more').textContent, /Show all \(6\)/);
+  const marks = rail.querySelectorAll('.unified-feature-evidence').map(el => el.textContent);
+  assert.deepEqual(marks.slice(0, 3), ['used in example', 'tested', '—']);
+  const lead = web.container.querySelector('.unified-lead');
+  assert.equal(lead.hidden, false);
+  assert.equal(lead.textContent, 'SampleLib drives model trains over Bluetooth.');
+  assert.equal(web.container.querySelectorAll('.unified-layer-band').length, 0, 'no bands without layers');
+  web.window.dispatch('message', { data: { ...structuredClone(message), lead: null, layers: null } });
+  await web.settled();
+  assert.equal(web.container.querySelector('.unified-lead').hidden, true);
+});
+
+test('Meaning lens draws layer bands behind the map when the payload has layers', async t => {
+  const { web } = await samplelibPayload(t, payload => {
+    const files = payload.model.nodes.flatMap(node => node.files ?? []);
+    const unique = [...new Set(files)];
+    const half = Math.ceil(unique.length / 2);
+    payload.layers = { bands: [{ id: 'frontend', label: 'Frontend', files: unique.slice(0, half) }, { id: 'backend', label: 'Backend', files: unique.slice(half) }],
+      byFile: Object.fromEntries(unique.map((file, index) => [file, index < half ? 'frontend' : 'backend'])) };
+  });
+  await meaningLens(web);
+  const bands = web.container.querySelectorAll('.unified-layer-band');
+  assert.ok(bands.length >= 1, 'at least one band is drawn');
+  assert.ok(bands.every(band => /^(Frontend|Backend)$/.test(band.querySelector('.unified-layer-label').textContent)));
 });
