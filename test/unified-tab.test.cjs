@@ -1607,3 +1607,35 @@ test('reveal-in-explorer reveals an analysed workspace file without taking focus
   assert.equal(refocused, 1);
   assert.equal(warnings.length, 0);
 });
+
+test('the unified payload carries cached folder one-liners, a lead sentence, and per-file bases and imports', async t => {
+  const { write, ready, messages } = await fixture(t);
+  const raw = structuredClone(analysis);
+  const [file] = Object.keys(raw.files);
+  raw.files[file].imports = { internal: [], external: ['bleak'], external_stdlib: ['asyncio'] };
+  raw.files[file].bases = { Hub: ['Base'] };
+  await write(analysisPath, raw);
+  await write('.architecture-assessment/explanations/project-tree.json', {
+    folders: { api: { text: 'The HTTP layer.', hash: 'x', sources: [] } },
+    glance: { conclusion: 'A small app that controls a hub.', points: [], sources: [] }
+  });
+  await ready();
+  const payload = messages.find(message => message.type === 'unified');
+  assert.equal(payload.descriptions.api, 'The HTTP layer.');
+  assert.equal(payload.lead, 'A small app that controls a hub.');
+  assert.deepEqual(payload.anatomy[file], { imports: { internal: [], external: ['bleak'], external_stdlib: ['asyncio'] }, bases: { Hub: ['Base'] } });
+});
+
+test('the lead falls back to the first README paragraph, and is empty without either', async t => {
+  const readme = await fixture(t);
+  await readme.write(analysisPath, analysis);
+  await readme.write('README.md', '# Title\n\n![badge](x.svg)\n\nSampleLib talks to the hub\nover Bluetooth.\n\nSecond paragraph.\n');
+  await readme.ready();
+  assert.equal(readme.messages.find(m => m.type === 'unified').lead, 'SampleLib talks to the hub over Bluetooth.');
+  const bare = await fixture(t);
+  await bare.write(analysisPath, analysis);
+  await bare.ready();
+  const payload = bare.messages.find(m => m.type === 'unified');
+  assert.equal(payload.lead, null);
+  assert.deepEqual(payload.descriptions, {});
+});

@@ -248,6 +248,62 @@ async function meaningData({ root, analysis, features = [], sources, scope }) {
   };
 }
 
+const PROJECT_TREE_CACHE = '.architecture-assessment/explanations/project-tree.json';
+const MAX_LEAD = 280;
+const MAX_ANATOMY_FILES = 2000;
+
+// Read-only: the Project tab's cached folder one-liners and project summary. No AI call happens here.
+async function loadProjectTreeCache(root) {
+  try {
+    const file = await localFile(root, PROJECT_TREE_CACHE);
+    const cached = file && await readJson(file, 512 * 1024);
+    const descriptions = {};
+    for (const [folder, entry] of Object.entries(plainObject(cached?.folders) ? cached.folders : {})) {
+      if (typeof entry?.text === 'string' && entry.text.trim() && entry.text !== 'no description') descriptions[folder] = entry.text.trim();
+    }
+    const summary = cached?.glance?.conclusion;
+    return { descriptions, summary: typeof summary === 'string' && summary.trim() ? summary.trim().slice(0, MAX_LEAD) : null };
+  } catch {
+    return { descriptions: {}, summary: null };
+  }
+}
+
+// The first prose paragraph of the README: no headings, badges, images, HTML or code fences.
+async function loadReadmeLead(root) {
+  for (const name of ['README.md', 'readme.md', 'Readme.md']) {
+    try {
+      const file = await localFile(root, name);
+      if (!file) continue;
+      const text = (await readAnalysisText(file)).replace(/<!--[\s\S]*?-->/g, '').replace(/```[\s\S]*?```/g, '');
+      for (const block of text.split(/\n\s*\n/)) {
+        const lines = block.split('\n').map(line => line.trim()).filter(Boolean);
+        if (!lines.length || lines.some(line => /^(#|!\[|\[!\[|<|[-*>|]|\d+\.\s)/.test(line))) continue;
+        const sentence = lines.join(' ').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[*_`]/g, '').trim();
+        if (sentence.length >= 20) return sentence.slice(0, MAX_LEAD);
+      }
+    } catch { /* an unreadable README is no lead */ }
+  }
+  return null;
+}
+
+// Per-file class bases and imports from the saved analysis; the parsed analysis does not keep them.
+async function loadAnatomyExtras(root) {
+  try {
+    const file = await localFile(root, ANALYSIS_PATH);
+    const raw = file && JSON.parse(await readAnalysisText(file));
+    const result = {};
+    for (const [name, entry] of Object.entries(plainObject(raw?.files) ? raw.files : {}).slice(0, MAX_ANATOMY_FILES)) {
+      const extra = {};
+      if (plainObject(entry?.imports)) extra.imports = entry.imports;
+      if (plainObject(entry?.bases)) extra.bases = entry.bases;
+      if (Object.keys(extra).length) result[name] = extra;
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
 const tourSeenKey = 'architectureAssessment.unifiedTourSeen';
 const VIEW_STATE_IDS = 500;
 const viewStateKey = root => 'architectureAssessment.unifiedViewState:' + root;
@@ -521,12 +577,17 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     const featureSources = nextSource.workspaceVerified !== false ? await collectFeatureSources(nextSource.root ?? root, analysis.files.keys()) : new Map();
     if (disposed || current !== revision) return;
     const features = discoverFeatures({ analysis, flows: loaded, callGraph, sources: featureSources });
-    const structural = buildStructuralModel(analysis, loaded?.calls ?? [], { docstrings, testFiles: testFilesByTarget(model) });
+    const verified = nextSource.workspaceVerified !== false;
+    const treeCache = verified ? await loadProjectTreeCache(nextSource.root ?? root) : { descriptions: {}, summary: null };
+    const lead = treeCache.summary ?? (verified ? await loadReadmeLead(nextSource.root ?? root) : null);
+    const anatomy = verified && !imported ? await loadAnatomyExtras(nextSource.root ?? root) : {};
+    if (disposed || current !== revision) return;
+    const structural = buildStructuralModel(analysis, loaded?.calls ?? [], { docstrings, descriptions: treeCache.descriptions, testFiles: testFilesByTarget(model) });
     const meaning = nextSource.workspaceVerified !== false ?
       await meaningData({ root: nextSource.root ?? root, analysis, features, sources: featureSources }).catch(() => ({ insights: [], layers: null })) :
       { insights: [], layers: null };
     if (disposed || current !== revision) return;
-    return publish({ type: 'unified', model, structural, features, insights: meaning.insights, layers: meaning.layers, imported: !!imported, health, readiness, flows, callGraph, ...documents,
+    return publish({ type: 'unified', model, structural, features, insights: meaning.insights, layers: meaning.layers, lead, descriptions: treeCache.descriptions, anatomy, imported: !!imported, health, readiness, flows, callGraph, ...documents,
       overview: unifiedOverview(model, documents.intent, documents.docStructure), structureSource: provenance(analysis.metadata),
       ...unifiedFingerprints(analysis, stored) }, current, evidence, nextSource);
   }
