@@ -58,18 +58,32 @@
       for (const name of Object.keys(entry?.methods ?? {})) symbols.add(name);
     }
     for (const [key, value] of entries(analysis?.methods)) symbols.add(value?.qualifiedName ?? key);
-    return { files, symbols };
+    const packages = new Set(['bleak']);
+    for (const [, entry] of entries(analysis?.files)) {
+      const imports = entry?.imports;
+      for (const list of Array.isArray(imports) ? [imports] : [imports?.external, imports?.external_stdlib]) {
+        for (const name of Array.isArray(list) ? list : []) {
+          const first = String(name?.name ?? name?.specifier ?? name).replace(/^[@.]+/, '').split(/[./]/)[0];
+          if (first) packages.add(first);
+        }
+      }
+    }
+    return { files, symbols, packages };
   }
+
+  const withoutImportLines = text => text.replace(/```[^\n]*\n([\s\S]*?)```/g,
+    (_, body) => body.split('\n').filter(line => !/^\s*(?:import\s|from\s+\S+\s+import\s|(?:const|let|var)\s.*require\(|export\s.*from\s)/.test(line)).join('\n'));
 
   function missingReferences(doc, known) {
     const references = [];
-    for (const match of doc.text.matchAll(/`([^`\n]+)`/g)) {
+    const text = withoutImportLines(doc.text);
+    for (const match of text.matchAll(/`([^`\n]+)`/g)) {
       const value = match[1].trim();
       if (/^(?:[A-Za-z_$][\w$]*\.)+[A-Za-z_$][\w$]*(?:\(\))?$/.test(value) ||
           /^[A-Za-z_$][\w$]*\(\)$/.test(value) || /^[A-Z][A-Za-z0-9_$]*[a-z][A-Za-z0-9_$]*$/.test(value) ||
           /^[a-z][a-z0-9$]*_[a-z0-9_$]+$/.test(value)) references.push(value);
     }
-    for (const match of doc.text.matchAll(/(?<![\w/.-])((?:[\w.-]+\/)*[\w.-]+\.(?:tsx?|jsx?|mjs|cjs|py|go|java|kt))(?![\w/-])/g)) {
+    for (const match of text.matchAll(/(?<![\w/.-])((?:[\w.-]+\/)*[\w.-]+\.(?:tsx?|jsx?|mjs|cjs|py|go|java|kt))(?![\w/-])/g)) {
       references.push(match[1]);
     }
     return [...new Set(references)].filter(reference => {
@@ -78,6 +92,7 @@
         return ![...known.files].some(knownFile => knownFile === file || knownFile.endsWith('/' + file));
       }
       const symbol = reference.replace(/\(\)$/, '');
+      if (symbol.includes('.') && known.packages.has(symbol.split('.')[0])) return false;
       return ![...known.symbols].some(knownSymbol => knownSymbol === symbol || knownSymbol.endsWith('.' + symbol) ||
         knownSymbol.split('.').at(-1) === symbol);
     }).sort(byText);

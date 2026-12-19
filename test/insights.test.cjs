@@ -82,3 +82,24 @@ test('insights module exposes a browser global', () => {
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'src', 'insights.cjs'), 'utf8'), context);
   assert.equal(typeof context.Insights.buildInsights, 'function');
 });
+
+test('buildInsights never reports names from external libraries as over-promise', () => {
+  const text = [
+    'Use `bleak.BleakClient` and `bleak.BleakScanner` to talk to devices.',
+    '```python', 'import bleak', 'from bleak import BleakClient', '```',
+    'Then `DemoHub.connect` runs.'
+  ].join('\n');
+  const result = buildInsights({
+    features: [feature('connect', 'Connect', 'DemoHub.connect', 'src/hub.py')],
+    docs: [{ file: 'docs/ble.md', text }],
+    tests: { 't.py': 'hub.connect()' },
+    analysis: { files: { 'src/hub.py': { imports: { internal: [], external: ['bleak'], external_stdlib: ['asyncio'] } } } }
+  });
+  assert.deepEqual(result.filter(item => item.kind === 'docs-overpromise'), []);
+});
+
+test('buildInsights skips import lines inside fenced code blocks', () => {
+  const text = '```python\nfrom samplelib.hub import Missing_thing\n```\n';
+  const result = buildInsights({ features: [], docs: [{ file: 'a.md', text: text + '`foo.Bar_baz`' }], tests: [] });
+  assert.deepEqual(result.map(item => item.title), ['Docs over-promise: foo.Bar_baz']);
+});
