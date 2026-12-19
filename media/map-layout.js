@@ -44,6 +44,9 @@
           'elk.nodeSize.minimum': `(${width}, ${height})`
         };
       }
+      // Meaning layers: top-level boxes of one layer share a row (partition), so a layer band never overlaps another.
+      const part = !node.parent && options?.partition instanceof Map ? options.partition.get(node.id) : undefined;
+      if (Number.isInteger(part)) box.layoutOptions = { ...(box.layoutOptions ?? {}), 'elk.partitioning.partition': String(part) };
       return [node.id, box];
     }));
     const children = [];
@@ -51,7 +54,9 @@
       const siblings = node.parent ? boxes.get(node.parent).children : children;
       siblings.push(boxes.get(node.id));
     }
-    const rootOptions = structural ? { ...layoutOptions, 'elk.hierarchyHandling': 'SEPARATE_CHILDREN' } : layoutOptions;
+    const partitioned = !structural && options?.partition instanceof Map && options.partition.size > 0;
+    const rootOptions = structural ? { ...layoutOptions, 'elk.hierarchyHandling': 'SEPARATE_CHILDREN' } :
+      partitioned ? { ...layoutOptions, 'elk.partitioning.activate': 'true' } : layoutOptions;
     return { id: 'unified-root', layoutOptions: rootOptions, children,
       edges: graph.edges.map(edge => ({ id: edge.id, sources: [edge.from], targets: [edge.to] })) };
   }
@@ -84,11 +89,29 @@
     if (extraWidth.size) layout = await elk.layout(elkGraph(graph, sizes, extraWidth, options));
     if (aspectRatio) {
       // Pack the independent top-level frames after ELK has sized their children.
-      const packed = await elk.layout({ id: layout.id, layoutOptions: {
+      // With layer partitions, pack each layer on its own and stack the rows, so layers never mix.
+      const pack = async children => (await elk.layout({ id: layout.id, layoutOptions: {
         'elk.algorithm': 'rectpacking', 'elk.aspectRatio': String(aspectRatio),
         'elk.spacing.nodeNode': layoutOptions['elk.spacing.nodeNode']
-      }, children: layout.children.map(({ id, width, height }) => ({ id, width, height })) });
-      const locations = new Map(packed.children.map(({ id, x, y }) => [id, { x, y }]));
+      }, children: children.map(({ id, width, height }) => ({ id, width, height })) })).children;
+      const partition = options?.partition instanceof Map && options.partition.size ? options.partition : null;
+      const rows = new Map();
+      for (const node of layout.children) {
+        const key = partition ? (partition.get(node.id) ?? Number.MAX_SAFE_INTEGER) : 0;
+        if (!rows.has(key)) rows.set(key, []);
+        rows.get(key).push(node);
+      }
+      const locations = new Map();
+      let top = 0;
+      for (const key of [...rows.keys()].sort((a, b) => a - b)) {
+        const packed = await pack(rows.get(key));
+        let bottom = top;
+        for (const { id, x, y, height } of packed) {
+          locations.set(id, { x, y: y + top });
+          bottom = Math.max(bottom, y + top + height);
+        }
+        top = bottom + Number(layoutOptions['elk.layered.spacing.nodeNodeBetweenLayers']);
+      }
       for (const node of layout.children) Object.assign(node, locations.get(node.id));
     }
     const placed = extraWidth.size || aspectRatio ? graphPositions(layout) : positions;

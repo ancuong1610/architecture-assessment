@@ -3564,20 +3564,37 @@
       return entry;
     }
 
+    // The layer most of a box's files belong to, or undefined when no layer holds at least half of them.
+    function boxLayer(id) {
+      if (!layers) return undefined;
+      const files = nodes.get(id)?.files ?? [];
+      const votes = new Map();
+      for (const file of files) {
+        const layer = layers.byFile[file];
+        if (layer) votes.set(layer, (votes.get(layer) ?? 0) + 1);
+      }
+      const [winner, count] = [...votes].sort((a, b) => b[1] - a[1])[0] ?? [];
+      return winner && count * 2 >= files.length ? winner : undefined;
+    }
+    function layerPartition(graph) {
+      if (!layers || perspective !== 'semantic' || model?.comparison) return undefined;
+      const order = new Map(layers.bands.map((band, index) => [band.id, index]));
+      const partition = new Map();
+      for (const node of graph.nodes) {
+        if (node.parent) continue;
+        const layer = boxLayer(node.id);
+        if (order.has(layer)) partition.set(node.id, order.get(layer));
+      }
+      return new Set(partition.values()).size >= 2 ? partition : undefined;
+    }
     // Soft horizontal lanes behind the Meaning map, one per detected layer, spanning the boxes that mostly hold its files.
     function placeLayerBands() {
       for (const old of overlay.querySelectorAll('.unified-layer-band')) old.remove();
       if (!layers || perspective !== 'semantic' || model?.comparison || flowAt || traceAt) return;
       const spans = new Map();
       for (const [id] of cards) {
-        const files = nodes.get(id)?.files ?? [];
-        const votes = new Map();
-        for (const file of files) {
-          const layer = layers.byFile[file];
-          if (layer) votes.set(layer, (votes.get(layer) ?? 0) + 1);
-        }
-        const [winner, count] = [...votes].sort((a, b) => b[1] - a[1])[0] ?? [];
-        if (!winner || count * 2 < files.length) continue;
+        const winner = boxLayer(id);
+        if (!winner) continue;
         const box = cy.getElementById(id).renderedBoundingBox({ includeLabels: false, includeOverlays: false });
         const span = spans.get(winner) ?? { y1: Infinity, y2: -Infinity };
         span.y1 = Math.min(span.y1, box.y1);
@@ -3997,7 +4014,7 @@
       packingRatio = hasIndependentRoots(layoutGraph) ? canvasAspectRatio() : undefined;
       const topology = [layoutGraph.nodes.map(node => node.id), layoutGraph.edges.map(edge => [edge.id, edge.from, edge.to])];
       const key = JSON.stringify([formatKey, [...sizes.values()].map(({ width, height }) => [width, height]),
-        topology, packingRatio]);
+        topology, packingRatio, [...(layerPartition(layoutGraph) ?? [])]]);
       if (layoutKey === key && layoutPending) return;
       if (placedKey === key) {
         layoutKey = key;
@@ -4013,9 +4030,10 @@
       }
       const graphToArrange = layoutGraph;
       const ratio = packingRatio;
+      const partition = layerPartition(graphToArrange);
       const pending = Promise.resolve().then(() => {
         elk ??= new ELK();
-        return arrangeGraph(elk, graphToArrange, sizes, ratio);
+        return arrangeGraph(elk, graphToArrange, sizes, ratio, partition ? { partition } : {});
       });
       layoutPending = pending;
       pending.then(placement => {
