@@ -125,15 +125,20 @@
     return routes;
   }
 
+  const CORNER_RADIUS = 8;
+
   function routeStyle(points, source, target) {
     const start = points[0], end = points.at(-1);
     const deltaX = end.x - start.x, deltaY = end.y - start.y;
     const length = Math.hypot(deltaX, deltaY);
     if (!length) return;
     const offset = (point, center) => `${point.x - center.x}px ${point.y - center.y}px`;
-    const style = { 'curve-style': points.length > 2 ? 'segments' : 'straight',
+    const style = { 'curve-style': points.length > 2 ? 'round-segments' : 'straight',
       'source-endpoint': offset(start, source), 'target-endpoint': offset(end, target) };
     if (points.length > 2) {
+      // Small rounded corners on the orthogonal routes (Cytoscape 3.2x+); a bend never rounds past its own segment.
+      style['radius-type'] = 'arc-radius';
+      style['segment-radii'] = points.slice(1, -1).map(() => CORNER_RADIUS).join(' ');
       style['edge-distances'] = 'endpoints';
       style['segment-weights'] = points.slice(1, -1)
         .map(({ x, y }) => ((x - start.x) * deltaX + (y - start.y) * deltaY) / (length * length)).join(' ');
@@ -144,7 +149,7 @@
   }
 
   function routeEdges(cy, routes) {
-    cy.edges().removeStyle('curve-style source-endpoint target-endpoint edge-distances segment-weights segment-distances');
+    cy.edges().removeStyle('curve-style source-endpoint target-endpoint edge-distances segment-weights segment-distances segment-radii radius-type');
     for (const line of cy.edges()) {
       const route = routes.get(line.id());
       if (!route) continue; // The base style uses the previous taxi route.

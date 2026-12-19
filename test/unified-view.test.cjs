@@ -809,7 +809,8 @@ test('translates ELK sections from compound coordinates and draws their exact be
     try {
       routeEdges(cy, routes);
       const edge = cy.edges().first();
-      assert.equal(edge.style('curve-style'), 'segments');
+      assert.equal(edge.style('curve-style'), 'round-segments');
+      assert.equal(String(edge.style('segment-radii')[0]), '8', 'orthogonal bends are rounded');
       const renderer = Object.create(cytoscape('renderer', 'base').prototype);
       Object.assign(renderer, { cy, recalculateEdgeLabelProjections() {}, calculateLabelAngles() {} });
       renderer.registerNodeShapes();
