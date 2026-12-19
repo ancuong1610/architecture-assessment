@@ -601,7 +601,7 @@
   }
   // Story mode of a call sequence: only calls that cross files; constructors of exception classes are skipped;
   // calls inside one file fold into an "N internal steps" note on that file's lifeline.
-  function storyLevel(level, isExceptionCall = () => false) {
+  function storyLevel(level, isExceptionCall = () => false, keep = new Set()) {
     const internal = new Map();
     const edges = [];
     for (const edge of level.edges) {
@@ -609,7 +609,9 @@
       if (edge.from === edge.to) internal.set(edge.from, (internal.get(edge.from) ?? 0) + 1);
       else edges.push(edge);
     }
-    const nodes = level.nodes.map(node => internal.has(node.id) ? { ...node, internalSteps: internal.get(node.id) } : node);
+    const used = new Set(edges.flatMap(edge => [edge.from, edge.to]));
+    const kept = level.nodes.filter((node, index) => index === 0 || used.has(node.id) || keep.has(node.id));
+    const nodes = kept.map(node => internal.has(node.id) ? { ...node, internalSteps: internal.get(node.id) } : node);
     return { ...level, nodes, edges };
   }
   const structuralEdgeWidth = count => Math.min(4, 1.75 + Math.log2(Math.max(1, count ?? 1)) * 0.5);
@@ -2267,7 +2269,7 @@
         return !name.includes('.') && (/(?:Error|Exception)$/.test(name) ||
           (anatomyExtras[file]?.bases?.[name] ?? []).some(base => /(?:Error|Exception)$/.test(String(base))));
       };
-      const level = sequenceStory ? storyLevel(fullLevel, isExceptionCall) : fullLevel;
+      const level = sequenceStory ? storyLevel(fullLevel, isExceptionCall, new Set(tracePick ? [tracePick] : [])) : fullLevel;
       const layout = sequenceLayout(level);
       canvas.hidden = overlay.hidden = true;
       flowArea.hidden = false;

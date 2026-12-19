@@ -4550,3 +4550,24 @@ test('Inside a file: hidden method rows really hide even though rows use display
   const css = require('node:fs').readFileSync(require.resolve('../media/unified.css'), 'utf8');
   assert.match(css, /\.unified-anatomy-row\[hidden\]\s*\{\s*display:\s*none/);
 });
+
+test('Story mode drops lifelines of files with no remaining call, but keeps the starting file', () => {
+  const lib = require('../media/unified-view.js');
+  const level = {
+    nodes: [{ id: 'file:a.py' }, { id: 'file:errors.py' }, { id: 'file:b.py' }],
+    edges: [
+      { from: 'file:a.py', to: 'file:errors.py', label: 'CityError' },
+      { from: 'file:a.py', to: 'file:b.py', label: 'work' }
+    ]
+  };
+  const story = lib.storyLevel(level, edge => edge.label === 'CityError');
+  assert.deepEqual(story.nodes.map(node => node.id), ['file:a.py', 'file:b.py']);
+  const lone = lib.storyLevel({ nodes: [{ id: 'file:a.py' }, { id: 'file:e.py' }], edges: [{ from: 'file:a.py', to: 'file:e.py', label: 'E' }] }, () => true);
+  assert.deepEqual(lone.nodes.map(node => node.id), ['file:a.py']);
+});
+
+test('Story mode keeps the lifeline the user asked to see even when no call reaches it', () => {
+  const lib = require('../media/unified-view.js');
+  const story = lib.storyLevel({ nodes: [{ id: 'file:a.py' }, { id: 'file:e.py' }], edges: [{ from: 'file:a.py', to: 'file:e.py', label: 'E' }] }, () => true, new Set(['file:e.py']));
+  assert.deepEqual(story.nodes.map(node => node.id), ['file:a.py', 'file:e.py']);
+});
