@@ -11,6 +11,7 @@ const cytoscape = require('cytoscape');
 const ELK = require('elkjs');
 const UnifiedModel = require('../src/unified-model.cjs');
 const StructuralModel = require('../src/structural-model.cjs');
+const FileAnatomy = require('../src/file-anatomy.cjs');
 const { createUnifiedTab } = require('../src/unified-tab.cjs');
 const { MODEL_PATH } = require('../src/system-model.cjs');
 const { analysis } = require('./fixtures/unified-map.cjs');
@@ -159,6 +160,7 @@ function webview({ t, tourSeen = true, rememberTour, map = false, layoutError, m
     ResizeObserver: class { observe() {} disconnect() {} },
     UnifiedModel: renderError ? { visibleGraph: () => { throw renderError; } } : (t ? UnifiedModel : { visibleGraph: () => ({ nodes: [], edges: [] }) }),
     StructuralModel,
+    FileAnatomy,
     getComputedStyle: () => ({
       fontFamily: 'sans-serif',
       getPropertyValue: name => name === '--mono' ? 'monospace' : palette[name.slice(10)] ?? '#333333'
@@ -4146,7 +4148,8 @@ test('Structure cards: reveal in Explorer on select, Inside button, description,
   assert.ok(inside, 'a file card has an Inside button');
   assert.equal(srcCard.querySelector('.unified-inside'), undefined, 'a folder card has none');
   inside.dispatch('click');
-  assert.deepEqual(web.messages.filter(m => m.type === 'file-anatomy').at(-1), { type: 'file-anatomy', file: 'src/demohub.py' });
+  assert.equal(web.messages.filter(m => m.type === 'file-anatomy').length, 0, 'no host round trip is needed');
+  assert.equal(web.container.querySelector('.unified-flow').hidden, false);
   const fan = hub.querySelector('.unified-structural-fan');
   assert.match(fan.textContent, /^↓\d+ ↑\d+$/);
   assert.ok(web.cy.edges().length > 0 && web.cy.edges().every(edge => edge.hasClass('unified-structural-edge')));
@@ -4175,4 +4178,101 @@ test('structure edge width is 1.75px at one call and caps at 4px', () => {
   assert.equal(lib.structuralEdgeWidth(1), 1.75);
   assert.equal(lib.structuralEdgeWidth(1000), 4);
   assert.ok(lib.structuralEdgeWidth(4) > 1.75);
+});
+
+
+async function samplelibPayload(t, tweak) {
+  const root = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(tmpdir(), 'samplelib-anatomy-')));
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true }));
+  await fs.promises.cp(path.join(__dirname, 'fixtures', 'samplelib'), root, { recursive: true });
+  const posted = [];
+  const vscode = {
+    Uri: { file: fsPath => ({ fsPath }), from: uri => uri },
+    RelativePattern: class { constructor(base, pattern) { Object.assign(this, { base, pattern }); } },
+    Position: class { constructor(line, character) { Object.assign(this, { line, character }); } },
+    Range: class { constructor(start, end) { Object.assign(this, { start, end }); } },
+    ViewColumn: { Beside: 2 },
+    workspace: {
+      getConfiguration: () => ({ get: (_name, fallback) => fallback, inspect: () => ({}) }),
+      createFileSystemWatcher: () => ({ onDidCreate() {}, onDidChange() {}, onDidDelete() {}, dispose() {} }),
+      openTextDocument: async () => ({})
+    },
+    window: { showTextDocument: async () => {}, showWarningMessage() {}, showQuickPick: async () => {} }
+  };
+  const tab = createUnifiedTab({ vscode, root, post: message => posted.push(message), runNative: async () => {}, buildRuntime: async () => null });
+  t.after(() => tab.dispose());
+  await tab.receive({ type: 'unified-ready' });
+  const message = structuredClone(posted.find(item => item.type === 'unified'));
+  tweak?.(message);
+  const web = webview({ t, map: true, width: 1000 });
+  web.window.dispatch('message', { data: message });
+  await web.settled();
+  return { web, message };
+}
+
+test('Inside a file: class boxes, method rows with lines, uses and call lanes, hidden inner calls, Back', async t => {
+  const { web } = await samplelibPayload(t, message => {
+    message.anatomy = { ...message.anatomy, 'src/demohub.py': { imports: { internal: ['src/transport.py'], external: ['bleak'], external_stdlib: ['asyncio'] } } };
+  });
+  web.window.dispatch('message', { data: { type: 'agent-focus', target: { kind: 'file', file: 'src/demohub.py' } } });
+  await web.settled();
+  const area = web.container.querySelector('.unified-flow');
+  assert.equal(area.hidden, false);
+  const anatomy = area.querySelector('.unified-anatomy');
+  assert.ok(anatomy);
+  const box = anatomy.querySelectorAll('.unified-anatomy-class').find(el => /DemoHub/.test(el.querySelector('.unified-anatomy-class-name').textContent));
+  assert.ok(box, 'a UML box for DemoHub');
+  const row = box.querySelectorAll('.unified-anatomy-row').find(el => el.dataset.symbol === 'sampleId0015');
+  assert.match(row.textContent, /connect/);
+  assert.match(row.querySelector('.unified-anatomy-line').textContent, /605/);
+  assert.ok(anatomy.querySelectorAll('.unified-anatomy-class').some(el => /Functions/.test(el.querySelector('.unified-anatomy-class-name').textContent)));
+  const uses = anatomy.querySelector('.unified-anatomy-uses');
+  assert.match(uses.textContent, /Uses/);
+  assert.ok(uses.querySelectorAll('.unified-anatomy-chip').some(el => el.textContent === 'bleak'));
+  assert.ok(uses.querySelectorAll('.unified-anatomy-chip-stdlib').some(el => el.textContent === 'asyncio'));
+  const calls = anatomy.querySelector('.unified-anatomy-calls');
+  assert.match(calls.textContent, /Called from/);
+  assert.match(calls.textContent, /Calls into/);
+  assert.match(calls.querySelectorAll('.unified-anatomy-file').find(el => /src\/light\.py/.test(el.textContent)).textContent, /1/);
+  assert.match(web.container.querySelector('.unified-caption').textContent, /hover a row/i);
+  assert.equal(anatomy.querySelectorAll('.unified-anatomy-arrow').length, 0, 'inner calls start hidden');
+  row.dispatch('mouseenter');
+  assert.ok(anatomy.querySelectorAll('.unified-anatomy-arrow').length > 0, 'a hovered row shows its calls');
+  row.dispatch('mouseleave');
+  assert.equal(anatomy.querySelectorAll('.unified-anatomy-arrow').length, 0);
+  row.dispatch('click');
+  assert.equal(web.messages.filter(m => m.type === 'unified-open-code').at(-1).line, 605);
+  assert.ok(anatomy.querySelectorAll('.unified-anatomy-arrow').length > 0, 'a selected row keeps its calls');
+  const back = area.querySelectorAll('.unified-back-to-map').at(0);
+  back.dispatch('click');
+  await web.settled();
+  assert.equal(web.container.querySelector('.unified-flow').hidden, true);
+  assert.ok(web.container.querySelector('.unified-overlay').querySelectorAll('.unified-card').length > 0, 'back on the Structure level');
+});
+
+test('Inside a file without recorded symbols says so and still goes back', async t => {
+  const { web } = await samplelibPayload(t);
+  web.window.dispatch('message', { data: { type: 'agent-focus', target: { kind: 'file', file: 'README.md' } } });
+  await web.settled();
+  const area = web.container.querySelector('.unified-flow');
+  assert.match(area.textContent, /No classes or functions were recorded/);
+});
+
+test('agent-focus with a feature target switches to Meaning, opens its sequence and shows the note; a file target opens Inside', async t => {
+  const { web, message } = await samplelibPayload(t);
+  assert.ok(message.features.length > 0);
+  const feature = message.features[0];
+  web.window.dispatch('message', { data: { type: 'agent-focus', target: { kind: 'file', file: 'src/demohub.py' }, note: 'Read the hub first.' } });
+  await web.settled();
+  assert.ok(web.container.querySelector('.unified-anatomy'), 'a file target opens the inside-a-file view');
+  assert.match(web.container.querySelector('.unified-agent-note').textContent, /^Your agent: Read the hub first\.$/);
+  web.window.dispatch('message', { data: { type: 'agent-focus', target: { kind: 'feature', key: feature.id }, note: 'Start here.' } });
+  await web.settled();
+  assert.equal(web.container.querySelector('.unified-anatomy'), undefined);
+  assert.ok(web.container.querySelector('.unified-sequence-header'), 'the feature sequence is open');
+  assert.match(web.container.querySelector('.unified-agent-note').textContent, /Your agent: Start here\./);
+  assert.match(web.container.querySelector('.unified-switch-mode').textContent, /Meaning/);
+  web.window.dispatch('message', { data: { type: 'agent-focus', target: { kind: 'feature', key: 'feature:nope' } } });
+  await web.settled();
+  assert.ok(web.container.querySelector('.unified-sequence-header'), 'an unknown key changes nothing');
 });

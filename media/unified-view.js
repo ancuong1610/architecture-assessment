@@ -4,6 +4,7 @@
 (function () {
   // ELK placement and arrow routing are shared with the Git tab (media/map-layout.js).
   const { arrangeGraph, elkRoutes, routeStyle, routeEdges } = typeof require === 'function' ? require('./map-layout.js') : globalThis.mapLayout ?? {};
+  const anatomyLib = () => globalThis.FileAnatomy ?? (typeof require === 'function' ? require('../src/file-anatomy.cjs') : undefined);
   const structuralLib = () => globalThis.StructuralModel ?? (typeof require === 'function' ? require('../src/structural-model.cjs') : undefined);
   const outside = 'box:@cb-outside';
   const kindOnly = new Set(['actor', 'external', 'store']);
@@ -956,6 +957,8 @@
     let structuralSelected;
     let traceAt, tracePick, traceHighlightSymbol, tracePickerOpen = false;
     let pendingShowFeature = null;
+    // Inside a file: the open file, the hovered and selected rows, the host's per-file bases and imports, the agent's caption.
+    let anatomyAt, anatomyHover, anatomyPick, anatomyExtras = {}, anatomyInput, anatomyInputFrom, agentNote, pendingAgentTarget;
     // The scoped model with each box level cut to 12 boxes (the rest listed as "N more"); rebuilt when scope or selection changes.
     let drawnModel, drawnFrom, drawnKeep;
     let model, structureSource, scoped, status, compareStatus, activeEdge, hoveredEdge, hoveredNode, scope, elk, cy;
@@ -1068,10 +1071,11 @@
     const setPerspective = next => {
       if (next !== 'semantic' && next !== 'structural') return;
       if (next === 'structural' && (!structural || model?.comparison)) return;
-      const changed = perspective !== next || !!traceAt || !!flowAt;
+      const changed = perspective !== next || !!traceAt || !!flowAt || !!anatomyAt;
       perspective = next;
       perspectiveExplicit = true;
       traceAt = tracePick = undefined;
+      anatomyAt = anatomyHover = anatomyPick = agentNote = undefined;
       tracePickerOpen = false;
       tracePicker.hidden = true;
       if (flowAt) closeFlow();
@@ -1314,7 +1318,35 @@
       refresh();
     }
 
+    // The agent's show_feature / show_file request: switch lens, open the target, and keep its note as a caption.
+    function focusAgentTarget(target, note) {
+      if (!model || model.comparison) {
+        pendingAgentTarget = { target, note };
+        return false;
+      }
+      agentNote = typeof note === 'string' && note.trim() ? note.trim().slice(0, 500) : undefined;
+      if (target?.kind === 'feature') {
+        const wanted = String(target.key ?? '');
+        const feature = features.find(item => item.id === wanted || item.symbolId === wanted || 'feature:' + item.symbolId === wanted);
+        if (!feature) { agentNote = undefined; return false; }
+        perspective = 'semantic';
+        perspectiveExplicit = true;
+        anatomyAt = anatomyHover = anatomyPick = undefined;
+        openFeature(feature);
+        return true;
+      }
+      if (target?.kind === 'file' && structural && anatomyLib()) {
+        perspective = 'structural';
+        perspectiveExplicit = true;
+        openAnatomy(String(target.file).replace(/\\/g, '/').replace(/^\.\//, ''));
+        return true;
+      }
+      agentNote = undefined;
+      return false;
+    }
+
     function closeTrace() {
+      agentNote = undefined;
       traceAt = tracePick = traceHighlightSymbol = undefined;
       pendingFit = {};
       placedKey = layoutKey = undefined;
@@ -2249,7 +2281,7 @@
         button('Back to map', () => closeTrace(), 'button unified-back-to-map')
       );
       seqHeader.append(seqMain, seqRight);
-      flowArea.replaceChildren(seqHeader, stage);
+      flowArea.replaceChildren(seqHeader, ...agentCaption(), stage);
       if (!level.edges.length) {
         flowArea.append(element('p', 'unified-panel-note', `No outgoing calls were recorded from ${traceAt.name}.`));
       }
@@ -2399,7 +2431,7 @@
       title.setAttribute('aria-label', size.meta ? `${node.path} · ${size.meta}` : node.path);
       title.addEventListener('dblclick', () => {
         if (isFolder && node.canExpand) toggleStructural(node.id);
-        else if (!isFolder) send('file-anatomy', { file: node.path });
+        else if (!isFolder) openAnatomy(node.path);
       });
       heading.append(title);
       if (healthOn && !measuring) {
@@ -2422,8 +2454,7 @@
       heading.append(fan);
       entry.append(text);
       if (!isFolder && !measuring) {
-        // TODO(step 1, goal 4): the host answers 'file-anatomy' with the inside-a-file view.
-        const open = button('Inside', event => { event?.stopPropagation?.(); send('file-anatomy', { file: node.path }); },
+        const open = button('Inside', event => { event?.stopPropagation?.(); openAnatomy(node.path); },
           'unified-inside');
         open.title = `Show what is inside ${node.name}`;
         entry.append(open);
@@ -2437,6 +2468,191 @@
         entry.append(buttons);
       }
       return entry;
+    }
+
+    // The analysis-shaped input FileAnatomy reads, rebuilt from the call graph and the host's per-file bases and imports.
+    function anatomySource() {
+      if (anatomyInputFrom === callGraph && anatomyInput && anatomyInput.extras === anatomyExtras) return anatomyInput.value;
+      const files = {};
+      for (const [id, name, file, start, end, type] of callGraph?.methods ?? []) {
+        files[file] ??= { methods: {}, ...anatomyExtras[file] };
+        files[file].methods[name] = [start, end, type, '', id];
+      }
+      for (const [file, extra] of Object.entries(anatomyExtras)) files[file] ??= { methods: {}, ...extra };
+      const value = { files, edges: (callGraph?.edges ?? []).map(([from, to, line]) => [from, to, line ? [[line, 0]] : []]) };
+      anatomyInput = { value, extras: anatomyExtras };
+      anatomyInputFrom = callGraph;
+      return value;
+    }
+
+    function openAnatomy(file) {
+      if (!file || !anatomyLib()) return;
+      anatomyAt = { file: String(file) };
+      anatomyHover = anatomyPick = undefined;
+      traceAt = tracePick = traceHighlightSymbol = undefined;
+      if (flowAt) closeFlow();
+      refresh();
+    }
+
+    function closeAnatomy() {
+      anatomyAt = anatomyHover = anatomyPick = agentNote = undefined;
+      placedKey = layoutKey = undefined;
+      cardsDirty = true;
+      refresh();
+    }
+
+    function agentCaption() {
+      return agentNote ? [element('p', 'unified-agent-note', `Your agent: ${agentNote}`)] : [];
+    }
+
+    function drawAnatomy(updateInspector) {
+      const lib = anatomyLib();
+      const anatomy = lib.buildFileAnatomy(anatomySource(), [], anatomyAt.file);
+      const fileName = anatomy.file.split('/').at(-1);
+      canvas.hidden = overlay.hidden = true;
+      flowArea.hidden = false;
+      state.hidden = true;
+      arrowNote.hidden = true;
+      crumbs.replaceChildren(
+        button('Code structure', () => closeAnatomy(), 'unified-crumb'),
+        element('span', 'unified-crumb-divider', '›'),
+        button(fileName, () => {}, 'unified-crumb')
+      );
+      crumbs.lastElementChild.setAttribute('aria-current', 'location');
+      caption.textContent = 'Boxes are classes, rows are methods; hover a row to see what it calls.';
+      caption.title = caption.textContent;
+      menu.disabled = references.disabled = true;
+      modeLabel.hidden = true;
+      explainBar.hidden = true;
+      for (const control of zoomButtons.children) control.disabled = true;
+      healthToggle.hidden = !health;
+      healthToggle.setAttribute('aria-pressed', String(!!healthOn));
+      paintGlanceBadge(glanceBadge, { levelHealth: health && healthOn ? flowFileHealth(anatomy.file) : undefined, delta: undefined, readiness });
+
+      const openAt = (file, line) => send('unified-open-code', evidencePayload(file, line || 1, 'head'));
+      const stage = element('div', 'unified-anatomy');
+      const rows = new Map();
+      const paintArrows = () => {
+        const svg = stage.querySelector('.unified-anatomy-arrows');
+        svg?.replaceChildren(...(svg.children.filter(child => child.tag === 'defs')));
+        const active = anatomyHover ?? anatomyPick;
+        for (const [id, el] of rows) {
+          el.classList.toggle('is-active', id === active);
+          el.classList.toggle('is-linked', false);
+        }
+        if (!active || !svg) return;
+        const base = svg.getBoundingClientRect?.() ?? {};
+        for (const call of anatomy.innerCalls) {
+          if (call.from !== active && call.to !== active) continue;
+          const from = rows.get(call.from), to = rows.get(call.to);
+          if (!from || !to) continue;
+          const other = call.from === active ? to : from;
+          other.classList.add('is-linked');
+          const a = from.getBoundingClientRect?.() ?? {}, b = to.getBoundingClientRect?.() ?? {};
+          const x1 = (a.right ?? 0) - (base.left ?? 0), y1 = (a.top ?? 0) + (a.height ?? 0) / 2 - (base.top ?? 0);
+          const x2 = (b.right ?? 0) - (base.left ?? 0), y2 = (b.top ?? 0) + (b.height ?? 0) / 2 - (base.top ?? 0);
+          const bulge = Math.max(x1, x2) + 22;
+          const line = svgEl('path', 'unified-anatomy-arrow', { d: `M ${x1} ${y1} C ${bulge} ${y1}, ${bulge} ${y2}, ${x2 + 3} ${y2}`,
+            'marker-end': 'url(#unified-anatomy-head)', fill: 'none' });
+          svg.append(line);
+        }
+      };
+      const row = (host, item, label) => {
+        const el = element('button', 'unified-anatomy-row');
+        el.type = 'button';
+        el.dataset.symbol = item.id;
+        el.title = `${item.name} · line ${item.line}`;
+        el.append(element('span', 'unified-anatomy-name', label), element('span', 'unified-anatomy-line', String(item.line)));
+        el.addEventListener('mouseenter', () => { anatomyHover = item.id; paintArrows(); });
+        el.addEventListener('mouseleave', () => { anatomyHover = undefined; paintArrows(); });
+        el.addEventListener('click', () => { anatomyPick = anatomyPick === item.id ? undefined : item.id; paintArrows(); openAt(anatomy.file, item.line); });
+        rows.set(item.id, el);
+        host.append(el);
+      };
+      const classBox = (title, bases, line, items, strip) => {
+        const box = element('section', 'unified-anatomy-class');
+        const head = element('header', 'unified-anatomy-class-head');
+        const name = button(title, () => openAt(anatomy.file, line), 'unified-anatomy-class-name');
+        head.append(name);
+        if (bases?.length) head.append(element('span', 'unified-anatomy-base', `«${bases.join(', ')}»`));
+        box.append(head);
+        const body = element('div', 'unified-anatomy-rows');
+        for (const item of items) row(body, item, strip ? item.name.slice(strip.length) : item.name);
+        if (!items.length) body.append(element('p', 'unified-anatomy-empty', 'No methods'));
+        box.append(body);
+        return box;
+      };
+
+      const uses = element('aside', 'unified-anatomy-uses');
+      uses.append(element('h4', 'unified-anatomy-lane-title', 'Uses'));
+      const usesList = element('div', 'unified-anatomy-chips');
+      for (const file of anatomy.uses.internal) {
+        const chip = button(file, () => openAnatomy(file), 'unified-anatomy-chip unified-anatomy-chip-file');
+        chip.title = `Open ${file} from the inside`;
+        usesList.append(chip);
+      }
+      for (const name of anatomy.uses.external) usesList.append(element('span', 'unified-anatomy-chip', name));
+      for (const name of anatomy.uses.stdlib) usesList.append(element('span', 'unified-anatomy-chip unified-anatomy-chip-stdlib', name));
+      if (!usesList.children.length) usesList.append(element('p', 'unified-anatomy-empty', 'Nothing recorded'));
+      uses.append(usesList);
+
+      const centre = element('div', 'unified-anatomy-centre');
+      for (const klass of anatomy.classes) {
+        centre.append(classBox(klass.name, klass.bases, klass.line, klass.methods, klass.name + '.'));
+      }
+      if (anatomy.functions.length) centre.append(classBox('Functions', [], anatomy.functions[0].line, anatomy.functions));
+      if (!anatomy.classes.length && !anatomy.functions.length) {
+        centre.append(element('p', 'unified-panel-note', 'No classes or functions were recorded for this file.'));
+      }
+      const svg = svgEl('svg', 'unified-anatomy-arrows', { 'aria-hidden': 'true' });
+      const defs = svgEl('defs', '');
+      const marker = svgEl('marker', '', { id: 'unified-anatomy-head', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 6, markerHeight: 6, orient: 'auto' });
+      marker.append(svgEl('path', 'unified-anatomy-head', { d: 'M 0 0 L 10 5 L 0 10 z' }));
+      defs.append(marker);
+      svg.append(defs);
+      centre.append(svg);
+
+      const calls = element('aside', 'unified-anatomy-calls');
+      for (const [title, list] of [['Called from', anatomy.callers], ['Calls into', anatomy.callees]]) {
+        if (!list.length) continue;
+        const group = element('div', 'unified-anatomy-group');
+        group.append(element('h4', 'unified-anatomy-lane-title', title));
+        for (const item of list) {
+          const card = button('', () => openAnatomy(item.file), 'unified-anatomy-file');
+          card.title = `${item.count} ${item.count === 1 ? 'call' : 'calls'} · open ${item.file} from the inside`;
+          card.append(element('span', 'unified-anatomy-file-name', item.file), element('span', 'unified-anatomy-count', String(item.count)));
+          group.append(card);
+        }
+        calls.append(group);
+      }
+      if (!calls.children.length) calls.append(element('h4', 'unified-anatomy-lane-title', 'Called from'), element('p', 'unified-anatomy-empty', 'No other file calls into this one.'));
+      stage.append(uses, centre, calls);
+
+      const header = element('div', 'unified-sequence-header');
+      const main = element('div', 'unified-sequence-main');
+      main.append(element('h3', 'unified-sequence-title', fileName));
+      const where = button(anatomy.file, () => openAt(anatomy.file, 1), 'unified-sequence-entry');
+      where.title = `${anatomy.file} (click to open the code)`;
+      main.append(where);
+      const actions = element('div', 'unified-sequence-actions');
+      actions.append(button('Back', () => closeAnatomy(), 'button unified-back-to-map'));
+      header.append(main, actions);
+      flowArea.replaceChildren(header, ...agentCaption(), stage);
+      paintArrows();
+      viewCounts.boxes.textContent = String(anatomy.classes.length + (anatomy.functions.length ? 1 : 0));
+      viewCounts.arrows.textContent = String(anatomy.innerCalls.length);
+      if (updateInspector) renderAnatomyInspector(anatomy);
+    }
+
+    function renderAnatomyInspector(anatomy) {
+      panel.replaceChildren();
+      const section = element('section', 'unified-panel-section');
+      section.append(element('h3', 'unified-panel-heading', anatomy.file.split('/').at(-1)));
+      const methodCount = anatomy.classes.reduce((sum, item) => sum + item.methods.length, 0);
+      section.append(element('p', 'unified-panel-note',
+        `${anatomy.classes.length} ${anatomy.classes.length === 1 ? 'class' : 'classes'} · ${methodCount + anatomy.functions.length} ` +
+        `${methodCount + anatomy.functions.length === 1 ? 'function' : 'functions'} · ${anatomy.innerCalls.length} calls inside the file.`));
+      panel.append(section);
     }
 
     function toggleStructural(id) {
@@ -3382,6 +3598,10 @@
         drawTrace(updateInspector);
         return;
       }
+      if (anatomyAt && perspective === 'structural' && canStructural) {
+        drawAnatomy(updateInspector);
+        return;
+      }
       if (perspective === 'structural' && canStructural) {
         refreshStructural(updateInspector);
         return;
@@ -3689,6 +3909,7 @@
         tourSeen = true;
         return;
       }
+      if (message.type === 'agent-focus' && message.target) return focusAgentTarget(message.target, message.note);
       if (message.type === 'agent-focus') {
         const target = agentFocusTarget(message, nodes, focusBinding);
         if (!model || !target) return false;
@@ -3802,6 +4023,8 @@
         const sentFlows = message.flows && typeof message.flows === 'object' && Array.isArray(message.flows.entries) ? message.flows : null;
         flows = model.comparison ? null : sentFlows;
         callGraph = flows ? message.callGraph : null;
+        anatomyExtras = message.anatomy && typeof message.anatomy === 'object' && !Array.isArray(message.anatomy) && !model.comparison ? message.anatomy : {};
+        if (anatomyAt && (!structural || !callGraph)) anatomyAt = anatomyHover = anatomyPick = undefined;
         hasFeaturesPayload = Array.isArray(message.features) && !model.comparison;
         features = hasFeaturesPayload ? message.features : [];
         if (traceAt && (!callGraph || !callGraph.methods?.some(m => m[0] === traceAt.symbolId))) {
@@ -3857,6 +4080,11 @@
           if (legendOpen === undefined) { legendOpen = tourSeen !== true; legendByDefault = legendOpen; }
         }
         applyLegend();
+        if (pendingAgentTarget) {
+          const request = pendingAgentTarget;
+          pendingAgentTarget = undefined;
+          focusAgentTarget(request.target, request.note);
+        }
         if (pendingShowFeature) {
           const req = pendingShowFeature;
           pendingShowFeature = null;

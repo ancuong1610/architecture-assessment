@@ -88,6 +88,9 @@ ${unified ? `<link rel="stylesheet" href="${resource('media', 'unified.css')}">`
 <script src="${resource('media', 'git-view.js')}"></script>
 ${unified ? `<script src="${resource('src', 'unified-model.cjs')}"></script>
 <script src="${resource('src', 'structural-model.cjs')}"></script>
+<script src="${resource('src', 'file-anatomy.cjs')}"></script>
+<script src="${resource('src', 'layers.cjs')}"></script>
+<script src="${resource('src', 'insights.cjs')}"></script>
 <script src="${resource('media', 'unified-view.js')}"></script>` : ''}
 <script src="${resource('media', 'map.js')}"></script>
 </body>

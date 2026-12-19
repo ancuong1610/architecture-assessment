@@ -1460,6 +1460,13 @@ window.addEventListener('message', ({ data }) => {
       pendingUnifiedFocus = undefined
     }
     updateSnapshot(data.snapshot)
+  } else if (data?.type === 'agent-focus' && data.target && unifiedView) {
+    // An agent's show_feature / show_file request: the unified map switches lens and opens it.
+    state.tab = 'architecture'
+    state.query = ''
+    showLegacyArchitecture = false
+    persist()
+    unifiedView.receive(data)
   } else if (data?.type === 'agent-focus' && data.focus) {
     if (data.focus.analysisFingerprint || !state.snapshot) {
       pendingUnifiedFocus = revealUnifiedFocus(data.focus) ? undefined : data.focus
