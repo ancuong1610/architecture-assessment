@@ -1546,3 +1546,4 @@ button.unified-anatomy-chip-file:hover { border-color: var(--unified-accent); }
 .unified-anatomy-small { margin-block: 8px; }
 .unified-anatomy-small-title { cursor: pointer; font: 600 12px var(--mono, monospace); color: var(--quiet); }
 .unified-anatomy-show-all { margin: 4px 8px 8px; font-size: 11px; }
+.unified-flow-note { font: 11px var(--mono, monospace); fill: var(--quiet); }

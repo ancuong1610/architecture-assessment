@@ -4489,3 +4489,39 @@ test('Inside a file: public classes first, then functions, then private ones; er
   assert.match(group.querySelector('.unified-anatomy-small-title').textContent, /^Errors and small types \(\d+\)$/);
   assert.notEqual(group.open, true, 'collapsed by default');
 });
+
+test('Story mode keeps cross-file calls, skips exception constructors and folds self-calls; All calls restores the full list', async t => {
+  const lib = require('../media/unified-view.js');
+  const level = {
+    nodes: [{ id: 'file:a.py' }, { id: 'file:b.py' }],
+    edges: [
+      { from: 'file:a.py', to: 'file:b.py', label: 'work' },
+      { from: 'file:a.py', to: 'file:a.py', label: 'helper1' },
+      { from: 'file:a.py', to: 'file:a.py', label: 'helper2' },
+      { from: 'file:b.py', to: 'file:b.py', label: 'CityError' },
+      { from: 'file:b.py', to: 'file:a.py', label: 'done' }
+    ]
+  };
+  const story = lib.storyLevel(level, edge => edge.label === 'CityError');
+  assert.deepEqual(story.edges.map(edge => edge.label), ['work', 'done']);
+  assert.equal(story.nodes[0].internalSteps, 2);
+  assert.equal(story.nodes[1].internalSteps, undefined);
+
+  const { web, message } = await samplelibPayload(t);
+  const feature = message.features.slice().sort((a, b) => b.stepCount - a.stepCount)[0];
+  web.window.dispatch('message', { data: { type: 'agent-focus', target: { kind: 'feature', key: feature.id } } });
+  await web.settled();
+  const area = () => web.container.querySelector('.unified-flow');
+  const arrows = () => area().querySelectorAll('.unified-flow-edge').length;
+  const storyCount = arrows();
+  const toggle = () => area().querySelector('.unified-story-toggle');
+  assert.equal(toggle().textContent, 'All calls');
+  toggle().dispatch('click');
+  await web.settled();
+  assert.ok(arrows() >= storyCount);
+  assert.equal(toggle().textContent, 'Story');
+  assert.equal(area().querySelectorAll('.unified-flow-note').length, 0);
+  toggle().dispatch('click');
+  await web.settled();
+  assert.equal(arrows(), storyCount);
+});

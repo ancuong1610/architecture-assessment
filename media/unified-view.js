@@ -599,6 +599,19 @@
     const rest = classes.filter(klass => !small(klass));
     return { pub: rest.filter(klass => !isPrivate(klass)), priv: rest.filter(isPrivate), small: classes.filter(small) };
   }
+  // Story mode of a call sequence: only calls that cross files; constructors of exception classes are skipped;
+  // calls inside one file fold into an "N internal steps" note on that file's lifeline.
+  function storyLevel(level, isExceptionCall = () => false) {
+    const internal = new Map();
+    const edges = [];
+    for (const edge of level.edges) {
+      if (isExceptionCall(edge)) continue;
+      if (edge.from === edge.to) internal.set(edge.from, (internal.get(edge.from) ?? 0) + 1);
+      else edges.push(edge);
+    }
+    const nodes = level.nodes.map(node => internal.has(node.id) ? { ...node, internalSteps: internal.get(node.id) } : node);
+    return { ...level, nodes, edges };
+  }
   const structuralEdgeWidth = count => Math.min(4, 1.75 + Math.log2(Math.max(1, count ?? 1)) * 0.5);
 
   function hasIndependentRoots(graph) {
@@ -1019,7 +1032,7 @@
     let traceAt, tracePick, traceHighlightSymbol, tracePickerOpen = false;
     let pendingShowFeature = null;
     // Inside a file: the open file, the hovered and selected rows, the host's per-file bases and imports, the agent's caption.
-    let insights = [], sequenceStep = -1, sequenceTimer, leadText = '', layers = null, anatomyAt, anatomyHover, anatomyPick, anatomyExtras = {}, anatomyInput, anatomyInputFrom, agentNote, pendingAgentTarget;
+    let insights = [], sequenceStory = true, sequenceStep = -1, sequenceTimer, leadText = '', layers = null, anatomyAt, anatomyHover, anatomyPick, anatomyExtras = {}, anatomyInput, anatomyInputFrom, agentNote, pendingAgentTarget;
     // The scoped model with each box level cut to 12 boxes (the rest listed as "N more"); rebuilt when scope or selection changes.
     let drawnModel, drawnFrom, drawnKeep;
     let model, structureSource, scoped, status, compareStatus, activeEdge, hoveredEdge, hoveredNode, scope, elk, cy;
@@ -2246,8 +2259,15 @@
 
     function drawTrace(updateInspector) {
       const lib = structuralLib();
-      const level = lib && callGraph && traceAt ? lib.traceFromSymbol(callGraph, traceAt.symbolId, { maxDepth: 8 }) :
+      const fullLevel = lib && callGraph && traceAt ? lib.traceFromSymbol(callGraph, traceAt.symbolId, { maxDepth: 8 }) :
         { nodes: [], edges: [], unreached: [], more: 0, overflow: [], startedFrom: 'trace', root: traceAt };
+      const isExceptionCall = edge => {
+        const file = String(edge.to).replace(/^file:/, '');
+        const name = String(edge.label).replace(/\.__init__$/, '');
+        return !name.includes('.') && (/(?:Error|Exception)$/.test(name) ||
+          (anatomyExtras[file]?.bases?.[name] ?? []).some(base => /(?:Error|Exception)$/.test(String(base))));
+      };
+      const level = sequenceStory ? storyLevel(fullLevel, isExceptionCall) : fullLevel;
       const layout = sequenceLayout(level);
       canvas.hidden = overlay.hidden = true;
       flowArea.hidden = false;
@@ -2339,6 +2359,17 @@
         }
         svg.append(line, label);
       }
+      for (const node of level.nodes) {
+        if (!node.internalSteps) continue;
+        const at = layout.positions.get(node.id);
+        const note = document.createElementNS(svgNs, 'text');
+        note.classList.add('unified-flow-note');
+        note.setAttribute('x', at.x + (layout.node?.width ?? FLOW_NODE.width) / 2);
+        note.setAttribute('y', at.y + (layout.node?.height ?? FLOW_NODE.height) + 16);
+        note.setAttribute('text-anchor', 'middle');
+        note.textContent = `· ${node.internalSteps} internal ${node.internalSteps === 1 ? 'step' : 'steps'}`;
+        svg.append(note);
+      }
       stage.append(svg);
       if (stepDot) stage.append(stepDot);
       for (const node of level.nodes) {
@@ -2384,6 +2415,13 @@
       };
       seqRight.append(
         element('span', 'unified-sequence-stats', `Steps ${level.edges.length} · Files ${level.nodes.length}`),
+        button(sequenceStory ? 'All calls' : 'Story', () => {
+          sequenceStory = !sequenceStory;
+          sequenceStep = -1;
+          clearTimeout(sequenceTimer);
+          sequenceTimer = undefined;
+          drawTrace(true);
+        }, 'button unified-story-toggle'),
         ...(total ? [
           button(sequenceStep >= 0 ? 'Next step' : 'Step through', () => { clearTimeout(sequenceTimer); sequenceTimer = undefined; advance(); }, 'button unified-step-next'),
           button(sequenceStep >= 0 ? 'Reset' : 'Play', play, 'button unified-step-play')
@@ -5785,7 +5823,7 @@
   if (typeof module === 'object' && module.exports) module.exports = {
     measureCard, measuredCardSize, cardMarks, edgeLabels, agentFocusTarget, agentFocusNodes, groupDocumentClaims, documentCounts, evidencePayload,
     renderUnifiedInspector, boxTitles, arrangeGraph, hasIndependentRoots, graphStyle, routeEdges, elkRoutes, routeStyle,
-    mapGraph, canvasLabel, labelFits, edgeKind, edgeWidth, anatomyLayout, structuralEdgeWidth, structuralRenderWidth, structuralFanText, badgePoint, renderedRoute
+    mapGraph, canvasLabel, labelFits, edgeKind, edgeWidth, anatomyLayout, storyLevel, structuralEdgeWidth, structuralRenderWidth, structuralFanText, badgePoint, renderedRoute
   };
   else globalThis.createUnifiedView = createUnifiedView;
 })();
