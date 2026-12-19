@@ -239,13 +239,17 @@ async function loadInsightDocs(root) {
 }
 
 // The Meaning-lens facts both the map and the agent tools use: layers and documentation/test gaps.
-async function meaningData({ root, analysis, features = [], sources, scope }) {
+async function meaningData({ root, analysis, features = [], sources, scope, anatomy = {} }) {
+  // The parsed analysis drops per-file imports; take them from the raw analysis extras so library names count.
+  const withImports = analysis?.files instanceof Map ? { ...analysis, files: new Map([...analysis.files].map(([file, entry]) =>
+    [file, anatomy[file]?.imports ? { ...entry, imports: anatomy[file].imports } : entry])) } : analysis;
   const sourceMap = sources ?? new Map();
   const tests = new Map([...sourceMap].filter(([file]) => isTestFile(file)));
   const docs = await loadInsightDocs(root);
   return {
-    insights: buildInsights({ features, docs, tests, analysis, scope }),
-    layers: detectLayers({ analysis, sources: sourceMap })
+    insights: buildInsights({ features, docs, tests, analysis: withImports, scope,
+      sourceTexts: new Map([...sourceMap].filter(([file]) => !isTestFile(file))) }),
+    layers: detectLayers({ analysis: withImports, sources: sourceMap })
   };
 }
 
@@ -586,7 +590,7 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     const projectFiles = verified && !imported ? await listWorkspaceFiles(nextSource.root ?? root).catch(() => null) : null;
     const structural = buildStructuralModel(analysis, loaded?.calls ?? [], { ...(projectFiles?.length && { files: projectFiles }), docstrings, descriptions: treeCache.descriptions, testFiles: testFilesByTarget(model) });
     const meaning = nextSource.workspaceVerified !== false ?
-      await meaningData({ root: nextSource.root ?? root, analysis, features, sources: featureSources }).catch(() => ({ insights: [], layers: null })) :
+      await meaningData({ root: nextSource.root ?? root, analysis, features, sources: featureSources, anatomy }).catch(() => ({ insights: [], layers: null })) :
       { insights: [], layers: null };
     if (disposed || current !== revision) return;
     return publish({ type: 'unified', model, structural, features, insights: meaning.insights, layers: meaning.layers, lead, descriptions: treeCache.descriptions, anatomy, imported: !!imported, health, readiness, flows, callGraph, ...documents,

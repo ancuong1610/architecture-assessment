@@ -103,3 +103,13 @@ test('buildInsights skips import lines inside fenced code blocks', () => {
   const result = buildInsights({ features: [], docs: [{ file: 'a.md', text: text + '`foo.Bar_baz`' }], tests: [] });
   assert.deepEqual(result.map(item => item.title), ['Docs over-promise: foo.Bar_baz']);
 });
+
+test('buildInsights does not flag a documented name that appears in source code as a parameter or attribute', () => {
+  const { buildInsights } = require('../src/insights.cjs');
+  const docs = [{ file: 'docs/modules.md', text: 'Pass `client_factory` to swap the transport. Also see `gone_helper`.' }];
+  const analysis = { files: { 'src/transport.py': { methods: { 'src.transport': [1, 3, 'MODULE', '', 'm1'] } } } };
+  const sourceTexts = new Map([['src/transport.py', 'def make(client_factory=None):\n    return client_factory\n']]);
+  const titles = buildInsights({ docs, analysis, sourceTexts }).map(i => i.title);
+  assert.ok(!titles.some(t => t.includes('client_factory')), titles.join(' | '));
+  assert.ok(titles.some(t => t.includes('gone_helper')), titles.join(' | '));
+});

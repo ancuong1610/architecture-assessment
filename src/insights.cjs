@@ -109,7 +109,13 @@
       feature.files.some(file => file.startsWith(prefix));
   }
 
-  function buildInsights({ features = [], docs = [], tests = [], analysis, scope } = {}) {
+  function buildInsights({ features = [], docs = [], tests = [], analysis, scope, sourceTexts } = {}) {
+    // A name the code still uses (a parameter, attribute or constant) is not an over-promise, even when it is no symbol.
+    const codeText = [...(sourceTexts instanceof Map ? sourceTexts : new Map(Object.entries(sourceTexts ?? {})))].map(([, text]) => String(text)).join('\n');
+    const inCode = reference => {
+      const last = String(reference).split(/[.:/#]/).filter(Boolean).at(-1);
+      return !!last && !!codeText && new RegExp('(^|[^A-Za-z0-9_$])' + last.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '($|[^A-Za-z0-9_$])').test(codeText);
+    };
     const allFeatures = features.map(details).filter(feature => feature.key && feature.title);
     const allDocs = documents(docs);
     const known = knownCode(allFeatures, analysis);
@@ -143,6 +149,7 @@
 
     for (const doc of allDocs) {
       for (const reference of missingReferences(doc, known)) {
+        if (inCode(reference)) continue;
         if (scope && !inScope({ key: reference, title: reference, symbol: reference, files: [doc.file, reference] }, scope)) continue;
         result.push({ kind: 'docs-overpromise', title: 'Docs over-promise: ' + reference, files: [doc.file],
           next: `Update ${doc.file} or restore ${reference}.`,

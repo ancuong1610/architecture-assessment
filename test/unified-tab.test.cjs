@@ -1639,3 +1639,19 @@ test('the lead falls back to the first README paragraph, and is empty without ei
   assert.equal(payload.lead, null);
   assert.deepEqual(payload.descriptions, {});
 });
+
+test('meaningData does not report external-library names as docs over-promise when imports come from the raw analysis', async t => {
+  const { meaningData } = require('../src/unified-tab.cjs');
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'meaning-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.mkdir(path.join(root, 'docs'), { recursive: true });
+  await fs.writeFile(path.join(root, 'docs', 'modules.md'), 'The transport wraps `bleak.BleakClient` and calls `missing_helper`.\n');
+  await fs.mkdir(path.join(root, 'src'), { recursive: true });
+  await fs.writeFile(path.join(root, 'src', 'transport.py'), 'from bleak import BleakClient\n');
+  const analysis = { files: new Map([['src/transport.py', { methods: { 'src.transport': [1, 1, 'MODULE', '', 'm1'] } }]]), methods: new Map() };
+  const anatomy = { 'src/transport.py': { imports: { internal: [], external: ['bleak'], external_stdlib: [] } } };
+  const { insights } = await meaningData({ root, analysis, features: [], sources: new Map(), anatomy });
+  const titles = insights.map(i => i.title);
+  assert.ok(!titles.some(title => title.includes('bleak')), titles.join(' | '));
+  assert.ok(titles.some(title => title.includes('missing_helper')), titles.join(' | '));
+});
