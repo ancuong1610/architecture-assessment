@@ -4399,3 +4399,15 @@ test('Info Insights card: at most 4 lines, linked files, next step, Copy for age
   assert.equal(lines().length, 3, 'a selected file narrows to its own gaps');
   assert.ok(lines().every(line => line.querySelector('.unified-insight-file').textContent === 'src/errors.py'));
 });
+
+test('Structure: the Inside button is clickable above the canvas and a double-tap on a file node opens its view', async t => {
+  const css = unifiedCss();
+  assert.match(css, /\.unified-inside \{[^}]*pointer-events: auto/);
+  assert.match(css, /\.unified-card-hover[^{]*\.unified-inside|\.unified-inside[^{]*\{[^}]*opacity/);
+  const { web } = await samplelibPayload(t);
+  web.container.querySelector('.unified-overlay').querySelectorAll('.unified-card')[0].querySelector('.unified-expand').dispatch('click');
+  await web.settled();
+  web.cy.getElementById('file:src/demohub.py').emit('dbltap');
+  await web.settled();
+  assert.equal(web.container.querySelector('.unified-flow').hidden, false);
+});

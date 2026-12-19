@@ -1106,14 +1106,15 @@ button.unified-doc-contradicted:hover { text-decoration: underline; }
 }
 /* Fan-in / fan-out shows on hover or focus only; "Inside" opens the file's own view. */
 .unified-structural-fan { display: none; margin-inline-start: 6px; font: 11px var(--mono, monospace); color: var(--quiet); }
-.unified-structural-card:is(:hover, :focus-within, .unified-card-active) .unified-structural-fan { display: inline; }
+.unified-structural-card:is(:hover, :focus-within, .unified-card-active, .unified-card-hover) .unified-structural-fan { display: inline; }
 .unified-inside {
   position: absolute; inset-block-end: 6px; inset-inline-end: 8px; padding: 0 6px;
   font: 600 11px/18px var(--mono, monospace); border: 1px solid var(--unified-border); border-radius: 4px;
   background: var(--unified-card); color: var(--unified-accent); cursor: pointer; opacity: 0;
+  pointer-events: auto; z-index: 3;
   transition: opacity 140ms ease;
 }
-.unified-structural-card:is(:hover, :focus-within, .unified-card-active) .unified-inside { opacity: 1; }
+.unified-structural-card:is(:hover, :focus-within, .unified-card-active, .unified-card-hover) .unified-inside { opacity: 1; }
 @media (prefers-reduced-motion: reduce) { .unified-inside { transition: none; } }
 .unified-panel-docstring {
   margin: 6px 0 10px;

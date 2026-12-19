@@ -3261,6 +3261,12 @@
       cy.on('tap', event => { if (event.target === cy) select(); });
       cy.on('tap', 'node', event => select(event.target.id(), event.originalEvent?.ctrlKey || event.originalEvent?.metaKey));
       cy.on('dbltap', 'node', event => {
+        if (perspective === 'structural') {
+          const sNode = graph.nodes.find(item => item.id === event.target.id());
+          if (sNode?.kind === 'file') openAnatomy(sNode.path);
+          else if (sNode?.canExpand) toggleStructural(sNode.id);
+          return;
+        }
         const node = nodes.get(event.target.id());
         if (node?.canExpand && !expanded.has(node.id)) toggle(node.id);
       });
