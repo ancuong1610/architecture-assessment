@@ -586,6 +586,7 @@
   }
 
   // Structure arrows are 1.75 px at one call and grow with the call count, capped at 4 px.
+  const structuralFanText = node => [node.fanIn > 0 && `↓${node.fanIn}`, node.fanOut > 0 && `↑${node.fanOut}`].filter(Boolean).join(' ');
   const structuralEdgeWidth = count => Math.min(4, 1.75 + Math.log2(Math.max(1, count ?? 1)) * 0.5);
 
   function hasIndependentRoots(graph) {
@@ -2536,9 +2537,12 @@
         if (!isFolder) metaEl.title = size.meta;
         text.append(metaEl);
       }
-      const fan = element('span', 'unified-structural-fan', `↓${node.fanIn ?? 0} ↑${node.fanOut ?? 0}`);
-      fan.title = `${node.fanIn ?? 0} in, ${node.fanOut ?? 0} out`;
-      heading.append(fan);
+      const fanText = structuralFanText(node);
+      if (fanText) {
+        const fan = element('span', 'unified-structural-fan', fanText);
+        fan.title = `${node.fanIn ?? 0} in, ${node.fanOut ?? 0} out`;
+        heading.append(fan);
+      }
       entry.append(text);
       if (!isFolder && !measuring) {
         const open = button('Inside', event => { event?.stopPropagation?.(); openAnatomy(node.path); },
@@ -5718,7 +5722,7 @@
   if (typeof module === 'object' && module.exports) module.exports = {
     measureCard, measuredCardSize, cardMarks, edgeLabels, agentFocusTarget, agentFocusNodes, groupDocumentClaims, documentCounts, evidencePayload,
     renderUnifiedInspector, boxTitles, arrangeGraph, hasIndependentRoots, graphStyle, routeEdges, elkRoutes, routeStyle,
-    mapGraph, canvasLabel, labelFits, edgeKind, edgeWidth, structuralEdgeWidth, badgePoint, renderedRoute
+    mapGraph, canvasLabel, labelFits, edgeKind, edgeWidth, structuralEdgeWidth, structuralFanText, badgePoint, renderedRoute
   };
   else globalThis.createUnifiedView = createUnifiedView;
 })();

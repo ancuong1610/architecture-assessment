@@ -4154,7 +4154,8 @@ test('Structure cards: reveal in Explorer on select, Inside button, description,
   assert.equal(web.messages.filter(m => m.type === 'file-anatomy').length, 0, 'no host round trip is needed');
   assert.equal(web.container.querySelector('.unified-flow').hidden, false);
   const fan = hub.querySelector('.unified-structural-fan');
-  assert.match(fan.textContent, /^↓\d+ ↑\d+$/);
+  assert.match(fan.textContent, /^(↓\d+)?( ?↑\d+)?$/);
+  assert.doesNotMatch(fan.textContent, /[↓↑]0/);
   assert.ok(web.cy.edges().length > 0 && web.cy.edges().every(edge => edge.hasClass('unified-structural-edge')));
 });
 
@@ -4410,4 +4411,12 @@ test('Structure: the Inside button is clickable above the canvas and a double-ta
   web.cy.getElementById('file:src/demohub.py').emit('dbltap');
   await web.settled();
   assert.equal(web.container.querySelector('.unified-flow').hidden, false);
+});
+
+test('fan-in/out text never shows zeros and is empty for an isolated card', () => {
+  const lib = require('../media/unified-view.js');
+  assert.equal(lib.structuralFanText({ fanIn: 0, fanOut: 0 }), '');
+  assert.equal(lib.structuralFanText({ fanIn: 3, fanOut: 0 }), '↓3');
+  assert.equal(lib.structuralFanText({ fanIn: 0, fanOut: 2 }), '↑2');
+  assert.equal(lib.structuralFanText({ fanIn: 3, fanOut: 2 }), '↓3 ↑2');
 });
