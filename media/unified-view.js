@@ -581,6 +581,9 @@
     return { file, line, side, ...(comparisonId !== undefined && { comparisonId }) };
   }
 
+  // Structure arrows are 1.75 px at one call and grow with the call count, capped at 4 px.
+  const structuralEdgeWidth = count => Math.min(4, 1.75 + Math.log2(Math.max(1, count ?? 1)) * 0.5);
+
   function hasIndependentRoots(graph) {
     const roots = new Map();
     const parents = new Map(graph.nodes.map(node => [node.id, node.parent]));
@@ -641,7 +644,15 @@
       { selector: 'edge.unified-reference', style: { 'line-style': 'dashed', 'line-dash-pattern': [5, 3] } },
       { selector: 'edge.unified-inferred', style: { 'line-style': 'dashed', 'line-dash-pattern': [1, 4, 7, 4] } },
       { selector: 'edge.unified-faint', style: { opacity: 0.27 } },
-      { selector: 'edge.unified-hovered', style: { width: 3.2, 'z-index': 2 } }
+      { selector: 'edge.unified-hovered', style: { width: 3.2, 'z-index': 2 } },
+      // Structure arrows: solid, the source kind's colour, bigger heads, full strength on focus, 20% when dimmed.
+      { selector: 'edge.unified-structural-edge', style: { width: 'data(width)', 'line-style': 'solid', opacity: 0.75,
+        'arrow-scale': 1.2 } },
+      ...['folder', 'file'].map(kind => ({ selector: `edge.unified-structural-edge.unified-from-${kind}`, style: {
+        'line-color': color('kind-' + kind), 'target-arrow-color': color('kind-' + kind), 'source-arrow-color': color('kind-' + kind) } })),
+      { selector: 'edge.unified-structural-edge.unified-active', style: { width: 2.5, opacity: 1, 'z-index': 2 } },
+      { selector: 'edge.unified-structural-edge.unified-hovered', style: { width: 2.5, opacity: 1, 'z-index': 3 } },
+      { selector: 'edge.unified-structural-edge.unified-dim', style: { opacity: 0.2 } }
     ];
     swatch?.remove();
     return styles;
@@ -947,7 +958,7 @@
     let pendingShowFeature = null;
     // The scoped model with each box level cut to 12 boxes (the rest listed as "N more"); rebuilt when scope or selection changes.
     let drawnModel, drawnFrom, drawnKeep;
-    let model, structureSource, scoped, status, compareStatus, activeEdge, hoveredEdge, scope, elk, cy;
+    let model, structureSource, scoped, status, compareStatus, activeEdge, hoveredEdge, hoveredNode, scope, elk, cy;
     let nodes = new Map();
     let intent, intentError, intentNote, comparisonId, comparisonKind, focusBinding, boxDocumentCounts = {}, contradiction;
     let docStructure, docStructureNote, docStructureRevision, overview;
@@ -2352,12 +2363,13 @@
 
     function measureStructuralCard(node, measureFn) {
       const label = node.name;
+      const count = `${node.fileCount} ${node.fileCount === 1 ? 'file' : 'files'}`;
       const meta = node.kind === 'folder' ?
-        `${node.fileCount} ${node.fileCount === 1 ? 'file' : 'files'}` :
+        (node.description ? `${node.description} · ${count}` : count) :
         (node.docstring ? node.docstring : '');
       const titleWidth = measureFn(label, 'title');
       const metaWidth = meta ? Math.min(220, measureFn(meta, 'counts')) : 0;
-      const toolWidth = node.canExpand ? 34 : 0;
+      const toolWidth = node.canExpand ? 34 : node.kind === 'file' ? 52 : 0;
       const width = Math.max(150, Math.min(260, Math.ceil(Math.max(titleWidth + toolWidth, metaWidth) + 28)));
       const height = node.kind === 'folder' ? 56 : (meta ? 50 : 38);
       return { width, height, meta };
@@ -2368,6 +2380,10 @@
       const entry = element('div', `unified-card unified-structural-card ${isFolder ? 'unified-structural-folder' : 'unified-structural-file'}${node.expanded ? ' unified-frame' : ''}`);
       entry.dataset.node = node.id;
       entry.dataset.kind = node.kind;
+      if (!measuring) {
+        entry.addEventListener('mouseenter', () => { hoveredNode = node.id; highlightStructural(); });
+        entry.addEventListener('mouseleave', () => { hoveredNode = undefined; highlightStructural(); });
+      }
       if (!measuring) entry.style.height = `${size.height}px`;
       if (isFolder) entry.append(element('span', 'unified-folder-tab', ''));
       const text = element('div', 'unified-card-copy');
@@ -2375,6 +2391,7 @@
       const title = button(node.name, () => {
         structuralSelected = node.id;
         if (!isFolder) send('unified-open-code', evidencePayload(node.path, 1, 'head'));
+        send('reveal-in-explorer', { path: node.path });
         highlightStructural();
         renderStructuralInspector();
       }, 'unified-box-title unified-structural-title');
@@ -2382,6 +2399,7 @@
       title.setAttribute('aria-label', size.meta ? `${node.path} · ${size.meta}` : node.path);
       title.addEventListener('dblclick', () => {
         if (isFolder && node.canExpand) toggleStructural(node.id);
+        else if (!isFolder) send('file-anatomy', { file: node.path });
       });
       heading.append(title);
       if (healthOn && !measuring) {
@@ -2399,7 +2417,17 @@
         if (!isFolder) metaEl.title = size.meta;
         text.append(metaEl);
       }
+      const fan = element('span', 'unified-structural-fan', `↓${node.fanIn ?? 0} ↑${node.fanOut ?? 0}`);
+      fan.title = `${node.fanIn ?? 0} in, ${node.fanOut ?? 0} out`;
+      heading.append(fan);
       entry.append(text);
+      if (!isFolder && !measuring) {
+        // TODO(step 1, goal 4): the host answers 'file-anatomy' with the inside-a-file view.
+        const open = button('Inside', event => { event?.stopPropagation?.(); send('file-anatomy', { file: node.path }); },
+          'unified-inside');
+        open.title = `Show what is inside ${node.name}`;
+        entry.append(open);
+      }
       if (isFolder && node.canExpand) {
         const buttons = element('div', 'unified-card-tools');
         const expand = icon(node.expanded ? '−' : '+', `${node.expanded ? 'Collapse' : 'Expand'} ${node.name}`,
@@ -2423,7 +2451,7 @@
 
     function highlightStructural() {
       if (!cy) return;
-      const sel = structuralSelected;
+      const sel = hoveredNode ?? structuralSelected;
       const connected = new Set();
       if (sel) {
         connected.add(sel);
@@ -2647,7 +2675,8 @@
         }
         cy.edges().remove();
         cy.add(graph.edges.map(edge => ({
-          group: 'edges', data: { id: edge.id, source: edge.from, target: edge.to, width: Math.max(1, Math.min(4, 1 + Math.log2(Math.max(1, edge.count ?? 1)))) }
+          group: 'edges', data: { id: edge.id, source: edge.from, target: edge.to, width: structuralEdgeWidth(edge.count) },
+          classes: `unified-structural-edge unified-from-${edge.from.startsWith('dir:') ? 'folder' : 'file'}`
         })));
       });
       if (geometryChanged) {
@@ -2924,8 +2953,12 @@
         if (node?.canExpand && !expanded.has(node.id)) toggle(node.id);
       });
       cy.on('tap', 'edge', event => selectEdge(event.target.id()));
-      cy.on('mouseover mouseout', 'node', event =>
-        cards.get(event.target.id())?.classList.toggle('unified-card-hover', event.type === 'mouseover'));
+      cy.on('mouseover mouseout', 'node', event => {
+        cards.get(event.target.id())?.classList.toggle('unified-card-hover', event.type === 'mouseover');
+        if (perspective !== 'structural') return;
+        hoveredNode = event.type === 'mouseover' ? event.target.id() : undefined;
+        highlightStructural();
+      });
       cy.on('mousemove', event => {
         const target = event.target;
         updateHover(target.isEdge?.() ? target.id() : undefined);
@@ -5307,7 +5340,7 @@
   if (typeof module === 'object' && module.exports) module.exports = {
     measureCard, measuredCardSize, cardMarks, edgeLabels, agentFocusTarget, agentFocusNodes, groupDocumentClaims, documentCounts, evidencePayload,
     renderUnifiedInspector, boxTitles, arrangeGraph, hasIndependentRoots, graphStyle, routeEdges, elkRoutes, routeStyle,
-    mapGraph, canvasLabel, labelFits, edgeKind, edgeWidth, badgePoint, renderedRoute
+    mapGraph, canvasLabel, labelFits, edgeKind, edgeWidth, structuralEdgeWidth, badgePoint, renderedRoute
   };
   else globalThis.createUnifiedView = createUnifiedView;
 })();

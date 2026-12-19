@@ -4104,3 +4104,75 @@ test('unified-show-feature opens the feature containing the cursor function or t
   assert.equal(flowArea.hidden, false);
   assert.match(flowArea.querySelector('.unified-sequence-header').textContent, new RegExp(methodRow[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
 });
+
+test('Structure cards: reveal in Explorer on select, Inside button, description, fan-in/out on hover only, clear arrows', async t => {
+  const root = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(tmpdir(), 'samplelib-lens-')));
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true }));
+  await fs.promises.cp(path.join(__dirname, 'fixtures', 'samplelib'), root, { recursive: true });
+  const posted = [];
+  const vscode = {
+    Uri: { file: fsPath => ({ fsPath }), from: uri => uri },
+    RelativePattern: class { constructor(base, pattern) { Object.assign(this, { base, pattern }); } },
+    Position: class { constructor(line, character) { Object.assign(this, { line, character }); } },
+    Range: class { constructor(start, end) { Object.assign(this, { start, end }); } },
+    ViewColumn: { Beside: 2 },
+    workspace: {
+      getConfiguration: () => ({ get: (_name, fallback) => fallback, inspect: () => ({}) }),
+      createFileSystemWatcher: () => ({ onDidCreate() {}, onDidChange() {}, onDidDelete() {}, dispose() {} }),
+      openTextDocument: async () => ({})
+    },
+    window: { showTextDocument: async () => {}, showWarningMessage() {}, showQuickPick: async () => {} }
+  };
+  const tab = createUnifiedTab({ vscode, root, post: message => posted.push(message), runNative: async () => {}, buildRuntime: async () => null });
+  t.after(() => tab.dispose());
+  await tab.receive({ type: 'unified-ready' });
+  const message = structuredClone(posted.find(item => item.type === 'unified'));
+  message.structural.nodes.find(n => n.path === 'src').description = 'The SampleLib source code.';
+  const web = webview({ t, map: true, width: 1000 });
+  web.window.dispatch('message', { data: message });
+  await web.settled();
+  const overlay = () => web.container.querySelector('.unified-overlay');
+  const srcCard = overlay().querySelectorAll('.unified-card')[0];
+  assert.match(srcCard.textContent, /The SampleLib source code\./);
+  assert.match(srcCard.textContent, /10 files/);
+  srcCard.querySelector('.unified-box-title').dispatch('click');
+  assert.deepEqual(web.messages.filter(m => m.type === 'reveal-in-explorer').at(-1), { type: 'reveal-in-explorer', path: 'src' });
+  srcCard.querySelector('.unified-expand').dispatch('click');
+  await web.settled();
+  const hub = overlay().querySelectorAll('.unified-card').find(c => c.dataset.node === 'file:src/demohub.py');
+  hub.querySelector('.unified-box-title').dispatch('click');
+  assert.deepEqual(web.messages.filter(m => m.type === 'reveal-in-explorer').at(-1), { type: 'reveal-in-explorer', path: 'src/demohub.py' });
+  const inside = hub.querySelector('.unified-inside');
+  assert.ok(inside, 'a file card has an Inside button');
+  assert.equal(srcCard.querySelector('.unified-inside'), undefined, 'a folder card has none');
+  inside.dispatch('click');
+  assert.deepEqual(web.messages.filter(m => m.type === 'file-anatomy').at(-1), { type: 'file-anatomy', file: 'src/demohub.py' });
+  const fan = hub.querySelector('.unified-structural-fan');
+  assert.match(fan.textContent, /^↓\d+ ↑\d+$/);
+  assert.ok(web.cy.edges().length > 0 && web.cy.edges().every(edge => edge.hasClass('unified-structural-edge')));
+});
+
+test('structure arrows: solid 1.75px in the source kind colour, 1.3x heads, full and thick on focus, 20% when dimmed', () => {
+  const styles = graphStyle();
+  const rule = selector => styles.find(item => item.selector === selector)?.style;
+  assert.equal(rule('edge.unified-structural-edge')?.width, 'data(width)');
+  assert.equal(rule('edge.unified-structural-edge')?.['arrow-scale'], 1.2);
+  assert.equal(rule('edge')['arrow-scale'], 0.9);
+  assert.equal(rule('edge.unified-structural-edge')?.opacity, 0.75);
+  assert.equal(rule('edge.unified-structural-edge.unified-active')?.width, 2.5);
+  assert.equal(rule('edge.unified-structural-edge.unified-active')?.opacity, 1);
+  assert.equal(rule('edge.unified-structural-edge.unified-dim')?.opacity, 0.2);
+  assert.ok(rule('edge.unified-structural-edge.unified-from-folder'));
+  assert.ok(rule('edge.unified-structural-edge.unified-from-file'));
+  const css = unifiedCss();
+  assert.match(css, /--unified-kind-folder: #[0-9a-f]{6}/);
+  assert.match(css, /--unified-kind-file: #[0-9a-f]{6}/);
+  assert.match(css, /\.unified-structural-fan \{[^}]*display: none/);
+});
+
+test('structure edge width is 1.75px at one call and caps at 4px', () => {
+  const lib = require('../media/unified-view.js');
+  assert.equal(lib.structuralEdgeWidth(1), 1.75);
+  assert.equal(lib.structuralEdgeWidth(1000), 4);
+  assert.ok(lib.structuralEdgeWidth(4) > 1.75);
+});
