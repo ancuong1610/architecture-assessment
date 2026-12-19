@@ -73,6 +73,40 @@
     }
     innerCalls.sort((a, b) => (a.line || Number.MAX_SAFE_INTEGER) - (b.line || Number.MAX_SAFE_INTEGER) ||
       byName(a.from, b.from) || byName(a.to, b.to));
+    // The method (or module function) a symbol belongs to, so a call from a nested function counts for its owner.
+    const ownRoot = symbol => {
+      let root = symbol;
+      for (;;) {
+        const parent = ownSymbols.filter(item => item.id !== root.id && item.type !== 'MODULE' && item.type !== 'CLASS' &&
+          root.name.startsWith(item.name + '.')).sort((a, b) => b.name.length - a.name.length)[0];
+        if (!parent) return root;
+        root = parent;
+      }
+    };
+    // Per method and other file: the callee called most across the file, and how many calls go to that file.
+    const popularity = new Map();
+    for (const call of pairs.values()) popularity.set(call.to, (popularity.get(call.to) ?? 0) + 1);
+    const reachBy = new Map();
+    const helperPairs = new Map();
+    for (const call of pairs.values()) {
+      const from = symbols.get(call.from), to = symbols.get(call.to);
+      if (from.file !== file) continue;
+      const root = ownRoot(from);
+      if (to.file === file) {
+        if (to.id !== root.id) helperPairs.set(root.id + '\n' + to.id, { from: root.id, to: to.id });
+        continue;
+      }
+      const key = root.id + '\n' + to.file;
+      const entry = reachBy.get(key) ?? { from: root.id, file: to.file, name: '', count: 0, best: -1, line: root.line };
+      entry.count++;
+      const rank = popularity.get(to.id) ?? 0;
+      const short = to.name.split('.').at(-1);
+      if (rank > entry.best || rank === entry.best && byName(short, entry.name) < 0) { entry.best = rank; entry.name = short; }
+      reachBy.set(key, entry);
+    }
+    const reach = [...reachBy.values()].sort((a, b) => a.line - b.line || byName(a.from, b.from) || byName(a.file, b.file))
+      .map(({ from, file: target, name, count }) => ({ from, file: target, name, count }));
+    const helperCalls = [...helperPairs.values()].sort((a, b) => byName(a.from, b.from) || byName(a.to, b.to));
     const counts = map => [...map].map(([path, count]) => ({ file: path, count })).sort((a, b) => byName(a.file, b.file));
 
     return {
@@ -86,7 +120,9 @@
       functions,
       innerCalls,
       callers: counts(callerCounts),
-      callees: counts(calleeCounts)
+      callees: counts(calleeCounts),
+      reach,
+      helperCalls
     };
   }
 

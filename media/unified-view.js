@@ -1090,7 +1090,7 @@
     let traceAt, tracePick, traceHighlightSymbol, tracePickerOpen = false;
     let pendingShowFeature = null;
     // Inside a file: the open file, the picked row, the host's per-file bases and imports, symbol docs and the agent's caption.
-    let insights = [], sequenceStory = true, sequenceStep = -1, sequenceTimer, leadText = '', layers = null, anatomyAt, anatomyPick, anatomyExtras = {}, anatomyInput, anatomyInputFrom, agentNote, pendingAgentTarget;
+    let insights = [], sequenceStory = true, sequenceStep = -1, sequenceTimer, leadText = '', layers = null, anatomyAt, anatomyPick, anatomyHelpersOpen = false, anatomyExtras = {}, anatomyInput, anatomyInputFrom, agentNote, pendingAgentTarget;
     const anatomyDocs = new Map();
     const anatomyDocsRequested = new Set();
     // The scoped model with each box level cut to 12 boxes (the rest listed as "N more"); rebuilt when scope or selection changes.
@@ -2724,6 +2724,7 @@
       if (!file || !anatomyLib()) return;
       anatomyAt = { file: String(file) };
       anatomyPick = undefined;
+      anatomyHelpersOpen = false;
       traceAt = tracePick = traceHighlightSymbol = undefined;
       if (flowAt) closeFlow();
       refresh();
@@ -2746,6 +2747,8 @@
       return described ? described.trim() : 'No description yet — open the code to see what it does.';
     }
 
+    // Inside a file: a diagram. Callers on the left, the public classes in the middle with one row per method, the files
+    // each method reaches on the right. Picking a method keeps only its own edges.
     function drawAnatomy(updateInspector) {
       const lib = anatomyLib();
       const source = anatomySource();
@@ -2774,17 +2777,17 @@
         button(fileName, () => {}, 'unified-crumb')
       );
       crumbs.lastElementChild.setAttribute('aria-current', 'location');
-      caption.textContent = 'What this file offers, what it works with, and its internals. Click a row for details.';
+      caption.textContent = 'Who uses this file on the left, what it reaches on the right. Click a method to follow it.';
       caption.title = caption.textContent;
       menu.disabled = references.disabled = true;
       modeLabel.hidden = true;
       explainBar.hidden = true;
       for (const control of zoomButtons.children) control.disabled = true;
       paintHealthToggle();
+      paintLegendChips([]);
       paintGlanceBadge(glanceBadge, { levelHealth: health && healthOn ? flowFileHealth(anatomy.file) : undefined, delta: undefined, readiness });
 
       const openAt = (file, line) => send('unified-open-code', evidencePayload(file, line || 1, 'head'));
-      const stage = element('div', 'unified-anatomy');
       const counts = anatomySummaryCounts(anatomy);
       const symbolInfo = anatomySymbols(anatomy);
       for (const [qualified, row] of Object.entries(sourceMethods)) {
@@ -2793,193 +2796,214 @@
         symbolInfo.set(row[4], { item: { id: row[4], name: qualified, line: row[0] },
           label: row[2] === 'CLASS' ? bare : bare + '()', qualified });
       }
-      const internalIds = new Set();
-      const labelFor = id => symbolInfo.get(id)?.label ?? id;
-      const jumpTo = targetId => {
-        anatomyPick = targetId;
-        refresh();
-        if (internalIds.has(targetId)) {
-          const detailsEl = flowArea.querySelector('.unified-anatomy-internals');
-          if (detailsEl) detailsEl.open = true;
-        }
-        const target = Array.from(flowArea.querySelectorAll('.unified-anatomy-row')).find(el => el.dataset.symbol === targetId);
-        if (target) {
-          if (target.hidden) target.hidden = false;
-          target.scrollIntoView?.({ block: 'nearest' });
-        }
+      const style = getComputedStyle(root);
+      const mono = style.getPropertyValue('--mono').trim() || style.fontFamily;
+      // Text in SVG cannot ellipsise itself, so cut it to the width and keep the whole text as the tooltip.
+      const clip = (text, width, font) => {
+        measure.font = font;
+        if (measure.measureText(text).width <= width) return text;
+        let cut = String(text);
+        while (cut.length > 1 && measure.measureText(cut + '…').width > width) cut = cut.slice(0, -1);
+        return cut + '…';
       };
-
-      const summarySection = element('section', 'unified-anatomy-summary');
-      summarySection.append(
-        element('p', 'unified-anatomy-purpose', anatomyPurposeText(anatomy.file)),
-        element('p', 'unified-anatomy-facts', anatomyFactsText(anatomy, counts))
-      );
-      stage.append(summarySection);
-
-      const detailFor = (item, info) => {
-        const detail = element('div', 'unified-anatomy-detail');
-        const outgoing = [...new Set((anatomy.innerCalls ?? []).filter(call => call.from === item.id).map(call => call.to))];
-        const incoming = [...new Set((anatomy.innerCalls ?? []).filter(call => call.to === item.id).map(call => call.from))];
-        const addLine = (label, ids) => {
-          if (!ids.length) return;
-          const line = element('div', 'unified-anatomy-detail-line');
-          line.append(element('span', 'unified-anatomy-detail-label', label));
-          for (const id of ids) line.append(button(labelFor(id), () => jumpTo(id), 'unified-anatomy-jump'));
-          detail.append(line);
-        };
-        addLine('Calls', outgoing);
-        addLine('Called by', incoming);
-        if (!outgoing.length && !incoming.length) {
-          detail.append(element('p', 'unified-anatomy-empty', 'Not called from elsewhere in this file.'));
-        }
-        const actions = element('div', 'unified-anatomy-actions');
-        actions.append(
-          button('Open code', () => openAt(anatomy.file, item.line), 'unified-anatomy-action'),
-          button('Trace', () => showFeatureAt({ file: anatomy.file, line: item.line, symbolId: item.id }), 'unified-anatomy-action')
-        );
-        detail.append(actions);
-        return detail;
+      const fonts = { name: `700 12.5px ${mono}`, doc: `11px ${style.fontFamily}`, card: `700 13px ${mono}`, cardLine: `11.5px ${style.fontFamily}` };
+      const text = (parent, className, x, y, content, attrs = {}) => {
+        const node = svgEl('text', className, { x, y, ...attrs });
+        node.textContent = content;
+        parent.append(node);
+        return node;
       };
+      const fileNodeFor = file => structural?.nodes?.find?.(item => item?.kind === 'file' && item.path === file);
 
-      const addRow = (host, item) => {
+      const GEO = { left: 24, card: 220, cardH: 58, classX: 330, classW: 390, right: 830, rowH: 40, headH: 44, top: 28 };
+      const W = GEO.right + GEO.card + 24;
+      const svg = svgEl('svg', 'unified-anatomy-svg', { role: 'img', 'aria-label': `What ${fileName} offers and reaches`, width: W });
+      const defs = svgEl('defs');
+      for (const [id, colour] of [['anat-arrow', '#8b8f96'], ['anat-arrow-hot', FOCUS_BLUE]]) {
+        const marker = svgEl('marker', '', { id, viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto' });
+        marker.append(svgEl('path', '', { d: 'M0 0L10 5L0 10z', fill: colour }));
+        defs.append(marker);
+      }
+      svg.append(defs);
+      const edgeLayer = svgEl('g', 'unified-anatomy-edges');
+      const nodeLayer = svgEl('g', 'unified-anatomy-nodes');
+      const pillLayer = svgEl('g', 'unified-anatomy-pills');
+      svg.append(edgeLayer, nodeLayer, pillLayer);
+
+      // The class boxes, one row per public method.
+      const boxes = [];
+      for (const klass of counts.layout.pub) {
+        const items = klass.methods.filter(method => isPublicAnatomyMethod(klass, method));
+        boxes.push({ title: `class ${klass.name}`, qualified: klass.name, line: klass.line, items,
+          internal: klass.methods.length - items.length, klass });
+        if (klass === counts.layout.pub[0] && counts.publicFunctions.length) {
+          boxes.push({ title: 'Functions', items: counts.publicFunctions, internal: 0 });
+        }
+      }
+      if (!counts.layout.pub.length && counts.publicFunctions.length) {
+        boxes.push({ title: 'Functions', items: counts.publicFunctions, internal: 0 });
+      }
+      let y = GEO.top;
+      const rowY = new Map();
+      for (const box of boxes) {
+        box.y = y;
+        box.height = GEO.headH + 8 + box.items.length * GEO.rowH;
+        box.items.forEach((item, index) => rowY.set(item.id, y + GEO.headH + 4 + index * GEO.rowH + GEO.rowH / 2));
+        y += box.height + 18;
+      }
+      if (!boxes.length) {
+        text(nodeLayer, 'unified-anatomy-empty', GEO.classX, y + 18, 'Everything in this file is internal.');
+        y += 40;
+      }
+      const helperItems = [];
+      for (const klass of counts.layout.pub) helperItems.push(...klass.methods.filter(method => !isPublicAnatomyMethod(klass, method)));
+      helperItems.push(...(anatomy.functions ?? []).filter(item => item.name.startsWith('_')));
+      for (const klass of [...counts.layout.priv, ...counts.layout.small]) helperItems.push(klass, ...(klass.methods ?? []));
+      const pillY = y;
+      let helperRows = 0;
+      if (helperItems.length) {
+        y += 30;
+        if (anatomyHelpersOpen) {
+          helperRows = Math.min(helperItems.length, 40);
+          y += 8 + helperRows * 30 + (helperItems.length > helperRows ? 24 : 0);
+        }
+      }
+
+      const rowNode = (parent, item, x, top, width, height, cls = '') => {
         const info = symbolInfo.get(item.id) ?? { item, label: item.name ?? item.id, qualified: item.name ?? '' };
         const picked = anatomyPick === item.id;
-        const el = button('', () => {
-          anatomyPick = anatomyPick === item.id ? undefined : item.id;
-          refresh();
-        }, picked ? 'unified-anatomy-row is-active' : 'unified-anatomy-row');
-        el.dataset.symbol = item.id;
-        el.title = `line ${item.line}`;
-        el.append(element('span', 'unified-anatomy-name', info.label));
+        const row = svgEl('g', picked ? `unified-anatomy-row is-active${cls}` : `unified-anatomy-row${cls}`);
+        row.dataset.symbol = item.id;
+        row.append(svgEl('rect', 'unified-anatomy-row-bg', { x: x + 4, y: top, width: width - 8, height: height - 2, rx: 6 }));
+        text(row, 'unified-anatomy-name', x + 16, top + (height > 32 ? 16 : 19), clip(info.label, width - 32, fonts.name));
         const summary = docs[info.qualified];
-        if (summary) el.append(element('span', 'unified-anatomy-doc', summary));
-        host.append(el);
-        if (picked) host.append(detailFor(item, info));
-        return el;
+        if (summary && height > 32) text(row, 'unified-anatomy-doc', x + 16, top + 31, clip(summary, width - 32, fonts.doc));
+        const tip = svgEl('title');
+        tip.textContent = [info.label, summary, `line ${item.line}`].filter(Boolean).join(' — ');
+        row.append(tip);
+        row.addEventListener('click', () => { anatomyPick = anatomyPick === item.id ? undefined : item.id; refresh(); });
+        parent.append(row);
+        return row;
       };
 
-      const limitRows = (box, body, count) => {
-        if (count <= ANATOMY_ROWS) return;
-        const rowEls = Array.from(body.querySelectorAll('.unified-anatomy-row'));
-        rowEls.slice(ANATOMY_ROWS).forEach(el => { el.hidden = true; });
-        const toggle = button(`Show all ${count}`, () => {
-          const open = toggle.getAttribute('aria-expanded') !== 'true';
-          rowEls.slice(ANATOMY_ROWS).forEach(el => { el.hidden = !open; });
-          toggle.setAttribute('aria-expanded', String(open));
-          toggle.textContent = open ? `Show first ${ANATOMY_ROWS}` : `Show all ${count}`;
-        }, 'unified-anatomy-show-all');
-        toggle.setAttribute('aria-expanded', 'false');
-        box.append(toggle);
-      };
-
-      const classBox = (title, bases, line, items, classDoc, clickable) => {
-        const box = element('section', 'unified-anatomy-class');
-        const head = element('header', 'unified-anatomy-class-head');
-        if (clickable) head.append(button(title, () => openAt(anatomy.file, line), 'unified-anatomy-class-name'));
-        else head.append(element('span', 'unified-anatomy-class-name', title));
-        if (bases?.length) head.append(element('span', 'unified-anatomy-base', `«${bases.join(', ')}»`));
-        if (classDoc) head.append(element('p', 'unified-anatomy-doc', classDoc));
-        box.append(head);
-        const body = element('div', 'unified-anatomy-rows');
-        for (const item of items) addRow(body, item);
-        box.append(body);
-        if (items.length) limitRows(box, body, items.length);
-        return box;
-      };
-
-      const api = element('section', 'unified-anatomy-api');
-      api.append(element('h4', 'unified-anatomy-lane-title', 'What you can call'));
-      let boxes = 0;
-      for (const klass of counts.layout.pub) {
-        const publicMethods = klass.methods.filter(method => isPublicAnatomyMethod(klass, method));
-        api.append(classBox(klass.name, klass.bases, klass.line, publicMethods, docs[klass.name], true));
-        boxes++;
-      }
-      if (counts.publicFunctions.length) {
-        api.append(classBox('Functions', [], undefined, counts.publicFunctions, undefined, false));
-        boxes++;
-      }
-      if (!counts.layout.pub.length && !counts.publicFunctions.length) {
-        api.append(element('p', 'unified-anatomy-empty', 'Everything in this file is internal.'));
-      }
-      stage.append(api);
-
-      const links = element('section', 'unified-anatomy-links');
-      links.append(element('h4', 'unified-anatomy-lane-title', 'Works with'));
-      const addFileChip = (line, file, count) => {
-        const chip = button(file.split('/').at(-1) || file, () => openAnatomy(file), 'unified-anatomy-chip unified-anatomy-chip-file');
-        chip.title = file;
-        if (count > 0) chip.append(element('span', 'unified-anatomy-count', String(count)));
-        line.append(chip);
-      };
-      const calleeCount = file => (anatomy.callees ?? []).find(item => item.file === file)?.count ?? 0;
-      const dependsLine = element('div', 'unified-anatomy-link-line');
-      dependsLine.append(element('span', 'unified-anatomy-link-label', 'Depends on'));
-      const internalUses = anatomy.uses?.internal ?? [];
-      const externalUses = anatomy.uses?.external ?? [];
-      const stdlibUses = anatomy.uses?.stdlib ?? [];
-      for (const file of internalUses) addFileChip(dependsLine, file, calleeCount(file));
-      for (const name of externalUses) dependsLine.append(element('span', 'unified-anatomy-chip', name));
-      if (stdlibUses.length) {
-        const toggle = element('button', 'unified-anatomy-more', `+ ${stdlibUses.length} standard libraries`);
-        toggle.type = 'button';
-        toggle.setAttribute('aria-expanded', 'false');
-        const chips = stdlibUses.map(name => {
-          const chip = element('span', 'unified-anatomy-chip unified-anatomy-chip-stdlib', name);
-          chip.hidden = true;
-          return chip;
-        });
-        toggle.addEventListener('click', () => {
-          const open = toggle.getAttribute('aria-expanded') !== 'true';
-          for (const chip of chips) chip.hidden = !open;
-          toggle.setAttribute('aria-expanded', String(open));
-        });
-        dependsLine.append(toggle, ...chips);
-      }
-      if (!internalUses.length && !externalUses.length && !stdlibUses.length) {
-        dependsLine.append(element('span', 'unified-anatomy-empty', 'Nothing recorded'));
-      }
-      links.append(dependsLine);
-
-      const usedLine = element('div', 'unified-anatomy-link-line');
-      usedLine.append(element('span', 'unified-anatomy-link-label', 'Used by'));
-      if ((anatomy.callers ?? []).length) {
-        for (const item of anatomy.callers) addFileChip(usedLine, item.file, item.count);
-      } else {
-        usedLine.append(element('span', 'unified-anatomy-empty', 'No other file calls this one.'));
-      }
-      links.append(usedLine);
-      stage.append(links);
-
-      const internalsBody = element('div', 'unified-anatomy-internals-body');
-      let internalCount = 0;
-      const addInternalGroup = (label, items) => {
-        if (!items.length) return;
-        const group = element('div', 'unified-anatomy-internals-group');
-        if (label) group.append(element('div', 'unified-anatomy-internals-label', label));
-        const body = element('div', 'unified-anatomy-rows');
-        for (const item of items) {
-          internalIds.add(item.id);
-          addRow(body, item);
+      for (const box of boxes) {
+        const group = svgEl('g', 'unified-anatomy-class');
+        group.append(svgEl('rect', 'unified-anatomy-class-box', { x: GEO.classX, y: box.y, width: GEO.classW, height: box.height, rx: 12 }),
+          svgEl('rect', 'unified-anatomy-class-head', { x: GEO.classX, y: box.y, width: GEO.classW, height: GEO.headH, rx: 12 }));
+        const name = text(group, 'unified-anatomy-class-name', GEO.classX + 16, box.y + 28, box.title);
+        if (box.line) {
+          name.setAttribute('role', 'button');
+          name.addEventListener('click', () => openAt(anatomy.file, box.line));
         }
-        group.append(body);
-        limitRows(group, body, items.length);
-        internalsBody.append(group);
-        internalCount += items.length;
+        text(group, 'unified-anatomy-class-count', GEO.classX + GEO.classW - 16, box.y + 28,
+          `${box.items.length} public${box.internal ? ` · ${box.internal} internal` : ''}`, { 'text-anchor': 'end' });
+        box.items.forEach((item, index) => rowNode(group, item, GEO.classX, box.y + GEO.headH + 4 + index * GEO.rowH, GEO.classW, GEO.rowH));
+        nodeLayer.append(group);
+      }
+
+      // Internal helpers stay folded behind one dashed pill.
+      const internalIds = new Set(helperItems.map(item => item.id));
+      if (helperItems.length) {
+        const pill = svgEl('g', 'unified-anatomy-helpers');
+        pill.setAttribute('role', 'button');
+        pill.setAttribute('aria-expanded', String(anatomyHelpersOpen));
+        pill.append(svgEl('rect', '', { x: GEO.classX, y: pillY, width: GEO.classW, height: 30, rx: 8 }));
+        text(pill, 'unified-anatomy-helpers-text', GEO.classX + GEO.classW / 2, pillY + 19,
+          `+ ${helperItems.length} internal helpers ${anatomyHelpersOpen ? '▾' : '▸'}`, { 'text-anchor': 'middle' });
+        pill.addEventListener('click', () => { anatomyHelpersOpen = !anatomyHelpersOpen; refresh(); });
+        nodeLayer.append(pill);
+        if (anatomyHelpersOpen) {
+          const list = svgEl('g', 'unified-anatomy-helper-list');
+          const listTop = pillY + 38;
+          list.append(svgEl('rect', 'unified-anatomy-class-box', { x: GEO.classX, y: listTop, width: GEO.classW,
+            height: helperRows * 30 + 8 + (helperItems.length > helperRows ? 24 : 0), rx: 12 }));
+          helperItems.slice(0, helperRows).forEach((item, index) => {
+            rowNode(list, item, GEO.classX, listTop + 4 + index * 30, GEO.classW, 30);
+            rowY.set(item.id, listTop + 4 + index * 30 + 15);
+          });
+          if (helperItems.length > helperRows) text(list, 'unified-anatomy-doc', GEO.classX + 16, listTop + helperRows * 30 + 22, `+ ${helperItems.length - helperRows} more — open the code`);
+          nodeLayer.append(list);
+        }
+      }
+      const anchorFor = id => rowY.get(id) ?? (helperItems.length ? pillY + 15 : (boxes[0]?.y ?? GEO.top) + GEO.headH / 2);
+
+      const pickedPassing = anatomyPick ? new Set((anatomy.reach ?? []).filter(item => item.from === anatomyPick).map(item => item.file)) : undefined;
+      const card = (file, x, top, kind, role, line) => {
+        const colour = ROLE_COLORS[role] ?? ROLE_COLORS.module;
+        const group = svgEl('g', `unified-anatomy-${kind}${pickedPassing && (kind === 'caller' || !pickedPassing.has(file)) ? ' unified-dim' : ''}`);
+        group.dataset.file = file;
+        group.dataset.role = role;
+        group.append(svgEl('rect', 'unified-anatomy-card', { x, y: top, width: GEO.card, height: GEO.cardH, rx: 10, stroke: colour }),
+          svgEl('rect', '', { x, y: top + 8, width: 4, height: GEO.cardH - 16, rx: 2, fill: colour }));
+        text(group, 'unified-anatomy-card-name', x + 16, top + 24, clip(file.split('/').at(-1), GEO.card - 28, fonts.card));
+        if (line) text(group, 'unified-anatomy-card-line', x + 16, top + 43, clip(line, GEO.card - 28, fonts.cardLine));
+        const tip = svgEl('title');
+        tip.textContent = [file, line].filter(Boolean).join(' — ');
+        group.append(tip);
+        group.addEventListener('click', () => openAnatomy(file));
+        nodeLayer.append(group);
+        return group;
       };
-      for (const klass of counts.layout.pub) {
-        const privateMethods = klass.methods.filter(method => !isPublicAnatomyMethod(klass, method));
-        addInternalGroup(klass.name, privateMethods);
+      const cardLine = file => {
+        const node = fileNodeFor(file);
+        return node?.docstring || node?.description || ROLE_LINES[node?.role] || '';
+      };
+      const edgePath = points => 'M' + points.map(point => point.join(' ')).join(' L');
+      const edge = (points, { hot = false, dim = false, from, dashed = false } = {}) => {
+        const path = svgEl('path', `unified-anatomy-edge${hot ? ' unified-hot' : ''}${dim ? ' unified-dim' : ''}`, {
+          d: edgePath(points), 'marker-end': hot ? 'url(#anat-arrow-hot)' : 'url(#anat-arrow)', ...(dashed && { 'stroke-dasharray': '5 4' }) });
+        if (from) path.dataset.from = from;
+        edgeLayer.append(path);
+        return path;
+      };
+      const pillAt = (x, yy, label) => {
+        const width = label.length * 6.4 + 14;
+        const group = svgEl('g', 'unified-anatomy-pill');
+        group.append(svgEl('rect', '', { x: x - width / 2, y: yy - 10, width, height: 20, rx: 10 }));
+        text(group, '', x, yy + 4, label, { 'text-anchor': 'middle' });
+        pillLayer.append(group);
+        return group;
+      };
+
+      // Left: who calls this file.
+      const firstY = boxes[0]?.y ?? GEO.top;
+      anatomy.callers.forEach((caller, index) => {
+        const top = firstY + index * (GEO.cardH + 18);
+        const node = fileNodeFor(caller.file);
+        card(caller.file, GEO.left, top, 'caller', node?.role ?? 'module', cardLine(caller.file));
+        const mx = 285 + (index % 4) * 10;
+        const ty = firstY + 12 + Math.min(index, 4) * 7;
+        edge([[GEO.left + GEO.card, top + GEO.cardH / 2], [mx, top + GEO.cardH / 2], [mx, ty], [GEO.classX, ty]], { dim: !!anatomyPick });
+        y = Math.max(y, top + GEO.cardH + 24);
+      });
+
+      // Right: the files the methods reach.
+      const reach = anatomy.reach ?? [];
+      const reachedFiles = [...new Set(reach.map(item => item.file))];
+      const placement = new Map();
+      reachedFiles.forEach((file, index) => placement.set(file, { top: GEO.top + index * (GEO.cardH + 22), taken: 0 }));
+      for (const file of reachedFiles) {
+        const node = fileNodeFor(file);
+        const at = placement.get(file);
+        card(file, GEO.right, at.top, 'reached', node?.role ?? 'module', cardLine(file));
+        y = Math.max(y, at.top + GEO.cardH + 24);
       }
-      addInternalGroup('', (anatomy.functions ?? []).filter(item => item.name.startsWith('_')));
-      for (const klass of [...counts.layout.priv, ...counts.layout.small]) {
-        addInternalGroup('', [klass, ...(klass.methods ?? [])]);
-      }
-      const internalsDetails = element('details', 'unified-anatomy-internals');
-      internalsDetails.append(element('summary', 'unified-anatomy-small-title', `Internal helpers (${internalCount})`));
-      internalsDetails.append(internalsBody);
-      if (anatomyPick && internalIds.has(anatomyPick)) internalsDetails.open = true;
-      stage.append(internalsDetails);
+      reach.forEach((item, index) => {
+        const at = placement.get(item.file);
+        const hot = anatomyPick === item.from;
+        const y1 = anchorFor(item.from);
+        const ty = at.top + 14 + Math.min(at.taken++, 3) * 11;
+        const mx = GEO.classX + GEO.classW + 24 + (index % 4) * 12;
+        const pathEl = edge([[GEO.classX + GEO.classW, y1], [mx, y1], [mx, ty], [GEO.right, ty]],
+          { hot, dim: !!anatomyPick && !hot, from: item.from, dashed: /Error$|Exception$/.test(item.name) });
+        pathEl.dataset.file = item.file;
+        if (hot) pillAt(mx - 56, (y1 + ty) / 2, `${item.name} ×${item.count}`);
+      });
+
+      svg.setAttribute('height', String(Math.max(y + 24, 320)));
+      svg.setAttribute('viewBox', `0 0 ${W} ${Math.max(y + 24, 320)}`);
+      const stage = element('div', 'unified-anatomy');
+      stage.append(element('p', 'unified-anatomy-purpose', anatomyPurposeText(anatomy.file)), svg);
 
       const header = element('div', 'unified-sequence-header');
       const main = element('div', 'unified-sequence-main');
@@ -2991,31 +3015,48 @@
       actions.append(button('Back', () => closeAnatomy(), 'button unified-back-to-map'));
       header.append(main, actions);
       flowArea.replaceChildren(header, ...agentCaption(), stage);
-      viewCounts.boxes.textContent = String(boxes);
-      viewCounts.arrows.textContent = String(anatomy.innerCalls.length);
-      if (updateInspector) renderAnatomyInspector(anatomy);
+      viewCounts.boxes.textContent = String(boxes.length);
+      viewCounts.arrows.textContent = String(reach.length + anatomy.callers.length);
+      if (anatomyPick && internalIds.has(anatomyPick) && !anatomyHelpersOpen) { anatomyHelpersOpen = true; refresh(false); return; }
+      if (updateInspector) renderAnatomyInspector(anatomy, { symbolInfo, docs, openAt });
     }
 
-    function renderAnatomyInspector(anatomy) {
+    function renderAnatomyInspector(anatomy, { symbolInfo = anatomySymbols(anatomy), docs = anatomyDocs.get(anatomy.file) ?? {}, openAt } = {}) {
       panel.replaceChildren();
-      const section = element('section', 'unified-panel-section');
-      section.append(element('h3', 'unified-panel-heading', anatomy.file.split('/').at(-1)));
-      section.append(element('p', 'unified-panel-note', anatomyPurposeText(anatomy.file)));
-      section.append(element('p', 'unified-panel-note', anatomyFactsText(anatomy)));
-      if (anatomyPick) {
-        const info = anatomySymbols(anatomy).get(anatomyPick) ?? { item: { line: 0 }, label: anatomyPick, qualified: '' };
-        const picked = element('section', 'unified-panel-section unified-anatomy-inspector-pick');
-        picked.append(element('h4', 'unified-panel-heading', info.label));
-        const summary = anatomyDocs.get(anatomy.file)?.[info.qualified];
-        if (summary) picked.append(element('p', 'unified-panel-note unified-anatomy-doc', summary));
-        picked.append(element('p', 'unified-panel-note', `line ${info.item.line}`));
-        const calls = (anatomy.innerCalls ?? []).filter(call => call.from === anatomyPick).length;
-        const calledBy = (anatomy.innerCalls ?? []).filter(call => call.to === anatomyPick).length;
-        picked.append(element('p', 'unified-panel-note', `Calls ${calls} · Called by ${calledBy}`));
-        panel.append(section, picked);
+      const open = openAt ?? ((file, line) => send('unified-open-code', evidencePayload(file, line || 1, 'head')));
+      const add = (parent, tag, cls, content) => { const el = element(tag, cls, content); parent.append(el); return el; };
+      const section = add(panel, 'section', 'unified-panel-section');
+      if (!anatomyPick) {
+        add(section, 'h3', 'unified-passport-name', anatomy.file.split('/').at(-1));
+        add(section, 'p', 'unified-passport-line', anatomyPurposeText(anatomy.file));
+        add(section, 'p', 'unified-panel-note', anatomyFactsText(anatomy));
         return;
       }
-      panel.append(section);
+      const info = symbolInfo.get(anatomyPick) ?? { item: { line: 0 }, label: anatomyPick, qualified: '' };
+      const owner = (anatomy.classes ?? []).find(klass => klass.methods.some(method => method.id === anatomyPick));
+      const reach = (anatomy.reach ?? []).filter(item => item.from === anatomyPick);
+      const helpers = new Set((anatomy.helperCalls ?? []).filter(item => item.from === anatomyPick).map(item => item.to)).size;
+      add(section, 'h3', 'unified-passport-name', `${owner ? owner.name + '.' : ''}${info.label}`);
+      const summary = docs[info.qualified];
+      if (summary) add(section, 'p', 'unified-passport-line', summary);
+      const tiles = add(section, 'div', 'unified-passport-tiles');
+      for (const [count, one, many] of [[reach.length, 'file it reaches', 'files it reaches'], [helpers, 'helper it calls', 'helpers it calls']]) {
+        const tile = add(tiles, 'div', 'unified-passport-tile');
+        add(tile, 'b', '', String(count));
+        tile.append(' ' + (count === 1 ? one : many));
+      }
+      add(section, 'h4', 'unified-passport-heading', 'Reaches');
+      if (!reach.length) add(section, 'p', 'unified-panel-note', 'Only internal helpers of this file.');
+      for (const item of reach) {
+        const row = add(section, 'div', 'unified-passport-row');
+        add(row, 'em', '', 'OUT →');
+        row.append(button(item.file.split('/').at(-1), () => openAnatomy(item.file), 'unified-passport-link'));
+        add(row, 'small', '', `${item.name} ×${item.count}`);
+      }
+      const buttons = add(section, 'div', 'unified-passport-actions');
+      buttons.append(
+        button(`Step through ${info.label}`, () => showFeatureAt({ file: anatomy.file, line: info.item.line, symbolId: anatomyPick }), 'button primary unified-passport-step'),
+        button('Open code', () => open(anatomy.file, info.item.line), 'button'));
     }
 
     function toggleStructural(id) {

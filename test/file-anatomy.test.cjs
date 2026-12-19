@@ -103,6 +103,34 @@ test('file-anatomy loads as a browser global and handles a missing file', () => 
   const empty = sandbox.FileAnatomy.buildFileAnatomy({ files: {}, edges: [] }, [], 'missing.py');
   assert.deepEqual(JSON.parse(JSON.stringify(empty)), {
     file: 'missing.py', uses: { internal: [], external: [], stdlib: [] },
-    classes: [], functions: [], innerCalls: [], callers: [], callees: []
+    classes: [], functions: [], innerCalls: [], callers: [], callees: [], reach: [], helperCalls: []
   });
+});
+
+test('reach lists, per method and other file, the most-called callee name and how many calls go there', () => {
+  const anatomy = buildFileAnatomy(samplelibAnalysis, samplelibFlows, 'src/demohub.py');
+  const connect = anatomy.classes.find(item => item.name === 'DemoHub').methods.find(method => method.name === 'DemoHub.connect');
+  const reach = anatomy.reach.filter(item => item.from === connect.id);
+  assert.ok(reach.length >= 1);
+  assert.ok(reach.every(item => item.file !== 'src/demohub.py' && typeof item.name === 'string' && item.name && item.count >= 1));
+  assert.equal(new Set(reach.map(item => item.file)).size, reach.length, 'one entry per (method, other file)');
+  // Every cross-file call of the file is covered, so the totals match the callees summary.
+  for (const callee of anatomy.callees) {
+    assert.equal(anatomy.reach.filter(item => item.file === callee.file).reduce((sum, item) => sum + item.count, 0), callee.count, callee.file);
+  }
+  assert.ok(anatomy.reach.some(item => item.file === 'src/errors.py' && /Error$/.test(item.name)));
+});
+
+test('reach credits calls made inside a nested function to the method that owns it', () => {
+  const method = (name, line, type, id) => [line, line + 5, type, '', id];
+  const analysis = {
+    files: {
+      'a.py': { methods: { A: method('A', 1, 'CLASS', 'A'), 'A.run': method('A.run', 2, 'METHOD', 'run'), 'A.run.inner': method('A.run.inner', 3, 'FUNCTION', 'inner') } },
+      'b.py': { methods: { work: method('work', 1, 'FUNCTION', 'work'), other: method('other', 9, 'FUNCTION', 'other') } }
+    },
+    edges: [['inner', 'work', [[4, 0]]], ['run', 'work', [[2, 0]]], ['run', 'other', [[2, 0]]], ['run', 'inner', [[2, 0]]]]
+  };
+  const anatomy = buildFileAnatomy(analysis, [], 'a.py');
+  assert.deepEqual(anatomy.reach, [{ from: 'run', file: 'b.py', name: 'work', count: 3 }]);
+  assert.deepEqual(anatomy.helperCalls, [{ from: 'run', to: 'inner' }]);
 });

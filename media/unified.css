@@ -1403,159 +1403,47 @@ button.unified-doc-contradicted:hover { text-decoration: underline; }
   margin-inline-start: auto;
 }
 
-/* Inside a file: one calm document column — summary, public API, works-with links, internal helpers. */
+/* Inside a file: a diagram on the same dotted canvas as the map. */
 .unified-anatomy {
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
-  max-width: 880px;
-  margin: 0 auto;
-  padding: 24px 28px 32px;
-  margin-block: 16px;
-  box-sizing: border-box;
-  background: var(--unified-card);
-  border: 1px solid var(--unified-frame-border, var(--unified-border));
-  border-radius: 14px;
-  font-size: 14px;
-  line-height: 1.45;
+  position: relative;
+  min-height: calc(100% - 64px);
+  padding: 8px 0 24px;
   color: var(--ink);
+  background-color: var(--unified-bg);
+  background-image: radial-gradient(color-mix(in srgb, var(--vscode-foreground, #333) 35%, transparent) 1.1px, transparent 1.2px);
+  background-size: 22px 22px;
+  overflow: auto;
 }
-.unified-anatomy-summary { display: flex; flex-direction: column; gap: 4px; }
-.unified-anatomy-purpose { margin: 0; font-size: 15px; line-height: 1.45; color: var(--ink); }
-.unified-anatomy-facts { margin: 0; font-size: 12.5px; color: var(--quiet); }
-.unified-anatomy-api, .unified-anatomy-links { display: flex; flex-direction: column; gap: 12px; }
-.unified-anatomy-lane-title {
-  margin: 0;
-  font: 600 11px/1.2 var(--mono);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--quiet);
-}
-.unified-anatomy-class {
-  border: 1px solid var(--unified-frame-border, var(--unified-border));
-  border-radius: 10px;
-  background: var(--unified-card);
-  overflow: hidden;
-}
-.unified-anatomy-class-head {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 9px 12px;
-  border-bottom: 1px solid var(--unified-border);
-  background: var(--unified-frame);
-}
-.unified-anatomy-class-name {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--ink);
-  font: 600 13px/1.35 var(--mono);
-  cursor: pointer;
-}
-span.unified-anatomy-class-name { cursor: default; }
-.unified-anatomy-base { font: 11.5px/1.3 var(--mono); color: var(--quiet); }
-.unified-anatomy-rows { display: flex; flex-direction: column; padding: 2px 0; }
-.unified-anatomy-row {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  width: 100%;
-  min-height: 30px;
-  padding: 8px 12px;
-  box-sizing: border-box;
-  border: 0;
-  background: none;
-  color: var(--ink);
-  font-family: inherit;
-  font-size: 14px;
-  line-height: 1.4;
-  text-align: left;
-  cursor: pointer;
-  transition: background 140ms ease;
-}
-.unified-anatomy-name { flex: none; font: 13px/1.4 var(--mono); white-space: nowrap; }
-.unified-anatomy-doc {
-  margin: 0;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12.5px;
-  color: var(--quiet);
-}
-.unified-anatomy-row:hover, .unified-anatomy-row:focus-visible { background: var(--unified-frame); }
-.unified-anatomy-row.is-active { background: var(--unified-frame); }
-.unified-anatomy-empty { margin: 0; padding: 4px 12px; font-size: 12.5px; color: var(--quiet); }
-.unified-anatomy-detail {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 0 0 8px 12px;
-  padding: 6px 12px 8px 12px;
-  border-left: 2px solid var(--unified-accent);
-  font-size: 13px;
-}
-.unified-anatomy-detail .unified-anatomy-doc { white-space: normal; overflow: visible; }
-.unified-anatomy-detail-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.unified-anatomy-detail-label { font-size: 12px; color: var(--quiet); }
-.unified-anatomy-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
-.unified-anatomy-action {
-  font-weight: 600; font-size: 12px; line-height: 1;
-  padding: 6px 12px;
-  border-radius: 999px;
-  border: 1px solid var(--unified-accent);
-  background: transparent;
-  color: var(--unified-accent);
-  cursor: pointer;
-}
-.unified-anatomy-action:first-child { background: var(--unified-accent); color: #fff; }
-.unified-anatomy-action:hover { filter: brightness(1.08); }
-.unified-anatomy-link-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
-.unified-anatomy-link-label { font-size: 12px; color: var(--quiet); min-width: 72px; }
-.unified-anatomy-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 9px;
-  border: 1px solid var(--unified-border);
-  border-radius: 999px;
-  background: var(--unified-card);
-  color: var(--ink);
-  font: 500 11.5px/1.5 var(--mono);
-}
-.unified-anatomy-chip[hidden] { display: none; }
-.unified-anatomy-chip-stdlib { background: transparent; color: var(--quiet); border-style: dashed; }
-button.unified-anatomy-chip-file { cursor: pointer; }
-button.unified-anatomy-chip-file:hover { border-color: var(--unified-accent); }
-.unified-anatomy-more {
-  padding: 2px 8px;
-  border: 1px solid var(--unified-border);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--quiet);
-  font: 500 11.5px/1.5 var(--mono);
-  cursor: pointer;
-}
-.unified-anatomy-more:hover { border-color: var(--unified-accent); color: var(--ink); }
-.unified-anatomy-count { color: var(--quiet); font-variant-numeric: tabular-nums; }
-.unified-anatomy-jump {
-  padding: 1px 8px;
-  border: 1px solid var(--unified-border);
-  border-radius: 999px;
-  background: var(--unified-card);
-  color: var(--ink);
-  font: 500 11.5px/1.5 var(--mono);
-  cursor: pointer;
-}
-.unified-anatomy-jump:hover { border-color: var(--unified-accent); }
-.unified-anatomy-internals { border-top: 1px solid var(--unified-border); padding-top: 12px; }
-.unified-anatomy-internals-body { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
-.unified-anatomy-internals-group { display: flex; flex-direction: column; }
-.unified-anatomy-internals-label { padding: 6px 12px 2px; font: 600 11.5px/1.3 var(--mono); color: var(--quiet); }
+.unified-anatomy-purpose { margin: 4px 20px 6px; max-width: 760px; font-size: 13px; line-height: 1.45; color: var(--quiet); }
+.unified-anatomy-svg { display: block; max-width: none; }
+.unified-anatomy-svg text { font-family: var(--vscode-font-family, -apple-system, system-ui, sans-serif); fill: var(--ink); }
+.unified-anatomy-class-box { fill: #fff; stroke: #2563eb; stroke-width: 1.5; }
+.unified-anatomy-class-head { fill: #f2f5fd; stroke: none; }
+.unified-anatomy-class-name { font: 700 14px var(--mono, monospace); }
+text.unified-anatomy-class-name[role="button"] { cursor: pointer; }
+.unified-anatomy-class-count { font-size: 11px; fill: var(--quiet); }
+.unified-anatomy-row { cursor: pointer; }
+.unified-anatomy-row-bg { fill: transparent; }
+.unified-anatomy-row:hover .unified-anatomy-row-bg { fill: #f5f2ec; }
+.unified-anatomy-row.is-active .unified-anatomy-row-bg { fill: #eaf0ff; }
+.unified-anatomy-name { font: 700 12.5px var(--mono, monospace); }
+.unified-anatomy-doc { font-size: 11px; fill: var(--quiet); }
+.unified-anatomy-empty { font-size: 13px; fill: var(--quiet); }
+.unified-anatomy-helpers { cursor: pointer; }
+.unified-anatomy-helpers rect { fill: #fff; stroke: #e4dfd3; stroke-dasharray: 4 4; }
+.unified-anatomy-helpers-text { font: 600 12px var(--mono, monospace); fill: var(--quiet); }
+.unified-anatomy-card { fill: #fff; stroke-width: 1.5; }
+.unified-anatomy-caller, .unified-anatomy-reached { cursor: pointer; transition: opacity .2s; }
+.unified-anatomy-card-name { font: 700 13px var(--mono, monospace); }
+.unified-anatomy-card-line { font-size: 11.5px; fill: var(--quiet); }
+.unified-anatomy-edge { fill: none; stroke: #8b8f96; stroke-width: 1.6; transition: opacity .2s; }
+.unified-anatomy-edge.unified-hot { stroke: #2563eb; stroke-width: 2.4; }
+.unified-anatomy-edge.unified-dim, .unified-anatomy-caller.unified-dim, .unified-anatomy-reached.unified-dim { opacity: .18; }
+.unified-anatomy-pill rect { fill: #fffdf8; stroke: #e4dfd3; }
+.unified-anatomy-pill text { font: 600 10.5px var(--mono, monospace); fill: #4b5058; }
+.unified-passport-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+@media (prefers-reduced-motion: reduce) { .unified-anatomy-edge, .unified-anatomy-caller, .unified-anatomy-reached { transition: none; } }
 .unified-agent-note { margin: 8px 20px 0; padding-left: 10px; border-left: 2px solid var(--unified-accent); font-size: 12.5px; color: var(--ink); }
-@media (prefers-reduced-motion: reduce) { .unified-anatomy-row { transition: none; } }
 
 /* Meaning lens: one calm sentence, quiet evidence marks and, only when detected, soft layer lanes behind the map. */
 .unified-lead {
@@ -1674,13 +1562,9 @@ button.unified-anatomy-chip-file:hover { border-color: var(--unified-accent); }
 .unified-legend-dock .unified-legend-toggle { height: 22px; padding: 0 8px; font-size: 11px; background: none; border: 1px solid #e4dfd3; border-radius: 6px; color: var(--quiet); }
 .unified-legend-chip { display: inline-flex; align-items: center; gap: 5px; text-transform: capitalize; }
 .unified-legend-swatch { display: inline-block; width: 10px; height: 10px; border: 2px solid; border-radius: 3px; background: #fff; }
-.unified-anatomy-small-title { cursor: pointer; font: 600 12px/1.3 var(--mono, monospace); color: var(--quiet); }
-.unified-anatomy-show-all { margin: 4px 12px 8px; font-size: 11.5px; cursor: pointer; }
 .unified-flow-note { font: 11px var(--mono, monospace); fill: var(--quiet); }
 
 /* Structure: folders and files with no analysed code (docs, tests, examples) stay visible but quiet. */
 .unified-structural-card.is-quiet { opacity: .62; border-style: dashed; }
 .unified-structural-card.is-quiet .unified-structural-title { font-weight: 500; }
 
-.unified-anatomy-row[hidden] { display: none; }
-.unified-anatomy-inspector-pick .unified-anatomy-doc { white-space: normal; overflow: visible; text-overflow: clip; }
