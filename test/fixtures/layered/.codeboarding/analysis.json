@@ -1,0 +1,10 @@
+{
+  "files": {
+    "frontend/App.jsx": { "methods": {}, "imports": ["react"] },
+    "frontend/main.jsx": { "methods": {}, "imports": ["react-dom/client"] },
+    "server/app.js": { "methods": {}, "imports": ["express"] },
+    "server/routes.js": { "methods": {}, "imports": ["express"] },
+    "data/client.js": { "methods": {}, "imports": ["@prisma/client"] },
+    "data/store.js": { "methods": {}, "imports": ["prisma"] }
+  }
+}
