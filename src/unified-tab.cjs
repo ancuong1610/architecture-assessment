@@ -24,6 +24,7 @@ const { runNativeEngineInWorker } = require('./engine/worker-run.cjs');
 const { HEALTH_VERSION } = require('./engine/health.cjs');
 const { READINESS_VERSION, readiness: computeReadiness } = require('./readiness.cjs');
 const { buildStructuralModel, extractDocstring } = require('./structural-model.cjs');
+const { listWorkspaceFiles } = require('./project-tree.cjs');
 const { discoverFeatures, collectFeatureSources, isTestFile } = require('./features.cjs');
 const { detectLayers } = require('./layers.cjs');
 const { buildInsights } = require('./insights.cjs');

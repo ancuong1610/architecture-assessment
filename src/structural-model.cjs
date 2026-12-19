@@ -73,7 +73,7 @@
       Array.isArray(flowsOrCalls?.calls) ? flowsOrCalls.calls : [];
 
     const fileList = (options.files ?
-      [...new Set([...options.files].map(normalizePath).filter(Boolean))] :
+      [...new Set([...options.files, ...norm.files.keys()].map(normalizePath).filter(Boolean))] :
       [...norm.files.keys()]).filter(file => !isIgnoredPath(file) && (!file.startsWith('.') || !file.includes('/'))).sort(byName);
     const fileSet = new Set(fileList);
 
