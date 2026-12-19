@@ -1551,3 +1551,59 @@ test('the working-tree map includes discovered runtime features', async t => {
   assert.equal(found.name, 'Handle incoming HTTP requests');
   assert.deepEqual(found.usedInExamples, ['example/demo.js']);
 });
+
+test('a published view.json target is forwarded to the webview as agent-focus', async t => {
+  const { write, ready, messages, watchers } = await fixture(t);
+  await write(analysisPath, analysis);
+  await ready();
+  const view = '.architecture-assessment/view.json';
+  const watcher = watchers.get(view);
+  assert.ok(watcher, 'view.json is watched');
+  const count = messages.length;
+  await write(view, { version: 1, title: 'Feature: x', nodes: [], notes: ['Start here.'], target: { kind: 'feature', key: 'feature:abc' } });
+  watcher.change();
+  await waitForMessages(messages, count + 1);
+  assert.deepEqual(messages.at(-1), { type: 'agent-focus', target: { kind: 'feature', key: 'feature:abc' }, note: 'Start here.' });
+  await write(view, { version: 1, title: 'File: y', nodes: [], target: { kind: 'file', file: 'web/handlers.js' } });
+  watcher.change();
+  await waitForMessages(messages, count + 2);
+  assert.deepEqual(messages.at(-1), { type: 'agent-focus', target: { kind: 'file', file: 'web/handlers.js' }, note: undefined });
+  await write(view, { version: 1, title: 'Focus', nodes: ['cb:2.1'] });
+  watcher.change();
+  await write(view, { version: 1, title: 'Bad', nodes: [], target: { kind: 'other' } });
+  watcher.change();
+  await delay(150);
+  assert.equal(messages.length, count + 2);
+});
+
+test('the unified payload carries insights and layers', async t => {
+  const { write, ready, messages } = await fixture(t);
+  await write(analysisPath, analysis);
+  await ready();
+  const payload = messages.find(message => message.type === 'unified');
+  assert.ok(Array.isArray(payload.insights));
+  assert.ok(payload.insights.length <= 20);
+  assert.ok(payload.layers === null || Array.isArray(payload.layers.bands));
+});
+
+test('reveal-in-explorer reveals an analysed workspace file without taking focus from the map', async t => {
+  const commands = [];
+  let refocused = 0;
+  const { write, ready, tab, vscode, warnings } = await fixture(t, undefined, undefined, undefined, { revealPanel: () => { refocused++; } });
+  vscode.commands = { executeCommand: async (...args) => { commands.push(args); } };
+  await write(analysisPath, analysis);
+  await write('web/handlers.js', 'x');
+  await ready();
+  await tab.receive({ type: 'reveal-in-explorer', path: 'web/handlers.js' });
+  assert.equal(commands.length, 1);
+  assert.equal(commands[0][0], 'revealInExplorer');
+  assert.match(commands[0][1].fsPath, /web\/handlers\.js$/);
+  assert.equal(refocused, 1);
+  await tab.receive({ type: 'reveal-in-explorer', path: '../outside.txt' });
+  await tab.receive({ type: 'reveal-in-explorer', path: '/etc/passwd' });
+  await tab.receive({ type: 'reveal-in-explorer', path: 'web/missing.js' });
+  await tab.receive({ type: 'reveal-in-explorer' });
+  assert.equal(commands.length, 1);
+  assert.equal(refocused, 1);
+  assert.equal(warnings.length, 0);
+});

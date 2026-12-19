@@ -4,7 +4,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { open, realpath, readdir } = require('node:fs/promises');
 const { parseAnalysis, readAnalysis, readAnalysisText, unifiedFingerprints } = require('./cb-analysis.cjs');
-const { localFile, localStat, readJson } = require('./snapshot.cjs');
+const { localFile, localStat, readJson, validateTarget, VIEW } = require('./snapshot.cjs');
 const { loadModel, MODEL_PATH } = require('./system-model.cjs');
 const { loadUnifiedIntent } = require('./unified-intent.cjs');
 const { createDocStructureLoader, attachDocStructure } = require('./doc-structure.cjs');
@@ -326,7 +326,7 @@ async function defaultBuildRuntime(root) {
 
 function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOptions, initialComparison, globalState, workspaceState, runEngine,
   storageDirectory, askAgent = defaultAskAgent, runNative = runNativeEngineInWorker, isVisible = () => true,
-  isBusy = () => false, log = message => console.error(message), buildRuntime = defaultBuildRuntime }) {
+  isBusy = () => false, log = message => console.error(message), buildRuntime = defaultBuildRuntime, revealPanel }) {
   let autoRuntime;
   let ready = false;
   let disposed = false;
@@ -550,6 +550,22 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     watcher.onDidDelete(changed);
     return watcher;
   });
+  // An agent's show_feature / show_file call writes a target into view.json; the open map follows it.
+  const agentView = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(root), VIEW));
+  async function forwardAgentFocus() {
+    if (!ready || disposed || comparison) return;
+    try {
+      const file = await localFile(root, VIEW);
+      const report = file && await readJson(file, 128 * 1024);
+      const target = validateTarget(report?.target);
+      if (!target || disposed) return;
+      const note = Array.isArray(report.notes) && typeof report.notes[0] === 'string' ? report.notes[0].slice(0, 500) : undefined;
+      await post({ type: 'agent-focus', target, note });
+    } catch { /* a missing or malformed view.json is not a focus request */ }
+  }
+  agentView.onDidCreate(forwardAgentFocus);
+  agentView.onDidChange(forwardAgentFocus);
+  watchers.push(agentView);
   for (const pattern of ['*.md', 'docs/**/*.{md,puml}', '**/README.md']) {
     const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(root), pattern));
     const changed = () => { if (!comparison?.head.commit) schedule(false); };
@@ -1026,6 +1042,15 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
       } catch (error) {
         return compareStatus('error', error.message);
       }
+    }
+    if (message?.type === 'reveal-in-explorer') {
+      const { path: relative } = message;
+      if (typeof relative !== 'string' || !relative || relative.length > 1000) return;
+      const target = await localFile(root, relative).catch(() => null);
+      if (!target || disposed) return;
+      await vscode.commands.executeCommand('revealInExplorer', vscode.Uri.file(target));
+      // The Explorer takes focus when it reveals; give it back to the map.
+      return revealPanel?.();
     }
     if (message?.type === 'unified-open-doc') {
       const claim = claimLinks.get(message.claimId);
