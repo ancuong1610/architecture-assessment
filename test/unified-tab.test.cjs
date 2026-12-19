@@ -1640,6 +1640,17 @@ test('the lead falls back to the first README paragraph, and is empty without ei
   assert.deepEqual(payload.descriptions, {});
 });
 
+test('Inside a file: symbol docs are read from the workspace file and posted back', async t => {
+  const { write, tab, messages } = await fixture(t);
+  await write('src/hub.py', 'class Hub:\n    """Controls trains."""\n');
+  await tab.receive({ type: 'unified-anatomy-docs', file: 'src/hub.py' });
+  assert.deepEqual(messages.find(message => message.type === 'unified-anatomy-docs'),
+    { type: 'unified-anatomy-docs', file: 'src/hub.py', docs: { Hub: 'Controls trains.' } });
+  await tab.receive({ type: 'unified-anatomy-docs', file: 'src/missing.py' });
+  await tab.receive({ type: 'unified-anatomy-docs', file: 42 });
+  assert.equal(messages.filter(message => message.type === 'unified-anatomy-docs').length, 1, 'missing files and non-strings are skipped');
+});
+
 test('meaningData does not report external-library names as docs over-promise when imports come from the raw analysis', async t => {
   const { meaningData } = require('../src/unified-tab.cjs');
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'meaning-')));

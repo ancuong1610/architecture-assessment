@@ -2,7 +2,7 @@
 
 const path = require('node:path');
 const { createHash } = require('node:crypto');
-const { open, realpath, readdir } = require('node:fs/promises');
+const { open, realpath, readdir, stat, readFile } = require('node:fs/promises');
 const { parseAnalysis, readAnalysis, readAnalysisText, unifiedFingerprints } = require('./cb-analysis.cjs');
 const { localFile, localStat, readJson, validateTarget, VIEW } = require('./snapshot.cjs');
 const { loadModel, MODEL_PATH } = require('./system-model.cjs');
@@ -28,6 +28,7 @@ const { listWorkspaceFiles } = require('./project-tree.cjs');
 const { discoverFeatures, collectFeatureSources, isTestFile } = require('./features.cjs');
 const { detectLayers } = require('./layers.cjs');
 const { buildInsights } = require('./insights.cjs');
+const { symbolDocs } = require('./symbol-docs.cjs');
 
 const ANALYSIS_PATH = '.codeboarding/analysis.json';
 const STATE_PATH = '.architecture-assessment/boxes-state.json';
@@ -1066,6 +1067,22 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
 
   async function receive(message) {
     if (disposed) return;
+    if (message?.type === 'unified-anatomy-docs') {
+      if (typeof message.file !== 'string') return;
+      let docs = {};
+      try {
+        const target = await localFile(root, message.file);
+        if (!target) return;
+        const info = await stat(target);
+        if (!info.isFile() || info.size > 512 * 1024) return;
+        const text = await readFile(target, 'utf8');
+        docs = symbolDocs(message.file, text);
+      } catch {
+        docs = {};
+      }
+      if (!disposed) await post({ type: 'unified-anatomy-docs', file: message.file, docs });
+      return;
+    }
     if (message?.type === 'unified-explain') return explain(message);
     if (message?.type === 'unified-explain-cancel') return void explainRun?.abort();
     if (message?.type === 'unified-journeys') return journeys(message);

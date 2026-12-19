@@ -771,6 +771,7 @@ async function openPanel(context, mode, selectedFolder, initialBase, initialComp
         case 'unified-compare':
         case 'unified-swap':
         case 'unified-stop':
+        case 'unified-anatomy-docs':
         case 'unified-explain':
         case 'unified-explain-cancel':
         case 'unified-journeys':
