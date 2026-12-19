@@ -813,6 +813,51 @@
     detail.replaceChildren(...rows);
   }
 
+  // The Insights card: at most 4 documentation and test gaps, each with its files, the next step and a copyable agent prompt.
+  const MAX_INSIGHTS = 4;
+  function insightsIn(insights, scopeFiles) {
+    const list = Array.isArray(insights) ? insights.filter(item => item && typeof item.title === 'string' && Array.isArray(item.files)) : [];
+    const scoped = scopeFiles ? list.filter(item => item.files.some(file => scopeFiles(file))) : list;
+    return scoped.slice(0, MAX_INSIGHTS);
+  }
+
+  function copyToClipboard(text) {
+    try {
+      const clipboard = globalThis.window?.navigator?.clipboard ?? globalThis.navigator?.clipboard;
+      return typeof clipboard?.writeText === 'function' ? Promise.resolve(clipboard.writeText(text)) : Promise.reject(new Error('no clipboard'));
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
+
+  function renderInsightsCard(parent, items, openCode) {
+    if (!items.length) return;
+    const card = element('section', 'unified-panel-section unified-insights-card');
+    card.append(element('h3', 'unified-panel-heading', 'Insights'));
+    const list = element('ul', 'unified-insights');
+    for (const item of items) {
+      const line = element('li', 'unified-insight');
+      line.append(element('strong', 'unified-insight-title', item.title));
+      const files = element('span', 'unified-insight-files');
+      for (const file of item.files.slice(0, 3)) {
+        files.append(button(file, () => openCode(file, 1), 'unified-panel-link unified-insight-file'));
+      }
+      line.append(files);
+      if (item.next) line.append(element('span', 'unified-insight-next', item.next));
+      if (item.agentPrompt) {
+        const copy = button('Copy for agent', () => {
+          copyToClipboard(item.agentPrompt).then(() => { copy.textContent = 'Copied'; },
+            () => { copy.textContent = 'Copy failed'; });
+          setTimeout(() => { copy.textContent = 'Copy for agent'; }, 2000);
+        }, 'button unified-insight-copy');
+        line.append(copy);
+      }
+      list.append(line);
+    }
+    card.append(list);
+    parent.append(card);
+  }
+
   function renderGlanceCard(parent, { health, delta, readiness }) {
     const showHealth = Boolean(delta || hasScore(health));
     const showReadiness = Boolean(readiness && Array.isArray(readiness.layers) && readiness.layers.length);
@@ -961,7 +1006,7 @@
     let traceAt, tracePick, traceHighlightSymbol, tracePickerOpen = false;
     let pendingShowFeature = null;
     // Inside a file: the open file, the hovered and selected rows, the host's per-file bases and imports, the agent's caption.
-    let sequenceStep = -1, sequenceTimer, leadText = '', layers = null, anatomyAt, anatomyHover, anatomyPick, anatomyExtras = {}, anatomyInput, anatomyInputFrom, agentNote, pendingAgentTarget;
+    let insights = [], sequenceStep = -1, sequenceTimer, leadText = '', layers = null, anatomyAt, anatomyHover, anatomyPick, anatomyExtras = {}, anatomyInput, anatomyInputFrom, agentNote, pendingAgentTarget;
     // The scoped model with each box level cut to 12 boxes (the rest listed as "N more"); rebuilt when scope or selection changes.
     let drawnModel, drawnFrom, drawnKeep;
     let model, structureSource, scoped, status, compareStatus, activeEdge, hoveredEdge, hoveredNode, scope, elk, cy;
@@ -2755,6 +2800,14 @@
     }
 
     function renderStructuralInspector() {
+      renderStructuralInspectorBody();
+      const node = structural && structuralSelected ? structural.nodes.find(item => item.id === structuralSelected) : undefined;
+      if (!node) return;
+      const inScope = node.kind === 'folder' ? file => file.startsWith(node.path + '/') : file => file === node.path;
+      renderInsightsCard(panel, insightsIn(insights, inScope), (file, line) => send('unified-open-code', evidencePayload(file, line, 'head')));
+    }
+
+    function renderStructuralInspectorBody() {
       panel.replaceChildren();
       if (!structural) return;
       const add = (parent, tag, cls, text) => { const el = element(tag, cls, text); parent.append(el); return el; };
@@ -2767,6 +2820,7 @@
         if ((health && healthOn) || readiness) {
           renderGlanceCard(panel, { health: health && healthOn ? health : null, delta: undefined, readiness });
         }
+        renderInsightsCard(panel, insightsIn(insights), (file, line) => send('unified-open-code', evidencePayload(file, line, 'head')));
         const folders = structural.nodes.filter(n => n.kind === 'folder');
         const files = structural.nodes.filter(n => n.kind === 'file');
         const el = section('Code structure');
@@ -3762,7 +3816,7 @@
           journeys: journeyReply(), journey: activeJourney, openJourney, closeJourney,
           edgeSelection: activeEdge, select, selectEdge, docStructure, docStructureNote,
           runtimeBuild, overview, health, compareHealth, readiness, moreBoxes: drawnModel.more ?? [],
-          features, onOpenFeature: openFeature,
+          features, onOpenFeature: openFeature, insights,
           openCode: (file, line, side) => send('unified-open-code', evidencePayload(file, line, side, currentComparisonId)),
           openDocStructure: (file, line) => send('unified-open-doc-structure',
             { file, line, docStructureRevision: currentDocStructureRevision }),
@@ -4102,6 +4156,7 @@
         const sentFlows = message.flows && typeof message.flows === 'object' && Array.isArray(message.flows.entries) ? message.flows : null;
         flows = model.comparison ? null : sentFlows;
         callGraph = flows ? message.callGraph : null;
+        insights = Array.isArray(message.insights) && !model.comparison ? message.insights : [];
         leadText = typeof message.lead === 'string' && !model.comparison ? message.lead.trim() : '';
         layers = message.layers && typeof message.layers === 'object' && Array.isArray(message.layers.bands) && message.layers.byFile &&
           !model.comparison ? message.layers : null;
@@ -4485,7 +4540,7 @@
     selectEdge, openCode, openDocument, extractClaims, runtimeBuild, docStructure, docStructureNote, openDocStructure,
     overview = model.overview, explain, scope, openScope, answer, dismissAnswer, contradiction, closeContradiction, roleNames = new Map(),
     journeys, journey, openJourney, closeJourney, health, compareHealth, readiness, moreBoxes = [],
-    features = [], onOpenFeature }) {
+    features = [], onOpenFeature, insights = [] }) {
     panel.replaceChildren();
     const add = (parent, tag, cls, text) => { const el = element(tag, cls, text); parent.append(el); return el; };
     const heading = (parent, title) => add(parent, 'h3', 'unified-panel-heading', title);
@@ -5568,17 +5623,24 @@
       });
     }
 
+    const boxInsights = box => {
+      const files = new Set(box.files ?? []);
+      renderInsightsCard(panel, insightsIn(insights, file => files.has(file)), openCode);
+    };
     const node = nodes.get(selected);
     if (node) {
       boxBody(node, false);
+      boxInsights(node);
       return;
     }
     const scopeNode = scope && nodes.get(scope);
     if (scopeNode) {
       boxBody(scopeNode, true);
+      boxInsights(scopeNode);
       return;
     }
     renderGlanceCard(panel, { health, delta: model.comparison && compareScores(compareHealth), readiness });
+    renderInsightsCard(panel, insightsIn(model.comparison ? [] : insights), openCode);
     const descText = model.description || 'The analysis recorded no repository description. Analyze the repository again to refresh it.';
     const descWrap = add(panel, 'div', 'unified-repo-desc');
     const descEl = add(descWrap, 'p', 'unified-panel-note unified-desc-text', descText);

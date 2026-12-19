@@ -4361,3 +4361,40 @@ test('the progress dot is the only 600 ms motion; pending steps are 35% and redu
   assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{[^}]*\.unified-step-dot \{[^}]*animation: none/);
   assert.equal([...css.matchAll(/600ms/g)].length, 1, 'only the dot uses 600 ms');
 });
+
+test('Info Insights card: at most 4 lines, linked files, next step, Copy for agent, narrowed to the selected file', async t => {
+  const make = (index, file) => ({ kind: 'documented-untested', title: `Gap ${index}`, files: [file], next: `Ask your agent to add a test for gap ${index}.`,
+    agentPrompt: `Add a test for gap ${index}. Relevant files: ${file}.` });
+  const { web } = await samplelibPayload(t, payload => {
+    payload.insights = [make(1, 'src/demohub.py'), make(2, 'src/light.py'), make(3, 'src/light.py'), make(4, 'src/errors.py'), make(5, 'src/errors.py'), make(6, 'src/errors.py')];
+  });
+  const written = [];
+  web.window.navigator = { clipboard: { writeText: async text => { written.push(text); } } };
+  const card = () => web.container.querySelector('.unified-insights-card');
+  const lines = () => card().querySelectorAll('.unified-insight');
+  assert.ok(card(), 'the Structure overview has an Insights card');
+  assert.equal(lines().length, 4, 'at most 4 lines');
+  assert.match(lines()[0].textContent, /Gap 1/);
+  assert.match(lines()[0].textContent, /Ask your agent to add a test for gap 1\./);
+  const link = lines()[0].querySelector('.unified-insight-file');
+  assert.equal(link.textContent, 'src/demohub.py');
+  link.dispatch('click');
+  assert.equal(web.messages.filter(m => m.type === 'unified-open-code').at(-1).file, 'src/demohub.py');
+  lines()[1].querySelector('.unified-insight-copy').dispatch('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(written, ['Add a test for gap 2. Relevant files: src/light.py.']);
+  assert.match(lines()[1].querySelector('.unified-insight-copy').textContent, /Copied/);
+
+  await meaningLens(web);
+  assert.equal(lines().length, 4, 'the Meaning overview has the card too');
+
+  web.container.querySelector('.unified-perspective-switch').dispatch('click');
+  await web.settled();
+  const overlay = () => web.container.querySelector('.unified-overlay');
+  overlay().querySelectorAll('.unified-card')[0].querySelector('.unified-expand').dispatch('click');
+  await web.settled();
+  const hub = overlay().querySelectorAll('.unified-card').find(c => c.dataset.node === 'file:src/errors.py');
+  hub.querySelector('.unified-box-title').dispatch('click');
+  assert.equal(lines().length, 3, 'a selected file narrows to its own gaps');
+  assert.ok(lines().every(line => line.querySelector('.unified-insight-file').textContent === 'src/errors.py'));
+});
