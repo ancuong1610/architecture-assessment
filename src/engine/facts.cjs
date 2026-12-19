@@ -23,12 +23,43 @@ const IGNORE_FILES = ['.codeboardingignore', '.architecture-assessment/ignore'];
 const WALK_SKIP = new Set(['.git', 'node_modules']);
 // Unambiguous key input for the module pseudo-symbol, so a member named like the module cannot collide.
 const MODULE_KEY = '<module>';
+const NODE_BUILTINS = new Set(require('node:module').builtinModules.map(name => name.replace(/^node:/, '').split('/')[0]));
+const PYTHON_STDLIB = new Set(`
+  __future__ _thread abc aifc argparse array ast asynchat asyncio asyncore atexit audioop base64 bdb binascii bisect
+  builtins bz2 calendar cgi cgitb chunk cmath cmd code codecs codeop collections colorsys compileall concurrent
+  configparser contextlib contextvars copy copyreg cProfile crypt csv ctypes curses dataclasses datetime dbm decimal
+  difflib dis doctest email encodings enum errno faulthandler fcntl filecmp fileinput fnmatch fractions ftplib functools
+  gc getopt getpass gettext glob graphlib grp gzip hashlib heapq hmac html http idlelib imaplib imghdr importlib inspect
+  io ipaddress itertools json keyword lib2to3 linecache locale logging lzma mailbox mailcap marshal math mimetypes mmap
+  modulefinder multiprocessing netrc nntplib numbers operator optparse os ossaudiodev pathlib pdb pickle pickletools pkgutil
+  platform plistlib poplib posix pprint profile pstats pty pwd py_compile pyclbr pydoc queue quopri random re readline
+  reprlib resource rlcompleter runpy sched secrets select selectors shelve shlex shutil signal site smtpd smtplib sndhdr
+  socket socketserver sqlite3 ssl stat statistics string stringprep struct subprocess sunau symtable sys sysconfig syslog
+  tabnanny tarfile telnetlib tempfile termios test textwrap threading time timeit tkinter token tokenize tomllib trace
+  traceback tracemalloc tty turtle turtledemo types typing unicodedata unittest urllib uu uuid venv warnings wave weakref
+  webbrowser winreg winsound wsgiref xdrlib xml xmlrpc zipapp zipfile zipimport zlib zoneinfo
+`.trim().split(/\s+/));
 const DOC_DIRECTORY = /(?:^|\/)(?:docs?|examples?)\//i;
 const HARNESS_DIRECTORY = /(?:^|\/)\.(?:specify|kiro|claude|github|cursor)\//i;
 const PYTHON_MISSING = 'not analysed: Python interpreter not found';
 
 const sha256 = data => crypto.createHash('sha256').update(data).digest('hex');
 const byName = (a, b) => a < b ? -1 : Number(a > b);
+
+function externalImport(specifier, language) {
+  if (typeof specifier !== 'string' || !specifier || specifier === '<dynamic>') return null;
+  const nodePrefix = language !== 'python' && specifier.startsWith('node:');
+  let name = nodePrefix ? specifier.slice(5) : specifier;
+  if (language === 'python') {
+    name = name.split('.')[0];
+    return name ? { name, stdlib: PYTHON_STDLIB.has(name) } : null;
+  }
+  if (name.startsWith('.') || name.startsWith('/') || /^[a-z][a-z\d+.-]*:/i.test(name)) return null;
+  const parts = name.split('/');
+  name = name.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
+  if (!name || name.startsWith('@') && parts.length < 2) return null;
+  return { name, stdlib: nodePrefix || NODE_BUILTINS.has(name) };
+}
 
 function symbolKey(file, qualifiedName) {
   return crypto.createHash('sha1').update(file + '#' + qualifiedName).digest('base64url').slice(0, 12);
@@ -186,7 +217,8 @@ async function collectFacts(root, { signal, python } = {}) {
     const lineCount = lineCountOf(lines);
     sources.set(file, lines);
     const module = moduleName(file);
-    facts.files.set(file, { file, language, hash: sourceHash(buffer.toString('utf8')), lineCount, module });
+    facts.files.set(file, { file, language, hash: sourceHash(buffer.toString('utf8')), lineCount, module,
+      imports: { internal: [], external: [], external_stdlib: [] } });
     const id = symbolKey(file, MODULE_KEY);
     facts.symbols.set(id, { id, file, name: module.split('.').pop(), qualifiedName: module, kind: 'module',
       start: 1, end: lineCount, hash: sha256(lines.slice(0, lineCount).join('\n')), owner: null });
@@ -233,7 +265,10 @@ async function collectFacts(root, { signal, python } = {}) {
     const from = byNode.get(edge.source);
     if (edge.kind === 'import') {
       const a = nodeById.get(edge.source)?.file, b = nodeById.get(edge.target)?.file;
-      if (facts.files.has(a) && facts.files.has(b)) facts.imports.push({ fromFile: a, toFile: b, line: edge.line ?? 0 });
+      if (facts.files.has(a) && facts.files.has(b)) {
+        facts.imports.push({ fromFile: a, toFile: b, line: edge.line ?? 0 });
+        facts.files.get(a).imports.internal.push(b);
+      }
     } else if (edge.kind === 'call') {
       const to = byNode.get(edge.target);
       if (from && to) facts.calls.push({ from, to, file: edge.file, line: edge.line ?? 0, column: edge.column ?? 0,
@@ -242,6 +277,17 @@ async function collectFacts(root, { signal, python } = {}) {
       facts.routes.push({ method: edge.method, path: edge.route, symbol: byNode.get(edge.target) ?? null,
         file: edge.file, line: edge.line ?? 0 });
     }
+  }
+
+  for (const site of graph.coverage?.unresolvedImportSites ?? []) {
+    const info = facts.files.get(site.file);
+    if (!info || info.language === 'python' && site.level) continue;
+    const imported = externalImport(site.specifier, info.language);
+    if (!imported) continue;
+    info.imports[imported.stdlib ? 'external_stdlib' : 'external'].push(imported.name);
+  }
+  for (const info of facts.files.values()) {
+    for (const key of Object.keys(info.imports)) info.imports[key] = [...new Set(info.imports[key])].sort(byName);
   }
 
   // Which names each import edge takes: match the extractor's import statements to edges by file and line.

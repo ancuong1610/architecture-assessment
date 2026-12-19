@@ -224,3 +224,21 @@ test('importedNames: names each import statement takes, matched to the resolved 
   assert.ok(got.includes('app/main.py>app/util.py:helper'), got.join('\n'));
   assert.ok(!got.some((g) => g.endsWith(':Spare')));
 });
+
+test('imports are sorted, de-duplicated and split into internal, external and stdlib', async () => {
+  const root = gitRepo({
+    'app/__init__.py': '',
+    'app/util.py': 'def helper():\n    return 1\n',
+    'app/main.py': 'import bleak.backends.device\nimport asyncio\nimport json\nimport asyncio\nfrom .util import helper\n\nVALUE = helper\n',
+    'web/helper.ts': 'export const helper = 1;\n',
+    'web/main.ts': "import * as fs from 'node:fs';\nimport { readFile } from 'node:fs/promises';\nimport * as path from 'path';\nimport chalk from 'chalk';\nimport { thing } from '@scope/pkg/subpath';\nimport { helper } from './helper';\nconsole.log(fs, readFile, path, chalk, thing, helper);\n",
+  });
+  const facts = await collectFacts(root);
+  assert.deepEqual(facts.files.get('app/main.py').imports, {
+    internal: ['app/util.py'], external: ['bleak'], external_stdlib: ['asyncio', 'json']
+  });
+  assert.deepEqual(facts.files.get('web/main.ts').imports, {
+    internal: ['web/helper.ts'], external: ['@scope/pkg', 'chalk'], external_stdlib: ['fs', 'path']
+  });
+  assert.deepEqual(facts.files.get('app/util.py').imports, { internal: [], external: [], external_stdlib: [] });
+});

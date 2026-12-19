@@ -351,3 +351,20 @@ test('runNativeEngine writes readiness.json beside health.json and returns it', 
   await runNativeEngine(root, { outputDir: out });
   assert.ok(await fs.stat(path.join(out, 'readiness.json')));
 });
+
+test('analysis.json carries per-file imports and class bases', async () => {
+  const root = await copyOfPyapp();
+  const core = path.join(root, 'pyapp', 'core.py');
+  await fs.writeFile(core, 'import asyncio\nimport bleak.backends.device\n\n' + await fs.readFile(core, 'utf8'));
+  const { analysis } = await runNativeEngine(root);
+  const written = await read(path.join(root, '.codeboarding', 'analysis.json'));
+  for (const output of [analysis, written]) {
+    assert.deepEqual(output.files['pyapp/core.py'].imports, {
+      internal: ['pyapp/context.py'], external: ['bleak'], external_stdlib: ['asyncio']
+    });
+    assert.deepEqual(output.files['pyapp/core.py'].bases, {
+      Command: ['BaseCommand'], Verbose: ['Command']
+    });
+    assert.deepEqual(output.files['tool.go'].imports, { internal: [], external: [], external_stdlib: [] });
+  }
+});

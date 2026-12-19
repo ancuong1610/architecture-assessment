@@ -61,14 +61,20 @@ function compose({ facts, clusters, relations, names }) {
   for (const file of [...facts.files.keys()].sort(byName)) {
     const methods = fileRows(facts, file, symbolsByFile);
     const module = (symbolsByFile.get(file) ?? []).find(s => s.kind === 'module');
-    files[file] = { methods, content_hash: facts.files.get(file).hash, module_hash: module?.hash ?? '' };
+    const bases = {};
+    for (const symbol of symbolsByFile.get(file) ?? []) {
+      if (symbol.kind === 'class' && symbol.bases?.length) bases[symbol.qualifiedName] = [...symbol.bases];
+    }
+    files[file] = { methods, content_hash: facts.files.get(file).hash, module_hash: module?.hash ?? '',
+      imports: facts.files.get(file).imports, ...(Object.keys(bases).length ? { bases } : {}) };
   }
   const shallowIds = new Map();
   for (const [file, info] of [...facts.shallow].sort(([a], [b]) => byName(a, b))) {
     const id = symbolKey(file, '<module>');
     shallowIds.set(file, id);
     const module = file.replace(/\.[^./]*$/, '').split('/').join('.');
-    files[file] = { methods: { [module]: [1, info.lineCount, 'MODULE', '', id] }, content_hash: '', module_hash: '' };
+    files[file] = { methods: { [module]: [1, info.lineCount, 'MODULE', '', id] }, content_hash: '', module_hash: '',
+      imports: { internal: [], external: [], external_stdlib: [] } };
   }
   const idsOf = leafFiles => leafFiles.flatMap(file => shallowIds.has(file) ? [shallowIds.get(file)] :
     (symbolsByFile.get(file) ?? []).sort((a, b) => a.start - b.start || byName(a.id, b.id)).map(s => s.id));
