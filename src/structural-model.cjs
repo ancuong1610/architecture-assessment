@@ -74,7 +74,7 @@
 
     const fileList = (options.files ?
       [...new Set([...options.files].map(normalizePath).filter(Boolean))] :
-      [...norm.files.keys()]).filter(file => !isIgnoredPath(file)).sort(byName);
+      [...norm.files.keys()]).filter(file => !isIgnoredPath(file) && (!file.startsWith('.') || !file.includes('/'))).sort(byName);
     const fileSet = new Set(fileList);
 
     // Build folder hierarchy exactly as on disk.
@@ -194,6 +194,27 @@
     for (const [id, folder] of folders) {
       folder.fanIn = folderIn.get(id)?.size ?? 0;
       folder.fanOut = folderOut.get(id)?.size ?? 0;
+    }
+
+    // Quiet cards: folders and files with no analysed code stay visible but muted.
+    const quietName = name => {
+      const n = name.toLowerCase();
+      if (TEST_FOLDERS.has(n)) return 'tests';
+      if (/^(docs?|documentation|specs?)$/.test(n)) return 'docs';
+      if (/^examples?$/.test(n)) return 'examples';
+      return '';
+    };
+    for (const node of fileNodes.values()) node.analysed = norm.files.has(node.path);
+    for (const file of fileNodes.values()) {
+      if (!file.analysed) continue;
+      for (let p = file.parent; p; p = folders.get(p)?.parent) folders.get(p).analysed = true;
+    }
+    for (const folder of folders.values()) {
+      folder.analysed = !!folder.analysed;
+      if (!folder.analysed) {
+        const kind = quietName(folder.path.split('/').find(part => quietName(part)) ?? folder.name);
+        folder.quietLabel = 'not analysed' + (kind ? ': ' + kind : '');
+      }
     }
 
     // Depth-first in tree order: every parent comes before its children, siblings in Project-tab order.

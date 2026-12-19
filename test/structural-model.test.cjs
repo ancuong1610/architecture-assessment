@@ -193,3 +193,20 @@ test('visible graph lists folders before files, and a collapsed folder aggregate
   assert.deepEqual(graph.edges.map(e => [e.from, e.to, e.count]),
     [['dir:lib', 'file:b.js', 1], ['file:a.js', 'dir:lib', 2]]);
 });
+
+test('top level shows the real repo layout; folders without analysed code are quiet cards', () => {
+  const analysis = { files: { 'src/a.py': { methods: { f: [1, 2, 'FUNCTION', 'h', 'm1'] } } }, edges: [] };
+  const files = ['src/a.py', 'docs/guide.md', 'tests/test_a.py', 'example/run.py', 'README.md', '.github/ci.yml', '.speckit/x.md'];
+  const model = buildStructuralModel(analysis, [], { files });
+  const top = model.nodes.filter(n => n.parent === null).map(n => n.path);
+  assert.deepEqual(top, ['docs', 'example', 'src', 'tests', 'README.md']);
+  const by = path => model.nodes.find(n => n.path === path);
+  assert.equal(by('src').analysed, true);
+  assert.equal(by('docs').analysed, false);
+  assert.equal(by('docs').quietLabel, 'not analysed: docs');
+  assert.equal(by('tests').quietLabel, 'not analysed: tests');
+  assert.equal(by('example').quietLabel, 'not analysed: examples');
+  assert.equal(by('src').quietLabel, undefined);
+  assert.deepEqual(by('docs').children, ['file:docs/guide.md']);
+  assert.ok(!model.nodes.some(n => n.path.startsWith('.github')));
+});

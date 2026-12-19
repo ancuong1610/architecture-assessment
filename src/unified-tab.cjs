@@ -582,7 +582,8 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     const lead = treeCache.summary ?? (verified ? await loadReadmeLead(nextSource.root ?? root) : null);
     const anatomy = verified && !imported ? await loadAnatomyExtras(nextSource.root ?? root) : {};
     if (disposed || current !== revision) return;
-    const structural = buildStructuralModel(analysis, loaded?.calls ?? [], { docstrings, descriptions: treeCache.descriptions, testFiles: testFilesByTarget(model) });
+    const projectFiles = verified && !imported ? await listWorkspaceFiles(nextSource.root ?? root).catch(() => null) : null;
+    const structural = buildStructuralModel(analysis, loaded?.calls ?? [], { ...(projectFiles?.length && { files: projectFiles }), docstrings, descriptions: treeCache.descriptions, testFiles: testFilesByTarget(model) });
     const meaning = nextSource.workspaceVerified !== false ?
       await meaningData({ root: nextSource.root ?? root, analysis, features, sources: featureSources }).catch(() => ({ insights: [], layers: null })) :
       { insights: [], layers: null };
