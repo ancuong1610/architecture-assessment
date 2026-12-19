@@ -25,6 +25,8 @@
     return Object.hasOwn(container, key) ? container[key] : undefined;
   }
 
+  const baseList = entry => Array.isArray(entry?.bases) ? entry.bases.map(String) : [];
+
   function normalizeAnalysis(analysis) {
     const files = new Map();
     const methods = new Map();
@@ -35,7 +37,7 @@
       for (const [rawPath, entry] of analysis.files) {
         const file = normalizePath(rawPath);
         if (!file) continue;
-        files.set(file, { file, methods: Array.isArray(entry?.methods) ? [...entry.methods] : [] });
+        files.set(file, { file, methods: Array.isArray(entry?.methods) ? [...entry.methods] : [], bases: baseList(entry) });
       }
       if (analysis.methods instanceof Map) {
         for (const [id, m] of analysis.methods) {
@@ -58,13 +60,44 @@
           methods.set(id, { id, qualifiedName, file, start, end, type, hash });
           memberIds.push(id);
         }
-        files.set(file, { file, methods: memberIds });
+        files.set(file, { file, methods: memberIds, bases: baseList(entry) });
       }
       for (const row of analysis.edges ?? []) {
         if (Array.isArray(row) && row.length >= 2) edges.push([row[0], row[1]]);
       }
     }
     return { files, methods, edges };
+  }
+
+  // The most-called target symbol of a file pair, as it reads in code: `connect()` for functions and methods, `Light` for classes.
+  function topTarget(targets, methods) {
+    if (!targets?.size) return 'imports';
+    const [id] = [...targets].sort((a, b) => b[1] - a[1] || byId(methods.get(a[0])?.qualifiedName ?? '', methods.get(b[0])?.qualifiedName ?? ''))[0];
+    const method = methods.get(id);
+    const short = String(method?.qualifiedName ?? id).split('.').at(-1);
+    return method?.type === 'CLASS' ? short : short + '()';
+  }
+
+  const TEST_FILE = /(^|\/)(tests?|__tests__|spec)\//;
+  const TEST_NAME = /^(test_|conftest)|_test\.|\.(test|spec)\./;
+  const DATA_NAME = /(info|types?|models?|schema|dto|state|config|transport)\b/;
+  const ENTRY_NAME = /^(__init__\.py|(main|index|app|cli|server)\.[^.]+)$/;
+  const baseIsError = base => /(Error|Exception)$/.test(String(base).split('.').at(-1));
+
+  // Deterministic role of a file: what part it plays, for colour and the one-word badge. Fan-out is needed for entries.
+  function fileRole(node, analysisFile, topFanOut) {
+    const stem = node.name.replace(/\.[^.]+$/, '');
+    if (TEST_FILE.test(node.path) || TEST_NAME.test(node.name)) return 'test';
+    const bases = analysisFile?.bases ?? [];
+    if ((bases.length && bases.filter(baseIsError).length > bases.length / 2) || /errors?|exceptions?/i.test(stem)) return 'errors';
+    if (ENTRY_NAME.test(node.name) || (node.fanOut >= 3 && node.fanOut === topFanOut)) return 'entry';
+    const symbols = node.symbols ?? [];
+    const classes = symbols.filter(symbol => symbol.kind === 'CLASS');
+    const plainClasses = classes.length > 0 && symbols.every(symbol => symbol.kind === 'CLASS' ||
+      classes.some(klass => symbol.kind === 'METHOD' && symbol.name.startsWith(klass.name + '.') && !symbol.name.slice(klass.name.length + 1).includes('.'))) &&
+      classes.every(klass => symbols.filter(symbol => symbol.kind === 'METHOD' && symbol.name.startsWith(klass.name + '.')).length <= 2);
+    if (DATA_NAME.test(stem) || plainClasses) return 'data';
+    return 'module';
   }
 
   function buildStructuralModel(analysis, flowsOrCalls = [], options = {}) {
@@ -130,6 +163,7 @@
     // Collect cross-file edges from analysis.edges, flows.calls, and explicit imports.
     const seenSymbolPairs = new Set();
     const pairCounts = new Map(); // "fromFile\ntoFile" -> count
+    const pairTargets = new Map(); // "fromFile\ntoFile" -> Map(target symbol id -> calls)
     const addCallPair = (fromId, toId) => {
       const fromMethod = norm.methods.get(fromId);
       const toMethod = norm.methods.get(toId);
@@ -142,6 +176,8 @@
       seenSymbolPairs.add(symKey);
       const key = fromFile + '\n' + toFile;
       pairCounts.set(key, (pairCounts.get(key) ?? 0) + 1);
+      if (!pairTargets.has(key)) pairTargets.set(key, new Map());
+      pairTargets.get(key).set(toId, (pairTargets.get(key).get(toId) ?? 0) + 1);
     };
     for (const [fromId, toId] of norm.edges) addCallPair(fromId, toId);
     for (const row of extraCalls) {
@@ -158,7 +194,8 @@
     const edges = [...pairCounts.entries()]
       .map(([key, count]) => {
         const [fromFile, toFile] = key.split('\n');
-        return { from: 'file:' + fromFile, to: 'file:' + toFile, count };
+        const top = topTarget(pairTargets.get(key), norm.methods);
+        return { from: 'file:' + fromFile, to: 'file:' + toFile, count, top, label: `${top} ×${count}` };
       })
       .sort((a, b) => byId(a.from, b.from) || byId(a.to, b.to));
 
@@ -195,6 +232,11 @@
       folder.fanIn = folderIn.get(id)?.size ?? 0;
       folder.fanOut = folderOut.get(id)?.size ?? 0;
     }
+
+    const topFanOut = new Map();
+    for (const node of fileNodes.values()) topFanOut.set(node.parent, Math.max(topFanOut.get(node.parent) ?? 0, node.fanOut));
+    for (const node of fileNodes.values()) node.role = fileRole(node, norm.files.get(node.path), topFanOut.get(node.parent));
+    for (const folder of folders.values()) folder.role = 'folder';
 
     // Quiet cards: folders and files with no analysed code stay visible but muted.
     const quietName = name => {
@@ -264,13 +306,29 @@
       const to = visibleAncestor(edge.to);
       if (!from || !to || from === to) continue;
       const key = from + '->' + to;
-      if (!agg.has(key)) agg.set(key, { id: key, from, to, count: 0, filePairs: 0 });
+      if (!agg.has(key)) agg.set(key, { id: key, from, to, count: 0, filePairs: 0, top: edge.top, topCount: -1 });
       const entry = agg.get(key);
       entry.count += edge.count ?? 1;
       entry.filePairs += 1;
+      if ((edge.count ?? 1) > entry.topCount) { entry.top = edge.top; entry.topCount = edge.count ?? 1; }
     }
 
-    const edges = [...agg.values()].sort((a, b) => byId(a.from, b.from) || byId(a.to, b.to));
+    // One edge per pair of boxes: arrows both ways merge into a bidirectional edge labelled `top ⇄ top`.
+    const directional = [...agg.values()].sort((a, b) => byId(a.from, b.from) || byId(a.to, b.to));
+    const edges = [];
+    const merged = new Set();
+    for (const edge of directional) {
+      if (merged.has(edge.id)) continue;
+      const { topCount, ...rest } = edge;
+      const back = agg.get(edge.to + '->' + edge.from);
+      if (back) {
+        merged.add(back.id);
+        edges.push({ ...rest, count: edge.count + back.count, filePairs: edge.filePairs + back.filePairs, bidirectional: true,
+          label: `${edge.top ?? 'imports'} ⇄ ${back.top ?? 'imports'}`, reverse: { count: back.count, top: back.top } });
+      } else {
+        edges.push({ ...rest, label: `${edge.top ?? 'imports'} ×${edge.count}` });
+      }
+    }
     return { nodes: visibleNodes, edges };
   }
 

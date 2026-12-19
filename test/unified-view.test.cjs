@@ -3856,7 +3856,8 @@ test('perspective toggle defaults to Structural when docs are missing, persists,
   assert.ok(demohubCard, 'demohub.py file card rendered');
   assert.doesNotMatch(demohubCard.textContent, /in \d+ · out \d+/);
   assert.match(demohubCard.textContent, /Public DemoHub facade/);
-  assert.equal(web.container.querySelector('.unified-overlay').querySelectorAll('.unified-edge-badge').length, 0);
+  assert.equal(web.container.querySelector('.unified-overlay').querySelectorAll('.unified-edge-badge').length,
+    web.container.querySelector('.unified-overlay').querySelectorAll('.unified-structural-pill').length, 'only label pills sit on the edges');
   assert.equal(web.container.querySelector('.unified-health-dot'), undefined);
 
   // Clicking a file opens it and shows docstring, symbols with lines, imports, imported-by in Info panel.
@@ -4173,7 +4174,7 @@ test('unified-show-feature opens the feature containing the cursor function or t
   assert.match(flowArea.querySelector('.unified-sequence-header').textContent, new RegExp(methodRow[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
 });
 
-test('Structure cards: reveal in Explorer on select, Inside button, description, fan-in/out on hover only, clear arrows', async t => {
+test('Structure cards: reveal in Explorer on select, role colour strip, one-liner, no Inside button, no fan numbers', async t => {
   const root = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(tmpdir(), 'samplelib-lens-')));
   t.after(() => fs.promises.rm(root, { recursive: true, force: true }));
   await fs.promises.cp(path.join(__dirname, 'fixtures', 'samplelib'), root, { recursive: true });
@@ -4210,43 +4211,97 @@ test('Structure cards: reveal in Explorer on select, Inside button, description,
   const hub = overlay().querySelectorAll('.unified-card').find(c => c.dataset.node === 'file:src/demohub.py');
   hub.querySelector('.unified-box-title').dispatch('click');
   assert.deepEqual(web.messages.filter(m => m.type === 'reveal-in-explorer').at(-1), { type: 'reveal-in-explorer', path: 'src/demohub.py' });
-  const inside = hub.querySelector('.unified-inside');
-  assert.ok(inside, 'a file card has an Inside button');
-  assert.equal(srcCard.querySelector('.unified-inside'), undefined, 'a folder card has none');
-  inside.dispatch('click');
+  assert.equal(overlay().querySelectorAll('.unified-inside').length, 0, 'no Inside button is drawn over any card');
+  assert.equal(hub.querySelector('.unified-structural-fan'), undefined, 'fan-in and fan-out moved into the passport');
+  assert.equal(hub.dataset.role, 'entry');
+  assert.ok(hub.querySelector('.unified-role-strip'), 'a coloured strip on the left edge');
+  assert.ok(hub.querySelector('.unified-structural-meta').textContent.length > 0, 'a one-liner under the name');
+  assert.equal(hub.querySelector('.unified-structural-meta').title, hub.querySelector('.unified-structural-meta').textContent, 'the full one-liner is the tooltip');
+  assert.equal(overlay().querySelectorAll('.unified-card').find(c => c.dataset.node === 'file:src/errors.py').dataset.role, 'errors');
+  assert.equal(overlay().querySelectorAll('.unified-card').find(c => c.dataset.node === 'file:src/hub_info.py').dataset.role, 'data');
+  // The open folder is a dashed frame with a tag `src/ · 10 files`.
+  const frame = overlay().querySelectorAll('.unified-card').find(c => c.dataset.node === 'dir:src');
+  assert.ok(frame.classList.contains('unified-frame'));
+  assert.equal(frame.querySelector('.unified-frame-tag').textContent.replace(/[−+]$/, ''), 'src/ · 10 files');
+  // Double-clicking the file name opens Inside.
+  hub.querySelector('.unified-box-title').dispatch('dblclick');
   assert.equal(web.messages.filter(m => m.type === 'file-anatomy').length, 0, 'no host round trip is needed');
   assert.equal(web.container.querySelector('.unified-flow').hidden, false);
-  const fan = hub.querySelector('.unified-structural-fan');
-  assert.match(fan.textContent, /^(↓\d+)?( ?↑\d+)?$/);
-  assert.doesNotMatch(fan.textContent, /[↓↑]0/);
   assert.ok(web.cy.edges().length > 0 && web.cy.edges().every(edge => edge.hasClass('unified-structural-edge')));
 });
 
-test('structure arrows: solid 1.75px in the source kind colour, 1.3x heads, full and thick on focus, 20% when dimmed', () => {
+test('structure arrows: solid 1.6px grey, blue 2.4px on focus, 18% when dimmed, arrowheads at both ends when mutual', () => {
   const styles = graphStyle();
   const rule = selector => styles.find(item => item.selector === selector)?.style;
   assert.equal(rule('edge.unified-structural-edge')?.width, 'data(width)');
   assert.equal(rule('edge.unified-structural-edge')?.['arrow-scale'], 1.2);
   assert.equal(rule('edge')['arrow-scale'], 0.9);
-  assert.equal(rule('edge.unified-structural-edge')?.opacity, 0.9);
+  assert.equal(rule('edge.unified-structural-edge')?.opacity, 1);
+  assert.equal(rule('edge.unified-structural-edge')?.['line-color'], '#8b8f96');
   assert.equal(rule('edge.unified-structural-edge.unified-active')?.width, 'data(activeWidth)');
+  assert.equal(rule('edge.unified-structural-edge.unified-active')?.['line-color'], '#2563eb');
   assert.equal(rule('edge.unified-structural-edge.unified-active')?.opacity, 1);
-  assert.equal(rule('edge.unified-structural-edge.unified-dim')?.opacity, 0.2);
-  assert.ok(rule('edge.unified-structural-edge.unified-from-folder'));
-  assert.ok(rule('edge.unified-structural-edge.unified-from-file'));
+  assert.equal(rule('edge.unified-structural-edge.unified-dim')?.opacity, 0.18);
+  assert.equal(rule('edge.unified-structural-edge.unified-bidirectional')?.['source-arrow-shape'], 'triangle');
   const css = unifiedCss();
   assert.match(css, /--unified-kind-folder: #[0-9a-f]{6}/);
-  assert.match(css, /--unified-kind-file: #[0-9a-f]{6}/);
-  assert.match(css, /\.unified-structural-fan \{[^}]*display: none/);
+  assert.doesNotMatch(css, /\.unified-structural-fan \{/);
 });
 
-test('structure edge width is 1.75px at one call and caps at 4px', () => {
+test('structure edge width is a flat 1.6px; the label carries the count', () => {
   const lib = require('../media/unified-view.js');
-  assert.equal(lib.structuralEdgeWidth(1), 1.75);
-  assert.equal(lib.structuralEdgeWidth(1000), 4);
-  assert.ok(lib.structuralEdgeWidth(4) > 1.75);
+  assert.equal(lib.structuralEdgeWidth(1), 1.6);
+  assert.equal(lib.structuralEdgeWidth(1000), 1.6);
+  assert.ok(lib.structuralRenderWidth(1.6, 1) >= 1.6);
 });
 
+test('Structure map: labelled edges, click focus with fading, and the passport with Goes out / Comes in', async t => {
+  const { web } = await samplelibPayload(t);
+  const overlay = () => web.container.querySelector('.unified-overlay');
+  const cardOf = id => overlay().querySelectorAll('.unified-card').find(c => c.dataset.node === id);
+  cardOf('dir:src').querySelector('.unified-expand').dispatch('click');
+  await web.settled();
+  // 10 edges at this level, so every edge shows its label pill, mutual ones merged.
+  const pills = () => overlay().querySelectorAll('.unified-structural-pill');
+  assert.equal(pills().length, web.cy.edges().length);
+  assert.ok(pills().some(pill => / ×23$/.test(pill.textContent)));
+  assert.ok(pills().some(pill => / ⇄ /.test(pill.textContent)), 'mutual calls are one edge with both names');
+  assert.equal(web.cy.edges().filter(edge => edge.hasClass('unified-bidirectional')).length, 2, 'light and demo_motor each talk both ways with demohub');
+  const legend = web.container.querySelector('.unified-legend-dock').querySelectorAll('.unified-legend-chip').map(chip => chip.textContent);
+  assert.ok(legend.includes('errors 1') && legend.includes('entry 2') && legend.includes('data 4'), legend.join('|'));
+  // Click a card: unrelated cards and edges fade, its own edges are active.
+  cardOf('file:src/errors.py').querySelector('.unified-box-title').dispatch('click');
+  await web.settled();
+  assert.ok(!cardOf('file:src/errors.py').classList.contains('unified-dim'));
+  assert.ok(!cardOf('file:src/demohub.py').classList.contains('unified-dim'), 'its neighbour stays');
+  assert.ok(cardOf('file:src/transport.py').classList.contains('unified-dim'), 'an unrelated file fades');
+  const active = web.cy.edges().filter(edge => edge.hasClass('unified-active'));
+  assert.equal(active.length, 1);
+  assert.ok(web.cy.edges().filter(edge => !edge.hasClass('unified-active')).every(edge => edge.hasClass('unified-dim')));
+  const panelText = web.container.find('aside')[0].text;
+  assert.match(panelText, /errors\.py/);
+  assert.match(panelText, /1 file uses it/);
+  assert.match(panelText, /0 files? it uses/);
+  assert.match(panelText, /COMES IN/i);
+  assert.match(panelText, /demohub\.py/);
+  // Goes out and Comes in rows for demohub.
+  cardOf('file:src/demohub.py').querySelector('.unified-box-title').dispatch('click');
+  await web.settled();
+  const passport = web.container.find('aside')[0];
+  assert.match(passport.text, /GOES OUT/i);
+  assert.ok(passport.querySelectorAll('.unified-passport-row').length >= 8);
+  assert.ok(passport.querySelectorAll('.unified-passport-row').some(row => /errors\.py/.test(row.textContent) && /×23/.test(row.textContent)));
+  const look = passport.find('button').find(item => item.textContent === 'Look inside demohub.py');
+  assert.ok(look);
+  // Clicking the empty canvas clears the focus.
+  web.cy.emit('tap');
+  await web.settled();
+  assert.ok(overlay().querySelectorAll('.unified-card').every(card => !card.classList.contains('unified-dim')));
+  cardOf('file:src/demohub.py').querySelector('.unified-box-title').dispatch('click');
+  await web.settled();
+  web.container.find('aside')[0].find('button').find(item => item.textContent === 'Look inside demohub.py').dispatch('click');
+  assert.equal(web.container.querySelector('.unified-flow').hidden, false);
+});
 
 async function meaningLens(web) {
   const mode = () => web.container.querySelector('.unified-switch-mode').textContent;
@@ -4544,24 +4599,13 @@ test('Info Insights card: at most 4 lines, linked files, next step, Copy for age
   assert.ok(lines().every(line => line.querySelector('.unified-insight-file').textContent === 'src/errors.py'));
 });
 
-test('Structure: the Inside button is clickable above the canvas and a double-tap on a file node opens its view', async t => {
-  const css = unifiedCss();
-  assert.match(css, /\.unified-inside \{[^}]*pointer-events: auto/);
-  assert.match(css, /\.unified-card-hover[^{]*\.unified-inside|\.unified-inside[^{]*\{[^}]*opacity/);
+test('Structure: a double-tap on a file node opens its view', async t => {
   const { web } = await samplelibPayload(t);
   web.container.querySelector('.unified-overlay').querySelectorAll('.unified-card')[0].querySelector('.unified-expand').dispatch('click');
   await web.settled();
   web.cy.getElementById('file:src/demohub.py').emit('dbltap');
   await web.settled();
   assert.equal(web.container.querySelector('.unified-flow').hidden, false);
-});
-
-test('fan-in/out text never shows zeros and is empty for an isolated card', () => {
-  const lib = require('../media/unified-view.js');
-  assert.equal(lib.structuralFanText({ fanIn: 0, fanOut: 0 }), '');
-  assert.equal(lib.structuralFanText({ fanIn: 3, fanOut: 0 }), '↓3');
-  assert.equal(lib.structuralFanText({ fanIn: 0, fanOut: 2 }), '↑2');
-  assert.equal(lib.structuralFanText({ fanIn: 3, fanOut: 2 }), '↓3 ↑2');
 });
 
 test('Structure: expanding or collapsing a folder animates a fit onto it, never leaving a giant zoom', async t => {
@@ -4675,7 +4719,7 @@ test('Structure: cards with no analysed code are quiet, say why, and have no Ins
   assert.match(css, /\.unified-structural-card\.is-quiet \{[^}]*opacity/);
   const src = require('node:fs').readFileSync(require.resolve('../media/unified-view.js'), 'utf8');
   assert.match(src, /node\.analysed === false \? ' is-quiet' : ''/);
-  assert.match(src, /!measuring && node\.analysed !== false\) \{\n\s*const open = button\('Inside'/);
+  assert.doesNotMatch(src, /button\('Inside'/, 'no Inside button is drawn over a card; the passport has it');
 });
 
 test('Inside a file: long method lists use an array of rows, because a real NodeList has no slice', () => {

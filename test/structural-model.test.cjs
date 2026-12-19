@@ -210,3 +210,61 @@ test('top level shows the real repo layout; folders without analysed code are qu
   assert.deepEqual(by('docs').children, ['file:docs/guide.md']);
   assert.ok(!model.nodes.some(n => n.path.startsWith('.github')));
 });
+
+test('every file node gets a role: errors, entry, data, test or module; folders are folders', () => {
+  const structural = buildStructuralModel(samplelibAnalysis, samplelibFlows);
+  const role = file => structural.nodes.find(n => n.path === file).role;
+  assert.equal(role('src/errors.py'), 'errors');
+  assert.equal(role('src/__init__.py'), 'entry');
+  assert.equal(role('src/demohub.py'), 'entry', 'the file with the highest fan-out in its folder is the entry');
+  assert.equal(role('src/hub_info.py'), 'data');
+  assert.equal(role('src/port_info.py'), 'data');
+  assert.equal(role('src/transport.py'), 'data');
+  assert.equal(role('src/diagnostics.py'), 'module');
+  assert.equal(role('src/light.py'), 'module');
+  assert.equal(structural.nodes.find(n => n.id === 'dir:src').role, 'folder');
+});
+
+test('roles read class bases, test names and plain data classes', () => {
+  const method = (id, name, file, type) => [id, { id, qualifiedName: name, file, start: 1, end: 5, type }];
+  const analysis = {
+    files: new Map([
+      ['pkg/problems.py', { file: 'pkg/problems.py', methods: ['a', 'b'], bases: ['Exception', 'ValueError'] }],
+      ['pkg/shapes.py', { file: 'pkg/shapes.py', methods: ['c', 'd'] }],
+      ['pkg/engine.py', { file: 'pkg/engine.py', methods: ['e', 'f'] }],
+      ['pkg/test_engine.py', { file: 'pkg/test_engine.py', methods: ['g'] }],
+      ['pkg/main.py', { file: 'pkg/main.py', methods: ['h'] }]
+    ]),
+    methods: new Map([
+      method('a', 'Boom', 'pkg/problems.py', 'CLASS'), method('b', 'Bang', 'pkg/problems.py', 'CLASS'),
+      method('c', 'Point', 'pkg/shapes.py', 'CLASS'), method('d', 'Point.dist', 'pkg/shapes.py', 'METHOD'),
+      method('e', 'Engine', 'pkg/engine.py', 'CLASS'), method('f', 'run', 'pkg/engine.py', 'FUNCTION'),
+      method('g', 'test_it', 'pkg/test_engine.py', 'FUNCTION'), method('h', 'main', 'pkg/main.py', 'FUNCTION')
+    ]),
+    edges: []
+  };
+  const structural = buildStructuralModel(analysis);
+  const role = file => structural.nodes.find(n => n.path === file).role;
+  assert.equal(role('pkg/problems.py'), 'errors', 'classes whose bases end in Error or Exception');
+  assert.equal(role('pkg/shapes.py'), 'data', 'only classes with at most two methods');
+  assert.equal(role('pkg/engine.py'), 'module');
+  assert.equal(role('pkg/test_engine.py'), 'test');
+  assert.equal(role('pkg/main.py'), 'entry');
+});
+
+test('structural edges carry the most-called target and a ×count label; mutual edges merge into one bidirectional edge', () => {
+  const structural = buildStructuralModel(samplelibAnalysis, samplelibFlows);
+  const edge = (from, to) => structural.edges.find(e => e.from === 'file:' + from && e.to === 'file:' + to);
+  const toErrors = edge('src/demohub.py', 'src/errors.py');
+  assert.match(toErrors.label, /^[A-Za-z_]\w*(\(\))? ×23$/);
+  assert.equal(toErrors.top, toErrors.label.replace(/ ×\d+$/, ''));
+  const graph = visibleStructuralGraph(structural, { expanded: new Set(['dir:src']) });
+  const between = (a, b) => graph.edges.filter(e => [e.from, e.to].sort().join() === ['file:' + a, 'file:' + b].sort().join());
+  const mutual = between('src/light.py', 'src/demohub.py');
+  assert.equal(mutual.length, 1, 'one edge for both directions');
+  assert.equal(mutual[0].bidirectional, true);
+  assert.match(mutual[0].label, / ⇄ /);
+  assert.equal(mutual[0].count, 3);
+  assert.equal(between('src/demohub.py', 'src/errors.py')[0].bidirectional, undefined);
+  assert.match(between('src/demohub.py', 'src/errors.py')[0].label, / ×23$/);
+});
