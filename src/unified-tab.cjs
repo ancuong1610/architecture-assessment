@@ -2,7 +2,7 @@
 
 const path = require('node:path');
 const { createHash } = require('node:crypto');
-const { open, realpath } = require('node:fs/promises');
+const { open, realpath, readdir } = require('node:fs/promises');
 const { parseAnalysis, readAnalysis, readAnalysisText, unifiedFingerprints } = require('./cb-analysis.cjs');
 const { localFile, localStat, readJson } = require('./snapshot.cjs');
 const { loadModel, MODEL_PATH } = require('./system-model.cjs');
@@ -24,7 +24,9 @@ const { runNativeEngineInWorker } = require('./engine/worker-run.cjs');
 const { HEALTH_VERSION } = require('./engine/health.cjs');
 const { READINESS_VERSION, readiness: computeReadiness } = require('./readiness.cjs');
 const { buildStructuralModel, extractDocstring } = require('./structural-model.cjs');
-const { discoverFeatures, collectFeatureSources } = require('./features.cjs');
+const { discoverFeatures, collectFeatureSources, isTestFile } = require('./features.cjs');
+const { detectLayers } = require('./layers.cjs');
+const { buildInsights } = require('./insights.cjs');
 
 const ANALYSIS_PATH = '.codeboarding/analysis.json';
 const STATE_PATH = '.architecture-assessment/boxes-state.json';
@@ -205,6 +207,45 @@ function indexedFiles(analysis, model, unified) {
   for (const node of unified?.nodes ?? []) for (const test of node.testFiles ?? []) files.add(test.file);
   for (const test of unified?.testFiles?.unattached ?? []) files.add(test.file);
   return files;
+}
+
+const MAX_INSIGHT_DOCS = 60;
+const MAX_INSIGHT_DOC_BYTES = 128 * 1024;
+const DOC_SKIP = new Set(['node_modules', '.git', '.venv', 'venv', 'dist', 'build', 'coverage', '__pycache__']);
+
+// Project documents (README, top-level and docs/ markdown) as {file, text}, read only from inside the workspace.
+async function loadInsightDocs(root) {
+  const docs = [];
+  const visit = async (directory, depth) => {
+    let entries;
+    try { entries = await readdir(path.join(root, directory), { withFileTypes: true }); } catch { return; }
+    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      if (docs.length >= MAX_INSIGHT_DOCS || entry.isSymbolicLink() || DOC_SKIP.has(entry.name) || entry.name.startsWith('.')) continue;
+      const relative = directory ? directory + '/' + entry.name : entry.name;
+      if (entry.isDirectory()) {
+        if (depth < 3 && (directory || entry.name === 'docs')) await visit(relative, depth + 1);
+      } else if (entry.isFile() && /\.md$/i.test(entry.name)) {
+        try {
+          const target = await localFile(root, relative);
+          const text = target && await readAnalysisText(target);
+          if (typeof text === 'string' && text.length <= MAX_INSIGHT_DOC_BYTES) docs.push({ file: relative, text });
+        } catch { /* unreadable document */ }
+      }
+    }
+  };
+  await visit('', 0);
+  return docs;
+}
+
+// The Meaning-lens facts both the map and the agent tools use: layers and documentation/test gaps.
+async function meaningData({ root, analysis, features = [], sources, scope }) {
+  const sourceMap = sources ?? new Map();
+  const tests = new Map([...sourceMap].filter(([file]) => isTestFile(file)));
+  const docs = await loadInsightDocs(root);
+  return {
+    insights: buildInsights({ features, docs, tests, analysis, scope }),
+    layers: detectLayers({ analysis, sources: sourceMap })
+  };
 }
 
 const tourSeenKey = 'architectureAssessment.unifiedTourSeen';
@@ -481,7 +522,11 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     if (disposed || current !== revision) return;
     const features = discoverFeatures({ analysis, flows: loaded, callGraph, sources: featureSources });
     const structural = buildStructuralModel(analysis, loaded?.calls ?? [], { docstrings, testFiles: testFilesByTarget(model) });
-    return publish({ type: 'unified', model, structural, features, imported: !!imported, health, readiness, flows, callGraph, ...documents,
+    const meaning = nextSource.workspaceVerified !== false ?
+      await meaningData({ root: nextSource.root ?? root, analysis, features, sources: featureSources }).catch(() => ({ insights: [], layers: null })) :
+      { insights: [], layers: null };
+    if (disposed || current !== revision) return;
+    return publish({ type: 'unified', model, structural, features, insights: meaning.insights, layers: meaning.layers, imported: !!imported, health, readiness, flows, callGraph, ...documents,
       overview: unifiedOverview(model, documents.intent, documents.docStructure), structureSource: provenance(analysis.metadata),
       ...unifiedFingerprints(analysis, stored) }, current, evidence, nextSource);
   }
@@ -1081,4 +1126,4 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     isLocal: () => !imported && !comparison && !initialComparison };
 }
 
-module.exports = { createUnifiedTab, loadAnalysis, loadFlows, callGraphOf, provenance, verifiesWorkspaceImport };
+module.exports = { createUnifiedTab, meaningData, loadAnalysis, loadFlows, callGraphOf, provenance, verifiesWorkspaceImport };

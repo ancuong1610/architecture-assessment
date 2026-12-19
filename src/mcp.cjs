@@ -10,7 +10,8 @@ const { readTurns, latestTurn, readCurrentIntent, LOCAL_GIT, SELECTION } = requi
 const { OPERATIONS, textOperands } = require('./intent-text.cjs');
 const { loadModel } = require('./system-model.cjs');
 const { unifiedFingerprints, hasUnifiedBinding, matchesUnifiedBinding } = require('./cb-analysis.cjs');
-const { loadAnalysis } = require('./unified-tab.cjs');
+const { loadAnalysis, loadFlows, callGraphOf, meaningData } = require('./unified-tab.cjs');
+const { discoverFeatures, collectFeatureSources } = require('./features.cjs');
 const { composeUnified, visibleGraph } = require('./unified-model.cjs');
 const { branchComparison, composeComparison } = require('./unified-compare.cjs');
 const { resolveTarget, assertKnownRef, compareRefs, comparisonCommits } = require('./branch-overview.cjs');
@@ -88,6 +89,14 @@ const TOOLS = new Map(Object.entries({
     focusView, ['id']),
   highlight: tool('Highlight up to 40 elements in the architecture view with an optional note.',
     { nodes: { type: 'array', minItems: 1, maxItems: 40, items: nodeId }, note }, highlight, ['nodes']),
+  list_features: tool('List the features of the project (key, title, description, files, evidence of examples and tests), ranked like the map rail.',
+    {}, listFeatures),
+  show_feature: tool('Open a feature on the map: the open map switches to Meaning, opens the feature\'s sequence diagram and shows the note as "Your agent: ...". Use a key from list_features.',
+    { key: string('A feature key from list_features.', 1000), note }, showFeature, ['key']),
+  show_file: tool('Open a file on the map: the open map switches to Structure and opens the inside-a-file view. Use a workspace-relative path of an analysed file.',
+    { file: string('Workspace-relative path of an analysed file.', 1000), note }, showFile, ['file']),
+  get_insights: tool('Read the documentation and test gaps (documented-untested, tested-undocumented, neither, docs-overpromise) with a next step and a ready agent prompt each. Optionally narrow to a file path or feature key.',
+    { scope: string('A workspace-relative file path or a feature key.', 1000) }, getInsights),
   compare_branches: tool('Compare committed architecture on local Git branches. Unified mode uses the merge base. Repeat marks with their exact claim text.',
     { target: ref, branch: ref, other: ref, mode: choice('Comparison mode.', ['three-dot', 'two-dot', 'unified']),
       level: { type: 'integer', minimum: 0, description: 'Only show changes at this box depth.' },
@@ -605,11 +614,58 @@ async function getViewState(context) {
   const setting = value => typeof value === 'string' ? value.slice(0, 80) : null;
   return { level: setting(draft?.level ?? selection?.level), perspective: setting(draft?.perspective ?? selection?.perspective),
     type: setting(draft?.type ?? selection?.type), selection: nodes.slice(0, LIMIT), focus: focus ?? null,
+    target: focus?.target ?? null,
     highlights: draft?.action === 'highlight' ? focus.nodes : [], notes,
     truncated: nodes.length > LIMIT, note: selection ? undefined : 'No developer selection is published for this snapshot.' };
 }
 
-async function publishView(context, { nodes, note, title, ...view }) {
+async function loadMeaning(context, scope) {
+  let analysis;
+  try {
+    analysis = await loadAnalysis(context.root);
+  } catch (error) {
+    throw new ToolError('Could not read ' + ANALYSIS_PATH + '. ' + error.message);
+  }
+  if (!analysis) throw new ToolError('Missing ' + ANALYSIS_PATH + '. Run Analyze Structure.');
+  const flows = await loadFlows(context.root);
+  const callGraph = flows ? callGraphOf(analysis, flows.calls) : null;
+  const sources = await collectFeatureSources(context.root, analysis.files.keys());
+  const features = discoverFeatures({ analysis, flows, callGraph, sources });
+  return { analysis, features, sources, ...(scope === undefined ? {} : { scope }) };
+}
+
+const featureEntry = feature => ({ key: feature.id, title: feature.name, description: feature.description ?? '',
+  symbol: feature.qualifiedName, file: feature.file, line: feature.line, files: feature.files, rank: feature.rank,
+  evidence: { examples: feature.usedInExamples ?? [], tests: feature.usedInTests ?? [] } });
+
+async function listFeatures(context) {
+  const { features } = await loadMeaning(context);
+  return { features: features.slice(0, LIMIT).map(featureEntry), truncated: features.length > LIMIT };
+}
+
+async function showFeature(context, { key, note }) {
+  const { features } = await loadMeaning(context);
+  const feature = features.find(item => item.id === key);
+  if (!feature) throw new ToolError('Unknown feature key: ' + key + '. Use list_features.', { unknownKey: key });
+  return publishView(context, { nodes: [], target: { kind: 'feature', key }, note,
+    title: 'Feature: ' + feature.name.slice(0, 140), action: 'focus' });
+}
+
+async function showFile(context, { file, note }) {
+  const { analysis } = await loadMeaning(context);
+  if (!analysis.files.has(file)) throw new ToolError('Unknown file: ' + file + '. Use a path from the analysed files.', { unknownFile: file });
+  return publishView(context, { nodes: [], target: { kind: 'file', file }, note,
+    title: 'File: ' + file.slice(0, 150), action: 'focus' });
+}
+
+async function getInsights(context, { scope }) {
+  const loaded = await loadMeaning(context, scope);
+  const { insights } = await meaningData({ root: context.root, analysis: loaded.analysis, features: loaded.features,
+    sources: loaded.sources, scope });
+  return { insights };
+}
+
+async function publishView(context, { nodes, note, title, target, ...view }) {
   const ids = [...new Set(nodes)];
   const resolved = [];
   let binding;
@@ -626,7 +682,7 @@ async function publishView(context, { nodes, note, title, ...view }) {
   }
   const graph = { ...context.graph, nodes: resolved };
   const result = await writeFocusDraft(context.root, graph,
-    { version: 1, fingerprint: graph.fingerprint, title, summary: note, nodes: ids },
+    { version: 1, fingerprint: graph.fingerprint, title, summary: note, nodes: ids, ...(target && { target }) },
     { ...view, ...binding, notes: note === undefined ? [] : [note] });
   return { ...result, ...binding };
 }

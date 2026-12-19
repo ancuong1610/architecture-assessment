@@ -482,6 +482,7 @@ test('serve exchanges MCP messages with a real client and advertises available t
   const { result: list } = await server.request('tools/list');
   assert.deepEqual(list.tools.map(tool => tool.name), [
     'get_overview', 'get_component', 'get_element', 'get_dependencies', 'get_changes', 'get_intent', 'get_view_state', 'focus_view', 'highlight',
+    'list_features', 'show_feature', 'show_file', 'get_insights',
     'compare_branches', 'post_branch_summary', 'get_forecast', 'get_level_facts', 'post_explanation', 'get_naming_facts', 'post_box_names', 'readiness'
   ]);
   assert.ok(list.tools.every(tool => tool.description && tool.inputSchema.type === 'object'));
@@ -989,5 +990,74 @@ test('readiness MCP tool returns the repository readiness report', async t => {
   assert.ok(['good', 'partial', 'poor'].includes(report.outcome));
   assert.deepEqual(report.layers.map(l => l.id), ['code', 'docs', 'tests']);
   assert.ok(Array.isArray(report.readingOrder));
+  await server.close();
+});
+
+function samplelibWorkspace(t) {
+  const workspace = fixture(t);
+  const source = path.join(__dirname, 'fixtures', 'samplelib');
+  const copy = (from, to) => {
+    for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
+      const target = path.join(to, entry.name);
+      if (entry.isDirectory()) { fs.mkdirSync(target, { recursive: true }); copy(path.join(from, entry.name), target); }
+      else fs.copyFileSync(path.join(from, entry.name), target);
+    }
+  };
+  copy(source, workspace.root);
+  return workspace;
+}
+
+test('list_features returns ranked features and get_insights returns gap lines', async t => {
+  const { root } = samplelibWorkspace(t);
+  const server = client(t, root);
+  const listed = await server.call('list_features');
+  assert.ok(listed.features.length >= 2);
+  for (const feature of listed.features) {
+    assert.match(feature.key, /^feature:/);
+    assert.equal(typeof feature.title, 'string');
+    assert.ok(Array.isArray(feature.files) && feature.files.length);
+    assert.ok(feature.evidence && typeof feature.evidence === 'object');
+  }
+  const ranks = listed.features.map(feature => feature.rank);
+  assert.deepEqual(ranks, [...ranks].sort((a, b) => b - a));
+  const insights = await server.call('get_insights');
+  assert.ok(Array.isArray(insights.insights) && insights.insights.length);
+  for (const item of insights.insights) {
+    assert.ok(['documented-untested', 'tested-undocumented', 'neither', 'docs-overpromise'].includes(item.kind));
+    assert.ok(item.agentPrompt && item.next && Array.isArray(item.files));
+  }
+  const scoped = await server.call('get_insights', { scope: listed.features[0].files[0] });
+  assert.ok(scoped.insights.length <= insights.insights.length);
+  await server.close();
+});
+
+test('show_feature and show_file publish a view.json target and validate input', async t => {
+  const { root } = samplelibWorkspace(t);
+  const server = client(t, root);
+  const { features } = await server.call('list_features');
+  const key = features[0].key;
+  const shown = await server.call('show_feature', { key, note: 'Start here.' });
+  assert.equal(shown.focus, VIEW);
+  let draft = JSON.parse(fs.readFileSync(path.join(root, VIEW), 'utf8'));
+  assert.deepEqual(draft.target, { kind: 'feature', key });
+  assert.deepEqual(draft.notes, ['Start here.']);
+  assert.equal(draft.action, 'focus');
+  assert.match(draft.fingerprint, /^[a-f0-9]{64}$/);
+  const view = await server.call('get_view_state');
+  assert.deepEqual(view.target, { kind: 'feature', key });
+
+  const file = features[0].files[0];
+  await server.call('show_file', { file });
+  draft = JSON.parse(fs.readFileSync(path.join(root, VIEW), 'utf8'));
+  assert.deepEqual(draft.target, { kind: 'file', file });
+
+  const before = fs.readFileSync(path.join(root, VIEW), 'utf8');
+  const unknownFeature = await server.call('show_feature', { key: 'feature:missing' }, true);
+  assert.match(unknownFeature.error, /feature/i);
+  const unknownFile = await server.call('show_file', { file: 'src/missing.py' }, true);
+  assert.match(unknownFile.error, /file/i);
+  const missing = await server.call('show_file', {}, true);
+  assert.ok(missing.error);
+  assert.equal(fs.readFileSync(path.join(root, VIEW), 'utf8'), before);
   await server.close();
 });

@@ -334,10 +334,24 @@ async function requirements(root, file) {
   return { items, hashes: [...inventory].map(([name, entry]) => [name, entry.hash]) };
 }
 
+// Where an agent points the map: a feature of the Meaning lens or a file of the Structure lens.
+function validateTarget(target) {
+  if (!target || typeof target !== 'object' || Array.isArray(target)) return undefined;
+  if (target.kind === 'feature' && typeof target.key === 'string' && target.key && target.key.length <= 1000) {
+    return { kind: 'feature', key: target.key };
+  }
+  if (target.kind === 'file' && typeof target.file === 'string' && target.file && target.file.length <= 1000) {
+    return { kind: 'file', file: target.file };
+  }
+  return undefined;
+}
+
 function validateFocus(report, graph) {
+  const target = report?.target === undefined ? undefined : validateTarget(report.target);
+  if (report?.target !== undefined && !target) throw new Error('The focus target must be a feature key or a file path.');
   if (report?.version !== 1 || typeof report.title !== 'string' || !report.title.trim() || report.title.length > 160 ||
     (report.summary !== undefined && (typeof report.summary !== 'string' || report.summary.length > 2500)) ||
-    !Array.isArray(report.nodes) || report.nodes.length < 1 || report.nodes.length > 40 ||
+    !Array.isArray(report.nodes) || report.nodes.length < (target ? 0 : 1) || report.nodes.length > 40 ||
     report.nodes.some(id => typeof id !== 'string')) {
     throw new Error('Expected a version 1 focus view with a title and 1–40 node IDs.');
   }
@@ -347,7 +361,7 @@ function validateFocus(report, graph) {
   if (report.revision && report.revision !== graph.revision) throw new Error('Focus view belongs to a different Git revision.');
   if (report.fingerprint && report.fingerprint !== graph.fingerprint) throw new Error('Focus view is older than the current analysis. Ask your agent to refresh it.');
   const notes = Array.isArray(report.notes) ? report.notes.filter(note => typeof note === 'string') : [];
-  return { title: report.title, summary: report.summary, nodes, ...(notes.length ? { notes } : {}) };
+  return { title: report.title, summary: report.summary, nodes, ...(target ? { target } : {}), ...(notes.length ? { notes } : {}) };
 }
 
 async function snapshot(directory, { base, importFile, analysisDocument, loadFocus = true, compareArchitecture = false,
@@ -436,5 +450,5 @@ async function snapshot(directory, { base, importFile, analysisDocument, loadFoc
   return result;
 }
 
-module.exports = { INTENT, VIEW, HISTORY_VIEW, SELECTION, localPath, localStat, localFile, readJson, snapshot,
+module.exports = { validateTarget, INTENT, VIEW, HISTORY_VIEW, SELECTION, localPath, localStat, localFile, readJson, snapshot,
   validateFocus, git, sourceGraph, materializeTree, historicalGraph };
