@@ -6,7 +6,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { annotateTree, boxForFolder, buildFolderTree, listWorkspaceFiles, folderFacts, glanceFacts, treePrompt, validateTreeAnswer, TREE_SCHEMA, explainProjectTree, placeholderSentences, PROJECT_TREE_FILE, extractFileDocstring, extractTopLevelNames } = require('../src/project-tree.cjs');
+const { annotateTree, boxForFolder, buildFolderTree, listWorkspaceFiles, folderFacts, glanceFacts, treePrompt, validateTreeAnswer, TREE_SCHEMA, explainProjectTree, placeholderSentences, PROJECT_TREE_FILE, extractFileDocstring, extractTopLevelNames, markdownOneLiner } = require('../src/project-tree.cjs');
 
 const find = (rows, name) => rows.find(row => row.name === name);
 
@@ -571,4 +571,35 @@ test('explainProjectTree uses docstring without AI and only preloads files up to
   const cachedAgain = await explain(setup, run, { only: ['a/b/c/d', 'a/b/c/d/deep.py'] });
   assert.equal(prompts.length, 2, 'deep file explanation is cached');
   assert.equal(cachedAgain.sentences['a/b/c/d/deep.py'].from, 'ai');
+});
+
+test('markdownOneLiner takes the first heading, stripped and cut at the first sentence', () => {
+  assert.equal(markdownOneLiner('# **Requirements** checklist. More words follow.\n\nBody.'), 'Requirements checklist.');
+  assert.equal(markdownOneLiner('Intro line\n## [Plan](x.md) for `core`\n'), 'Plan for core');
+});
+
+test('markdownOneLiner falls back to the first paragraph line and clips at 100 characters', () => {
+  assert.equal(markdownOneLiner('\n\nSome notes about the build.\nSecond line.'), 'Some notes about the build.');
+  const long = markdownOneLiner('x'.repeat(150));
+  assert.equal([...long].length, 100);
+  assert.ok(long.endsWith('…'));
+  assert.equal(markdownOneLiner('\n\n'), undefined);
+});
+
+test('markdownOneLiner skips leading front matter', () => {
+  assert.equal(markdownOneLiner('---\ntitle: Hidden\ntags: [a]\n---\n# Real title\n'), 'Real title');
+});
+
+test('placeholderSentences describes markdown files and doc-only folders without AI', async () => {
+  const files = { 'plans/plan.md': '# Plan\n\nText.', 'plans/requirements.md': '# Requirements checklist\n', 'src/a.js': '' };
+  const root = await workspace(files);
+  const names = Object.keys(files);
+  const tree = buildFolderTree(names);
+  const facts = await folderFacts(root, tree.rows, { files: names });
+  const result = placeholderSentences(tree.rows, facts);
+  assert.equal(result['plans/plan.md'].text, 'Plan');
+  assert.equal(result['plans/plan.md'].from, 'markdown');
+  assert.equal(result['plans/requirements.md'].text, 'Requirements checklist');
+  assert.equal(result.plans.text, '2 docs: Plan, Requirements checklist');
+  assert.equal(result.plans.from, 'docs');
 });

@@ -518,8 +518,10 @@ function renderProjectGlance(tree) {
   const boxes = [...new Set(rows.map(row => row.boxId).filter(Boolean))]
   const contradicted = boxes.reduce((sum, id) => sum + (unifiedView?.contradicted(id) ?? 0), 0)
   const tech = [...new Set(rows.filter(row => row.app && row.boxId).flatMap(row => unifiedView?.boxInfo(row.boxId)?.tech ?? []))].slice(0, 8)
-  const links = tree.quickLinks || []
   const glance = tree.glance
+  // The overview paragraph already links its source file (README.md:3); one link per file.
+  const introFile = state.snapshot?.overview?.summary && !glance ? state.snapshot.overview.source?.file : undefined
+  const links = (tree.quickLinks || []).filter(file => file !== introFile)
   // Without an AI glance or a README summary, say what the scan found, in one plain sentence (no AI call).
   const scanned = !glance && !state.snapshot?.overview ? scanSentence(tree, rows) : undefined
   if (!glance && !scanned && !contradicted && !tech.length && !links.length) return

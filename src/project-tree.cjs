@@ -312,6 +312,39 @@ async function readText(root, file) {
   return fs.readFile(target, 'utf8');
 }
 
+const ONE_LINER = 100;
+
+// A deterministic one-liner for a Markdown file: first heading, else first paragraph line. No AI.
+function markdownOneLiner(text) {
+  if (typeof text !== 'string') return undefined;
+  let lines = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n');
+  if (lines[0]?.trim() === '---') {
+    const end = lines.findIndex((line, index) => index > 0 && line.trim() === '---');
+    if (end > 0) lines = lines.slice(end + 1);
+  }
+  const strip = value => value
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/<[^>]+>/g, '').replace(/[`*_~]+/g, '').replace(/\s+/g, ' ').trim();
+  let fenced = false;
+  let heading;
+  let paragraph;
+  for (const line of lines) {
+    if (/^\s*(```|~~~)/.test(line)) { fenced = !fenced; continue; }
+    if (fenced) continue;
+    const match = line.match(/^#{1,6}\s+(.*?)\s*#*\s*$/);
+    if (match) { const value = strip(match[1]); if (value) { heading = value; break; } continue; }
+    if (!paragraph) {
+      const value = strip(line.replace(/^\s*(?:[-*+>]|\d+\.)\s+/, ''));
+      if (value && !/^[-=*_|:\s]+$/.test(value)) paragraph = value;
+    }
+  }
+  const chosen = heading ?? paragraph;
+  if (!chosen) return undefined;
+  const sentence = firstSentence(chosen);
+  const chars = [...sentence];
+  return chars.length <= ONE_LINER ? sentence : chars.slice(0, ONE_LINER - 1).join('').replace(/\s+$/, '') + '…';
+}
+
 const inside = (folder, file) => file.startsWith(folder + '/');
 
 function flatten(rows, out = []) {
@@ -387,6 +420,8 @@ async function folderFacts(root, rows, { files = [], edges = [] } = {}) {
     const text = await readText(root, row.path);
     if (text !== undefined) {
       const docstring = extractFileDocstring(text, row.path);
+      const line = isMarkdown(row.name) ? markdownOneLiner(text) : undefined;
+      if (line) facts.push({ id: `markdown:${row.path}`, kind: 'markdown', text: line });
       if (docstring) facts.push({ id: `docstring:${row.path}`, kind: 'docstring', text: docstring });
       const symbols = extractTopLevelNames(text);
       if (symbols.length) facts.push({ id: 'symbols', kind: 'symbols', text: symbols.join(', ') });
@@ -499,14 +534,23 @@ function placeholderSentences(rows, facts) {
   for (const row of flatten(rows)) {
     if (row.kind === 'file') {
       const docstring = facts.get(row.path)?.facts.find(fact => fact.kind === 'docstring');
+      const markdown = facts.get(row.path)?.facts.find(fact => fact.kind === 'markdown');
       if (docstring) result[row.path] = { text: docstring.text, sources: [docstring.id], from: 'docstring' };
+      else if (markdown) result[row.path] = { text: markdown.text, sources: [markdown.id], from: 'markdown' };
       else result[row.path] = { text: '', sources: [], from: 'none' };
       continue;
     }
     const readme = facts.get(row.path)?.facts.find(fact => fact.kind === 'readme');
     if (row.role && row.boxId) result[row.path] = { text: row.role, sources: [`model:${row.boxId}`], from: 'model' };
     else if (readme) result[row.path] = { text: clip(firstSentence(readme.text)), sources: [readme.id], from: 'readme' };
-    else result[row.path] = { text: NO_DESCRIPTION, sources: [], from: 'none' };
+    else {
+      const docs = (row.children ?? []).filter(child => child.kind === 'file' && isMarkdown(child.name));
+      const lines = docs.map(child => facts.get(child.path)?.facts.find(fact => fact.kind === 'markdown')).filter(Boolean);
+      const onlyDocs = docs.length > 0 && docs.length === row.children.length && row.directCount === docs.length && row.files === docs.length;
+      if (onlyDocs && lines.length) {
+        result[row.path] = { text: `${docs.length} docs: ${lines.slice(0, 2).map(fact => fact.text).join(', ')}`, sources: lines.slice(0, 2).map(fact => fact.id), from: 'docs' };
+      } else result[row.path] = { text: NO_DESCRIPTION, sources: [], from: 'none' };
+    }
   }
   return result;
 }
@@ -553,8 +597,8 @@ async function explainProjectTree(root, { rows, facts, glanceFacts: glance = [],
   const todoFiles = [];
   // Shallow rows first: the cap should spend its budget on what the reader sees before opening anything.
   const ordered = flatten(rows).map((row, order) => ({ row, order })).sort((a, b) => a.row.depth - b.row.depth || a.order - b.order).map(({ row }) => row);
-  const folderCandidates = ordered.filter(row => row.kind !== 'file' && sentences[row.path].from !== 'model' && facts.get(row.path)?.facts.length && (!wanted || wanted.has(row.path)));
-  const fileCandidates = ordered.filter(row => row.kind === 'file' && sentences[row.path].from !== 'docstring' && facts.get(row.path)?.facts.length && (!wanted || wanted.has(row.path)));
+  const folderCandidates = ordered.filter(row => row.kind !== 'file' && !['model', 'docs'].includes(sentences[row.path].from) && facts.get(row.path)?.facts.length && (!wanted || wanted.has(row.path)));
+  const fileCandidates = ordered.filter(row => row.kind === 'file' && !['docstring', 'markdown'].includes(sentences[row.path].from) && facts.get(row.path)?.facts.length && (!wanted || wanted.has(row.path)));
   const sentMap = new Map([...folderCandidates, ...fileCandidates].map(row => [row.path, facts.get(row.path).facts]));
   // Cached entries pass the same rules as fresh answers; an invalid one is a miss.
   const reusable = rewrite ? { sentences: new Map() } : validateTreeAnswer({
@@ -628,4 +672,4 @@ async function explainProjectTree(root, { rows, facts, glanceFacts: glance = [],
   return { sentences, ...(kept && { glance: kept }), undescribed };
 }
 
-module.exports = { explainProjectTree, placeholderSentences, PROJECT_TREE_FILE, listWorkspaceFiles, buildFolderTree, boxForFolder, annotateTree, folderFacts, glanceFacts, TREE_SCHEMA, treePrompt, validateTreeAnswer, extractFileDocstring, extractTopLevelNames };
+module.exports = { explainProjectTree, placeholderSentences, PROJECT_TREE_FILE, listWorkspaceFiles, buildFolderTree, boxForFolder, annotateTree, folderFacts, glanceFacts, TREE_SCHEMA, treePrompt, validateTreeAnswer, extractFileDocstring, extractTopLevelNames, markdownOneLiner };

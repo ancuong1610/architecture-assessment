@@ -1376,6 +1376,14 @@ test('the README summary shows until a glance arrives, then the glance replaces 
   assert.match(app.textContent, /A travel shop\./);
 });
 
+test('Project tab shows one source link per file: the overview link wins over the quick link', async () => {
+  const { app, receive } = await treeMount({ overview: { summary: 'README summary text.', source: { file: 'README.md', line: 3 } } });
+  receive(treeMessage());
+  const labels = all(app).filter(node => node.tagName === 'button' && (node.className || '').split(' ').includes('source')).map(node => node.textContent);
+  assert.deepEqual(labels.filter(label => label.startsWith('README.md')), ['README.md:3']);
+  assert.ok(labels.includes('AGENTS.md'));
+});
+
 test('Project tab hides nothing and keeps HTTP workflows', async () => {
   const { app, receive } = await treeMount({ edges: [{ id: 'e', kind: 'http', method: 'GET', route: '/x', source: 'file:api/main.ts', target: 'file:api/main.ts' }] });
   const message = treeMessage();
