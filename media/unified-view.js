@@ -2544,9 +2544,10 @@
     function measureStructuralCard(node, measureFn) {
       const label = node.name;
       const count = `${node.fileCount} ${node.fileCount === 1 ? 'file' : 'files'}`;
+      const quiet = node.analysed === false ? (node.quietLabel ?? 'not analysed') : '';
       const meta = node.kind === 'folder' ?
-        (node.description ? `${node.description} · ${count}` : count) :
-        (node.docstring ? node.docstring : '');
+        [node.description, count, quiet].filter(Boolean).join(' · ') :
+        (node.docstring ? node.docstring : quiet);
       const titleWidth = measureFn(label, 'title');
       const metaWidth = meta ? Math.min(220, measureFn(meta, 'counts')) : 0;
       const toolWidth = node.canExpand ? 34 : node.kind === 'file' ? 52 : 0;
@@ -2557,7 +2558,7 @@
 
     function structuralCard(node, size, measuring = false) {
       const isFolder = node.kind === 'folder';
-      const entry = element('div', `unified-card unified-structural-card ${isFolder ? 'unified-structural-folder' : 'unified-structural-file'}${node.expanded ? ' unified-frame' : ''}`);
+      const entry = element('div', `unified-card unified-structural-card ${isFolder ? 'unified-structural-folder' : 'unified-structural-file'}${node.expanded ? ' unified-frame' : ''}${node.analysed === false ? ' is-quiet' : ''}`);
       entry.dataset.node = node.id;
       entry.dataset.kind = node.kind;
       if (!measuring) {
@@ -2604,7 +2605,7 @@
         heading.append(fan);
       }
       entry.append(text);
-      if (!isFolder && !measuring) {
+      if (!isFolder && !measuring && node.analysed !== false) {
         const open = button('Inside', event => { event?.stopPropagation?.(); openAnatomy(node.path); },
           'unified-inside');
         open.title = `Show what is inside ${node.name}`;

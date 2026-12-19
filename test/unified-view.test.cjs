@@ -4525,3 +4525,11 @@ test('Story mode keeps cross-file calls, skips exception constructors and folds 
   await web.settled();
   assert.equal(arrows(), storyCount);
 });
+
+test('Structure: cards with no analysed code are quiet, say why, and have no Inside button', () => {
+  const css = require('node:fs').readFileSync(require.resolve('../media/unified.css'), 'utf8');
+  assert.match(css, /\.unified-structural-card\.is-quiet \{[^}]*opacity/);
+  const src = require('node:fs').readFileSync(require.resolve('../media/unified-view.js'), 'utf8');
+  assert.match(src, /node\.analysed === false \? ' is-quiet' : ''/);
+  assert.match(src, /!measuring && node\.analysed !== false\) \{\n\s*const open = button\('Inside'/);
+});
