@@ -1296,7 +1296,17 @@
     const tourButton = icon('?', 'Take a tour', startTour);
     compareGroup.append(compare, swap, stop);
     viewGroup.append(perspectiveGroup, traceToggle, modeLabel, healthToggle);
-    zoomGroup.append(zoomButtons, tourButton);
+    // The running-system action lives here instead of a banner above the map.
+    const moreMenu = element('details', 'unified-more-menu');
+    moreMenu.hidden = true;
+    const moreSummary = element('summary', 'unified-icon', '⋯');
+    moreSummary.title = 'More';
+    moreSummary.setAttribute('aria-label', 'More');
+    const runtimeAction = button('Add the running system (apps, services, databases)', () => { moreMenu.open = false; runtimeBuildAction?.(); },
+      'unified-more-item');
+    moreMenu.append(moreSummary);
+    let runtimeBuildAction;
+    zoomGroup.append(zoomButtons, tourButton, moreMenu);
     controls.append(compareGroup, viewGroup, zoomGroup);
     toolbar.append(crumbs, structureSourceLabel, controls);
     const workspace = element('div', 'unified-workspace');
@@ -4035,8 +4045,13 @@
         runtimeBuild = !imported && !model.comparison && !model.nodes.some(node => node.source === 'runtime') ? {
           build: () => send('build-system'), building, modelBuilt: !!focusBinding?.modelFingerprint
         } : undefined;
-        runtimeLegend.hidden = !runtimeBuild;
-        runtimeLegend.replaceChildren(...(runtimeBuild ? [runtimeBuildNotice(runtimeBuild)] : []));
+        runtimeLegend.hidden = true;
+        runtimeLegend.replaceChildren();
+        runtimeBuildAction = runtimeBuild?.build;
+        moreMenu.hidden = !runtimeBuild;
+        moreMenu.replaceChildren(moreSummary, ...(runtimeBuild ? [runtimeAction] : []));
+        runtimeAction.disabled = !!runtimeBuild?.building;
+        runtimeAction.textContent = runtimeBuild?.building ? 'Adding the running system…' : 'Add the running system (apps, services, databases)';
         if (compareNotice.parentElement !== root) root.insertBefore(compareNotice, workspace);
         const reattached = root.parentElement !== container;
         if (reattached) container.append(root);

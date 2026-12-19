@@ -241,6 +241,7 @@ test('the local map offers a runtime build in the overview and canvas legend', (
   const buildButtons = () => container.find('button').filter(button => button.textContent === 'Add the running system (apps, services, databases)');
   assert.equal(buildButtons().length, 2);
   assert.match(container.find('aside')[0].text, /The running-system layer is unavailable for this workspace/);
+  assert.equal(container.find('div').filter(el => /unified-runtime-notice/.test(el.className ?? '') && !container.find('aside')[0].find('div').includes(el)).length, 0, 'no banner above the map');
   for (const button of buildButtons()) button.callbacks.get('click')();
   assert.deepEqual(messages, ['build-system', 'build-system']);
   view.render(container, { building: true });
@@ -1292,8 +1293,9 @@ test('a corrupt stored model is shown as an unavailable running-system layer', a
   const panel = await host.open(web);
   await panel.receive(web.messages[0]);
   await web.settled();
-  assert.match(web.container.querySelector('.unified-runtime-notice').text, /running-system layer is unavailable/);
-  assert.ok(byText(web.container, 'Add the running system (apps, services, databases)'));
+  assert.equal(web.container.querySelector('.unified-runtime-notice'), undefined, 'no banner above the map');
+  assert.equal(web.container.querySelector('.unified-more-menu').hidden, false);
+  assert.ok(byText(web.container, 'Add the running system (apps, services, databases)'), 'the action moved into the More menu');
   assert.equal(fs.readFileSync(modelFile, 'utf8'), 'corrupt model');
 });
 
