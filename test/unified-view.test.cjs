@@ -4325,3 +4325,39 @@ test('Meaning lens draws layer bands behind the map when the payload has layers'
   assert.ok(bands.length >= 1, 'at least one band is drawn');
   assert.ok(bands.every(band => /^(Frontend|Backend)$/.test(band.querySelector('.unified-layer-label').textContent)));
 });
+
+
+test('feature sequence: stepping lights one arrow with a travelling dot, keeps done steps and fades the rest', async t => {
+  const { web, message } = await samplelibPayload(t);
+  const feature = message.features.find(item => item.stepCount >= 3) ?? message.features[0];
+  web.window.dispatch('message', { data: { type: 'agent-focus', target: { kind: 'feature', key: feature.id } } });
+  await web.settled();
+  const area = web.container.querySelector('.unified-flow');
+  const edges = () => area.querySelectorAll('.unified-flow-edge');
+  assert.ok(edges().length >= 3);
+  assert.equal(area.querySelectorAll('.unified-step-dot').length, 0, 'no dot before stepping');
+  assert.ok(edges().every(edge => !/is-step-/.test(edge.className)));
+  const next = area.querySelector('.unified-step-next');
+  next.dispatch('click');
+  assert.match(edges()[0].className, /is-step-current/);
+  assert.match(edges()[1].className, /is-step-pending/);
+  const dot = area.querySelector('.unified-step-dot');
+  assert.ok(dot, 'the dot rides the active arrow');
+  assert.match(dot.style.offsetPath, /^path\('M /);
+  area.querySelector('.unified-step-next').dispatch('click');
+  assert.match(edges()[0].className, /is-step-done/);
+  assert.match(edges()[1].className, /is-step-current/);
+  assert.match(edges()[2].className, /is-step-pending/);
+  assert.equal(area.querySelectorAll('.unified-step-dot').length, 1);
+  assert.doesNotMatch(area.querySelector('.unified-sequence-header').textContent, /\d+ of \d+|%/, 'no counters or progress bar');
+  for (let index = 2; index < edges().length + 1; index++) area.querySelector('.unified-step-next').dispatch('click');
+  assert.ok(edges().every(edge => !/is-step-/.test(edge.className)), 'stepping past the end clears the cue');
+});
+
+test('the progress dot is the only 600 ms motion; pending steps are 35% and reduced motion stills it', () => {
+  const css = unifiedCss();
+  assert.match(css, /\.unified-step-dot \{[^}]*animation: unified-step-dot 600ms ease-in-out/);
+  assert.match(css, /\.is-step-pending \{[^}]*opacity: 0\.35/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{[^}]*\.unified-step-dot \{[^}]*animation: none/);
+  assert.equal([...css.matchAll(/600ms/g)].length, 1, 'only the dot uses 600 ms');
+});

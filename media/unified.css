@@ -1506,3 +1506,23 @@ button.unified-anatomy-chip-file:hover { border-color: var(--unified-accent); }
   text-transform: uppercase;
   color: var(--quiet);
 }
+
+/* Feature sequence progress: done steps keep the accent, steps not reached fade, and one small dot rides the active arrow.
+   The dot is the only 600 ms motion; there is no counter and no bar. */
+.unified-flow-edge.is-step-done, .unified-flow-edge.is-step-current { stroke: var(--unified-accent); }
+.is-step-pending { opacity: 0.35; }
+.unified-step-dot {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 8px;
+  height: 8px;
+  margin: -4px 0 0 -4px;
+  border-radius: 50%;
+  background: var(--unified-accent);
+  offset-rotate: 0deg;
+  animation: unified-step-dot 600ms ease-in-out forwards;
+  pointer-events: none;
+}
+@keyframes unified-step-dot { from { offset-distance: 0%; } to { offset-distance: 100%; } }
+@media (prefers-reduced-motion: reduce) { .unified-step-dot { animation: none; offset-distance: 100%; } }

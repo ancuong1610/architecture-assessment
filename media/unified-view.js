@@ -961,7 +961,7 @@
     let traceAt, tracePick, traceHighlightSymbol, tracePickerOpen = false;
     let pendingShowFeature = null;
     // Inside a file: the open file, the hovered and selected rows, the host's per-file bases and imports, the agent's caption.
-    let leadText = '', layers = null, anatomyAt, anatomyHover, anatomyPick, anatomyExtras = {}, anatomyInput, anatomyInputFrom, agentNote, pendingAgentTarget;
+    let sequenceStep = -1, sequenceTimer, leadText = '', layers = null, anatomyAt, anatomyHover, anatomyPick, anatomyExtras = {}, anatomyInput, anatomyInputFrom, agentNote, pendingAgentTarget;
     // The scoped model with each box level cut to 12 boxes (the rest listed as "N more"); rebuilt when scope or selection changes.
     let drawnModel, drawnFrom, drawnKeep;
     let model, structureSource, scoped, status, compareStatus, activeEdge, hoveredEdge, hoveredNode, scope, elk, cy;
@@ -2207,6 +2207,7 @@
       paintGlanceBadge(glanceBadge, { levelHealth, delta: undefined, readiness });
 
       const pick = id => { tracePick = id; drawTrace(true); };
+      let stepDot;
       const stage = element('div', 'unified-flow-stage');
       stage.style.width = layout.width + 'px';
       stage.style.height = layout.height + 'px';
@@ -2245,6 +2246,18 @@
         line.setAttribute('marker-end', `url(#${edge.back ? 'unified-flow-arrow-back' : 'unified-flow-arrow'})`);
         const label = document.createElementNS(svgNs, 'text');
         label.classList.add('unified-flow-label');
+        if (sequenceStep >= 0) {
+          const index = layout.edges.indexOf(edge);
+          const stepClass = index < sequenceStep ? 'is-step-done' : index === sequenceStep ? 'is-step-current' : 'is-step-pending';
+          line.classList.add(stepClass);
+          label.classList.add(stepClass);
+          if (index === sequenceStep) {
+            const dot = element('span', 'unified-step-dot');
+            dot.style.offsetPath = `path('${edge.path}')`;
+            dot.setAttribute('aria-hidden', 'true');
+            stepDot = dot;
+          }
+        }
         label.setAttribute('x', edge.labelAt.x);
         label.setAttribute('y', edge.labelAt.y);
         label.setAttribute('text-anchor', edge.anchor ?? 'middle');
@@ -2259,6 +2272,7 @@
         svg.append(line, label);
       }
       stage.append(svg);
+      if (stepDot) stage.append(stepDot);
       for (const node of level.nodes) {
         const at = layout.positions.get(node.id);
         const item = element('div', `unified-flow-node${node.id === tracePick ? ' is-picked' : ''}`);
@@ -2284,8 +2298,28 @@
       entryLink.title = `${traceAt.file}:${traceAt.line || 1} (click to open the code)`;
       seqMain.append(entryLink);
       const seqRight = element('div', 'unified-sequence-actions');
+      const total = layout.edges.length;
+      const advance = () => {
+        sequenceStep = sequenceStep + 1 >= total ? -1 : sequenceStep + 1;
+        drawTrace(false);
+      };
+      const play = () => {
+        clearTimeout(sequenceTimer);
+        sequenceTimer = undefined;
+        if (sequenceStep >= 0) { sequenceStep = -1; drawTrace(false); return; }
+        const tick = () => {
+          sequenceStep++;
+          drawTrace(false);
+          sequenceTimer = sequenceStep < total - 1 ? setTimeout(tick, 1000) : undefined;
+        };
+        tick();
+      };
       seqRight.append(
         element('span', 'unified-sequence-stats', `Steps ${level.edges.length} · Files ${level.nodes.length}`),
+        ...(total ? [
+          button(sequenceStep >= 0 ? 'Next step' : 'Step through', () => { clearTimeout(sequenceTimer); sequenceTimer = undefined; advance(); }, 'button unified-step-next'),
+          button(sequenceStep >= 0 ? 'Reset' : 'Play', play, 'button unified-step-play')
+        ] : []),
         button('Back to map', () => closeTrace(), 'button unified-back-to-map')
       );
       seqHeader.append(seqMain, seqRight);
