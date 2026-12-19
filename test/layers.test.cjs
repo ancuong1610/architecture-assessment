@@ -57,3 +57,25 @@ test('layers module exposes a browser global', () => {
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'src', 'layers.cjs'), 'utf8'), context);
   assert.equal(typeof context.Layers.detectLayers, 'function');
 });
+
+test('detectLayers reads the engine imports object ({internal, external, external_stdlib})', () => {
+  const { detectLayers } = require('../src/layers.cjs');
+  const files = {};
+  for (let i = 0; i < 4; i += 1) files[`web/c${i}.tsx`] = { imports: { internal: [], external: ['react'], external_stdlib: [] } };
+  for (let i = 0; i < 4; i += 1) files[`api/s${i}.py`] = { imports: { internal: [], external: ['fastapi'], external_stdlib: ['json'] } };
+  const result = detectLayers({ analysis: { files }, sources: new Map() });
+  assert.ok(result, 'bands found');
+  assert.deepEqual(result.bands.map(band => band.id).sort(), ['backend', 'frontend']);
+});
+
+test('detectLayers lets unclassified files join the clear majority layer of their top folder', () => {
+  const { detectLayers } = require('../src/layers.cjs');
+  const files = {};
+  for (let i = 0; i < 6; i += 1) files[`frontend/c${i}.tsx`] = { imports: { internal: [], external: ['react'], external_stdlib: [] } };
+  files['backend/main.py'] = { imports: { internal: [], external: ['fastapi'], external_stdlib: [] } };
+  for (let i = 0; i < 6; i += 1) files[`backend/m${i}.py`] = { imports: { internal: [], external: ['pydantic'], external_stdlib: [] } };
+  const result = detectLayers({ analysis: { files }, sources: new Map() });
+  assert.ok(result, 'bands found');
+  assert.equal(result.byFile['backend/m3.py'], 'backend');
+  assert.equal(result.byFile['frontend/c1.tsx'], 'frontend');
+});

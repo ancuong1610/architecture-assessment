@@ -120,3 +120,10 @@ test('buildInsights skips language literals, existing files and duplicate over-p
   const titles = buildInsights({ docs, analysis: { files: {} }, fileExists: file => file === 'example/demo.py' }).map(i => i.title);
   assert.deepEqual(titles, ['Docs over-promise: old_api']);
 });
+
+test('buildInsights ignores plain words, config file names and names the docs say do not exist', () => {
+  const { buildInsights } = require('../src/insights.cjs');
+  const docs = [{ file: 'docs/a.md', text: 'Status is `Done` or `Epic`. Install `requirements.txt` and `settings.toml`. There is deliberately no generic `graph_queries` package. Call `OrderService` and `load_orders`.' }];
+  const titles = buildInsights({ docs, analysis: { files: {} } }).map(i => i.title.replace('Docs over-promise: ', '')).sort();
+  assert.deepEqual(titles, ['OrderService', 'load_orders']);
+});

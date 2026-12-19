@@ -71,13 +71,35 @@
     const assigned = new Map();
     for (const [file, entry] of files) {
       const source = String(sourceFor(sources, file) ?? '');
-      const declared = Array.isArray(entry?.imports) ? entry.imports.map(importText).filter(Boolean) : undefined;
+      const raw = entry?.imports;
+      const declared = Array.isArray(raw) ? raw.map(importText).filter(Boolean) :
+        raw && typeof raw === 'object' && (Array.isArray(raw.external) || Array.isArray(raw.external_stdlib)) ?
+          [...(raw.external ?? []), ...(raw.external_stdlib ?? [])].map(importText).filter(Boolean) : undefined;
       const imports = declared ?? sourceImports(source);
       const layer = classify(file, imports, source);
       if (layer) {
         if (!assigned.has(layer)) assigned.set(layer, []);
         assigned.get(layer).push(file);
       }
+    }
+
+    // Files with no framework import join their top folder's layer when one layer holds at least 60% of that folder's classified files.
+    const topOf = file => file.includes('/') ? file.split('/')[0] : '';
+    const layerOf = new Map([...assigned].flatMap(([layer, list]) => list.map(file => [file, layer])));
+    const tally = new Map();
+    for (const [file, layer] of layerOf) {
+      const counts = tally.get(topOf(file)) ?? new Map();
+      counts.set(layer, (counts.get(layer) ?? 0) + 1);
+      tally.set(topOf(file), counts);
+    }
+    for (const file of files.keys()) {
+      if (layerOf.has(file) || !topOf(file)) continue;
+      const counts = tally.get(topOf(file));
+      if (!counts) continue;
+      const total = [...counts.values()].reduce((sum, n) => sum + n, 0);
+      const [layer, n] = [...counts].sort((a, b) => b[1] - a[1])[0];
+      if (n / total < 0.6 || layer === 'infra') continue;
+      assigned.get(layer).push(file);
     }
 
     const bands = ORDER.filter(id => (assigned.get(id)?.length ?? 0) / files.size >= 0.15).map(id => ({
