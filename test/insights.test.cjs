@@ -127,3 +127,9 @@ test('buildInsights ignores plain words, config file names and names the docs sa
   const titles = buildInsights({ docs, analysis: { files: {} } }).map(i => i.title.replace('Docs over-promise: ', '')).sort();
   assert.deepEqual(titles, ['OrderService', 'load_orders']);
 });
+
+test('buildInsights treats a negation on the previous line as covering the name', () => {
+  const { buildInsights } = require('../src/insights.cjs');
+  const docs = [{ file: 'docs/a.md', text: 'There is deliberately not\na generic `graph_queries` package.' }];
+  assert.deepEqual(buildInsights({ docs, analysis: { files: {} } }).map(i => i.title), []);
+});

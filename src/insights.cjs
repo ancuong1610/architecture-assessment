@@ -80,7 +80,7 @@
     for (const match of text.matchAll(/`([^`\n]+)`/g)) {
       const value = match[1].trim();
       // "There is no `x`" or "do not add `x`" says the name should not exist.
-      if (/\b(?:no|not|never|without|avoid|instead of)\b[^.`\n]{0,40}$/i.test(text.slice(Math.max(0, match.index - 60), match.index))) continue;
+      if (/\b(?:no|not|never|without|avoid|instead of)\b[^.`]{0,40}$/i.test(text.slice(Math.max(0, match.index - 60), match.index))) continue;
       if (/\.(?:txt|md|json|ya?ml|toml|cfg|ini|lock|csv|env|xml|html?)$/i.test(value)) continue;
       if (/^(?:[A-Za-z_$][\w$]*\.)+[A-Za-z_$][\w$]*(?:\(\))?$/.test(value) ||
           /^[A-Za-z_$][\w$]*\(\)$/.test(value) || /^[A-Z][a-z0-9]+[A-Z][A-Za-z0-9_$]*$/.test(value) ||
