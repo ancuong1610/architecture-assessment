@@ -4227,9 +4227,11 @@ async function samplelibPayload(t, tweak) {
   return { web, message };
 }
 
-test('Inside a file: class boxes, method rows with lines, uses and call lanes, hidden inner calls, Back', async t => {
+test('Inside a file: reads like a page with summary, public API, works-with links and Back', async t => {
   const { web } = await samplelibPayload(t, message => {
     message.anatomy = { ...message.anatomy, 'src/demohub.py': { imports: { internal: ['src/transport.py'], external: ['bleak'], external_stdlib: ['asyncio'] } } };
+    const fileNode = message.structural.nodes.find(node => node.kind === 'file' && node.path === 'src/demohub.py');
+    if (fileNode) fileNode.description = 'Connects to demo hubs.';
   });
   web.window.dispatch('message', { data: { type: 'agent-focus', target: { kind: 'file', file: 'src/demohub.py' } } });
   await web.settled();
@@ -4237,34 +4239,107 @@ test('Inside a file: class boxes, method rows with lines, uses and call lanes, h
   assert.equal(area.hidden, false);
   const anatomy = area.querySelector('.unified-anatomy');
   assert.ok(anatomy);
-  const box = anatomy.querySelectorAll('.unified-anatomy-class').find(el => /DemoHub/.test(el.querySelector('.unified-anatomy-class-name').textContent));
-  assert.ok(box, 'a UML box for DemoHub');
+  const summary = anatomy.querySelector('.unified-anatomy-summary');
+  assert.ok(summary, 'the summary section is shown');
+  assert.equal(summary.querySelector('.unified-anatomy-purpose').textContent, 'Connects to demo hubs.');
+  assert.match(summary.querySelector('.unified-anatomy-facts').textContent, /1 main class/);
+  assert.match(summary.querySelector('.unified-anatomy-facts').textContent, /9 public methods/);
+  const api = anatomy.querySelector('.unified-anatomy-api');
+  assert.ok(api);
+  assert.match(api.querySelector('.unified-anatomy-lane-title').textContent, /What you can call/);
+  const box = api.querySelectorAll('.unified-anatomy-class').find(el => /DemoHub/.test(el.querySelector('.unified-anatomy-class-name').textContent));
+  assert.ok(box, 'a class box for DemoHub');
   const row = box.querySelectorAll('.unified-anatomy-row').find(el => el.dataset.symbol === 'sampleId0015');
-  assert.match(row.textContent, /connect/);
-  assert.match(row.querySelector('.unified-anatomy-line').textContent, /605/);
-  assert.ok(anatomy.querySelectorAll('.unified-anatomy-class').some(el => /Functions/.test(el.querySelector('.unified-anatomy-class-name').textContent)));
-  const uses = anatomy.querySelector('.unified-anatomy-uses');
-  assert.match(uses.textContent, /Uses/);
-  assert.ok(uses.querySelectorAll('.unified-anatomy-chip').some(el => el.textContent === 'bleak'));
-  assert.ok(uses.querySelectorAll('.unified-anatomy-chip-stdlib').some(el => el.textContent === 'asyncio'));
-  const calls = anatomy.querySelector('.unified-anatomy-calls');
-  assert.match(calls.textContent, /Called from/);
-  assert.match(calls.textContent, /Calls into/);
-  assert.match(calls.querySelectorAll('.unified-anatomy-file').find(el => /src\/light\.py/.test(el.textContent)).textContent, /1/);
-  assert.match(web.container.querySelector('.unified-caption').textContent, /hover a row/i);
-  assert.equal(anatomy.querySelectorAll('.unified-anatomy-arrow').length, 0, 'inner calls start hidden');
-  row.dispatch('mouseenter');
-  assert.ok(anatomy.querySelectorAll('.unified-anatomy-arrow').length > 0, 'a hovered row shows its calls');
-  row.dispatch('mouseleave');
-  assert.equal(anatomy.querySelectorAll('.unified-anatomy-arrow').length, 0);
-  row.dispatch('click');
-  assert.equal(web.messages.filter(m => m.type === 'unified-open-code').at(-1).line, 605);
-  assert.ok(anatomy.querySelectorAll('.unified-anatomy-arrow').length > 0, 'a selected row keeps its calls');
-  const back = area.querySelectorAll('.unified-back-to-map').at(0);
+  assert.ok(row);
+  assert.equal(row.querySelector('.unified-anatomy-name').textContent, 'connect()');
+  assert.equal(row.title, 'line 605');
+  assert.equal(anatomy.querySelectorAll('.unified-anatomy-line').length, 0);
+  assert.equal(anatomy.querySelectorAll('.unified-anatomy-arrows').length, 0);
+  const links = anatomy.querySelector('.unified-anatomy-links');
+  assert.ok(links);
+  assert.match(links.querySelector('.unified-anatomy-lane-title').textContent, /Works with/);
+  const lines = links.querySelectorAll('.unified-anatomy-link-line');
+  const depends = lines[0];
+  assert.match(depends.querySelector('.unified-anatomy-link-label').textContent, /Depends on/);
+  assert.ok(depends.querySelectorAll('.unified-anatomy-chip').some(el => el.textContent === 'bleak'));
+  assert.ok(depends.querySelectorAll('.unified-anatomy-chip-file').some(el => /transport\.py/.test(el.textContent)));
+  const more = depends.querySelector('.unified-anatomy-more');
+  assert.match(more.textContent, /^\+ 1 standard libraries$/);
+  assert.equal(more.getAttribute('aria-expanded'), 'false');
+  const stdlib = depends.querySelectorAll('.unified-anatomy-chip-stdlib');
+  assert.equal(stdlib.length, 1);
+  assert.equal(stdlib[0].hidden, true, 'standard libraries start folded');
+  more.dispatch('click');
+  assert.equal(stdlib[0].hidden, false, 'clicking reveals standard libraries');
+  assert.equal(stdlib[0].textContent, 'asyncio');
+  assert.equal(more.getAttribute('aria-expanded'), 'true');
+  const usedBy = lines[1];
+  assert.match(usedBy.querySelector('.unified-anatomy-link-label').textContent, /Used by/);
+  const light = usedBy.querySelectorAll('.unified-anatomy-chip-file').find(el => /light\.py/.test(el.textContent));
+  assert.ok(light, 'light.py calls this file');
+  assert.match(light.textContent, /1/);
+  assert.equal(web.container.querySelector('.unified-caption').textContent, 'What this file offers, what it works with, and its internals. Click a row for details.');
+  const back = area.querySelectorAll('.unified-back-to-map').at(-1);
   back.dispatch('click');
   await web.settled();
   assert.equal(web.container.querySelector('.unified-flow').hidden, true);
   assert.ok(web.container.querySelector('.unified-overlay').querySelectorAll('.unified-card').length > 0, 'back on the Structure level');
+});
+
+test('Inside a file: private methods stay out of What you can call and live inside Internal helpers', async t => {
+  const { web } = await samplelibPayload(t);
+  web.window.dispatch('message', { data: { type: 'agent-focus', target: { kind: 'file', file: 'src/demohub.py' } } });
+  await web.settled();
+  const anatomy = web.container.querySelector('.unified-anatomy');
+  const api = anatomy.querySelector('.unified-anatomy-api');
+  const apiRows = api.querySelectorAll('.unified-anatomy-row');
+  assert.ok(apiRows.some(el => el.dataset.symbol === 'sampleId0015'));
+  assert.ok(apiRows.some(el => el.dataset.symbol === 'sampleId0019'), '__init__ stays in the public API');
+  assert.ok(!apiRows.some(el => el.dataset.symbol === 'sampleId0012'), 'private method not in the API');
+  const internals = anatomy.querySelector('.unified-anatomy-internals');
+  assert.ok(internals);
+  assert.match(internals.querySelector('.unified-anatomy-small-title').textContent, /^Internal helpers \(\d+\)$/);
+  assert.ok(internals.querySelectorAll('.unified-anatomy-row').some(el => el.dataset.symbol === 'sampleId0012'), 'private method listed under internals');
+  assert.equal(internals.open, undefined, 'internals start collapsed');
+});
+
+test('Inside a file: clicking a row opens details in place, and Open code opens at its line', async t => {
+  const { web } = await samplelibPayload(t);
+  web.window.dispatch('message', { data: { type: 'agent-focus', target: { kind: 'file', file: 'src/demohub.py' } } });
+  await web.settled();
+  const anatomy = () => web.container.querySelector('.unified-anatomy');
+  const box = anatomy().querySelectorAll('.unified-anatomy-class').find(el => /DemoHub/.test(el.querySelector('.unified-anatomy-class-name').textContent));
+  const row = box.querySelectorAll('.unified-anatomy-row').find(el => el.dataset.symbol === 'sampleId0015');
+  row.dispatch('click');
+  await web.settled();
+  assert.equal(web.messages.filter(m => m.type === 'unified-open-code').length, 0, 'clicking a row does not open code');
+  const active = anatomy().querySelectorAll('.unified-anatomy-class').find(el => /DemoHub/.test(el.querySelector('.unified-anatomy-class-name').textContent))
+    .querySelectorAll('.unified-anatomy-row').find(el => el.dataset.symbol === 'sampleId0015');
+  assert.ok(active.classList.contains('is-active'));
+  const detail = active.nextSibling;
+  assert.ok(detail && detail.classList.contains('unified-anatomy-detail'), 'the detail panel follows the picked row');
+  assert.ok(detail.querySelectorAll('.unified-anatomy-jump').length > 0, 'calls and callers are shown as chips');
+  const open = detail.find('button').find(control => control.textContent === 'Open code');
+  assert.ok(open);
+  open.dispatch('click');
+  const opened = web.messages.filter(m => m.type === 'unified-open-code').at(-1);
+  assert.equal(opened.file, 'src/demohub.py');
+  assert.equal(opened.line, 605);
+});
+
+test('Inside a file: docs summaries arrive from the host and open rows show them', async t => {
+  const { web } = await samplelibPayload(t);
+  web.window.dispatch('message', { data: { type: 'agent-focus', target: { kind: 'file', file: 'src/demohub.py' } } });
+  await web.settled();
+  const requests = () => web.messages.filter(m => m.type === 'unified-anatomy-docs' && m.file === 'src/demohub.py');
+  assert.equal(requests().length, 1, 'opening the view asks the host once for docs');
+  web.window.dispatch('message', { data: { type: 'unified-anatomy-docs', file: 'src/demohub.py', docs: { 'DemoHub.connect': 'Connect to the hub.' } } });
+  await web.settled();
+  const anatomy = web.container.querySelector('.unified-anatomy');
+  const box = anatomy.querySelectorAll('.unified-anatomy-class').find(el => /DemoHub/.test(el.querySelector('.unified-anatomy-class-name').textContent));
+  const row = box.querySelectorAll('.unified-anatomy-row').find(el => el.dataset.symbol === 'sampleId0015');
+  assert.equal(row.querySelector('.unified-anatomy-doc').textContent, 'Connect to the hub.');
+  assert.equal(requests().length, 1, 'a delivered reply does not ask again');
 });
 
 test('Inside a file without recorded symbols says so and still goes back', async t => {
@@ -4272,7 +4347,8 @@ test('Inside a file without recorded symbols says so and still goes back', async
   web.window.dispatch('message', { data: { type: 'agent-focus', target: { kind: 'file', file: 'README.md' } } });
   await web.settled();
   const area = web.container.querySelector('.unified-flow');
-  assert.match(area.textContent, /No classes or functions were recorded/);
+  assert.match(area.textContent, /Everything in this file is internal\./);
+  assert.match(area.querySelector('.unified-anatomy-purpose').textContent, /No description yet/);
 });
 
 test('agent-focus with a feature target switches to Meaning, opens its sequence and shows the note; a file target opens Inside', async t => {
@@ -4469,25 +4545,30 @@ test('Inside a file: public classes first, then functions, then private ones; er
   const { web } = await samplelibPayload(t);
   web.window.dispatch('message', { data: { type: 'agent-focus', target: { kind: 'file', file: 'src/demohub.py' } } });
   await web.settled();
-  const centre = web.container.querySelector('.unified-anatomy-centre');
-  const names = centre.querySelectorAll('.unified-anatomy-class-name').map(el => el.textContent);
-  assert.ok(names.indexOf('DemoHub') < names.indexOf('Functions') || !names.includes('Functions'), names.join());
-  const box = centre.querySelectorAll('.unified-anatomy-class').find(el => el.querySelector('.unified-anatomy-class-name').textContent === 'DemoHub');
+  const anatomy = web.container.querySelector('.unified-anatomy');
+  const api = anatomy.querySelector('.unified-anatomy-api');
+  const names = api.querySelectorAll('.unified-anatomy-class-name').map(el => el.textContent);
+  assert.ok(names.includes('DemoHub'));
+  assert.ok(!names.some(name => /^_/.test(name)), 'private classes are not in the public API');
+  const box = api.querySelectorAll('.unified-anatomy-class').find(el => el.querySelector('.unified-anatomy-class-name').textContent === 'DemoHub');
   const rows = box.querySelectorAll('.unified-anatomy-row');
   const hiddenRows = rows.filter(el => el.hidden).length;
   assert.equal(rows.length - hiddenRows, Math.min(rows.length, 12));
-  if (rows.length > 12) {
-    const more = box.querySelector('.unified-anatomy-show-all');
-    assert.match(more.textContent, new RegExp(`Show all ${rows.length}`));
-    more.dispatch('click');
-    assert.equal(rows.filter(el => el.hidden).length, 0);
-  }
+  const internals = anatomy.querySelector('.unified-anatomy-internals');
+  assert.ok(internals.querySelectorAll('.unified-anatomy-row').some(el => el.textContent.includes('_write_output')));
+  const more = internals.querySelectorAll('.unified-anatomy-show-all').find(toggle => toggle.textContent === 'Show all 15');
+  assert.ok(more, 'long internal groups keep the Show all N toggle');
+  const groupRows = more.parentElement.querySelectorAll('.unified-anatomy-row');
+  assert.equal(groupRows.filter(el => !el.hidden).length, 12);
+  more.dispatch('click');
+  assert.equal(groupRows.filter(el => !el.hidden).length, 15);
   web.window.dispatch('message', { data: { type: 'agent-focus', target: { kind: 'file', file: 'src/errors.py' } } });
   await web.settled();
-  const group = web.container.querySelector('.unified-anatomy-small');
-  assert.ok(group, 'errors fold into a group');
-  assert.match(group.querySelector('.unified-anatomy-small-title').textContent, /^Errors and small types \(\d+\)$/);
-  assert.notEqual(group.open, true, 'collapsed by default');
+  const errors = web.container.querySelector('.unified-anatomy-internals');
+  assert.ok(errors, 'errors fold into the internals group');
+  assert.match(errors.querySelector('.unified-anatomy-small-title').textContent, /^Internal helpers \(\d+\)$/);
+  assert.match(errors.textContent, /DemoHubError/);
+  assert.notEqual(errors.open, true, 'collapsed by default');
 });
 
 test('Story mode keeps cross-file calls, skips exception constructors and folds self-calls; All calls restores the full list', async t => {
@@ -4540,10 +4621,11 @@ test('Inside a file: long method lists use an array of rows, because a real Node
   assert.match(src, /const rowEls = Array\.from\(body\.querySelectorAll\('\.unified-anatomy-row'\)\)/);
 });
 
-test('Inside a file: arrow repaint keeps <defs> using real DOM collections (HTMLCollection has no filter, tag is tagName)', () => {
+test('Inside a file: old lane arrows, line numbers and hover arrows are gone', () => {
   const src = require('node:fs').readFileSync(require.resolve('../media/unified-view.js'), 'utf8');
-  assert.doesNotMatch(src, /svg\.children\.filter\(/);
-  assert.match(src, /Array\.from\(svg\.children\)\.filter\(child => \(child\.tag \?\? String\(child\.tagName\)\.toLowerCase\(\)\) === 'defs'\)/);
+  assert.doesNotMatch(src, /paintArrows|unified-anatomy-arrows|unified-anatomy-line|anatomyHover/);
+  const css = require('node:fs').readFileSync(require.resolve('../media/unified.css'), 'utf8');
+  assert.doesNotMatch(css, /\.unified-anatomy-arrows|\.unified-anatomy-line|\.unified-anatomy-centre/);
 });
 
 test('Inside a file: hidden method rows really hide even though rows use display:flex', () => {

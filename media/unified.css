@@ -1379,46 +1379,42 @@ button.unified-doc-contradicted:hover { text-decoration: underline; }
   margin-inline-start: auto;
 }
 
-/* Inside a file: UML boxes in the middle, what the file uses on the left, who calls it on the right. Flat, one accent. */
+/* Inside a file: one calm document column — summary, public API, works-with links, internal helpers. */
 .unified-anatomy {
-  display: grid;
-  grid-template-columns: minmax(130px, 190px) minmax(260px, 1fr) minmax(150px, 220px);
+  display: flex;
+  flex-direction: column;
   gap: 24px;
-  align-items: start;
-  padding: 16px 20px 28px;
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 20px 20px 32px;
+  box-sizing: border-box;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--ink);
 }
+.unified-anatomy-summary { display: flex; flex-direction: column; gap: 4px; }
+.unified-anatomy-purpose { margin: 0; font-size: 15px; line-height: 1.45; color: var(--ink); }
+.unified-anatomy-facts { margin: 0; font-size: 12.5px; color: var(--quiet); }
+.unified-anatomy-api, .unified-anatomy-links { display: flex; flex-direction: column; gap: 12px; }
 .unified-anatomy-lane-title {
-  margin: 0 0 8px;
-  font: 600 10.5px/1 var(--mono);
+  margin: 0;
+  font: 600 11px/1.2 var(--mono);
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--quiet);
 }
-.unified-anatomy-group + .unified-anatomy-group { margin-top: 18px; }
-.unified-anatomy-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.unified-anatomy-chip {
-  padding: 2px 8px;
-  border: 1px solid var(--unified-border);
-  border-radius: 999px;
-  background: var(--unified-card);
-  color: var(--ink);
-  font: 500 11.5px/1.5 var(--mono);
-}
-.unified-anatomy-chip-stdlib { background: transparent; color: var(--quiet); border-style: dashed; }
-button.unified-anatomy-chip-file { cursor: pointer; }
-button.unified-anatomy-chip-file:hover { border-color: var(--unified-accent); }
-.unified-anatomy-centre { position: relative; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .unified-anatomy-class {
-  border: 1px solid var(--unified-border);
-  border-radius: 8px;
+  border: 1px solid var(--unified-frame-border, var(--unified-border));
+  border-radius: 10px;
   background: var(--unified-card);
   overflow: hidden;
 }
 .unified-anatomy-class-head {
   display: flex;
   align-items: baseline;
+  flex-wrap: wrap;
   gap: 8px;
-  padding: 7px 12px;
+  padding: 9px 12px;
   border-bottom: 1px solid var(--unified-border);
   background: var(--unified-frame);
 }
@@ -1427,56 +1423,101 @@ button.unified-anatomy-chip-file:hover { border-color: var(--unified-accent); }
   border: 0;
   background: none;
   color: var(--ink);
-  font: 600 12.5px/1.3 var(--mono);
+  font: 600 13px/1.35 var(--mono);
   cursor: pointer;
 }
-.unified-anatomy-base { font: 11px/1.3 var(--mono); color: var(--quiet); }
+span.unified-anatomy-class-name { cursor: default; }
+.unified-anatomy-base { font: 11.5px/1.3 var(--mono); color: var(--quiet); }
 .unified-anatomy-rows { display: flex; flex-direction: column; padding: 2px 0; }
 .unified-anatomy-row {
   display: flex;
-  justify-content: space-between;
-  gap: 12px;
+  align-items: baseline;
+  gap: 10px;
   width: 100%;
-  padding: 3px 12px;
+  min-height: 30px;
+  padding: 8px 12px;
+  box-sizing: border-box;
   border: 0;
   background: none;
   color: var(--ink);
-  font: 12px/1.5 var(--mono);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.4;
   text-align: left;
   cursor: pointer;
   transition: background 140ms ease;
 }
+.unified-anatomy-name { flex: none; font: 13px/1.4 var(--mono); white-space: nowrap; }
+.unified-anatomy-doc {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--quiet);
+}
 .unified-anatomy-row:hover, .unified-anatomy-row:focus-visible { background: var(--unified-frame); }
-.unified-anatomy-row.is-active { background: var(--unified-frame); color: var(--unified-accent); }
-.unified-anatomy-row.is-linked { color: var(--unified-accent); }
-.unified-anatomy-line { color: var(--quiet); font-variant-numeric: tabular-nums; }
-.unified-anatomy-empty { margin: 0; padding: 4px 12px; font-size: 12px; color: var(--quiet); }
-.unified-anatomy-uses .unified-anatomy-empty, .unified-anatomy-calls .unified-anatomy-empty { padding: 0; }
-.unified-anatomy-arrows { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
-.unified-anatomy-arrow { fill: none; stroke: var(--unified-accent); stroke-width: 1.5; opacity: 0.85; }
-.unified-anatomy-head { fill: var(--unified-accent); }
-.unified-anatomy-file {
+.unified-anatomy-row.is-active { background: var(--unified-frame); }
+.unified-anatomy-empty { margin: 0; padding: 4px 12px; font-size: 12.5px; color: var(--quiet); }
+.unified-anatomy-detail {
   display: flex;
-  justify-content: space-between;
-  gap: 10px;
-  width: 100%;
-  margin-bottom: 6px;
-  padding: 6px 10px;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 8px 12px;
+  padding: 6px 12px 8px 12px;
+  border-left: 2px solid var(--unified-accent);
+  font-size: 13px;
+}
+.unified-anatomy-detail .unified-anatomy-doc { white-space: normal; overflow: visible; }
+.unified-anatomy-detail-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.unified-anatomy-detail-label { font-size: 12px; color: var(--quiet); }
+.unified-anatomy-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
+.unified-anatomy-action { font-size: 12px; cursor: pointer; }
+.unified-anatomy-link-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.unified-anatomy-link-label { font-size: 12px; color: var(--quiet); min-width: 72px; }
+.unified-anatomy-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
   border: 1px solid var(--unified-border);
-  border-radius: 8px;
+  border-radius: 999px;
   background: var(--unified-card);
   color: var(--ink);
-  font: 12px/1.4 var(--mono);
-  text-align: left;
-  cursor: pointer;
-  transition: border-color 140ms ease;
+  font: 500 11.5px/1.5 var(--mono);
 }
-.unified-anatomy-file:hover { border-color: var(--unified-accent); }
-.unified-anatomy-file-name { overflow-wrap: anywhere; }
+.unified-anatomy-chip[hidden] { display: none; }
+.unified-anatomy-chip-stdlib { background: transparent; color: var(--quiet); border-style: dashed; }
+button.unified-anatomy-chip-file { cursor: pointer; }
+button.unified-anatomy-chip-file:hover { border-color: var(--unified-accent); }
+.unified-anatomy-more {
+  padding: 2px 8px;
+  border: 1px solid var(--unified-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--quiet);
+  font: 500 11.5px/1.5 var(--mono);
+  cursor: pointer;
+}
+.unified-anatomy-more:hover { border-color: var(--unified-accent); color: var(--ink); }
 .unified-anatomy-count { color: var(--quiet); font-variant-numeric: tabular-nums; }
+.unified-anatomy-jump {
+  padding: 1px 8px;
+  border: 1px solid var(--unified-border);
+  border-radius: 999px;
+  background: var(--unified-card);
+  color: var(--ink);
+  font: 500 11.5px/1.5 var(--mono);
+  cursor: pointer;
+}
+.unified-anatomy-jump:hover { border-color: var(--unified-accent); }
+.unified-anatomy-internals { border-top: 1px solid var(--unified-border); padding-top: 12px; }
+.unified-anatomy-internals-body { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.unified-anatomy-internals-group { display: flex; flex-direction: column; }
+.unified-anatomy-internals-label { padding: 6px 12px 2px; font: 600 11.5px/1.3 var(--mono); color: var(--quiet); }
 .unified-agent-note { margin: 8px 20px 0; padding-left: 10px; border-left: 2px solid var(--unified-accent); font-size: 12.5px; color: var(--ink); }
-@media (max-width: 760px) { .unified-anatomy { grid-template-columns: 1fr; } }
-@media (prefers-reduced-motion: reduce) { .unified-anatomy-row, .unified-anatomy-file { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .unified-anatomy-row { transition: none; } }
 
 /* Meaning lens: one calm sentence, quiet evidence marks and, only when detected, soft layer lanes behind the map. */
 .unified-lead {
@@ -1543,9 +1584,8 @@ button.unified-anatomy-chip-file:hover { border-color: var(--unified-accent); }
 .unified-more-menu > summary::-webkit-details-marker { display: none; }
 .unified-more-item { position: absolute; inset-block-start: 100%; inset-inline-end: 0; z-index: 8; white-space: nowrap; }
 .unified-more-menu:not([open]) > .unified-more-item { display: none; }
-.unified-anatomy-small { margin-block: 8px; }
-.unified-anatomy-small-title { cursor: pointer; font: 600 12px var(--mono, monospace); color: var(--quiet); }
-.unified-anatomy-show-all { margin: 4px 8px 8px; font-size: 11px; }
+.unified-anatomy-small-title { cursor: pointer; font: 600 12px/1.3 var(--mono, monospace); color: var(--quiet); }
+.unified-anatomy-show-all { margin: 4px 12px 8px; font-size: 11.5px; cursor: pointer; }
 .unified-flow-note { font: 11px var(--mono, monospace); fill: var(--quiet); }
 
 /* Structure: folders and files with no analysed code (docs, tests, examples) stay visible but quiet. */

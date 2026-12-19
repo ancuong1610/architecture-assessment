@@ -599,6 +599,47 @@
     const rest = classes.filter(klass => !small(klass));
     return { pub: rest.filter(klass => !isPrivate(klass)), priv: rest.filter(isPrivate), small: classes.filter(small) };
   }
+  const anatomyMethodName = (klass, method) => {
+    const prefix = klass.name + '.';
+    return method.name.startsWith(prefix) ? method.name.slice(prefix.length) : method.name;
+  };
+  const isPublicAnatomyMethod = (klass, method) => {
+    const name = anatomyMethodName(klass, method);
+    return !name.startsWith('_') || name === '__init__';
+  };
+  function anatomySymbols(anatomy) {
+    const map = new Map();
+    for (const klass of anatomy.classes ?? []) {
+      map.set(klass.id ?? klass.name, { item: klass, label: klass.name, qualified: klass.name });
+      for (const method of klass.methods ?? []) {
+        map.set(method.id, { item: method, label: anatomyMethodName(klass, method) + '()', qualified: method.name });
+      }
+    }
+    for (const fn of anatomy.functions ?? []) map.set(fn.id, { item: fn, label: fn.name + '()', qualified: fn.name });
+    return map;
+  }
+  function anatomySummaryCounts(anatomy) {
+    const layout = anatomyLayout(anatomy);
+    const functions = anatomy.functions ?? [];
+    const publicFunctions = functions.filter(item => !item.name.startsWith('_'));
+    const publicMethods = layout.pub.reduce((sum, klass) =>
+      sum + klass.methods.filter(method => isPublicAnatomyMethod(klass, method)).length, 0);
+    let internals = 0;
+    for (const klass of layout.pub) internals += klass.methods.filter(method => !isPublicAnatomyMethod(klass, method)).length;
+    internals += functions.filter(item => item.name.startsWith('_')).length;
+    for (const klass of [...layout.priv, ...layout.small]) internals += 1 + (klass.methods?.length ?? 0);
+    return { layout, publicMethods, publicFunctions, publicCount: publicMethods + publicFunctions.length, internals,
+      callers: anatomy.callers?.length ?? 0 };
+  }
+  function anatomyFactsText(anatomy, counts = anatomySummaryCounts(anatomy)) {
+    const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
+    return [
+      plural(counts.layout.pub.length, 'main class', 'main classes'),
+      plural(counts.publicCount, 'public method', 'public methods'),
+      plural(counts.internals, 'internal helper', 'internal helpers'),
+      `used by ${plural(counts.callers, 'file', 'files')}`
+    ].join(' · ');
+  }
   // Story mode of a call sequence: only calls that cross files; constructors of exception classes are skipped;
   // calls inside one file fold into an "N internal steps" note on that file's lifeline.
   function storyLevel(level, isExceptionCall = () => false, keep = new Set()) {
@@ -1033,8 +1074,10 @@
     let structuralSelected;
     let traceAt, tracePick, traceHighlightSymbol, tracePickerOpen = false;
     let pendingShowFeature = null;
-    // Inside a file: the open file, the hovered and selected rows, the host's per-file bases and imports, the agent's caption.
-    let insights = [], sequenceStory = true, sequenceStep = -1, sequenceTimer, leadText = '', layers = null, anatomyAt, anatomyHover, anatomyPick, anatomyExtras = {}, anatomyInput, anatomyInputFrom, agentNote, pendingAgentTarget;
+    // Inside a file: the open file, the picked row, the host's per-file bases and imports, symbol docs and the agent's caption.
+    let insights = [], sequenceStory = true, sequenceStep = -1, sequenceTimer, leadText = '', layers = null, anatomyAt, anatomyPick, anatomyExtras = {}, anatomyInput, anatomyInputFrom, agentNote, pendingAgentTarget;
+    const anatomyDocs = new Map();
+    const anatomyDocsRequested = new Set();
     // The scoped model with each box level cut to 12 boxes (the rest listed as "N more"); rebuilt when scope or selection changes.
     let drawnModel, drawnFrom, drawnKeep;
     let model, structureSource, scoped, status, compareStatus, activeEdge, hoveredEdge, hoveredNode, scope, elk, cy;
@@ -1154,7 +1197,7 @@
       perspective = next;
       perspectiveExplicit = true;
       traceAt = tracePick = undefined;
-      anatomyAt = anatomyHover = anatomyPick = agentNote = undefined;
+      anatomyAt = anatomyPick = agentNote = undefined;
       tracePickerOpen = false;
       tracePicker.hidden = true;
       if (flowAt) closeFlow();
@@ -1420,7 +1463,7 @@
         if (!feature) { agentNote = undefined; return false; }
         perspective = 'semantic';
         perspectiveExplicit = true;
-        anatomyAt = anatomyHover = anatomyPick = undefined;
+        anatomyAt = anatomyPick = undefined;
         openFeature(feature);
         return true;
       }
@@ -2642,14 +2685,14 @@
     function openAnatomy(file) {
       if (!file || !anatomyLib()) return;
       anatomyAt = { file: String(file) };
-      anatomyHover = anatomyPick = undefined;
+      anatomyPick = undefined;
       traceAt = tracePick = traceHighlightSymbol = undefined;
       if (flowAt) closeFlow();
       refresh();
     }
 
     function closeAnatomy() {
-      anatomyAt = anatomyHover = anatomyPick = agentNote = undefined;
+      anatomyAt = anatomyPick = agentNote = undefined;
       placedKey = layoutKey = undefined;
       cardsDirty = true;
       refresh();
@@ -2659,9 +2702,29 @@
       return agentNote ? [element('p', 'unified-agent-note', `Your agent: ${agentNote}`)] : [];
     }
 
+    function anatomyPurposeText(file) {
+      const node = structural?.nodes?.find?.(item => item?.kind === 'file' && item.path === file);
+      const described = [node?.description, node?.docstring].find(value => typeof value === 'string' && value.trim());
+      return described ? described.trim() : 'No description yet — open the code to see what it does.';
+    }
+
     function drawAnatomy(updateInspector) {
       const lib = anatomyLib();
-      const anatomy = lib.buildFileAnatomy(anatomySource(), [], anatomyAt.file);
+      const source = anatomySource();
+      const anatomy = lib.buildFileAnatomy(source, [], anatomyAt.file);
+      const sourceMethods = source?.files?.[anatomy.file]?.methods ?? {};
+      const classIds = new Map();
+      for (const [qualified, row] of Object.entries(sourceMethods)) {
+        if (Array.isArray(row) && row[2] === 'CLASS' && typeof row[4] === 'string') classIds.set(qualified, row[4]);
+      }
+      for (const klass of anatomy.classes ?? []) {
+        if (!klass.id) klass.id = classIds.get(klass.name) ?? klass.name;
+      }
+      if (!anatomyDocs.has(anatomy.file) && !anatomyDocsRequested.has(anatomy.file)) {
+        anatomyDocsRequested.add(anatomy.file);
+        send('unified-anatomy-docs', { file: anatomy.file });
+      }
+      const docs = anatomyDocs.get(anatomy.file) ?? {};
       const fileName = anatomy.file.split('/').at(-1);
       canvas.hidden = overlay.hidden = true;
       flowArea.hidden = false;
@@ -2673,7 +2736,7 @@
         button(fileName, () => {}, 'unified-crumb')
       );
       crumbs.lastElementChild.setAttribute('aria-current', 'location');
-      caption.textContent = 'Boxes are classes, rows are methods; hover a row to see what it calls.';
+      caption.textContent = 'What this file offers, what it works with, and its internals. Click a row for details.';
       caption.title = caption.textContent;
       menu.disabled = references.disabled = true;
       modeLabel.hidden = true;
@@ -2685,121 +2748,203 @@
 
       const openAt = (file, line) => send('unified-open-code', evidencePayload(file, line || 1, 'head'));
       const stage = element('div', 'unified-anatomy');
-      const rows = new Map();
-      const paintArrows = () => {
-        const svg = stage.querySelector('.unified-anatomy-arrows');
-        svg?.replaceChildren(...(Array.from(svg.children).filter(child => (child.tag ?? String(child.tagName).toLowerCase()) === 'defs')));
-        const active = anatomyHover ?? anatomyPick;
-        for (const [id, el] of rows) {
-          el.classList.toggle('is-active', id === active);
-          el.classList.toggle('is-linked', false);
+      const counts = anatomySummaryCounts(anatomy);
+      const symbolInfo = anatomySymbols(anatomy);
+      for (const [qualified, row] of Object.entries(sourceMethods)) {
+        if (!Array.isArray(row) || typeof row[4] !== 'string' || symbolInfo.has(row[4])) continue;
+        const bare = qualified.split('.').at(-1);
+        symbolInfo.set(row[4], { item: { id: row[4], name: qualified, line: row[0] },
+          label: row[2] === 'CLASS' ? bare : bare + '()', qualified });
+      }
+      const internalIds = new Set();
+      const labelFor = id => symbolInfo.get(id)?.label ?? id;
+      const jumpTo = targetId => {
+        anatomyPick = targetId;
+        refresh();
+        if (internalIds.has(targetId)) {
+          const detailsEl = flowArea.querySelector('.unified-anatomy-internals');
+          if (detailsEl) detailsEl.open = true;
         }
-        if (!active || !svg) return;
-        const base = svg.getBoundingClientRect?.() ?? {};
-        for (const call of anatomy.innerCalls) {
-          if (call.from !== active && call.to !== active) continue;
-          const from = rows.get(call.from), to = rows.get(call.to);
-          if (!from || !to) continue;
-          const other = call.from === active ? to : from;
-          other.classList.add('is-linked');
-          const a = from.getBoundingClientRect?.() ?? {}, b = to.getBoundingClientRect?.() ?? {};
-          const x1 = (a.right ?? 0) - (base.left ?? 0), y1 = (a.top ?? 0) + (a.height ?? 0) / 2 - (base.top ?? 0);
-          const x2 = (b.right ?? 0) - (base.left ?? 0), y2 = (b.top ?? 0) + (b.height ?? 0) / 2 - (base.top ?? 0);
-          const bulge = Math.max(x1, x2) + 22;
-          const line = svgEl('path', 'unified-anatomy-arrow', { d: `M ${x1} ${y1} C ${bulge} ${y1}, ${bulge} ${y2}, ${x2 + 3} ${y2}`,
-            'marker-end': 'url(#unified-anatomy-head)', fill: 'none' });
-          svg.append(line);
+        const target = Array.from(flowArea.querySelectorAll('.unified-anatomy-row')).find(el => el.dataset.symbol === targetId);
+        if (target) {
+          if (target.hidden) target.hidden = false;
+          target.scrollIntoView?.({ block: 'nearest' });
         }
       };
-      const row = (host, item, label) => {
-        const el = element('button', 'unified-anatomy-row');
-        el.type = 'button';
+
+      const summarySection = element('section', 'unified-anatomy-summary');
+      summarySection.append(
+        element('p', 'unified-anatomy-purpose', anatomyPurposeText(anatomy.file)),
+        element('p', 'unified-anatomy-facts', anatomyFactsText(anatomy, counts))
+      );
+      stage.append(summarySection);
+
+      const detailFor = (item, info) => {
+        const detail = element('div', 'unified-anatomy-detail');
+        const summary = docs[info.qualified];
+        if (summary) detail.append(element('p', 'unified-anatomy-doc', summary));
+        const outgoing = [...new Set((anatomy.innerCalls ?? []).filter(call => call.from === item.id).map(call => call.to))];
+        const incoming = [...new Set((anatomy.innerCalls ?? []).filter(call => call.to === item.id).map(call => call.from))];
+        const addLine = (label, ids) => {
+          if (!ids.length) return;
+          const line = element('div', 'unified-anatomy-detail-line');
+          line.append(element('span', 'unified-anatomy-detail-label', label));
+          for (const id of ids) line.append(button(labelFor(id), () => jumpTo(id), 'unified-anatomy-jump'));
+          detail.append(line);
+        };
+        addLine('Calls', outgoing);
+        addLine('Called by', incoming);
+        if (!outgoing.length && !incoming.length) {
+          detail.append(element('p', 'unified-anatomy-empty', 'Not called from elsewhere in this file.'));
+        }
+        const actions = element('div', 'unified-anatomy-actions');
+        actions.append(
+          button('Open code', () => openAt(anatomy.file, item.line), 'unified-anatomy-action'),
+          button('Trace', () => showFeatureAt({ file: anatomy.file, line: item.line, symbolId: item.id }), 'unified-anatomy-action')
+        );
+        detail.append(actions);
+        return detail;
+      };
+
+      const addRow = (host, item) => {
+        const info = symbolInfo.get(item.id) ?? { item, label: item.name ?? item.id, qualified: item.name ?? '' };
+        const picked = anatomyPick === item.id;
+        const el = button('', () => {
+          anatomyPick = anatomyPick === item.id ? undefined : item.id;
+          refresh();
+        }, picked ? 'unified-anatomy-row is-active' : 'unified-anatomy-row');
         el.dataset.symbol = item.id;
-        el.title = `${item.name} · line ${item.line}`;
-        el.append(element('span', 'unified-anatomy-name', label), element('span', 'unified-anatomy-line', String(item.line)));
-        el.addEventListener('mouseenter', () => { anatomyHover = item.id; paintArrows(); });
-        el.addEventListener('mouseleave', () => { anatomyHover = undefined; paintArrows(); });
-        el.addEventListener('click', () => { anatomyPick = anatomyPick === item.id ? undefined : item.id; paintArrows(); openAt(anatomy.file, item.line); });
-        rows.set(item.id, el);
+        el.title = `line ${item.line}`;
+        el.append(element('span', 'unified-anatomy-name', info.label));
+        const summary = docs[info.qualified];
+        if (summary) el.append(element('span', 'unified-anatomy-doc', summary));
         host.append(el);
+        if (picked) host.append(detailFor(item, info));
+        return el;
       };
-      const classBox = (title, bases, line, items, strip) => {
+
+      const limitRows = (box, body, count) => {
+        if (count <= ANATOMY_ROWS) return;
+        const rowEls = Array.from(body.querySelectorAll('.unified-anatomy-row'));
+        rowEls.slice(ANATOMY_ROWS).forEach(el => { el.hidden = true; });
+        const toggle = button(`Show all ${count}`, () => {
+          const open = toggle.getAttribute('aria-expanded') !== 'true';
+          rowEls.slice(ANATOMY_ROWS).forEach(el => { el.hidden = !open; });
+          toggle.setAttribute('aria-expanded', String(open));
+          toggle.textContent = open ? `Show first ${ANATOMY_ROWS}` : `Show all ${count}`;
+        }, 'unified-anatomy-show-all');
+        toggle.setAttribute('aria-expanded', 'false');
+        box.append(toggle);
+      };
+
+      const classBox = (title, bases, line, items, classDoc, clickable) => {
         const box = element('section', 'unified-anatomy-class');
         const head = element('header', 'unified-anatomy-class-head');
-        const name = button(title, () => openAt(anatomy.file, line), 'unified-anatomy-class-name');
-        head.append(name);
+        if (clickable) head.append(button(title, () => openAt(anatomy.file, line), 'unified-anatomy-class-name'));
+        else head.append(element('span', 'unified-anatomy-class-name', title));
         if (bases?.length) head.append(element('span', 'unified-anatomy-base', `«${bases.join(', ')}»`));
+        if (classDoc) head.append(element('p', 'unified-anatomy-doc', classDoc));
         box.append(head);
         const body = element('div', 'unified-anatomy-rows');
-        for (const item of items) row(body, item, strip ? item.name.slice(strip.length) : item.name);
-        if (!items.length) body.append(element('p', 'unified-anatomy-empty', 'No methods'));
+        for (const item of items) addRow(body, item);
         box.append(body);
-        if (items.length > ANATOMY_ROWS) {
-          const rowEls = Array.from(body.querySelectorAll('.unified-anatomy-row'));
-          rowEls.slice(ANATOMY_ROWS).forEach(el => { el.hidden = true; });
-          const toggle = button(`Show all ${items.length}`, () => {
-            const open = toggle.getAttribute('aria-expanded') !== 'true';
-            rowEls.slice(ANATOMY_ROWS).forEach(el => { el.hidden = !open; });
-            toggle.setAttribute('aria-expanded', String(open));
-            toggle.textContent = open ? `Show first ${ANATOMY_ROWS}` : `Show all ${items.length}`;
-          }, 'unified-anatomy-show-all');
-          toggle.setAttribute('aria-expanded', 'false');
-          box.append(toggle);
-        }
+        if (items.length) limitRows(box, body, items.length);
         return box;
       };
 
-      const uses = element('aside', 'unified-anatomy-uses');
-      uses.append(element('h4', 'unified-anatomy-lane-title', 'Uses'));
-      const usesList = element('div', 'unified-anatomy-chips');
-      for (const file of anatomy.uses.internal) {
-        const chip = button(file, () => openAnatomy(file), 'unified-anatomy-chip unified-anatomy-chip-file');
-        chip.title = `Open ${file} from the inside`;
-        usesList.append(chip);
+      const api = element('section', 'unified-anatomy-api');
+      api.append(element('h4', 'unified-anatomy-lane-title', 'What you can call'));
+      let boxes = 0;
+      for (const klass of counts.layout.pub) {
+        const publicMethods = klass.methods.filter(method => isPublicAnatomyMethod(klass, method));
+        api.append(classBox(klass.name, klass.bases, klass.line, publicMethods, docs[klass.name], true));
+        boxes++;
       }
-      for (const name of anatomy.uses.external) usesList.append(element('span', 'unified-anatomy-chip', name));
-      for (const name of anatomy.uses.stdlib) usesList.append(element('span', 'unified-anatomy-chip unified-anatomy-chip-stdlib', name));
-      if (!usesList.children.length) usesList.append(element('p', 'unified-anatomy-empty', 'Nothing recorded'));
-      uses.append(usesList);
+      if (counts.publicFunctions.length) {
+        api.append(classBox('Functions', [], undefined, counts.publicFunctions, undefined, false));
+        boxes++;
+      }
+      if (!counts.layout.pub.length && !counts.publicFunctions.length) {
+        api.append(element('p', 'unified-anatomy-empty', 'Everything in this file is internal.'));
+      }
+      stage.append(api);
 
-      const centre = element('div', 'unified-anatomy-centre');
-      const layout = anatomyLayout(anatomy);
-      const classAt = klass => classBox(klass.name, klass.bases, klass.line, klass.methods, klass.name + '.');
-      for (const klass of layout.pub) centre.append(classAt(klass));
-      if (anatomy.functions.length) centre.append(classBox('Functions', [], anatomy.functions[0].line, anatomy.functions));
-      for (const klass of layout.priv) centre.append(classAt(klass));
-      if (layout.small.length) {
-        const group = element('details', 'unified-anatomy-small');
-        group.append(element('summary', 'unified-anatomy-small-title', `Errors and small types (${layout.small.length})`));
-        for (const klass of layout.small) group.append(classAt(klass));
-        centre.append(group);
+      const links = element('section', 'unified-anatomy-links');
+      links.append(element('h4', 'unified-anatomy-lane-title', 'Works with'));
+      const addFileChip = (line, file, count) => {
+        const chip = button(file.split('/').at(-1) || file, () => openAnatomy(file), 'unified-anatomy-chip unified-anatomy-chip-file');
+        chip.title = file;
+        if (count > 0) chip.append(element('span', 'unified-anatomy-count', String(count)));
+        line.append(chip);
+      };
+      const calleeCount = file => (anatomy.callees ?? []).find(item => item.file === file)?.count ?? 0;
+      const dependsLine = element('div', 'unified-anatomy-link-line');
+      dependsLine.append(element('span', 'unified-anatomy-link-label', 'Depends on'));
+      const internalUses = anatomy.uses?.internal ?? [];
+      const externalUses = anatomy.uses?.external ?? [];
+      const stdlibUses = anatomy.uses?.stdlib ?? [];
+      for (const file of internalUses) addFileChip(dependsLine, file, calleeCount(file));
+      for (const name of externalUses) dependsLine.append(element('span', 'unified-anatomy-chip', name));
+      if (stdlibUses.length) {
+        const toggle = element('button', 'unified-anatomy-more', `+ ${stdlibUses.length} standard libraries`);
+        toggle.type = 'button';
+        toggle.setAttribute('aria-expanded', 'false');
+        const chips = stdlibUses.map(name => {
+          const chip = element('span', 'unified-anatomy-chip unified-anatomy-chip-stdlib', name);
+          chip.hidden = true;
+          return chip;
+        });
+        toggle.addEventListener('click', () => {
+          const open = toggle.getAttribute('aria-expanded') !== 'true';
+          for (const chip of chips) chip.hidden = !open;
+          toggle.setAttribute('aria-expanded', String(open));
+        });
+        dependsLine.append(toggle, ...chips);
       }
-      if (!anatomy.classes.length && !anatomy.functions.length) {
-        centre.append(element('p', 'unified-panel-note', 'No classes or functions were recorded for this file.'));
+      if (!internalUses.length && !externalUses.length && !stdlibUses.length) {
+        dependsLine.append(element('span', 'unified-anatomy-empty', 'Nothing recorded'));
       }
-      const svg = svgEl('svg', 'unified-anatomy-arrows', { 'aria-hidden': 'true' });
-      const defs = svgEl('defs', '');
-      const marker = svgEl('marker', '', { id: 'unified-anatomy-head', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 6, markerHeight: 6, orient: 'auto' });
-      marker.append(svgEl('path', 'unified-anatomy-head', { d: 'M 0 0 L 10 5 L 0 10 z' }));
-      defs.append(marker);
-      svg.append(defs);
-      centre.append(svg);
+      links.append(dependsLine);
 
-      const calls = element('aside', 'unified-anatomy-calls');
-      for (const [title, list] of [['Called from', anatomy.callers], ['Calls into', anatomy.callees]]) {
-        if (!list.length) continue;
-        const group = element('div', 'unified-anatomy-group');
-        group.append(element('h4', 'unified-anatomy-lane-title', title));
-        for (const item of list) {
-          const card = button('', () => openAnatomy(item.file), 'unified-anatomy-file');
-          card.title = `${item.count} ${item.count === 1 ? 'call' : 'calls'} · open ${item.file} from the inside`;
-          card.append(element('span', 'unified-anatomy-file-name', item.file), element('span', 'unified-anatomy-count', String(item.count)));
-          group.append(card);
+      const usedLine = element('div', 'unified-anatomy-link-line');
+      usedLine.append(element('span', 'unified-anatomy-link-label', 'Used by'));
+      if ((anatomy.callers ?? []).length) {
+        for (const item of anatomy.callers) addFileChip(usedLine, item.file, item.count);
+      } else {
+        usedLine.append(element('span', 'unified-anatomy-empty', 'No other file calls this one.'));
+      }
+      links.append(usedLine);
+      stage.append(links);
+
+      const internalsBody = element('div', 'unified-anatomy-internals-body');
+      let internalCount = 0;
+      const addInternalGroup = (label, items) => {
+        if (!items.length) return;
+        const group = element('div', 'unified-anatomy-internals-group');
+        if (label) group.append(element('div', 'unified-anatomy-internals-label', label));
+        const body = element('div', 'unified-anatomy-rows');
+        for (const item of items) {
+          internalIds.add(item.id);
+          addRow(body, item);
         }
-        calls.append(group);
+        group.append(body);
+        limitRows(group, body, items.length);
+        internalsBody.append(group);
+        internalCount += items.length;
+      };
+      for (const klass of counts.layout.pub) {
+        const privateMethods = klass.methods.filter(method => !isPublicAnatomyMethod(klass, method));
+        addInternalGroup(klass.name, privateMethods);
       }
-      if (!calls.children.length) calls.append(element('h4', 'unified-anatomy-lane-title', 'Called from'), element('p', 'unified-anatomy-empty', 'No other file calls into this one.'));
-      stage.append(uses, centre, calls);
+      addInternalGroup('', (anatomy.functions ?? []).filter(item => item.name.startsWith('_')));
+      for (const klass of [...counts.layout.priv, ...counts.layout.small]) {
+        addInternalGroup('', [klass, ...(klass.methods ?? [])]);
+      }
+      const internalsDetails = element('details', 'unified-anatomy-internals');
+      internalsDetails.append(element('summary', 'unified-anatomy-small-title', `Internal helpers (${internalCount})`));
+      internalsDetails.append(internalsBody);
+      if (anatomyPick && internalIds.has(anatomyPick)) internalsDetails.open = true;
+      stage.append(internalsDetails);
 
       const header = element('div', 'unified-sequence-header');
       const main = element('div', 'unified-sequence-main');
@@ -2811,8 +2956,7 @@
       actions.append(button('Back', () => closeAnatomy(), 'button unified-back-to-map'));
       header.append(main, actions);
       flowArea.replaceChildren(header, ...agentCaption(), stage);
-      paintArrows();
-      viewCounts.boxes.textContent = String(anatomy.classes.length + (anatomy.functions.length ? 1 : 0));
+      viewCounts.boxes.textContent = String(boxes);
       viewCounts.arrows.textContent = String(anatomy.innerCalls.length);
       if (updateInspector) renderAnatomyInspector(anatomy);
     }
@@ -2821,10 +2965,21 @@
       panel.replaceChildren();
       const section = element('section', 'unified-panel-section');
       section.append(element('h3', 'unified-panel-heading', anatomy.file.split('/').at(-1)));
-      const methodCount = anatomy.classes.reduce((sum, item) => sum + item.methods.length, 0);
-      section.append(element('p', 'unified-panel-note',
-        `${anatomy.classes.length} ${anatomy.classes.length === 1 ? 'class' : 'classes'} · ${methodCount + anatomy.functions.length} ` +
-        `${methodCount + anatomy.functions.length === 1 ? 'function' : 'functions'} · ${anatomy.innerCalls.length} calls inside the file.`));
+      section.append(element('p', 'unified-panel-note', anatomyPurposeText(anatomy.file)));
+      section.append(element('p', 'unified-panel-note', anatomyFactsText(anatomy)));
+      if (anatomyPick) {
+        const info = anatomySymbols(anatomy).get(anatomyPick) ?? { item: { line: 0 }, label: anatomyPick, qualified: '' };
+        const picked = element('section', 'unified-panel-section unified-anatomy-inspector-pick');
+        picked.append(element('h4', 'unified-panel-heading', info.label));
+        const summary = anatomyDocs.get(anatomy.file)?.[info.qualified];
+        if (summary) picked.append(element('p', 'unified-panel-note unified-anatomy-doc', summary));
+        picked.append(element('p', 'unified-panel-note', `line ${info.item.line}`));
+        const calls = (anatomy.innerCalls ?? []).filter(call => call.from === anatomyPick).length;
+        const calledBy = (anatomy.innerCalls ?? []).filter(call => call.to === anatomyPick).length;
+        picked.append(element('p', 'unified-panel-note', `Calls ${calls} · Called by ${calledBy}`));
+        panel.append(section, picked);
+        return;
+      }
       panel.append(section);
     }
 
@@ -4171,6 +4326,12 @@
     }
 
     function receive(message) {
+      if (message.type === 'unified-anatomy-docs') {
+        if (typeof message.file !== 'string' || !message.docs || typeof message.docs !== 'object' || Array.isArray(message.docs)) return;
+        anatomyDocs.set(message.file, message.docs);
+        if (anatomyAt?.file === message.file) refresh();
+        return;
+      }
       if (message.type === 'unified-show-feature') {
         showFeatureAt(message);
         return;
@@ -4298,7 +4459,7 @@
         layers = message.layers && typeof message.layers === 'object' && Array.isArray(message.layers.bands) && message.layers.byFile &&
           !model.comparison ? message.layers : null;
         anatomyExtras = message.anatomy && typeof message.anatomy === 'object' && !Array.isArray(message.anatomy) && !model.comparison ? message.anatomy : {};
-        if (anatomyAt && (!structural || !callGraph)) anatomyAt = anatomyHover = anatomyPick = undefined;
+        if (anatomyAt && (!structural || !callGraph)) anatomyAt = anatomyPick = undefined;
         hasFeaturesPayload = Array.isArray(message.features) && !model.comparison;
         features = hasFeaturesPayload ? message.features : [];
         if (traceAt && (!callGraph || !callGraph.methods?.some(m => m[0] === traceAt.symbolId))) {
