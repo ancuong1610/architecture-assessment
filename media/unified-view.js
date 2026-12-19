@@ -1033,9 +1033,9 @@
       const [sx, ex] = [center(edge.from), center(edge.to)];
       const label = `${index + 1} \u00b7 ${edge.label}`;
       if (edge.from === edge.to) {
-        return { ...edge, label, path: `M ${sx} ${y - 8} h ${self} v 16 h ${-self + 4}`, labelAt: { x: sx + self + 6, y: y + 4 }, anchor: 'start' };
+        return { ...edge, label, name: edge.label, y, sx, path: `M ${sx} ${y - 8} h ${self} v 16 h ${-self + 4}`, labelAt: { x: sx + self + 6, y: y + 4 }, anchor: 'start' };
       }
-      return { ...edge, label, path: `M ${sx} ${y} L ${ex + (ex > sx ? -4 : 4)} ${y}`, labelAt: { x: (sx + ex) / 2, y: y - 6 } };
+      return { ...edge, label, name: edge.label, y, sx, path: `M ${sx} ${y} L ${ex + (ex > sx ? -4 : 4)} ${y}`, labelAt: { x: (sx + ex) / 2, y: y - 6 } };
     });
     const bottom = top + Math.max(1, calls.length) * row;
     const lifelines = order.map(node => ({ x: center(node.id), y1: pad + h, y2: bottom }));
@@ -1090,7 +1090,7 @@
     let traceAt, tracePick, traceHighlightSymbol, tracePickerOpen = false;
     let pendingShowFeature = null;
     // Inside a file: the open file, the picked row, the host's per-file bases and imports, symbol docs and the agent's caption.
-    let insights = [], sequenceStory = true, sequenceStep = -1, sequenceTimer, leadText = '', layers = null, anatomyAt, anatomyPick, anatomyHelpersOpen = false, anatomyExtras = {}, anatomyInput, anatomyInputFrom, agentNote, pendingAgentTarget;
+    let insights = [], sequenceStory = true, sequenceStep = 0, sequenceTimer, sequenceKey, sequencePlaying = false, leadText = '', layers = null, anatomyAt, anatomyPick, anatomyHelpersOpen = false, anatomyExtras = {}, anatomyInput, anatomyInputFrom, agentNote, pendingAgentTarget;
     const anatomyDocs = new Map();
     const anatomyDocsRequested = new Set();
     // The scoped model with each box level cut to 12 boxes (the rest listed as "N more"); rebuilt when scope or selection changes.
@@ -1527,9 +1527,16 @@
       return false;
     }
 
+    function stopSequence() {
+      clearTimeout(sequenceTimer);
+      sequenceTimer = undefined;
+      sequencePlaying = false;
+    }
+
     function closeTrace() {
       agentNote = undefined;
       traceAt = tracePick = traceHighlightSymbol = undefined;
+      stopSequence();
       pendingFit = {};
       placedKey = layoutKey = undefined;
       renderFeaturesRail();
@@ -2381,8 +2388,35 @@
       const levelHealth = health && healthOn ? flowFileHealth(traceAt.file) : undefined;
       paintGlanceBadge(glanceBadge, { levelHealth, delta: undefined, readiness });
 
+      const key = `${traceAt.symbolId}|${sequenceStory}`;
+      if (sequenceKey !== key) { sequenceKey = key; sequenceStep = 0; stopSequence(); }
+      const total = layout.edges.length;
+      sequenceStep = Math.max(0, Math.min(sequenceStep, total - 1));
+      const current = layout.edges[sequenceStep];
       const pick = id => { tracePick = id; drawTrace(true); };
-      let stepDot;
+      const go = index => {
+        stopSequence();
+        tracePick = undefined;
+        sequenceStep = Math.max(0, Math.min(index, total - 1));
+        drawTrace(true);
+      };
+      const play = () => {
+        if (sequencePlaying) { stopSequence(); drawTrace(false); return; }
+        if (sequenceStep >= total - 1) sequenceStep = 0;
+        tracePick = undefined;
+        sequencePlaying = true;
+        const tick = () => {
+          sequenceTimer = undefined;
+          if (sequenceStep >= total - 1) { stopSequence(); drawTrace(true); return; }
+          sequenceStep++;
+          if (sequenceStep >= total - 1) sequencePlaying = false;
+          else sequenceTimer = setTimeout(tick, 2000);
+          drawTrace(true);
+        };
+        sequenceTimer = setTimeout(tick, 2000);
+        drawTrace(true);
+      };
+      const activeNodes = new Set(current ? [current.from, current.to] : []);
       const stage = element('div', 'unified-flow-stage');
       stage.style.width = layout.width + 'px';
       stage.style.height = layout.height + 'px';
@@ -2393,7 +2427,7 @@
       svg.setAttribute('height', layout.height);
       svg.setAttribute('aria-hidden', 'true');
       const defs = document.createElementNS(svgNs, 'defs');
-      for (const [id, cls] of [['unified-flow-arrow', ''], ['unified-flow-arrow-back', 'unified-flow-head-back']]) {
+      for (const [id, cls] of [['unified-flow-arrow', ''], ['unified-flow-arrow-hot', 'unified-flow-head-hot']]) {
         const marker = document.createElementNS(svgNs, 'marker');
         for (const [name, value] of [['id', id], ['viewBox', '0 0 10 10'], ['refX', '9'], ['refY', '5'], ['markerWidth', '7'],
           ['markerHeight', '7'], ['orient', 'auto-start-reverse']]) marker.setAttribute(name, value);
@@ -2405,34 +2439,29 @@
         defs.append(marker);
       }
       svg.append(defs);
+      if (current) {
+        const band = document.createElementNS(svgNs, 'rect');
+        band.classList.add('unified-flow-band');
+        for (const [name, value] of [['x', 0], ['y', current.y - 22], ['width', layout.width], ['height', 36]]) band.setAttribute(name, value);
+        svg.append(band);
+      }
       for (const lane of layout.lifelines ?? []) {
         const line = document.createElementNS(svgNs, 'path');
         line.setAttribute('d', `M ${lane.x} ${lane.y1} L ${lane.x} ${lane.y2}`);
         line.classList.add('unified-flow-lifeline');
         svg.append(line);
       }
-      for (const edge of layout.edges) {
+      layout.edges.forEach((edge, index) => {
+        const isCurrent = index === sequenceStep;
         const line = document.createElementNS(svgNs, 'path');
         line.setAttribute('d', edge.path);
         line.classList.add('unified-flow-edge');
         if (edge.back) line.classList.add('is-back');
-        const stepMatch = Boolean(traceHighlightSymbol && edge.label === traceHighlightSymbol);
-        if (stepMatch || (tracePick && (edge.from === tracePick || edge.to === tracePick))) line.classList.add('is-active');
-        line.setAttribute('marker-end', `url(#${edge.back ? 'unified-flow-arrow-back' : 'unified-flow-arrow'})`);
+        if (isExceptionCall({ to: edge.to, label: edge.name })) line.classList.add('is-failure');
+        line.classList.add(isCurrent ? 'is-current' : 'is-faded');
+        line.setAttribute('marker-end', `url(#${isCurrent ? 'unified-flow-arrow-hot' : 'unified-flow-arrow'})`);
         const label = document.createElementNS(svgNs, 'text');
-        label.classList.add('unified-flow-label');
-        if (sequenceStep >= 0) {
-          const index = layout.edges.indexOf(edge);
-          const stepClass = index < sequenceStep ? 'is-step-done' : index === sequenceStep ? 'is-step-current' : 'is-step-pending';
-          line.classList.add(stepClass);
-          label.classList.add(stepClass);
-          if (index === sequenceStep) {
-            const dot = element('span', 'unified-step-dot');
-            dot.style.offsetPath = `path('${edge.path}')`;
-            dot.setAttribute('aria-hidden', 'true');
-            stepDot = dot;
-          }
-        }
+        label.classList.add('unified-flow-label', isCurrent ? 'is-current' : 'is-faded');
         label.setAttribute('x', edge.labelAt.x);
         label.setAttribute('y', edge.labelAt.y);
         label.setAttribute('text-anchor', edge.anchor ?? 'middle');
@@ -2444,8 +2473,20 @@
           full.textContent = edge.label;
           label.append(full);
         }
-        svg.append(line, label);
-      }
+        // A small numbered circle under the start of each message; clicking it selects the step.
+        const badge = document.createElementNS(svgNs, 'g');
+        badge.classList.add('unified-flow-badge', isCurrent ? 'is-current' : 'is-faded');
+        const circle = document.createElementNS(svgNs, 'circle');
+        for (const [name, value] of [['cx', edge.sx], ['cy', edge.y + 13], ['r', 8]]) circle.setAttribute(name, value);
+        const num = document.createElementNS(svgNs, 'text');
+        num.setAttribute('x', edge.sx);
+        num.setAttribute('y', edge.y + 16.5);
+        num.setAttribute('text-anchor', 'middle');
+        num.textContent = String(index + 1);
+        badge.append(circle, num);
+        badge.addEventListener('click', () => go(index));
+        svg.append(line, label, badge);
+      });
       for (const node of level.nodes) {
         if (!node.internalSteps) continue;
         const at = layout.positions.get(node.id);
@@ -2458,14 +2499,12 @@
         svg.append(note);
       }
       stage.append(svg);
-      if (stepDot) stage.append(stepDot);
       for (const node of level.nodes) {
         const at = layout.positions.get(node.id);
-        const item = element('div', `unified-flow-node${node.id === tracePick ? ' is-picked' : ''}`);
+        const item = element('div', `unified-flow-node${node.id === tracePick ? ' is-picked' : ''}${activeNodes.has(node.id) ? ' is-active' : ''}`);
         item.dataset.flowNode = node.id;
         const size = layout.node ?? FLOW_NODE;
         Object.assign(item.style, { left: at.x + 'px', top: at.y + 'px', width: size.width + 'px', height: size.height + 'px' });
-        if (node.step) item.append(element('span', 'unified-flow-step', String(node.step)));
         const copy = element('div', 'unified-flow-copy');
         const title = button(node.title, () => {
           pick(node.id);
@@ -2476,6 +2515,8 @@
         item.append(copy);
         stage.append(item);
       }
+
+      // Header: what is traced and how big it is. The only way out is the Back in the step panel (and the breadcrumb).
       const seqHeader = element('div', 'unified-sequence-header');
       const seqMain = element('div', 'unified-sequence-main');
       seqMain.append(element('h3', 'unified-sequence-title', traceAt.title || traceAt.name));
@@ -2484,43 +2525,61 @@
       entryLink.title = `${traceAt.file}:${traceAt.line || 1} (click to open the code)`;
       seqMain.append(entryLink);
       const seqRight = element('div', 'unified-sequence-actions');
-      const total = layout.edges.length;
-      const advance = () => {
-        sequenceStep = sequenceStep + 1 >= total ? -1 : sequenceStep + 1;
-        drawTrace(false);
-      };
-      const play = () => {
-        clearTimeout(sequenceTimer);
-        sequenceTimer = undefined;
-        if (sequenceStep >= 0) { sequenceStep = -1; drawTrace(false); return; }
-        const tick = () => {
-          sequenceStep++;
-          drawTrace(false);
-          sequenceTimer = sequenceStep < total - 1 ? setTimeout(tick, 1000) : undefined;
-        };
-        tick();
-      };
-      seqRight.append(
-        element('span', 'unified-sequence-stats', `Steps ${level.edges.length} · Files ${level.nodes.length}`),
-        button(sequenceStory ? 'All calls' : 'Story', () => {
-          sequenceStory = !sequenceStory;
-          sequenceStep = -1;
-          clearTimeout(sequenceTimer);
-          sequenceTimer = undefined;
-          drawTrace(true);
-        }, 'button unified-story-toggle'),
-        ...(total ? [
-          button(sequenceStep >= 0 ? 'Next step' : 'Step through', () => { clearTimeout(sequenceTimer); sequenceTimer = undefined; advance(); }, 'button unified-step-next'),
-          button(sequenceStep >= 0 ? 'Reset' : 'Play', play, 'button unified-step-play')
-        ] : []),
-        button('Back to map', () => closeTrace(), 'button unified-back-to-map')
-      );
+      seqRight.append(element('span', 'unified-sequence-stats', `Steps ${level.edges.length} · Files ${level.nodes.length}`));
       seqHeader.append(seqMain, seqRight);
-      flowArea.replaceChildren(seqHeader, ...agentCaption(), stage);
+
+      // Left: the step panel. Right: the sequence diagram with the story hint chip.
+      const byNode = new Map(level.nodes.map(item => [item.id, item]));
+      const nodeName = id => byNode.get(id)?.title ?? String(id).replace(/^file:/, '');
+      const callName = edge => String(edge.name).replace(/\.__init__$/, '');
+      const stepPanel = element('div', 'unified-step-panel');
+      const stepHead = element('div', 'unified-step-head');
+      const stepper = element('div', 'unified-stepper');
+      const backStep = button('← Back', () => go(sequenceStep - 1), 'unified-step-back');
+      backStep.disabled = sequenceStep <= 0;
+      const nextStep = button('Next →', () => go(sequenceStep + 1), 'unified-step-next');
+      nextStep.disabled = sequenceStep >= total - 1;
+      const playStep = button(sequencePlaying ? '❚❚ Pause' : '▶ Play', play, 'unified-step-play');
+      playStep.disabled = !total;
+      stepper.append(backStep, element('span', 'unified-step-count', total ? `${sequenceStep + 1} / ${total}` : '0 / 0'), nextStep, playStep);
+      stepHead.append(button('Back', () => closeTrace(), 'unified-back-to-map'), stepper);
+      stepPanel.append(stepHead);
+      const list = element('div', 'unified-step-list');
+      layout.edges.forEach((edge, index) => {
+        const item = element('div', `unified-step-item${index === sequenceStep ? ' is-current' : ''}`);
+        item.setAttribute('role', 'button');
+        item.setAttribute('tabindex', '0');
+        const toNode = byNode.get(edge.to);
+        const body = element('div', 'unified-step-body');
+        const names = element('b', 'unified-step-files', `${nodeName(edge.from)} → ${nodeName(edge.to)}`);
+        names.title = `${nodeName(edge.from)} → ${nodeName(edge.to)}`;
+        body.append(names, element('p', 'unified-step-call', `calls ${callName(edge)}()`));
+        if (index === sequenceStep) {
+          const line = edge.line || toNode?.line;
+          body.append(element('p', 'unified-step-detail', `${callName(edge)}${line ? ` · line ${line}` : ''}`));
+        }
+        item.append(element('span', 'unified-step-num', String(index + 1)), body);
+        item.addEventListener('click', () => go(index));
+        list.append(item);
+      });
+      stepPanel.append(list);
+
+      const sequenceMain = element('div', 'unified-sequence-main-area');
+      const fullCount = fullLevel.edges.length;
+      const hint = button(sequenceStory ? `Only calls that cross files are shown · show all ${fullCount}` : `All ${fullCount} calls · show only cross-file`, () => {
+        sequenceStory = !sequenceStory;
+        stopSequence();
+        tracePick = undefined;
+        drawTrace(true);
+      }, 'unified-story-hint');
+      sequenceMain.append(hint, stage);
+      const split = element('div', 'unified-step-split');
+      split.append(stepPanel, sequenceMain);
+      flowArea.replaceChildren(seqHeader, ...agentCaption(), split);
       if (!level.edges.length) {
         flowArea.append(element('p', 'unified-panel-note', `No outgoing calls were recorded from ${traceAt.name}.`));
       }
-      if (updateInspector) renderTraceInspector(level);
+      if (updateInspector) renderTraceInspector(level, layout, current);
     }
 
     function appendPartOfFeatures(parent, list, highlightFile, onOpen) {
@@ -2540,30 +2599,34 @@
       parent.append(holder);
     }
 
-    function renderTraceInspector(level) {
+    function renderTraceInspector(level, layout, current) {
       panel.replaceChildren();
       const add = (parent, tag, cls, text) => { const el = element(tag, cls, text); parent.append(el); return el; };
       const section = title => { const el = add(panel, 'section', 'unified-panel-section'); add(el, 'h3', 'unified-panel-heading', title); return el; };
       const openCode = (file, line) => send('unified-open-code', evidencePayload(file, line, 'head'));
       const node = level.nodes.find(item => item.id === tracePick);
       if (!node) {
-        const el = section(`Trace: ${traceAt.name}`);
-        el.append(button(`${traceAt.file}:${traceAt.line}`, () => openCode(traceAt.file, traceAt.line), 'unified-panel-location'));
-        add(el, 'p', 'unified-panel-note', `${level.nodes.length} ${level.nodes.length === 1 ? 'file' : 'files'} · ${level.edges.length} ${level.edges.length === 1 ? 'call' : 'calls'} reachable within depth 8.`);
-        if (level.edges.length) {
-          const holder = add(el, 'div', 'unified-panel-group');
-          add(holder, 'h4', 'unified-doc-heading', 'Call sequence');
-          const rows = add(holder, 'ul', 'unified-doc-list');
-          const byNode = new Map(level.nodes.map(n => [n.id, n]));
-          level.edges.forEach((edge, idx) => {
-            const fromFile = byNode.get(edge.from)?.title ?? edge.from;
-            const toNode = byNode.get(edge.to);
-            const li = add(rows, 'li', '');
-            const text = `${idx + 1}. ${fromFile} → ${toNode?.title ?? edge.to} · ${edge.label}`;
-            if (toNode?.file) li.append(button(text, () => openCode(toNode.file, edge.line || toNode.line || 1), 'unified-panel-link'));
-            else li.textContent = text;
-          });
+        const byId = new Map(level.nodes.map(n => [n.id, n]));
+        if (!current) {
+          const el = section(`Trace: ${traceAt.name}`);
+          el.append(button(`${traceAt.file}:${traceAt.line}`, () => openCode(traceAt.file, traceAt.line), 'unified-panel-location'));
+          add(el, 'p', 'unified-panel-note', 'No outgoing calls were recorded.');
+          return;
         }
+        const step = layout.edges.indexOf(current) + 1;
+        const name = String(current.name).replace(/\.__init__$/, '');
+        const from = byId.get(current.from), to = byId.get(current.to);
+        const line = current.line || to?.line || 1;
+        const el = section(`Step ${step}: ${name}`);
+        for (const [heading, target] of [['FROM', from], ['TO', to]]) {
+          const holder = add(el, 'div', 'unified-panel-group');
+          add(holder, 'h4', 'unified-doc-heading', heading);
+          add(holder, 'p', 'unified-step-file', target?.file ?? target?.title ?? '');
+        }
+        const holder = add(el, 'div', 'unified-panel-group');
+        add(holder, 'h4', 'unified-doc-heading', 'CALL');
+        add(holder, 'p', 'unified-step-file', `${name}() at line ${line}`);
+        if (to?.file) el.append(button('Open this line of code', () => openCode(to.file, line), 'button primary unified-step-open'));
         return;
       }
       const el = section(node.title);

@@ -4020,8 +4020,8 @@ test('Features rail lists the top 5 features with evidence marks, search above 8
   assert.ok(header, 'sequence header is rendered above the diagram');
   assert.ok(header.querySelector('.unified-sequence-entry'), 'entry symbol link is rendered');
   assert.match(header.querySelector('.unified-sequence-stats').textContent, /Steps \d+ · Files \d+/);
-  const backBtn = header.querySelector('.unified-back-to-map');
-  assert.ok(backBtn && backBtn.textContent === 'Back to map');
+  const backBtn = flowArea.querySelector('.unified-back-to-map');
+  assert.ok(backBtn && backBtn.textContent === 'Back');
 
   // Clicking the entry symbol opens the code.
   header.querySelector('.unified-sequence-entry').dispatch('click');
@@ -4529,39 +4529,86 @@ test('Meaning lens draws layer bands behind the map when the payload has layers'
 });
 
 
-test('feature sequence: stepping lights one arrow with a travelling dot, keeps done steps and fades the rest', async t => {
+test('step-through: numbered steps, one current from the start, Next and Back move, nothing rolls along the arrows', async t => {
   const { web, message } = await samplelibPayload(t);
   const feature = message.features.find(item => item.stepCount >= 3) ?? message.features[0];
   web.window.dispatch('message', { data: { type: 'agent-focus', target: { kind: 'feature', key: feature.id } } });
   await web.settled();
-  const area = web.container.querySelector('.unified-flow');
-  const edges = () => area.querySelectorAll('.unified-flow-edge');
-  assert.ok(edges().length >= 3);
-  assert.equal(area.querySelectorAll('.unified-step-dot').length, 0, 'no dot before stepping');
-  assert.ok(edges().every(edge => !/is-step-/.test(edge.className)));
-  const next = area.querySelector('.unified-step-next');
-  next.dispatch('click');
-  assert.match(edges()[0].className, /is-step-current/);
-  assert.match(edges()[1].className, /is-step-pending/);
-  const dot = area.querySelector('.unified-step-dot');
-  assert.ok(dot, 'the dot rides the active arrow');
-  assert.match(dot.style.offsetPath, /^path\('M /);
-  area.querySelector('.unified-step-next').dispatch('click');
-  assert.match(edges()[0].className, /is-step-done/);
-  assert.match(edges()[1].className, /is-step-current/);
-  assert.match(edges()[2].className, /is-step-pending/);
-  assert.equal(area.querySelectorAll('.unified-step-dot').length, 1);
-  assert.doesNotMatch(area.querySelector('.unified-sequence-header').textContent, /\d+ of \d+|%/, 'no counters or progress bar');
-  for (let index = 2; index < edges().length + 1; index++) area.querySelector('.unified-step-next').dispatch('click');
-  assert.ok(edges().every(edge => !/is-step-/.test(edge.className)), 'stepping past the end clears the cue');
+  const area = () => web.container.querySelector('.unified-flow');
+  const items = () => area().querySelectorAll('.unified-step-item');
+  const current = () => items().filter(item => item.classList.contains('is-current'));
+  const edges = () => area().querySelectorAll('.unified-flow-edge');
+  assert.ok(items().length >= 3);
+  assert.equal(items().length, edges().length, 'one numbered step for each message');
+  assert.deepEqual(items().map(item => item.querySelector('.unified-step-num').textContent), items().map((_, index) => String(index + 1)));
+  assert.equal(current().length, 1, 'step 1 is current from the start');
+  assert.equal(items()[0].classList.contains('is-current'), true);
+  assert.match(items()[0].querySelector('.unified-step-files').textContent, /^\S+ → \S+$/);
+  assert.match(items()[0].querySelector('.unified-step-call').textContent, /^calls \S+\(\)$/);
+  assert.ok(items()[0].querySelector('.unified-step-detail'), 'only the current step has the detail line');
+  assert.equal(items()[1].querySelector('.unified-step-detail'), undefined);
+  assert.equal(area().querySelector('.unified-step-count').textContent, `1 / ${items().length}`);
+  assert.equal(area().querySelector('.unified-step-back').disabled, true);
+  assert.equal(edges().filter(edge => edge.classList.contains('is-current')).length, 1);
+  assert.equal(edges().filter(edge => edge.classList.contains('is-faded')).length, edges().length - 1);
+  assert.equal(area().querySelectorAll('.unified-flow-band').length, 1, 'the current message sits on a tinted band');
+  assert.equal(area().querySelectorAll('.unified-flow-badge').length, edges().length);
+  assert.match(web.container.querySelector('.unified-panel').text, /Step 1:/);
+  assert.match(web.container.querySelector('.unified-panel').text, /FROM/);
+  assert.match(web.container.querySelector('.unified-panel').text, /TO/);
+  assert.match(web.container.querySelector('.unified-panel').text, /CALL .+\(\) at line \d+/);
+
+  area().querySelector('.unified-step-next').dispatch('click');
+  assert.equal(current().length, 1);
+  assert.ok(items()[1].classList.contains('is-current'));
+  assert.ok(edges()[1].classList.contains('is-current'));
+  assert.equal(area().querySelector('.unified-step-count').textContent, `2 / ${items().length}`);
+  assert.match(web.container.querySelector('.unified-panel').text, /Step 2:/);
+  area().querySelector('.unified-step-back').dispatch('click');
+  assert.ok(items()[0].classList.contains('is-current'));
+  items()[2].dispatch('click');
+  assert.ok(items()[2].classList.contains('is-current'), 'clicking a step selects it');
+  for (let index = 0; index < items().length; index++) area().querySelector('.unified-step-next').dispatch('click');
+  assert.ok(items().at(-1).classList.contains('is-current'));
+  assert.equal(area().querySelector('.unified-step-next').disabled, true, 'Next stops at the last step');
+  assert.equal(area().querySelectorAll('.unified-step-dot').length, 0, 'no dot rolls along the arrow');
+  assert.equal(web.container.find('button').filter(control => /^(Story|All calls|Back to map|Step through|Reset)$/.test(control.textContent)).length, 0);
+  assert.equal(area().querySelectorAll('.unified-back-to-map').length, 1);
+  assert.equal(area().querySelector('.unified-back-to-map').textContent, 'Back');
 });
 
-test('the progress dot is the only 600 ms motion; pending steps are 35% and reduced motion stills it', () => {
+test('step-through: Play advances every 2 s, becomes Pause and stops at the end', async t => {
+  const { web, message } = await samplelibPayload(t);
+  const feature = message.features.find(item => item.stepCount >= 3) ?? message.features[0];
+  web.window.dispatch('message', { data: { type: 'agent-focus', target: { kind: 'feature', key: feature.id } } });
+  await web.settled();
+  const area = () => web.container.querySelector('.unified-flow');
+  const count = () => area().querySelector('.unified-step-count').textContent;
+  const total = Number(count().split(' / ')[1]);
+  assert.equal(area().querySelector('.unified-step-play').textContent, '▶ Play');
+  area().querySelector('.unified-step-play').dispatch('click');
+  assert.equal(area().querySelector('.unified-step-play').textContent, '❚❚ Pause');
+  const pending = () => [...web.timers.values()].filter(entry => entry.delay === 2000);
+  assert.equal(pending().length, 1);
+  web.flushTimers();
+  assert.equal(count(), `2 / ${total}`);
+  area().querySelector('.unified-step-play').dispatch('click');
+  assert.equal(area().querySelector('.unified-step-play').textContent, '▶ Play', 'Pause stops it');
+  assert.equal(pending().length, 0);
+  area().querySelector('.unified-step-play').dispatch('click');
+  for (let guard = 0; guard < total + 2 && pending().length; guard++) web.flushTimers();
+  assert.equal(count(), `${total} / ${total}`);
+  assert.equal(pending().length, 0, 'it stops at the end');
+  assert.equal(area().querySelector('.unified-step-play').textContent, '▶ Play');
+});
+
+test('step-through: the css has no rolling dot, fades other messages and keeps the step panel 330px wide', () => {
   const css = unifiedCss();
-  assert.match(css, /\.unified-step-dot \{[^}]*animation: unified-step-dot 600ms ease-in-out/);
-  assert.match(css, /\.is-step-pending \{[^}]*opacity: 0\.35/);
-  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{[^}]*\.unified-step-dot \{[^}]*animation: none/);
-  assert.equal([...css.matchAll(/600ms/g)].length, 1, 'only the dot uses 600 ms');
+  assert.doesNotMatch(css, /unified-step-dot|offset-path|offset-distance/);
+  assert.match(css, /\.unified-flow-edge\.is-faded[^{]*\{[^}]*opacity: \.38/);
+  assert.match(css, /\.unified-step-panel \{[^}]*width: 330px/);
+  assert.match(css, /\.unified-step-item \{[^}]*opacity: \.5/);
+  assert.doesNotMatch(require('node:fs').readFileSync(require.resolve('../media/unified-view.js'), 'utf8'), /unified-step-dot|offsetPath/);
 });
 
 test('Info Insights card: at most 4 lines, linked files, next step, Copy for agent, narrowed to the selected file', async t => {
@@ -4689,12 +4736,12 @@ test('Story mode keeps cross-file calls, skips exception constructors and folds 
   const area = () => web.container.querySelector('.unified-flow');
   const arrows = () => area().querySelectorAll('.unified-flow-edge').length;
   const storyCount = arrows();
-  const toggle = () => area().querySelector('.unified-story-toggle');
-  assert.equal(toggle().textContent, 'All calls');
+  const toggle = () => area().querySelector('.unified-story-hint');
+  assert.match(toggle().textContent, /^Only calls that cross files are shown · show all \d+$/);
   toggle().dispatch('click');
   await web.settled();
   assert.ok(arrows() >= storyCount);
-  assert.equal(toggle().textContent, 'Story');
+  assert.match(toggle().textContent, /^All \d+ calls · show only cross-file$/);
   assert.equal(area().querySelectorAll('.unified-flow-note').length, 0);
   toggle().dispatch('click');
   await web.settled();
