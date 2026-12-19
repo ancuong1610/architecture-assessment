@@ -4533,3 +4533,9 @@ test('Structure: cards with no analysed code are quiet, say why, and have no Ins
   assert.match(src, /node\.analysed === false \? ' is-quiet' : ''/);
   assert.match(src, /!measuring && node\.analysed !== false\) \{\n\s*const open = button\('Inside'/);
 });
+
+test('Inside a file: long method lists use an array of rows, because a real NodeList has no slice', () => {
+  const src = require('node:fs').readFileSync(require.resolve('../media/unified-view.js'), 'utf8');
+  assert.doesNotMatch(src, /const rowEls = body\.querySelectorAll\(/);
+  assert.match(src, /const rowEls = Array\.from\(body\.querySelectorAll\('\.unified-anatomy-row'\)\)/);
+});

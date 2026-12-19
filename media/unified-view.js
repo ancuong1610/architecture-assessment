@@ -2733,7 +2733,7 @@
         if (!items.length) body.append(element('p', 'unified-anatomy-empty', 'No methods'));
         box.append(body);
         if (items.length > ANATOMY_ROWS) {
-          const rowEls = body.querySelectorAll('.unified-anatomy-row');
+          const rowEls = Array.from(body.querySelectorAll('.unified-anatomy-row'));
           rowEls.slice(ANATOMY_ROWS).forEach(el => { el.hidden = true; });
           const toggle = button(`Show all ${items.length}`, () => {
             const open = toggle.getAttribute('aria-expanded') !== 'true';
