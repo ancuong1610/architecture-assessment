@@ -15,21 +15,23 @@ separate `master-thesis` repository, not here.
 
 | Role | Model | Does |
 |---|---|---|
-| Lead | Opus | Design, spec and plan, work orders, decisions, final review of each pull request |
+| Lead | Sonnet | Daily work: plan, work orders, coordination, pull requests |
+| Architect and final reviewer | Opus | Design and spec, hard decisions, one final review of each pull request |
 | Writer | Sonnet | One planned task at a time, test first |
 | Task reviewer | Sonnet, in a new session | Reads one task's diff against the spec; changes nothing |
 | Simple work | Haiku | Small mechanical edits, click-through QA |
 
-- If the lead wrote code in a pull request, a new Opus session does its final review.
+- Sonnet drives the daily work, to save quota. Opus is called for architecture and the final review.
+- The final review is always done by an Opus session that did not write the code.
 - The owner decides scope, merges and releases. To change a model, edit this table.
 
 ## How a feature moves
 
-1. The lead writes a spec in `docs/superpowers/specs/` and a plan in
-   `docs/superpowers/plans/`. Small fixes skip this step.
+1. The architect writes a spec in `docs/superpowers/specs/` and the lead writes
+   a plan in `docs/superpowers/plans/`. Small fixes skip this step.
 2. Each plan task goes to one writer, then to one task reviewer.
 3. The writer fixes the findings. Only that change is tested again.
-4. The lead reviews the whole branch and opens a pull request.
+4. The lead opens a pull request. The final reviewer reviews the whole branch.
 5. The owner says yes, then it is merged.
 
 ## Checks
