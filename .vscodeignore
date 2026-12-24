@@ -1,5 +1,7 @@
 .git/**
 AGENTS.md
+CLAUDE.md
+.github/**
 test/**
 *.vsix
 .DS_Store
