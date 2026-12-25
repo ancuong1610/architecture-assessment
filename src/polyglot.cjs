@@ -232,6 +232,10 @@ class Inspector(ast.NodeVisitor):
                 self.visit(item)
         previous_owner, previous_class = self.owner, self.in_class
         previous_method, previous_params = self.method_class, self.param_types
+        previous_locals = getattr(self, "local_defs", set())
+        self.local_defs = set() if kind == "class" else {
+            item.name for statement in node.body for item in ast.walk(statement)
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))}
         self.method_class = previous_owner if kind != "class" and previous_class else None
         self.param_types = {} if kind == "class" else {row["name"]: row["type"] for row in parameters(node) if row["type"]}
         self.owner, self.in_class = key, kind == "class"
@@ -244,6 +248,7 @@ class Inspector(ast.NodeVisitor):
             self.visit(item)
         self.owner, self.in_class = previous_owner, previous_class
         self.method_class, self.param_types = previous_method, previous_params
+        self.local_defs = previous_locals
 
     def visit_Import(self, node):
         for name in node.names:
@@ -402,6 +407,10 @@ class Inspector(ast.NodeVisitor):
                 if router:
                     self.record("registrations", node, receiver=dotted(node.func.value),
                                 router=router, prefix=option(node, "prefix", ""))
+        # A local function handed on as a callback is used here, though nothing in this body calls it by name.
+        for value in list(node.args) + [item.value for item in node.keywords]:
+            if isinstance(value, ast.Name) and value.id in getattr(self, "local_defs", set()):
+                self.record("calls", node, callee=value.id)
         self.generic_visit(node)
 
 def reference_names(tree):
@@ -802,12 +811,22 @@ function appendPython(facts, graph, table, add) {
     return fact.bindingCounts.get(owner + "\0" + name) ?? 0;
   }
 
+  // The class `self` stands for: that of the enclosing method, also from inside its local functions.
+  function selfClassKey(fact, owner) {
+    for (let key = owner; key; key = fact.definition.get(key)?.owner) {
+      const context = fact.definition.get(key);
+      if (!context) return null;
+      if (context.kind === "method") return fact.definition.get(context.owner)?.kind === "class" ? context.owner : null;
+      if (context.kind !== "function") return null;
+    }
+    return null;
+  }
+
   // The class of a receiver name: self/cls, an annotated parameter, or a typed local.
   function receiverClass(fact, owner, head, depth) {
     if (head === "super()") return undefined;
     if (head === "self" || head === "cls") {
-      const context = fact.definition.get(owner);
-      const classKey = context?.kind === "method" && fact.definition.get(context.owner)?.kind === "class" ? context.owner : null;
+      const classKey = selfClassKey(fact, owner);
       return classKey ? { fact, declaration: fact.definition.get(classKey) } : undefined;
     }
     for (let key = owner; key; key = fact.definition.get(key)?.owner) {
@@ -864,8 +883,7 @@ function appendPython(facts, graph, table, add) {
     // Ported from CodeBoarding (MIT) © CodeBoarding contributors — static_analyzer/engine/edge_builder.py, call_graph_builder.py @ 2fbae6b7
     // (inherited methods, constructor-typed locals, super()).
     if (!hideSelf && tail.length === 1) {
-      const context = fact.definition.get(owner);
-      const classKey = context?.kind === "method" && fact.definition.get(context.owner)?.kind === "class" ? context.owner : null;
+      const classKey = selfClassKey(fact, owner);
       if (classKey && (head === "self" || head === "cls" || head === "super()")) {
         const own = { fact, declaration: fact.definition.get(classKey) };
         const found = findMethod(own, tail[0], head === "super()", depth);
