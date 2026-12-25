@@ -107,8 +107,23 @@ function nameClusters(facts, clusters, entries) {
     if (owner && (owner.name.startsWith('_') || (owner.kind === 'class' && isException(owner)))) return false;
     return !(s.kind === 'class' && isException(s));
   };
-  // The anchor file is the one with the most distinct eligible symbols called from outside (breadth, then volume,
-  // then symbol count, then path). In it: the most-called class (methods count), else the most-called function.
+  // A file that coordinates the box: it calls into more of the box's other files (two at least) than any other file.
+  const coordinator = (files) => {
+    const inside = new Set(files);
+    const reach = new Map();
+    for (const call of facts.calls) {
+      const from = facts.symbols.get(call.from)?.file;
+      const to = facts.symbols.get(call.to)?.file;
+      if (from === to || !inside.has(from) || !inside.has(to)) continue;
+      if (!reach.has(from)) reach.set(from, new Set());
+      reach.get(from).add(to);
+    }
+    const [first, second] = [...reach].sort((a, b) => b[1].size - a[1].size);
+    return first && first[1].size >= 2 && first[1].size > (second?.[1].size ?? 0) ? first[0] : null;
+  };
+  // The anchor file is the coordinating one. Without one it is the file with the most distinct eligible symbols called
+  // from outside (breadth, then volume, then symbol count, then path). In it: the most-called class (methods count),
+  // else the most-called function.
   const pickAnchor = (files) => {
     const withSymbols = files.filter((f) => symbolsOfFile.has(f));
     if (!withSymbols.length) return null;
@@ -121,7 +136,8 @@ function nameClusters(facts, clusters, entries) {
       return { breadth: called.length, volume: called.reduce((n, s) => n + direct.get(s.id), 0), count: list.length };
     };
     const score = new Map(pool.map((f) => [f, stats(f)]));
-    const file = [...pool].sort((a, b) => {
+    const lead = coordinator(files);
+    const file = pool.includes(lead) ? lead : [...pool].sort((a, b) => {
       const x = score.get(a), y = score.get(b);
       return y.breadth - x.breadth || y.volume - x.volume || y.count - x.count || byName(a, b);
     })[0];

@@ -360,3 +360,23 @@ test('a box with children and no common folder is named after the folder holding
   assert.equal(two.get('one').name, 'django/contrib');
   assert.equal(two.get('two').name, 'django/db');
 });
+
+test('a box with one coordinating file is named after it, not after the busiest part it uses', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-hub-'));
+  const write = (file, text) => { fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true }); fs.writeFileSync(path.join(root, file), text); };
+  write('kit/lamp.py', ['class Lamp:', '    def on(self):', '        return 1', '    def off(self):', '        return 0', '',
+    'def brighten(lamp):', '    return lamp.on()', '', 'def dim(lamp):', '    return lamp.off()', ''].join('\n'));
+  write('kit/__init__.py', '');
+  write('kit/fan.py', ['class Fan:', '    def start(self):', '        return 1', ''].join('\n'));
+  write('kit/station.py', ['from .lamp import Lamp, brighten, dim', 'from .fan import Fan', '', 'class Station:', '    def run(self):',
+    '        lamp = Lamp()', '        brighten(lamp)', '        dim(lamp)', '        lamp.on()', '        lamp.off()', '        return Fan().start()', ''].join('\n'));
+  write('use.py', ['from kit.station import Station', '', 'def show():', '    return Station().run()', ''].join('\n'));
+  const facts = await collectFacts(root);
+  const names = nameClusters(facts, [cl('kit', ['kit/fan.py', 'kit/lamp.py', 'kit/station.py']), cl('use', ['use.py'])], []);
+  // The folder holds nothing else, so ask for the title of a box that is only part of it.
+  write('kit/extra.py', 'def unused():\n    return 1\n');
+  const partial = nameClusters(await collectFacts(root), [cl('kit', ['kit/fan.py', 'kit/lamp.py', 'kit/station.py']),
+    cl('rest', ['use.py', 'kit/extra.py'])], []);
+  assert.equal(names.get('kit').name, 'kit');
+  assert.equal(partial.get('kit').name, 'Station (station.py)');
+});

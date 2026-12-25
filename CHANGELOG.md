@@ -4,6 +4,7 @@ Downloads are on the [releases page](https://github.com/ancuong1610/architecture
 
 ## Unreleased
 
+- A box with one coordinating file is now named after it, not after the busiest part it uses.
 - A `README.rst` now gives the project description and counts as documentation.
 - Git tab: a repository without recognised apps or services now compares its folders, not one "Project" box, and
   boxes without arrows wrap instead of sitting in one long row.
