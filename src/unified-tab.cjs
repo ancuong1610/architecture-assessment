@@ -10,6 +10,7 @@ const { loadUnifiedIntent } = require('./unified-intent.cjs');
 const { createDocStructureLoader, attachDocStructure } = require('./doc-structure.cjs');
 const { CLAIMS, STATE } = require('./turns.cjs');
 const { composeUnified } = require('./unified-model.cjs');
+const { rstToMarkdown } = require('./rst.cjs');
 const { prepareUnifiedSide, attachTestFiles, attachUnanalysedFiles, unifiedOverview, sourceHash, evidenceSourcePath } = require('./unified-evidence.cjs');
 const { composeComparison, branchComparison, reverseComparisonLines } = require('./unified-compare.cjs');
 const { comparisonCommits, listBranches } = require('./branch-overview.cjs');
@@ -277,11 +278,12 @@ async function loadProjectTreeCache(root) {
 
 // The first prose paragraph of the README: no headings, badges, images, HTML or code fences.
 async function loadReadmeLead(root) {
-  for (const name of ['README.md', 'readme.md', 'Readme.md']) {
+  for (const name of ['README.md', 'readme.md', 'Readme.md', 'README.rst', 'readme.rst']) {
     try {
       const file = await localFile(root, name);
       if (!file) continue;
-      const text = (await readAnalysisText(file)).replace(/<!--[\s\S]*?-->/g, '').replace(/```[\s\S]*?```/g, '');
+      const source = await readAnalysisText(file);
+      const text = (name.endsWith('.rst') ? rstToMarkdown(source) : source).replace(/<!--[\s\S]*?-->/g, '').replace(/```[\s\S]*?```/g, '');
       for (const block of text.split(/\n\s*\n/)) {
         const lines = block.split('\n').map(line => line.trim()).filter(Boolean);
         if (!lines.length || lines.some(line => /^(#|!\[|\[!\[|<|[-*>|]|\d+\.\s)/.test(line))) continue;
@@ -1236,4 +1238,4 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
     isLocal: () => !imported && !comparison && !initialComparison };
 }
 
-module.exports = { createUnifiedTab, meaningData, loadAnalysis, loadFlows, callGraphOf, provenance, verifiesWorkspaceImport };
+module.exports = { createUnifiedTab, meaningData, loadAnalysis, loadFlows, callGraphOf, provenance, verifiesWorkspaceImport, loadReadmeLead };

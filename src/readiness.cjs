@@ -161,12 +161,13 @@ async function evaluateCodeLayer(root, sourceFiles) {
 }
 
 async function evaluateDocsLayer(root, directories, allFiles, gitInfo) {
-  const accepted = allFiles.filter(file => Boolean(docKind(file)));
+  // A root README.rst is documentation too; the other readers of documents expect Markdown, so only this layer adds it.
+  const accepted = allFiles.filter(file => Boolean(docKind(file)) || /^readme\.rst$/i.test(file));
   accepted.sort((a, b) => docRank(a) - docRank(b) || byName(a, b));
 
   const intentFiles = [];
   for (const file of accepted) {
-    if (/^readme\.md$/i.test(file)) {
+    if (/^readme\.(md|rst)$/i.test(file)) {
       const text = await readHead(root, file, MAX_READ_BYTES);
       const nonBlank = text ? text.split(/\r\n?|\n/).filter(line => line.trim().length > 0).length : 0;
       if (nonBlank < MIN_README_LINES) continue;
