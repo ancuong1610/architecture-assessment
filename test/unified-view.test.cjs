@@ -146,6 +146,7 @@ function webview({ t, tourSeen = true, rememberTour, map = false, layoutError, m
   // Timers are manual so the 400 ms view-state debounce can be checked without waiting.
   const timers = new Map();
   let timerId = 0;
+  const intervals = new Map();
   let cy;
   let layoutRun;
   const palette = { added: '#25754c', modified: '#865b12', deleted: '#a13e47', accent: '#005b9f' };
@@ -155,6 +156,8 @@ function webview({ t, tourSeen = true, rememberTour, map = false, layoutError, m
     console: { error: (...args) => errors.push(args) },
     setTimeout: (callback, delay) => { timers.set(++timerId, { callback, delay }); return timerId; },
     clearTimeout: id => timers.delete(id),
+    setInterval: callback => { intervals.set(++timerId, callback); return timerId; },
+    clearInterval: id => intervals.delete(id),
     Element: InspectorElement,
     MutationObserver: class { observe() {} },
     ResizeObserver: class { observe() {} disconnect() {} },
@@ -231,7 +234,7 @@ function webview({ t, tourSeen = true, rememberTour, map = false, layoutError, m
   }
   const flushTimers = () => { for (const [id, { callback }] of [...timers]) { timers.delete(id); callback(); } };
   return { view, container, window, document, messages, sent, selections, layouts, errors, settled, timers, flushTimers,
-    get cy() { return cy; } };
+    intervals, get cy() { return cy; } };
 }
 
 test('the local map offers a runtime build in the overview and canvas legend', () => {
@@ -941,6 +944,65 @@ test('Changes hover dims unrelated statuses, preserves the active stroke colour 
     assert.equal(deleted.hasClass('unified-dim'), false);
     assert.equal(added.hasClass('unified-hovered'), false);
     assert.equal(container.querySelector('.unified-edge-label'), undefined);
+  }
+});
+
+const hex = value => value.startsWith('#') ? value : '#' + value.match(/\d+/g).slice(0, 3).map(part => Number(part).toString(16).padStart(2, '0')).join('');
+
+test('Meaning map: each box has its own colour and an arrow takes the colour of the box it leaves', async t => {
+  const web = webview({ t });
+  receiveModel(web.view, modelFor([box('A'), box('B'), box('C')], [], [flow('A', 'B'), flow('B', 'C'), flow('C', 'B')]));
+  await web.settled();
+  const hueOf = id => currentCard(web.container, id).dataset.hue;
+  assert.equal(new Set(['A', 'B', 'C'].map(hueOf)).size, 3);
+  const from = id => web.cy.edges().filter(edge => edge.source().id() === id && !edge.hasClass('unified-bidirectional'));
+  assert.equal(hex(from('A').first().style('line-color')), hueOf('A'));
+  assert.equal(hex(from('A').first().style('target-arrow-color')), hueOf('A'));
+  const mutual = web.cy.edges('.unified-bidirectional').first();
+  assert.ok(![hueOf('B'), hueOf('C')].includes(hex(mutual.style('line-color'))), 'a mutual arrow belongs to neither box');
+});
+
+test('hovering an arrow lights it in its colour and runs dashes towards the arrowhead until the pointer leaves', async t => {
+  const web = webview({ t });
+  receiveModel(web.view, modelFor([box('A'), box('B')], [], [flow('A', 'B')]));
+  await web.settled();
+  const edge = web.cy.edges().first();
+  const hue = currentCard(web.container, 'A').dataset.hue;
+  const restWidth = edge.numericStyle('width');
+  edge.emit('mousemove');
+  assert.equal(edge.style('line-style'), 'dashed');
+  assert.equal(hex(edge.style('line-color')), hue);
+  assert.ok(edge.numericStyle('width') > restWidth);
+  assert.equal(web.intervals.size, 1);
+  const offset = () => edge.numericStyle('line-dash-offset');
+  const first = offset();
+  web.intervals.values().next().value();
+  assert.ok(offset() < first, 'a falling dash offset moves the dashes from the source to the target');
+  assert.match(web.container.querySelector('.unified-edge-note').textContent, /not the direction of data/);
+  web.cy.emit('mousemove');
+  assert.equal(web.intervals.size, 0);
+  assert.equal(edge.style('line-style'), 'solid');
+  assert.equal(web.container.querySelector('.unified-edge-note'), undefined);
+});
+
+test('the Changes comparison keeps its status colours: no box colours, no running dashes', async t => {
+  const web = webview({ t });
+  receiveModel(web.view, { ...modelFor([box('A'), box('B')], [], [flow('A', 'B', 'added')]), comparison: { base: 'old', head: 'new' } });
+  await web.settled();
+  assert.equal(currentCard(web.container, 'A').dataset.hue, undefined);
+  web.cy.edges().first().emit('mousemove');
+  assert.equal(web.intervals.size, 0);
+});
+
+test('dark theme: every view defines its dark palette, and high-contrast themes are left alone', () => {
+  const read = name => fs.readFileSync(path.join(__dirname, '..', 'media', name), 'utf8');
+  for (const [name, view, properties] of [['unified.css', ' .unified-view', ['--unified-bg', '--unified-card', '--ink']],
+    ['map.css', '', ['--paper', '--surface', '--ink']], ['git.css', ' .git-view', ['--git-bg', '--git-card', '--git-ink']]]) {
+    const selector = `body.vscode-dark:not(.vscode-high-contrast)${view} {`;
+    const css = read(name);
+    assert.ok(css.includes(selector), `${name} has a dark block`);
+    const block = css.slice(css.indexOf(selector), css.indexOf('}', css.indexOf(selector)));
+    for (const property of properties) assert.ok(block.includes(property + ':'), `${name} ${property}`);
   }
 });
 

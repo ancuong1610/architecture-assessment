@@ -590,6 +590,11 @@
   const ROLE_ORDER = ['entry', 'device', 'transport', 'data', 'errors', 'module', 'test', 'external', 'folder'];
   const ROLE_LINES = { entry: 'Entry point', device: 'Device binding', transport: 'Transport and adapters', module: '', data: 'Data types and records', errors: 'Exception types', test: 'Tests' };
   const FOCUS_BLUE = '#2563eb';
+  // Meaning map: one colour per top-level box, so an arrow can be traced back to the box it leaves. The colour tells
+  // boxes apart; it claims nothing about what a box is.
+  const BOX_HUES = ['#7c3aed', '#0d9488', '#2563eb', '#d97706', '#be185d', '#4d7c0f'];
+  const EDGE_NOTE = 'Which side calls or uses which, not the direction of data.';
+  const FLOW_DASH = [10, 6];
   // Arrow width in model units so the drawn line is at least 1.5px at any zoom.
   const structuralRenderWidth = (base, zoom) => Math.max(base, 1.5 / Math.max(0.05, zoom || 1));
   // Inside a file: public classes first, then module functions, then private ones; exceptions and method-less
@@ -701,8 +706,10 @@
       { selector: 'edge.unified-hub', style: { opacity: 0.45 } },
       { selector: 'edge.unified-active', style: { width: 2.6, 'z-index': 1 } },
       { selector: 'edge.unified-accent-edge', style: { 'line-color': color('accent'), 'target-arrow-color': color('accent'), 'source-arrow-color': color('accent') } },
+      { selector: 'node.unified-hued', style: { 'background-opacity': 0, 'border-opacity': 0 } },
       ...[...boxKinds, 'other'].map(kind => ({ selector: `edge.unified-from-${kind}`, style: {
         'line-color': color('kind-' + kind), 'target-arrow-color': color('kind-' + kind), 'source-arrow-color': color('kind-' + kind) } })),
+      { selector: 'edge[hue]', style: { 'line-color': 'data(hue)', 'target-arrow-color': 'data(hue)', 'source-arrow-color': 'data(hue)' } },
       { selector: 'node.unified-dim', style: { 'background-opacity': 0.35, 'border-opacity': 0.42 } },
       { selector: 'edge.unified-dim', style: { opacity: 0.22 } },
       { selector: 'node.change-unchanged', style: { 'border-style': 'solid' } },
@@ -730,7 +737,9 @@
       { selector: 'edge.unified-structural-edge.unified-active', style: { width: 'data(activeWidth)', opacity: 1, 'z-index': 6,
         'line-color': FOCUS_BLUE, 'target-arrow-color': FOCUS_BLUE, 'source-arrow-color': FOCUS_BLUE } },
       { selector: 'edge.unified-structural-edge.unified-hovered', style: { width: 'data(activeWidth)', opacity: 1, 'z-index': 7 } },
-      { selector: 'edge.unified-structural-edge.unified-dim', style: { opacity: 0.18 } }
+      { selector: 'edge.unified-structural-edge.unified-dim', style: { opacity: 0.18 } },
+      { selector: 'edge.unified-flowing', style: { width: 4, opacity: 1, 'z-index': 8, 'line-style': 'dashed', 'line-dash-pattern': FLOW_DASH,
+        'line-color': 'data(flow)', 'target-arrow-color': 'data(flow)', 'source-arrow-color': 'data(flow)' } }
     ];
     swatch?.remove();
     return styles;
@@ -3174,6 +3183,7 @@
           if (!line.length || !edge.label || !(graph.edges.length <= 15 || active)) continue;
           const pill = element('div', 'unified-edge-badge unified-structural-pill', edge.label);
           pill.title = edge.label;
+          if (hover) pill.append(element('span', 'unified-edge-note', EDGE_NOTE));
           pill.classList.toggle('unified-dim', dim);
           pill.classList.toggle('unified-active', active);
           pill.setAttribute('aria-hidden', 'true');
@@ -3182,6 +3192,34 @@
         }
       });
       placeOverlays();
+    }
+
+    // A box and everything opened inside it share the colour of its top-level box. Nothing is coloured in Changes.
+    function boxHues() {
+      const hues = new Map();
+      if (mode === 'changes') return hues;
+      const shown = new Set(graph.nodes.map(node => node.id));
+      const top = node => {
+        while (node.parent !== undefined && shown.has(node.parent)) node = nodes.get(node.parent);
+        return node.id;
+      };
+      const tops = graph.nodes.map(top);
+      const order = [...new Set(tops)].filter(id => id !== outside).sort();
+      graph.nodes.forEach((node, index) => {
+        const at = order.indexOf(tops[index]);
+        if (at >= 0) hues.set(node.id, BOX_HUES[at % BOX_HUES.length]);
+      });
+      return hues;
+    }
+
+    function paintCard(node, card, hue) {
+      const framed = node.hasClass('unified-frame');
+      node.toggleClass('unified-hued', !!hue && !framed);
+      if (!card) return;
+      card.classList.toggle('unified-hued', !!hue && !framed);
+      if (hue) card.dataset.hue = hue;
+      else delete card.dataset.hue;
+      card.style.setProperty('--unified-hue', hue ?? '');
     }
 
     function selectStructural(id) {
@@ -3642,9 +3680,49 @@
 
     function updateHover(id) {
       if (hoveredEdge === id) return;
+      stopFlow();
       hoveredEdge = id;
       if (perspective === 'structural') highlightStructural();
       else highlight();
+      if (id !== undefined) startFlow(id);
+    }
+
+    // The hovered arrow takes its box colour, and its dashes run from the plain end to the arrowhead. A mutual arrow
+    // has two heads, so it stays still. The Changes comparison keeps its status colours.
+    let flow;
+    function startFlow(id) {
+      const line = cy.getElementById(id);
+      if (!line.length || perspective !== 'structural' && mode === 'changes') return;
+      const source = line.source().id();
+      const role = perspective === 'structural' && structural?.nodes.find(item => item.id === source);
+      const colour = role ? ROLE_COLORS[role.role ?? (role.kind === 'folder' ? 'folder' : 'module')] ?? ROLE_COLORS.module
+        : line.data('hue') ?? FOCUS_BLUE;
+      line.data('flow', colour);
+      line.addClass('unified-flowing');
+      canvas.parentElement?.style.setProperty('--unified-accent', colour);
+      let timer;
+      const still = line.hasClass('unified-bidirectional') || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      if (!still) {
+        let offset = 0;
+        line.style('line-dash-offset', offset);
+        timer = setInterval(() => {
+          if (line.removed() || !root.isConnected) stopFlow();
+          else line.style('line-dash-offset', offset -= 2);
+        }, 50);
+      }
+      flow = { line, timer };
+    }
+
+    function stopFlow() {
+      if (!flow) return;
+      const { line, timer } = flow;
+      flow = undefined;
+      if (timer !== undefined) clearInterval(timer);
+      canvas.parentElement?.style.setProperty('--unified-accent', '');
+      if (line.removed()) return;
+      line.removeClass('unified-flowing');
+      line.removeStyle('line-dash-offset');
+      line.removeData('flow');
     }
 
     function clearHover() {
@@ -4013,10 +4091,12 @@
       const focus = id => emphasized ? ends.some(end => isWithin(end, id) || isWithin(id, end)) :
         selection.some(selected => isWithin(id, selected) || isWithin(selected, id));
       const levelZero = !scope && !graph.nodes.some(node => node.expanded);
+      const hues = boxHues();
       cy.batch(() => {
         cy.nodes().forEach(node => {
           const id = node.id();
           const dimmed = highlightBoxes && !focus(id);
+          paintCard(node, cards.get(id), hues.get(id));
           node.toggleClass('unified-dim', dimmed);
           const card = cards.get(id);
           card?.classList.toggle('unified-dim', dimmed);
@@ -4033,6 +4113,9 @@
           const dim = !active && (hoveredEdge !== undefined || mode !== 'changes' && highlightBoxes);
           line.toggleClass('unified-active', active);
           line.toggleClass('unified-accent-edge', active && mode !== 'changes');
+          const hue = edge.bidirectional ? undefined : hues.get(edge.from);
+          if (hue) line.data('hue', hue);
+          else line.removeData('hue');
           line.toggleClass('unified-hovered', hover);
           line.toggleClass('unified-faint', faint);
           line.toggleClass('unified-hub', edge.hub && !active && !hover && edge.number === undefined);
@@ -4048,6 +4131,7 @@
           badge.classList.toggle('unified-hovered', hover);
           badge.classList.toggle('unified-runtime-label', !!avoidBoxes);
           if (text && !avoidBoxes) badge.append(element('span', 'unified-edge-label', text));
+          if (hover && mode !== 'changes') badge.append(element('span', 'unified-edge-note', EDGE_NOTE));
           badge.setAttribute('aria-hidden', 'true');
           overlay.append(badge);
           badges.set(edge.id, badge);

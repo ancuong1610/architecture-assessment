@@ -63,6 +63,32 @@ body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) {
   --tree-file-bg: #eef3f8;
 }
 
+body.vscode-dark:not(.vscode-high-contrast) {
+  color-scheme: dark;
+  --paper: #17181b;
+  --surface: #1f2126;
+  --ink: #e8e6e1;
+  --quiet: #a7a9b0;
+  --rule: #34363d;
+  --node-border: #34363d;
+  --edge: #8b93a3;
+  --accent: #60a5fa;
+  --focus: #60a5fa;
+  --button: #2563eb;
+  --on-accent: #ffffff;
+  --selected: #1e3a5f;
+  --on-selected: #e8e6e1;
+  --hover: #2a2c33;
+  --added: #4ade80;
+  --modified: #fbbf24;
+  --deleted: #f87171;
+  --turn-agent: #60a5fa;
+  --turn-human: #c4b0fd;
+  --turn-mixed: #4ade80;
+  --tree-folder: #9cc3ee;
+  --tree-file-bg: #222a35;
+}
+
 body.vscode-high-contrast, body.vscode-high-contrast-light {
   --paper: var(--vscode-editor-background);
   --surface: var(--vscode-editor-background);

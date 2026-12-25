@@ -2,6 +2,13 @@
 
 Downloads are on the [releases page](https://github.com/ancuong1610/architecture-assessment/releases).
 
+## Unreleased
+
+- A dark look on every tab when VS Code uses a dark theme.
+- Architecture map, Meaning view: each top-level box has its own colour, and its arrows take that colour.
+- Pointing at an arrow lights it, runs its dashes towards the arrowhead and says that an arrow shows which side calls
+  or uses which, not the direction of data.
+
 ## 0.15.1 (2026-12-14)
 
 - The Git tab finds the clone inside the opened folder, or says which folder to open.

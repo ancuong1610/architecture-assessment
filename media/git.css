@@ -36,6 +36,25 @@ body:not(.vscode-high-contrast):not(.vscode-high-contrast-light) .git-view {
   --lane-4: #db2777; --lane-5: #2563eb; --lane-6: #e11d48; --lane-7: #64748b;
 }
 
+body.vscode-dark:not(.vscode-high-contrast) .git-view {
+  color-scheme: dark;
+  --git-bg: #17181b;
+  --git-card: #1f2126;
+  --git-border: #34363d;
+  --git-ink: #e8e6e1;
+  --git-quiet: #a7a9b0;
+  --git-accent: #60a5fa;
+  --git-added: #4ade80;
+  --git-removed: #f87171;
+  --git-changed: #fbbf24;
+  --git-moved: #60a5fa;
+  --git-affected: #a7a9b0;
+  --git-edge: #8b93a3;
+  --lane-0: #38bdf8; --lane-1: #a78bfa; --lane-2: #34d399; --lane-3: #f59e0b;
+  --lane-4: #f472b6; --lane-5: #60a5fa; --lane-6: #fb7185; --lane-7: #94a3b8;
+}
+body.vscode-dark:not(.vscode-high-contrast) .git-view code { background: #2a2c33; }
+
 .git-toolbar, .git-actions, .git-legend, .git-breadcrumb {
   display: flex;
   flex-wrap: wrap;
