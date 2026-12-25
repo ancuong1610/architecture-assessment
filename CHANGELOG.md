@@ -4,6 +4,7 @@ Downloads are on the [releases page](https://github.com/ancuong1610/architecture
 
 ## Unreleased
 
+- The older screens (Project Guide, Change Review, Architecture History, Evidence and Requirements, Pull Request Dashboard) are hidden from the Command Palette. The `architectureAssessment.showOldViews` setting brings them back.
 - A health score that belongs to one file or box now names it, so it is not read as the project score.
 - On a narrow canvas the step-through no longer covers its diagram, and the legend no longer covers the search bar.
 - A call path no longer stops at a local callback: `self` inside it resolves, and handing the callback on counts as using it.

@@ -123,6 +123,11 @@
           "default": 3,
           "scope": "machine",
           "description": "Maximum architecture nesting passed to the CodeBoarding CLI. Use one level for a project overview."
+        },
+        "architectureAssessment.showOldViews": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show the older screens in the Command Palette: Project Guide, Change Review, Architecture History, Evidence and Requirements, and the Pull Request Dashboard. They use an older model than the Architecture tab, so their results can differ."
         }
       }
     },
@@ -209,6 +214,28 @@
           "command": "architectureAssessment.showFeaturesThroughFunction",
           "when": "editorTextFocus",
           "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "architectureAssessment.openProjectGuide",
+          "when": "config.architectureAssessment.showOldViews"
+        },
+        {
+          "command": "architectureAssessment.openReview",
+          "when": "config.architectureAssessment.showOldViews"
+        },
+        {
+          "command": "architectureAssessment.openHistory",
+          "when": "config.architectureAssessment.showOldViews"
+        },
+        {
+          "command": "architectureAssessment.openAssessment",
+          "when": "config.architectureAssessment.showOldViews"
+        },
+        {
+          "command": "architectureAssessment.openPullRequests",
+          "when": "config.architectureAssessment.showOldViews"
         }
       ]
     }
