@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "generator": "alpha-native@0.15.1",
+  "files": {
+    "src/__init__.py": {
+      "hash": "15ea2bf5fab5c1c8",
+      "box": "cg2ofSTJHQb"
+    },
+    "src/hub_info.py": {
+      "hash": "b2e40eec3ed5ea2b",
+      "box": "cg2ofSTJHQb"
+    },
+    "src/diagnostics.py": {
+      "hash": "487856a9fb3d36ca",
+      "box": "cOKoAowUZh3"
+    },
+    "src/port_info.py": {
+      "hash": "2aaa5dee176c6b51",
+      "box": "cOKoAowUZh3"
+    },
+    "src/demo_motor.py": {
+      "hash": "8a8bbf9e3af8336e",
+      "box": "c2W-Q3jBwyw"
+    },
+    "src/demohub.py": {
+      "hash": "3f4348577e79666e",
+      "box": "c2W-Q3jBwyw"
+    },
+    "src/errors.py": {
+      "hash": "434636732c6742d3",
+      "box": "c2W-Q3jBwyw"
+    },
+    "src/light.py": {
+      "hash": "3757fa98074b52b5",
+      "box": "c2W-Q3jBwyw"
+    },
+    "src/demo_transport.py": {
+      "hash": "db402762affe2f2f",
+      "box": "c95zkUp0RPT"
+    },
+    "src/transport.py": {
+      "hash": "c59af7697f62c90c",
+      "box": "c95zkUp0RPT"
+    }
+  },
+  "boxes": {
+    "cg2ofSTJHQb": {
+      "files": [
+        "src/__init__.py",
+        "src/hub_info.py"
+      ],
+      "parent": null,
+      "name": "Hub info API (hub_info.py)",
+      "description": "2 files · 0 functions · entry points: HubInfo, HubState · most used: HubInfo, HubState",
+      "naming": "local"
+    },
+    "cOKoAowUZh3": {
+      "files": [
+        "src/diagnostics.py",
+        "src/port_info.py"
+      ],
+      "parent": null,
+      "name": "Diagnostic snapshot entry (diagnostics.py)",
+      "description": "2 files · 10 functions · entry points: DiagnosticSnapshot, PortInfo, DeviceKind · most used: PortTable, DiagnosticBuffer, record_received",
+      "naming": "local"
+    },
+    "c2W-Q3jBwyw": {
+      "files": [
+        "src/demo_motor.py",
+        "src/demohub.py",
+        "src/errors.py",
+        "src/light.py"
+      ],
+      "parent": null,
+      "name": "Demo motor (demo_motor.py)",
+      "description": "4 files · 30 functions · most used: DemoHub, DemoMotor, Light",
+      "naming": "local"
+    },
+    "c95zkUp0RPT": {
+      "files": [
+        "src/demo_transport.py",
+        "src/transport.py"
+      ],
+      "parent": null,
+      "name": "Connection worker (demo_transport.py)",
+      "description": "2 files · 19 functions · most used: ConnectionWorker, connect, scan",
+      "naming": "local"
+    }
+  }
+}

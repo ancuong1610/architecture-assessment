@@ -1,0 +1,119 @@
+{
+  "version": 1,
+  "score": 92,
+  "counts": {
+    "long": 0,
+    "cycles": 0,
+    "unused": 1,
+    "imports": 2
+  },
+  "boxes": {
+    "cg2ofSTJHQb": {
+      "score": 100,
+      "counts": {
+        "long": 0,
+        "cycles": 0,
+        "unused": 0,
+        "imports": 0
+      }
+    },
+    "cOKoAowUZh3": {
+      "score": 100,
+      "counts": {
+        "long": 0,
+        "cycles": 0,
+        "unused": 0,
+        "imports": 0
+      }
+    },
+    "c2W-Q3jBwyw": {
+      "score": 86,
+      "counts": {
+        "long": 0,
+        "cycles": 0,
+        "unused": 0,
+        "imports": 2
+      }
+    },
+    "c95zkUp0RPT": {
+      "score": 98,
+      "counts": {
+        "long": 0,
+        "cycles": 0,
+        "unused": 1,
+        "imports": 0
+      }
+    }
+  },
+  "files": {
+    "src/__init__.py": {
+      "score": 100,
+      "findings": []
+    },
+    "src/demo_motor.py": {
+      "score": 100,
+      "findings": []
+    },
+    "src/demo_transport.py": {
+      "score": 100,
+      "findings": []
+    },
+    "src/demohub.py": {
+      "score": 80,
+      "findings": [
+        {
+          "check": "H4",
+          "severity": "warning",
+          "file": "src/demohub.py",
+          "line": 6,
+          "text": "Import BleakScanner (from bleak) is never used"
+        },
+        {
+          "check": "H4",
+          "severity": "warning",
+          "file": "src/demohub.py",
+          "line": 9,
+          "text": "Import DemoTransport (from .demo_transport) is never used"
+        }
+      ]
+    },
+    "src/diagnostics.py": {
+      "score": 100,
+      "findings": []
+    },
+    "src/errors.py": {
+      "score": 100,
+      "findings": []
+    },
+    "src/hub_info.py": {
+      "score": 100,
+      "findings": []
+    },
+    "src/light.py": {
+      "score": 100,
+      "findings": []
+    },
+    "src/port_info.py": {
+      "score": 100,
+      "findings": []
+    },
+    "src/transport.py": {
+      "score": 90,
+      "findings": [
+        {
+          "check": "H3",
+          "severity": "warning",
+          "file": "src/transport.py",
+          "line": 15,
+          "symbol": "Transport",
+          "text": "Transport — possibly unused (no static caller found; dynamic calls are not seen)"
+        }
+      ]
+    }
+  },
+  "cycles": [],
+  "skipped": [],
+  "skippedReasons": {},
+  "commit": "e47abc0e8bc92c5991ac3b99024ccf1b90346bf5",
+  "generatedAt": "2026-12-25T11:01:23.801Z"
+}

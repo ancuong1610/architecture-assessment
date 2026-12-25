@@ -1,0 +1,476 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "api:src/demohub.py:26",
+      "kind": "api",
+      "name": "DemoHub",
+      "file": "src/demohub.py",
+      "line": 26
+    },
+    {
+      "id": "api:src/demo_motor.py:11",
+      "kind": "api",
+      "name": "DemoMotor",
+      "file": "src/demo_motor.py",
+      "line": 11
+    },
+    {
+      "id": "api:src/light.py:11",
+      "kind": "api",
+      "name": "Light",
+      "file": "src/light.py",
+      "line": 11
+    },
+    {
+      "id": "api:src/diagnostics.py:10",
+      "kind": "api",
+      "name": "DiagnosticSnapshot",
+      "file": "src/diagnostics.py",
+      "line": 10
+    },
+    {
+      "id": "api:src/hub_info.py:16",
+      "kind": "api",
+      "name": "HubInfo",
+      "file": "src/hub_info.py",
+      "line": 16
+    },
+    {
+      "id": "api:src/port_info.py:15",
+      "kind": "api",
+      "name": "PortInfo",
+      "file": "src/port_info.py",
+      "line": 15
+    },
+    {
+      "id": "api:src/errors.py:4",
+      "kind": "api",
+      "name": "DemoHubError",
+      "file": "src/errors.py",
+      "line": 4
+    },
+    {
+      "id": "api:src/port_info.py:7",
+      "kind": "api",
+      "name": "DeviceKind",
+      "file": "src/port_info.py",
+      "line": 7
+    },
+    {
+      "id": "api:src/hub_info.py:7",
+      "kind": "api",
+      "name": "HubState",
+      "file": "src/hub_info.py",
+      "line": 7
+    }
+  ],
+  "paths": [
+    {
+      "entry": "api:src/demohub.py:26",
+      "steps": [
+        {
+          "symbol": "IlhpX5LvGx13",
+          "file": "src/demohub.py",
+          "line": 26,
+          "label": "DemoHub"
+        }
+      ]
+    },
+    {
+      "entry": "api:src/demo_motor.py:11",
+      "steps": [
+        {
+          "symbol": "MHQQZxFTH7-1",
+          "file": "src/demo_motor.py",
+          "line": 11,
+          "label": "DemoMotor"
+        }
+      ]
+    },
+    {
+      "entry": "api:src/light.py:11",
+      "steps": [
+        {
+          "symbol": "rCiveIkwcZ1T",
+          "file": "src/light.py",
+          "line": 11,
+          "label": "Light"
+        }
+      ]
+    },
+    {
+      "entry": "api:src/diagnostics.py:10",
+      "steps": [
+        {
+          "symbol": "ziFyC5BVZEkx",
+          "file": "src/diagnostics.py",
+          "line": 9,
+          "label": "DiagnosticSnapshot"
+        }
+      ]
+    },
+    {
+      "entry": "api:src/hub_info.py:16",
+      "steps": [
+        {
+          "symbol": "Qv74KiALEwmH",
+          "file": "src/hub_info.py",
+          "line": 15,
+          "label": "HubInfo"
+        }
+      ]
+    },
+    {
+      "entry": "api:src/port_info.py:15",
+      "steps": [
+        {
+          "symbol": "ulAlJFWwM0ek",
+          "file": "src/port_info.py",
+          "line": 14,
+          "label": "PortInfo"
+        }
+      ]
+    },
+    {
+      "entry": "api:src/errors.py:4",
+      "steps": [
+        {
+          "symbol": "1Pehohvw9E3Z",
+          "file": "src/errors.py",
+          "line": 4,
+          "label": "DemoHubError"
+        }
+      ]
+    },
+    {
+      "entry": "api:src/port_info.py:7",
+      "steps": [
+        {
+          "symbol": "7EfzKjprne5a",
+          "file": "src/port_info.py",
+          "line": 7,
+          "label": "DeviceKind"
+        }
+      ]
+    },
+    {
+      "entry": "api:src/hub_info.py:7",
+      "steps": [
+        {
+          "symbol": "YLtAZfdtEHg8",
+          "file": "src/hub_info.py",
+          "line": 7,
+          "label": "HubState"
+        }
+      ]
+    }
+  ],
+  "calls": [
+    [
+      "0D5ZaOtKjQAj",
+      "9LeP_KiSxx-p",
+      78
+    ],
+    [
+      "0D5ZaOtKjQAj",
+      "MKtXhnCw6HOL",
+      78
+    ],
+    [
+      "0D5ZaOtKjQAj",
+      "UgJA3yIh1zFD",
+      79
+    ],
+    [
+      "0QX04IyKExr3",
+      "vaENsEaqDW7v",
+      32
+    ],
+    [
+      "0Tfx02aH7O8w",
+      "Ys8dKtthPcZg",
+      31
+    ],
+    [
+      "0sOiEP4LWa0g",
+      "9LeP_KiSxx-p",
+      69
+    ],
+    [
+      "0sOiEP4LWa0g",
+      "a5eCHzyhjkmB",
+      69
+    ],
+    [
+      "0sOiEP4LWa0g",
+      "b8H5LZuj9loi",
+      70
+    ],
+    [
+      "2PmKlW3as_0G",
+      "vaENsEaqDW7v",
+      44
+    ],
+    [
+      "6CZKhYcaFNvv",
+      "chy14Xz1_7U8",
+      113
+    ],
+    [
+      "6CZKhYcaFNvv",
+      "dhzHbnPkDbCf",
+      112
+    ],
+    [
+      "6CZKhYcaFNvv",
+      "lmTjJA6wDtWE",
+      111
+    ],
+    [
+      "6sf8V57tJDw-",
+      "9LeP_KiSxx-p",
+      65
+    ],
+    [
+      "6sf8V57tJDw-",
+      "UoCWB0fCsgHo",
+      65
+    ],
+    [
+      "8vVxxNwW0CpV",
+      "lpxa9HI-GdN2",
+      157
+    ],
+    [
+      "D0n_mScP3ZpS",
+      "RHpFkXxRSx4a",
+      29
+    ],
+    [
+      "Gh0ad4cItoPn",
+      "LP4Kga46OriR",
+      80
+    ],
+    [
+      "Gh0ad4cItoPn",
+      "lpxa9HI-GdN2",
+      82
+    ],
+    [
+      "KYlTTDCkyF-c",
+      "MHQQZxFTH7-1",
+      96
+    ],
+    [
+      "KYlTTDCkyF-c",
+      "qfbr3ZT9CtAC",
+      95
+    ],
+    [
+      "MKtXhnCw6HOL",
+      "vaENsEaqDW7v",
+      40
+    ],
+    [
+      "Nhvo5i8Bv_z_",
+      "jJk0uzcRP7aX",
+      104
+    ],
+    [
+      "PdNM2vV8PIQo",
+      "2PmKlW3as_0G",
+      74
+    ],
+    [
+      "PdNM2vV8PIQo",
+      "9LeP_KiSxx-p",
+      74
+    ],
+    [
+      "QMstXX3hrXmO",
+      "lmTjJA6wDtWE",
+      86
+    ],
+    [
+      "RHpFkXxRSx4a",
+      "ulAlJFWwM0ek",
+      40
+    ],
+    [
+      "SeUTflFBqrkN",
+      "qfbr3ZT9CtAC",
+      100
+    ],
+    [
+      "SeUTflFBqrkN",
+      "rCiveIkwcZ1T",
+      101
+    ],
+    [
+      "Sso4iLMvZ27X",
+      "ziFyC5BVZEkx",
+      33
+    ],
+    [
+      "UgJA3yIh1zFD",
+      "vaENsEaqDW7v",
+      48
+    ],
+    [
+      "UoCWB0fCsgHo",
+      "2W9PZnNxwbHN",
+      23
+    ],
+    [
+      "VOUfa_lbIoZO",
+      "307MOcvgRbmi",
+      45
+    ],
+    [
+      "VOUfa_lbIoZO",
+      "LP4Kga46OriR",
+      47
+    ],
+    [
+      "VOUfa_lbIoZO",
+      "Ys8dKtthPcZg",
+      40
+    ],
+    [
+      "VOUfa_lbIoZO",
+      "g7yiJCslrXkj",
+      48
+    ],
+    [
+      "VOUfa_lbIoZO",
+      "mGtm4PHuCqWr",
+      48
+    ],
+    [
+      "ZrVla0N6HQha",
+      "x125anETSaR8",
+      25
+    ],
+    [
+      "b8H5LZuj9loi",
+      "vaENsEaqDW7v",
+      36
+    ],
+    [
+      "chy14Xz1_7U8",
+      "307MOcvgRbmi",
+      126
+    ],
+    [
+      "chy14Xz1_7U8",
+      "LP4Kga46OriR",
+      128
+    ],
+    [
+      "chy14Xz1_7U8",
+      "_Wuw2b5T4IMd",
+      122
+    ],
+    [
+      "jJk0uzcRP7aX",
+      "0YU0eo0Nu5Wl",
+      69
+    ],
+    [
+      "jJk0uzcRP7aX",
+      "307MOcvgRbmi",
+      66
+    ],
+    [
+      "jJk0uzcRP7aX",
+      "8vVxxNwW0CpV",
+      65
+    ],
+    [
+      "jJk0uzcRP7aX",
+      "fYatY2AS-yCu",
+      71
+    ],
+    [
+      "jJk0uzcRP7aX",
+      "lmTjJA6wDtWE",
+      60
+    ],
+    [
+      "jyJLZCTpX6Rr",
+      "xesVM33lQg86",
+      26
+    ],
+    [
+      "lmTjJA6wDtWE",
+      "_Wuw2b5T4IMd",
+      150
+    ],
+    [
+      "lpxa9HI-GdN2",
+      "fYatY2AS-yCu",
+      162
+    ],
+    [
+      "m6RefGvtmq5g",
+      "nAWHzQIOeCLs",
+      60
+    ],
+    [
+      "qfbr3ZT9CtAC",
+      "8d_uyrBdy53R",
+      145
+    ],
+    [
+      "qfbr3ZT9CtAC",
+      "_Wuw2b5T4IMd",
+      143
+    ],
+    [
+      "qfbr3ZT9CtAC",
+      "lmTjJA6wDtWE",
+      140
+    ],
+    [
+      "tjn8aI0JBpHO",
+      "chy14Xz1_7U8",
+      118
+    ],
+    [
+      "tjn8aI0JBpHO",
+      "dhzHbnPkDbCf",
+      117
+    ],
+    [
+      "tjn8aI0JBpHO",
+      "lmTjJA6wDtWE",
+      116
+    ],
+    [
+      "vaENsEaqDW7v",
+      "TEY8scOhtpUu",
+      52
+    ],
+    [
+      "wawrGnOolfk2",
+      "Gh0ad4cItoPn",
+      108
+    ],
+    [
+      "x125anETSaR8",
+      "6CZKhYcaFNvv",
+      21
+    ],
+    [
+      "x125anETSaR8",
+      "Ew9nuKzE2X-3",
+      20
+    ],
+    [
+      "xesVM33lQg86",
+      "tjn8aI0JBpHO",
+      22
+    ]
+  ]
+}

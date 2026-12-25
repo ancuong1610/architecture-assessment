@@ -1,0 +1,10 @@
+# Written by Architecture Assessment. claims.json is meant to be committed and shared.
+view.json
+model.json
+history-view.json
+selection.json
+claims.previous.json
+.claims-*
+state/
+git/
+branch-summary.json

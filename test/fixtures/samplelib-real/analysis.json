@@ -1,0 +1,1316 @@
+{
+  "metadata": {
+    "format_version": "v1",
+    "generator": "alpha-native@0.15.1",
+    "generated_at": "2026-12-25T11:01:23.786Z",
+    "repo_name": "gen",
+    "unresolved_calls": 38,
+    "file_coverage_summary": {
+      "total_files": 12,
+      "analyzed": 10,
+      "not_analyzed": 2,
+      "not_analyzed_by_reason": {
+        "docs or examples": 1,
+        "test or test support": 1
+      },
+      "not_analyzed_files": [
+        {
+          "file": "example/demo_script.py",
+          "reason": "docs or examples"
+        },
+        {
+          "file": "tests/test_hub.py",
+          "reason": "test or test support"
+        }
+      ]
+    },
+    "naming": "local"
+  },
+  "description": "",
+  "files": {
+    "src/__init__.py": {
+      "methods": {
+        "src.__init__": [
+          1,
+          9,
+          "MODULE",
+          "15ea2bf5fab5c1c86fa3c268b12804fbe361d859b97c23454db1e5dbcd6a6e46",
+          "cFHj_AN0tNJX"
+        ]
+      },
+      "content_hash": "15ea2bf5fab5c1c8",
+      "module_hash": "15ea2bf5fab5c1c86fa3c268b12804fbe361d859b97c23454db1e5dbcd6a6e46",
+      "imports": {
+        "internal": [
+          "src/demo_motor.py",
+          "src/demohub.py",
+          "src/diagnostics.py",
+          "src/errors.py",
+          "src/hub_info.py",
+          "src/light.py",
+          "src/port_info.py"
+        ],
+        "external": [],
+        "external_stdlib": []
+      }
+    },
+    "src/demo_motor.py": {
+      "methods": {
+        "src.demo_motor": [
+          1,
+          29,
+          "MODULE",
+          "8a8bbf9e3af8336e2c5deac57ddf3f62a9092383a93c42b1112072a450692e01",
+          "YP79NatNK6TT"
+        ],
+        "DemoMotor": [
+          11,
+          29,
+          "CLASS",
+          "d0be37fcbf11ee72c6081755c76e21f55b72d5786c6268b5490b71e7819eb3cb",
+          "MHQQZxFTH7-1"
+        ],
+        "DemoMotor.__init__": [
+          14,
+          16,
+          "METHOD",
+          "34aa4c155c8918793ef848d4c2919d77a793a5cfee4e9ace80a283ebdb20f533",
+          "pnV8CQf_UYmi"
+        ],
+        "DemoMotor.set_power": [
+          18,
+          21,
+          "METHOD",
+          "bee14e5a1013c7024ef76936326c1f769a1bfd0542dd08e49b95078d36cd9022",
+          "x125anETSaR8"
+        ],
+        "DemoMotor.stop": [
+          23,
+          25,
+          "METHOD",
+          "4f3ce8b6906d189e209ac2337537dc7d922ae5087d9b4321a33f19ee815709dc",
+          "ZrVla0N6HQha"
+        ],
+        "DemoMotor._check_range": [
+          27,
+          29,
+          "METHOD",
+          "235d0bb19d6835c77d0db0b9a57ecb76072d6b0f5335480de9e3e271ffd1ba24",
+          "Ew9nuKzE2X-3"
+        ]
+      },
+      "content_hash": "8a8bbf9e3af8336e",
+      "module_hash": "8a8bbf9e3af8336e2c5deac57ddf3f62a9092383a93c42b1112072a450692e01",
+      "imports": {
+        "internal": [
+          "src/demohub.py",
+          "src/port_info.py"
+        ],
+        "external": [],
+        "external_stdlib": [
+          "typing"
+        ]
+      }
+    },
+    "src/demo_transport.py": {
+      "methods": {
+        "src.demo_transport": [
+          1,
+          82,
+          "MODULE",
+          "db402762affe2f2f8ee61e19e36fb7660d22fc3b94bafb361d27b2b84f6b8734",
+          "ukc_9yNXmd_i"
+        ],
+        "ConnectionWriteError": [
+          10,
+          11,
+          "CLASS",
+          "df584df3d9c5cea08c8a26a198a326fcfe4642c9ad26d9bdb6be1c38cf26d9b4",
+          "TEY8scOhtpUu"
+        ],
+        "DemoTransport": [
+          14,
+          53,
+          "CLASS",
+          "ea5778d088a9ffc1ff012dd8393b1f03fb5fa95a96d9cd1336e307db0f78d3cc",
+          "nAWHzQIOeCLs"
+        ],
+        "DemoTransport.__init__": [
+          17,
+          18,
+          "METHOD",
+          "d4ccbd9b1463bfc86424e9059f4da716efda07d1e9c6d9807a52f744f15544c5",
+          "eY0TGx98KnfR"
+        ],
+        "DemoTransport.scan": [
+          20,
+          23,
+          "METHOD",
+          "849f653dc94438a97b9bfa10f787b88be26765b36d1c5e694941b84e7af94085",
+          "UoCWB0fCsgHo"
+        ],
+        "DemoTransport.connect": [
+          25,
+          28,
+          "METHOD",
+          "0fdfeb10fd8dcf82244d0503fc6bc3868f2008edfc7a90d2393ceecb886d2dbf",
+          "a5eCHzyhjkmB"
+        ],
+        "DemoTransport.get_services": [
+          30,
+          32,
+          "METHOD",
+          "b52b67c5741df037bfd4b98a7330c474917a7af4114d837ed61a01fd217d2c1d",
+          "0QX04IyKExr3"
+        ],
+        "DemoTransport.start_notifications": [
+          34,
+          36,
+          "METHOD",
+          "7ed24b449f46e6f69beeb284fb3a81e2c1f0a9ab440d891f24d54c4764a3b3ec",
+          "b8H5LZuj9loi"
+        ],
+        "DemoTransport.stop_notifications": [
+          38,
+          40,
+          "METHOD",
+          "635e1c647d8ee48bdd06a539ea05fd81a40647bdc155e75478e2d82d74e2948e",
+          "MKtXhnCw6HOL"
+        ],
+        "DemoTransport.write": [
+          42,
+          44,
+          "METHOD",
+          "0ba22beeb410c9a64068146f1be25f74128b39f718961add5acf0b467fce71db",
+          "2PmKlW3as_0G"
+        ],
+        "DemoTransport.disconnect": [
+          46,
+          48,
+          "METHOD",
+          "f124736e5e43149bc7d4222f49e76e7aadc4eea71698b55000a5cc06583da4b6",
+          "UgJA3yIh1zFD"
+        ],
+        "DemoTransport._require_client": [
+          50,
+          53,
+          "METHOD",
+          "be22e73bd7638eaafc10b485129a97f78cb726f6b8e25993ff22516d89e5b451",
+          "vaENsEaqDW7v"
+        ],
+        "ConnectionWorker": [
+          56,
+          82,
+          "CLASS",
+          "6728b7e95b32225add053aa4a306417f315cfad3e229229f8dd6a7cbd7473000",
+          "5rIiogZLvxFI"
+        ],
+        "ConnectionWorker.__init__": [
+          59,
+          61,
+          "METHOD",
+          "f6e9aab4a04ceb2d10f59abb4e90338fbcc18d33f76226ad71094a1226e52da9",
+          "m6RefGvtmq5g"
+        ],
+        "ConnectionWorker.scan": [
+          63,
+          65,
+          "METHOD",
+          "4c29fbbefdb1544b869029325d38be16b9b30cb094ab1e4ca8be0d2d25f2fd2e",
+          "6sf8V57tJDw-"
+        ],
+        "ConnectionWorker.connect": [
+          67,
+          70,
+          "METHOD",
+          "f2301e7b31c367a3172dea16051019ff81542a1c65992b95b1acef16e2462fd4",
+          "0sOiEP4LWa0g"
+        ],
+        "ConnectionWorker.write": [
+          72,
+          74,
+          "METHOD",
+          "afbb15481ed67980dea95b25e3b3c4d7f3b734e109b8852c1e35f36738206c99",
+          "PdNM2vV8PIQo"
+        ],
+        "ConnectionWorker.close": [
+          76,
+          79,
+          "METHOD",
+          "ea203efe25fd6492d204a2d525eddedad36bfbcbadd0b5c928e1c55404152166",
+          "0D5ZaOtKjQAj"
+        ],
+        "ConnectionWorker._run": [
+          81,
+          82,
+          "METHOD",
+          "01d99166113c8366bace80519f8aa6712bac6b8f8df8eda6b2bd58ccf0b2b303",
+          "9LeP_KiSxx-p"
+        ]
+      },
+      "content_hash": "db402762affe2f2f",
+      "module_hash": "db402762affe2f2f8ee61e19e36fb7660d22fc3b94bafb361d27b2b84f6b8734",
+      "imports": {
+        "internal": [
+          "src/transport.py"
+        ],
+        "external": [
+          "bleak"
+        ],
+        "external_stdlib": [
+          "asyncio"
+        ]
+      },
+      "bases": {
+        "ConnectionWriteError": [
+          "Exception"
+        ]
+      }
+    },
+    "src/demohub.py": {
+      "methods": {
+        "src.demohub": [
+          1,
+          168,
+          "MODULE",
+          "3f4348577e79666e28ac5cae8e32148741591bf733f82463e06a4e98f8a431f8",
+          "sf0lP4Kxew08"
+        ],
+        "DemoHub": [
+          26,
+          162,
+          "CLASS",
+          "7b7dd3ef7f913f9217e6c5ed2e22dd05e9139566d67846c15a0738bc9266c883",
+          "IlhpX5LvGx13"
+        ],
+        "DemoHub.__init__": [
+          29,
+          35,
+          "METHOD",
+          "d2e2ffa070529e9c05c0157b1f094a15ccc423d2d6e6fbc239c4ec814b675b67",
+          "0Tfx02aH7O8w"
+        ],
+        "DemoHub.discover": [
+          37,
+          48,
+          "METHOD",
+          "9af681e6d1da9e2dea90ef498dab32b11c87d5a7bd0de5f6e9a47681206cd8ef",
+          "VOUfa_lbIoZO"
+        ],
+        "DemoHub._matches": [
+          50,
+          52,
+          "METHOD",
+          "7f7598ca2fab415bb4cf60260c2a78d5407ad5e20a9458fff403b3f5a773465b",
+          "mGtm4PHuCqWr"
+        ],
+        "DemoHub._to_info": [
+          54,
+          56,
+          "METHOD",
+          "3501055e78de499221798946e1058588e38c1d270452dbbaec46e6edc6c2fec5",
+          "g7yiJCslrXkj"
+        ],
+        "DemoHub.connect": [
+          58,
+          71,
+          "METHOD",
+          "7f435ce180320e2ac6bb5b378bdb8424ec8089d70478524944669847ab2f10fc",
+          "jJk0uzcRP7aX"
+        ],
+        "DemoHub.disconnect": [
+          73,
+          82,
+          "METHOD",
+          "5234e36cddd9292ab4ddcfb943d9f1e434fbd8fb1b636f62c25edb8e8e1c59c0",
+          "Gh0ad4cItoPn"
+        ],
+        "DemoHub.ports": [
+          84,
+          87,
+          "METHOD",
+          "f4d454c8a5e0b6580495fd55bee7d1ddf1c19cea7eaab3b0be5b918eded2fea2",
+          "QMstXX3hrXmO"
+        ],
+        "DemoHub.diagnostics": [
+          89,
+          91,
+          "METHOD",
+          "54dc59fa5f464b12c4266cca9801cb2a6b77c25ff580e4364622cae901687ffa",
+          "VqDqeCGUA29K"
+        ],
+        "DemoHub.motor": [
+          93,
+          96,
+          "METHOD",
+          "8cda257bb9703e24cb6aba7bacae8bcb59ea0162ca77c95398b824c56e1c2652",
+          "KYlTTDCkyF-c"
+        ],
+        "DemoHub.light": [
+          98,
+          101,
+          "METHOD",
+          "3a2a7d46a2b563b205b1b92237eaf1547e7b6ed358c98cde905230037cf346f7",
+          "SeUTflFBqrkN"
+        ],
+        "DemoHub.__enter__": [
+          103,
+          105,
+          "METHOD",
+          "cc781453cab3fc3b01b645043a7fb02554374379088e9c0822fb7d5c026e65fb",
+          "Nhvo5i8Bv_z_"
+        ],
+        "DemoHub.__exit__": [
+          107,
+          108,
+          "METHOD",
+          "5803951df425e0013a8715bd8b076158cff671a1b19e4d032fa43fb5c0181e6d",
+          "wawrGnOolfk2"
+        ],
+        "DemoHub._set_motor_power": [
+          110,
+          113,
+          "METHOD",
+          "9940411872478e1d6a00c7ed272c1281fa0b2644f1176f002e1930088bb47e71",
+          "6CZKhYcaFNvv"
+        ],
+        "DemoHub._set_light_level": [
+          115,
+          118,
+          "METHOD",
+          "a8f2d76c0f351b79f40dc8a92eb07ffbe4bdd76568efdf0bd82dbe618edae734",
+          "tjn8aI0JBpHO"
+        ],
+        "DemoHub._write_output": [
+          120,
+          129,
+          "METHOD",
+          "b192be90424c522c9ded3ed879f7fd6785565e9b7a2a55e1e987a10ca8d1b8ae",
+          "chy14Xz1_7U8"
+        ],
+        "DemoHub._encode": [
+          131,
+          132,
+          "METHOD",
+          "478a97dfbc9ae75cb17aa4484657e58dbed649e89032cd8f24ab0b225872e8aa",
+          "dhzHbnPkDbCf"
+        ],
+        "DemoHub._on_frame": [
+          134,
+          137,
+          "METHOD",
+          "d14b43a5452ad326ad524f4dd2496aae4818a8e8620b13c3c2897248d2a3e672",
+          "Vzc09w1CU-ir"
+        ],
+        "DemoHub._require_device": [
+          139,
+          146,
+          "METHOD",
+          "3af0ef86d648d9d6b4e16d4b69ab9003d66e6182c3a508875500aa09c90d6bd9",
+          "qfbr3ZT9CtAC"
+        ],
+        "DemoHub._require_state": [
+          148,
+          150,
+          "METHOD",
+          "9a90d7680b1bde94e970673fcbfe9122983da221f363ae78a606e8164c70e19f",
+          "lmTjJA6wDtWE"
+        ],
+        "DemoHub._set_state": [
+          152,
+          154,
+          "METHOD",
+          "3c37d29999f99086f5b08fd9fef18a75522efdc0a62160ee0974acd105763465",
+          "fYatY2AS-yCu"
+        ],
+        "DemoHub._finish_failed_connect": [
+          156,
+          157,
+          "METHOD",
+          "9db286add95a96df8bf3fdd426e3a65f9ed3ce8b59231aa0c69c9503d21e5eae",
+          "8vVxxNwW0CpV"
+        ],
+        "DemoHub._reset": [
+          159,
+          162,
+          "METHOD",
+          "21b3afb79afa49795815c0ef45c6eb9ff02eb255657f5a385f29962f31f27391",
+          "lpxa9HI-GdN2"
+        ],
+        "_validate_timeout": [
+          165,
+          168,
+          "FUNCTION",
+          "259cc6c980263a7113dad865b89dd70d0d37c3d8d0b08694e0806004783f4465",
+          "Ys8dKtthPcZg"
+        ]
+      },
+      "content_hash": "3f4348577e79666e",
+      "module_hash": "3f4348577e79666e28ac5cae8e32148741591bf733f82463e06a4e98f8a431f8",
+      "imports": {
+        "internal": [
+          "src/demo_motor.py",
+          "src/demo_transport.py",
+          "src/diagnostics.py",
+          "src/errors.py",
+          "src/hub_info.py",
+          "src/light.py",
+          "src/port_info.py",
+          "src/transport.py"
+        ],
+        "external": [
+          "bleak"
+        ],
+        "external_stdlib": [
+          "asyncio",
+          "logging"
+        ]
+      }
+    },
+    "src/diagnostics.py": {
+      "methods": {
+        "src.diagnostics": [
+          1,
+          40,
+          "MODULE",
+          "487856a9fb3d36ca1d6d900eb3ada88e9bee4c7fc8b3de1cb99d7848397e8fb2",
+          "UDxWn5Wfd6Ys"
+        ],
+        "DiagnosticSnapshot": [
+          9,
+          13,
+          "CLASS",
+          "e8fdc4db6ee4b9fee9d7f392dff0976dfce914976783af42acd856ca384570aa",
+          "ziFyC5BVZEkx"
+        ],
+        "DiagnosticBuffer": [
+          16,
+          33,
+          "CLASS",
+          "e5021d6267232a14bc68b669047b2cdcbf182dcee5915ae989f479b12cb3e4ae",
+          "v1DoxzyO7UY-"
+        ],
+        "DiagnosticBuffer.__init__": [
+          19,
+          20,
+          "METHOD",
+          "066f63071caf0ed88ee3e0897883bbce1a83c9282bc0c7552a37700392ce7185",
+          "_2WWOzRVut28"
+        ],
+        "DiagnosticBuffer.record_sent": [
+          22,
+          24,
+          "METHOD",
+          "a7442da12ba4e97970e1b427ce19abe03f89f9df70f120d839d135cdc87ec415",
+          "5wt5d17m4PW5"
+        ],
+        "DiagnosticBuffer.record_received": [
+          26,
+          29,
+          "METHOD",
+          "855879972ce8acb8c88abf9ab68257c762152b137ad7e05aa4862bb2f64b902c",
+          "D0n_mScP3ZpS"
+        ],
+        "DiagnosticBuffer.snapshot": [
+          31,
+          33,
+          "METHOD",
+          "8cd0bb88142ecd96beb42fd5e228041a7a1e91f1da1bfba59735987ca1e8d0c4",
+          "Sso4iLMvZ27X"
+        ],
+        "inspect_frame": [
+          36,
+          40,
+          "FUNCTION",
+          "85fdba355f3e3941f2ccc9cf7226d01158f3cfa8d50d34e3c5d3ecf241a4af6d",
+          "RHpFkXxRSx4a"
+        ]
+      },
+      "content_hash": "487856a9fb3d36ca",
+      "module_hash": "487856a9fb3d36ca1d6d900eb3ada88e9bee4c7fc8b3de1cb99d7848397e8fb2",
+      "imports": {
+        "internal": [
+          "src/port_info.py"
+        ],
+        "external": [],
+        "external_stdlib": [
+          "collections",
+          "dataclasses"
+        ]
+      }
+    },
+    "src/errors.py": {
+      "methods": {
+        "src.errors": [
+          1,
+          25,
+          "MODULE",
+          "434636732c6742d33aa35cfac98d666dafc77eb7502ec3adacc8c9d6a1b64b90",
+          "MOh9DzyLKk_Y"
+        ],
+        "DemoHubError": [
+          4,
+          5,
+          "CLASS",
+          "ddea0314204418d679caabe426394a70aff3fd05936ab69755cbdea66eb75731",
+          "1Pehohvw9E3Z"
+        ],
+        "DemoHubTimeoutError": [
+          8,
+          9,
+          "CLASS",
+          "57dd7095130b0bdc14ae9f5563eabfbbb1640eafd2fc45a91d1882251c52f49f",
+          "307MOcvgRbmi"
+        ],
+        "DemoHubConnectionError": [
+          12,
+          13,
+          "CLASS",
+          "5049d8079d4de606de7f2cc4e3a7a4edf753dd3a9af655e09262706fdd46c2bc",
+          "0YU0eo0Nu5Wl"
+        ],
+        "DemoHubStateError": [
+          16,
+          17,
+          "CLASS",
+          "045ecf64c9896fd9659df021a8aed3f71ceb96065459b915d8d706a65ae00c62",
+          "_Wuw2b5T4IMd"
+        ],
+        "UnsupportedDeviceError": [
+          20,
+          21,
+          "CLASS",
+          "3cf6cf3a0d04d61bdcc8f4b57199cb020598ecf6cfd2f8cee0f396a06dd43338",
+          "8d_uyrBdy53R"
+        ],
+        "DemoHubTransportError": [
+          24,
+          25,
+          "CLASS",
+          "69a7d0e6fbaf476d933d309472c389c1b943faf249e8a21e4c456f631e58512f",
+          "LP4Kga46OriR"
+        ]
+      },
+      "content_hash": "434636732c6742d3",
+      "module_hash": "434636732c6742d33aa35cfac98d666dafc77eb7502ec3adacc8c9d6a1b64b90",
+      "imports": {
+        "internal": [],
+        "external": [],
+        "external_stdlib": []
+      },
+      "bases": {
+        "DemoHubError": [
+          "Exception"
+        ],
+        "DemoHubTimeoutError": [
+          "DemoHubError"
+        ],
+        "DemoHubConnectionError": [
+          "DemoHubError"
+        ],
+        "DemoHubStateError": [
+          "DemoHubError"
+        ],
+        "UnsupportedDeviceError": [
+          "DemoHubError"
+        ],
+        "DemoHubTransportError": [
+          "DemoHubError"
+        ]
+      }
+    },
+    "src/hub_info.py": {
+      "methods": {
+        "src.hub_info": [
+          1,
+          20,
+          "MODULE",
+          "b2e40eec3ed5ea2bbc8a27432fa0daf26a0b0360f19158238f9f5dfc99b3abe3",
+          "zOIDE8xs-pba"
+        ],
+        "HubState": [
+          7,
+          12,
+          "CLASS",
+          "db26b3f8d95319b2959dccd27956c1b6ffc949fca52216f5384e55408260b15b",
+          "YLtAZfdtEHg8"
+        ],
+        "HubInfo": [
+          15,
+          20,
+          "CLASS",
+          "5e6672dfb9912b1b5357bd7792194f2b364c6db700e063e475e2d39f01dcf743",
+          "Qv74KiALEwmH"
+        ]
+      },
+      "content_hash": "b2e40eec3ed5ea2b",
+      "module_hash": "b2e40eec3ed5ea2bbc8a27432fa0daf26a0b0360f19158238f9f5dfc99b3abe3",
+      "imports": {
+        "internal": [],
+        "external": [],
+        "external_stdlib": [
+          "dataclasses",
+          "enum"
+        ]
+      },
+      "bases": {
+        "HubState": [
+          "Enum"
+        ]
+      }
+    },
+    "src/light.py": {
+      "methods": {
+        "src.light": [
+          1,
+          26,
+          "MODULE",
+          "3757fa98074b52b538377a26a3e4b7b3228739d4de992626ec150de14218da1d",
+          "w3ZTezWt1rcl"
+        ],
+        "Light": [
+          11,
+          26,
+          "CLASS",
+          "6fe4d3dc2c646cdd021069e1a5042b0d162a98b356a45e6d9e6a8582696caec8",
+          "rCiveIkwcZ1T"
+        ],
+        "Light.__init__": [
+          14,
+          16,
+          "METHOD",
+          "34aa4c155c8918793ef848d4c2919d77a793a5cfee4e9ace80a283ebdb20f533",
+          "IWytuf35OhhN"
+        ],
+        "Light.set_brightness": [
+          18,
+          22,
+          "METHOD",
+          "9e354050d47f5ec2a95a9b3a0424b7875e211dc72e0128fc076200782218806d",
+          "xesVM33lQg86"
+        ],
+        "Light.off": [
+          24,
+          26,
+          "METHOD",
+          "0a56d9856974ff8de2f20dba2218b2fd9293ffb95683a4540cf3f2641f47cb8b",
+          "jyJLZCTpX6Rr"
+        ]
+      },
+      "content_hash": "3757fa98074b52b5",
+      "module_hash": "3757fa98074b52b538377a26a3e4b7b3228739d4de992626ec150de14218da1d",
+      "imports": {
+        "internal": [
+          "src/demohub.py",
+          "src/port_info.py"
+        ],
+        "external": [],
+        "external_stdlib": [
+          "typing"
+        ]
+      }
+    },
+    "src/port_info.py": {
+      "methods": {
+        "src.port_info": [
+          1,
+          42,
+          "MODULE",
+          "2aaa5dee176c6b511c7554a58e1ea4e8073605b8d6cbe4f8051b7ad0712333b4",
+          "hu66Z7up2aL1"
+        ],
+        "DeviceKind": [
+          7,
+          11,
+          "CLASS",
+          "c1de3b38897ffcde3a10a16c697bca4b53c9198b2323cea7f7bacdafa606974f",
+          "7EfzKjprne5a"
+        ],
+        "PortInfo": [
+          14,
+          19,
+          "CLASS",
+          "6fc2a4c9eb9650f891b053d5670b8431b3375dd386dd585561c746b113e409ee",
+          "ulAlJFWwM0ek"
+        ],
+        "PortTable": [
+          22,
+          42,
+          "CLASS",
+          "378befbd63d123535590072f45c692783ef8c108d16789128aa3f09421b63441",
+          "pqDq1QpGrOSZ"
+        ],
+        "PortTable.__init__": [
+          25,
+          26,
+          "METHOD",
+          "0cca35e2f426339c38621bb251ce395f3664cd85a8768d7790226431c10dc176",
+          "O_muszordvUG"
+        ],
+        "PortTable.apply": [
+          28,
+          30,
+          "METHOD",
+          "6be22a1d7ae3e1f054584c6fe814abde73a2e2a5b8952f3e52c104494d7491c8",
+          "_9_Kft46etLy"
+        ],
+        "PortTable.get": [
+          32,
+          34,
+          "METHOD",
+          "97bc12e5304a95410ba877bda5dc1fbcdee84fa0584d843f94acc358d0c886ff",
+          "wu3gfMH97xQt"
+        ],
+        "PortTable.snapshot": [
+          36,
+          38,
+          "METHOD",
+          "84249a17c975efcd0ab65c25fbf273dbcc6cecbf5c7a44f3991d9d374ffd03d7",
+          "Mq1RHyAm1LTV"
+        ],
+        "PortTable.clear": [
+          40,
+          42,
+          "METHOD",
+          "ddabbde2a43402174aa8c6a6bbebbb73c3cf2b60fb2b46403a4dc1eb84ffc29b",
+          "Iu3MiJOsesUd"
+        ]
+      },
+      "content_hash": "2aaa5dee176c6b51",
+      "module_hash": "2aaa5dee176c6b511c7554a58e1ea4e8073605b8d6cbe4f8051b7ad0712333b4",
+      "imports": {
+        "internal": [],
+        "external": [],
+        "external_stdlib": [
+          "dataclasses",
+          "enum"
+        ]
+      },
+      "bases": {
+        "DeviceKind": [
+          "Enum"
+        ]
+      }
+    },
+    "src/transport.py": {
+      "methods": {
+        "src.transport": [
+          1,
+          24,
+          "MODULE",
+          "c59af7697f62c90caf7b5e662820d57a2235ba1c6a343d72810d48320b7168a4",
+          "xf8X4ju-HTX_"
+        ],
+        "FoundDevice": [
+          7,
+          12,
+          "CLASS",
+          "91f570a63a75b0d60f03936b25f0b3dd77767d6095606479df86214ca1f74321",
+          "2W9PZnNxwbHN"
+        ],
+        "Transport": [
+          15,
+          24,
+          "CLASS",
+          "98eccfc830fc5c8fcde8ad371cbfa5782a0b81621763b19d84a2c605573ab99b",
+          "JfgYdgQI4E_t"
+        ],
+        "Transport.scan": [
+          18,
+          18,
+          "METHOD",
+          "a5f6f7f54092d47fa783d9d11a885e684b7ca3e040b33fb250230d612874fd3b",
+          "uybr1Qmxi9JZ"
+        ],
+        "Transport.connect": [
+          20,
+          20,
+          "METHOD",
+          "de5bd0cd831a25cf47f93cc31bf3c9359155d745223c984740c83b6cec1bab21",
+          "EOy6W-K11O-H"
+        ],
+        "Transport.write": [
+          22,
+          22,
+          "METHOD",
+          "b0a66831bd4b28ce7c6f9383165e7472de2db98ed18d8d3919cdf6e8ee259d3e",
+          "7xYcOD6KObVU"
+        ],
+        "Transport.disconnect": [
+          24,
+          24,
+          "METHOD",
+          "067446e1e1fb7f2d1b3c2c2df70af19b7195b89f2d7ab7af4e9e46f065986bb3",
+          "m4bWRPi_sBX5"
+        ]
+      },
+      "content_hash": "c59af7697f62c90c",
+      "module_hash": "c59af7697f62c90caf7b5e662820d57a2235ba1c6a343d72810d48320b7168a4",
+      "imports": {
+        "internal": [],
+        "external": [],
+        "external_stdlib": [
+          "dataclasses",
+          "typing"
+        ]
+      },
+      "bases": {
+        "Transport": [
+          "Protocol"
+        ]
+      }
+    }
+  },
+  "components": [
+    {
+      "component_id": "cg2ofSTJHQb",
+      "name": "Hub info API (hub_info.py)",
+      "description": "2 files · 0 functions · entry points: HubInfo, HubState · most used: HubInfo, HubState",
+      "key_entities": [
+        {
+          "qualified_name": "HubInfo",
+          "reference_file": "src/hub_info.py",
+          "reference_start_line": 15,
+          "reference_end_line": 20
+        },
+        {
+          "qualified_name": "HubState",
+          "reference_file": "src/hub_info.py",
+          "reference_start_line": 7,
+          "reference_end_line": 12
+        }
+      ],
+      "can_expand": false,
+      "components": [],
+      "components_relations": [],
+      "file_methods": [
+        "cFHj_AN0tNJX",
+        "zOIDE8xs-pba",
+        "YLtAZfdtEHg8",
+        "Qv74KiALEwmH"
+      ]
+    },
+    {
+      "component_id": "cOKoAowUZh3",
+      "name": "Diagnostic snapshot entry (diagnostics.py)",
+      "description": "2 files · 10 functions · entry points: DiagnosticSnapshot, PortInfo, DeviceKind · most used: PortTable, DiagnosticBuffer, record_received",
+      "key_entities": [
+        {
+          "qualified_name": "PortTable",
+          "reference_file": "src/port_info.py",
+          "reference_start_line": 22,
+          "reference_end_line": 42
+        },
+        {
+          "qualified_name": "DiagnosticBuffer",
+          "reference_file": "src/diagnostics.py",
+          "reference_start_line": 16,
+          "reference_end_line": 33
+        },
+        {
+          "qualified_name": "DiagnosticBuffer.record_received",
+          "reference_file": "src/diagnostics.py",
+          "reference_start_line": 26,
+          "reference_end_line": 29
+        }
+      ],
+      "can_expand": false,
+      "components": [],
+      "components_relations": [],
+      "file_methods": [
+        "UDxWn5Wfd6Ys",
+        "ziFyC5BVZEkx",
+        "v1DoxzyO7UY-",
+        "_2WWOzRVut28",
+        "5wt5d17m4PW5",
+        "D0n_mScP3ZpS",
+        "Sso4iLMvZ27X",
+        "RHpFkXxRSx4a",
+        "hu66Z7up2aL1",
+        "7EfzKjprne5a",
+        "ulAlJFWwM0ek",
+        "pqDq1QpGrOSZ",
+        "O_muszordvUG",
+        "_9_Kft46etLy",
+        "wu3gfMH97xQt",
+        "Mq1RHyAm1LTV",
+        "Iu3MiJOsesUd"
+      ]
+    },
+    {
+      "component_id": "c2W-Q3jBwyw",
+      "name": "Demo motor (demo_motor.py)",
+      "description": "4 files · 30 functions · most used: DemoHub, DemoMotor, Light",
+      "key_entities": [
+        {
+          "qualified_name": "DemoHub",
+          "reference_file": "src/demohub.py",
+          "reference_start_line": 26,
+          "reference_end_line": 162
+        },
+        {
+          "qualified_name": "DemoMotor",
+          "reference_file": "src/demo_motor.py",
+          "reference_start_line": 11,
+          "reference_end_line": 29
+        },
+        {
+          "qualified_name": "Light",
+          "reference_file": "src/light.py",
+          "reference_start_line": 11,
+          "reference_end_line": 26
+        }
+      ],
+      "can_expand": false,
+      "components": [],
+      "components_relations": [],
+      "file_methods": [
+        "YP79NatNK6TT",
+        "MHQQZxFTH7-1",
+        "pnV8CQf_UYmi",
+        "x125anETSaR8",
+        "ZrVla0N6HQha",
+        "Ew9nuKzE2X-3",
+        "sf0lP4Kxew08",
+        "IlhpX5LvGx13",
+        "0Tfx02aH7O8w",
+        "VOUfa_lbIoZO",
+        "mGtm4PHuCqWr",
+        "g7yiJCslrXkj",
+        "jJk0uzcRP7aX",
+        "Gh0ad4cItoPn",
+        "QMstXX3hrXmO",
+        "VqDqeCGUA29K",
+        "KYlTTDCkyF-c",
+        "SeUTflFBqrkN",
+        "Nhvo5i8Bv_z_",
+        "wawrGnOolfk2",
+        "6CZKhYcaFNvv",
+        "tjn8aI0JBpHO",
+        "chy14Xz1_7U8",
+        "dhzHbnPkDbCf",
+        "Vzc09w1CU-ir",
+        "qfbr3ZT9CtAC",
+        "lmTjJA6wDtWE",
+        "fYatY2AS-yCu",
+        "8vVxxNwW0CpV",
+        "lpxa9HI-GdN2",
+        "Ys8dKtthPcZg",
+        "MOh9DzyLKk_Y",
+        "1Pehohvw9E3Z",
+        "307MOcvgRbmi",
+        "0YU0eo0Nu5Wl",
+        "_Wuw2b5T4IMd",
+        "8d_uyrBdy53R",
+        "LP4Kga46OriR",
+        "w3ZTezWt1rcl",
+        "rCiveIkwcZ1T",
+        "IWytuf35OhhN",
+        "xesVM33lQg86",
+        "jyJLZCTpX6Rr"
+      ]
+    },
+    {
+      "component_id": "c95zkUp0RPT",
+      "name": "Connection worker (demo_transport.py)",
+      "description": "2 files · 19 functions · most used: ConnectionWorker, connect, scan",
+      "key_entities": [
+        {
+          "qualified_name": "ConnectionWorker",
+          "reference_file": "src/demo_transport.py",
+          "reference_start_line": 56,
+          "reference_end_line": 82
+        },
+        {
+          "qualified_name": "ConnectionWorker.connect",
+          "reference_file": "src/demo_transport.py",
+          "reference_start_line": 67,
+          "reference_end_line": 70
+        },
+        {
+          "qualified_name": "ConnectionWorker.scan",
+          "reference_file": "src/demo_transport.py",
+          "reference_start_line": 63,
+          "reference_end_line": 65
+        }
+      ],
+      "can_expand": false,
+      "components": [],
+      "components_relations": [],
+      "file_methods": [
+        "ukc_9yNXmd_i",
+        "TEY8scOhtpUu",
+        "nAWHzQIOeCLs",
+        "eY0TGx98KnfR",
+        "UoCWB0fCsgHo",
+        "a5eCHzyhjkmB",
+        "0QX04IyKExr3",
+        "b8H5LZuj9loi",
+        "MKtXhnCw6HOL",
+        "2PmKlW3as_0G",
+        "UgJA3yIh1zFD",
+        "vaENsEaqDW7v",
+        "5rIiogZLvxFI",
+        "m6RefGvtmq5g",
+        "6sf8V57tJDw-",
+        "0sOiEP4LWa0g",
+        "PdNM2vV8PIQo",
+        "0D5ZaOtKjQAj",
+        "9LeP_KiSxx-p",
+        "xf8X4ju-HTX_",
+        "2W9PZnNxwbHN",
+        "JfgYdgQI4E_t",
+        "uybr1Qmxi9JZ",
+        "EOy6W-K11O-H",
+        "7xYcOD6KObVU",
+        "m4bWRPi_sBX5"
+      ]
+    }
+  ],
+  "components_relations": [
+    {
+      "src_id": "c2W-Q3jBwyw",
+      "dst_id": "c95zkUp0RPT",
+      "relation": "ConnectionWorker +2 more",
+      "is_static": true,
+      "key_edges": [
+        [
+          "VOUfa_lbIoZO",
+          "5rIiogZLvxFI",
+          "ConnectionWorker"
+        ],
+        [
+          "VOUfa_lbIoZO",
+          "6sf8V57tJDw-",
+          "scan"
+        ],
+        [
+          "jJk0uzcRP7aX",
+          "0sOiEP4LWa0g",
+          "connect"
+        ],
+        [
+          "jJk0uzcRP7aX",
+          "5rIiogZLvxFI",
+          "ConnectionWorker"
+        ]
+      ]
+    },
+    {
+      "src_id": "c2W-Q3jBwyw",
+      "dst_id": "cOKoAowUZh3",
+      "relation": "snapshot +7 more",
+      "is_static": true,
+      "key_edges": [
+        [
+          "0Tfx02aH7O8w",
+          "pqDq1QpGrOSZ",
+          "PortTable"
+        ],
+        [
+          "0Tfx02aH7O8w",
+          "v1DoxzyO7UY-",
+          "DiagnosticBuffer"
+        ],
+        [
+          "QMstXX3hrXmO",
+          "Mq1RHyAm1LTV",
+          "snapshot"
+        ],
+        [
+          "VqDqeCGUA29K",
+          "Sso4iLMvZ27X",
+          "snapshot"
+        ],
+        [
+          "Vzc09w1CU-ir",
+          "D0n_mScP3ZpS",
+          "record_received"
+        ]
+      ]
+    },
+    {
+      "src_id": "c2W-Q3jBwyw",
+      "dst_id": "cg2ofSTJHQb",
+      "relation": "HubInfo",
+      "is_static": true,
+      "key_edges": [
+        [
+          "g7yiJCslrXkj",
+          "Qv74KiALEwmH",
+          "HubInfo"
+        ]
+      ]
+    },
+    {
+      "src_id": "cg2ofSTJHQb",
+      "dst_id": "c2W-Q3jBwyw",
+      "relation": "imports src.demo_motor +3 more",
+      "is_static": true,
+      "key_edges": []
+    },
+    {
+      "src_id": "cg2ofSTJHQb",
+      "dst_id": "cOKoAowUZh3",
+      "relation": "imports src.port_info +1 more",
+      "is_static": true,
+      "key_edges": []
+    }
+  ],
+  "edges": [
+    [
+      "0Tfx02aH7O8w",
+      "pqDq1QpGrOSZ",
+      [
+        [
+          34,
+          0
+        ]
+      ],
+      "PortTable"
+    ],
+    [
+      "0Tfx02aH7O8w",
+      "v1DoxzyO7UY-",
+      [
+        [
+          35,
+          0
+        ]
+      ],
+      "DiagnosticBuffer"
+    ],
+    [
+      "QMstXX3hrXmO",
+      "Mq1RHyAm1LTV",
+      [
+        [
+          87,
+          0
+        ]
+      ],
+      "snapshot"
+    ],
+    [
+      "VOUfa_lbIoZO",
+      "5rIiogZLvxFI",
+      [
+        [
+          41,
+          0
+        ]
+      ],
+      "ConnectionWorker"
+    ],
+    [
+      "VOUfa_lbIoZO",
+      "6sf8V57tJDw-",
+      [
+        [
+          43,
+          0
+        ]
+      ],
+      "scan"
+    ],
+    [
+      "VqDqeCGUA29K",
+      "Sso4iLMvZ27X",
+      [
+        [
+          91,
+          0
+        ]
+      ],
+      "snapshot"
+    ],
+    [
+      "Vzc09w1CU-ir",
+      "D0n_mScP3ZpS",
+      [
+        [
+          135,
+          0
+        ]
+      ],
+      "record_received"
+    ],
+    [
+      "Vzc09w1CU-ir",
+      "_9_Kft46etLy",
+      [
+        [
+          137,
+          0
+        ]
+      ],
+      "apply"
+    ],
+    [
+      "chy14Xz1_7U8",
+      "5wt5d17m4PW5",
+      [
+        [
+          129,
+          0
+        ]
+      ],
+      "record_sent"
+    ],
+    [
+      "g7yiJCslrXkj",
+      "Qv74KiALEwmH",
+      [
+        [
+          56,
+          0
+        ]
+      ],
+      "HubInfo"
+    ],
+    [
+      "jJk0uzcRP7aX",
+      "0sOiEP4LWa0g",
+      [
+        [
+          63,
+          0
+        ]
+      ],
+      "connect"
+    ],
+    [
+      "jJk0uzcRP7aX",
+      "5rIiogZLvxFI",
+      [
+        [
+          61,
+          0
+        ]
+      ],
+      "ConnectionWorker"
+    ],
+    [
+      "lpxa9HI-GdN2",
+      "Iu3MiJOsesUd",
+      [
+        [
+          161,
+          0
+        ]
+      ],
+      "clear"
+    ],
+    [
+      "qfbr3ZT9CtAC",
+      "wu3gfMH97xQt",
+      [
+        [
+          141,
+          0
+        ]
+      ],
+      "get"
+    ]
+  ]
+}

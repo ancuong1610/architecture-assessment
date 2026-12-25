@@ -3776,7 +3776,7 @@ test('SampleLib unified payload renders on wide and narrow viewports without thr
     assert.equal(web.container.querySelector('.unified-overlay').querySelectorAll('.unified-card').length, 1);
     const card = web.container.querySelector('.unified-glance-card');
     assert.ok(card, `glance card renders at width ${width}`);
-    assert.equal(card.querySelector('.unified-health-ring').textContent, '96');
+    assert.equal(card.querySelector('.unified-health-ring').textContent, '92');
     assert.equal(card.querySelector('.unified-readiness-outcome').textContent, 'poor');
     web.container.querySelector('.unified-perspective-switch').dispatch('click');
     await web.settled();
@@ -4264,7 +4264,7 @@ test('Structure map: labelled edges, click focus with fading, and the passport w
   // 10 edges at this level, so every edge shows its label pill, mutual ones merged.
   const pills = () => overlay().querySelectorAll('.unified-structural-pill');
   assert.equal(pills().length, web.cy.edges().length);
-  assert.ok(pills().some(pill => / ×23$/.test(pill.textContent)));
+  assert.ok(pills().some(pill => / ×11$/.test(pill.textContent)));
   assert.ok(pills().some(pill => / ⇄ /.test(pill.textContent)), 'mutual calls are one edge with both names');
   assert.equal(web.cy.edges().filter(edge => edge.hasClass('unified-bidirectional')).length, 2, 'light and demo_motor each talk both ways with demohub');
   const legend = web.container.querySelector('.unified-legend-dock').querySelectorAll('.unified-legend-chip').map(chip => chip.textContent);
@@ -4291,7 +4291,7 @@ test('Structure map: labelled edges, click focus with fading, and the passport w
   const passport = web.container.find('aside')[0];
   assert.match(passport.text, /GOES OUT/i);
   assert.ok(passport.querySelectorAll('.unified-passport-row').length >= 8);
-  assert.ok(passport.querySelectorAll('.unified-passport-row').some(row => /errors\.py/.test(row.textContent) && /×23/.test(row.textContent)));
+  assert.ok(passport.querySelectorAll('.unified-passport-row').some(row => /errors\.py/.test(row.textContent) && /×11/.test(row.textContent)));
   const look = passport.find('button').find(item => item.textContent === 'Look inside demohub.py');
   assert.ok(look);
   // Clicking the empty canvas clears the focus.
@@ -4348,7 +4348,7 @@ const openInside = async (web, file = 'src/demohub.py') => {
   return web.container.querySelector('.unified-flow');
 };
 const insideRow = (area, symbol) => area.querySelectorAll('.unified-anatomy-row').find(el => el.dataset.symbol === symbol);
-const CONNECT = 'sampleId0015';
+const CONNECT = 'jJk0uzcRP7aX';
 
 test('Inside a file: a diagram with the class box in the middle, callers on the left, reached files on the right', async t => {
   const { web } = await samplelibPayload(t, message => {
@@ -4364,13 +4364,13 @@ test('Inside a file: a diagram with the class box in the middle, callers on the 
   const box = anatomy.querySelectorAll('.unified-anatomy-class').find(el => /DemoHub/.test(el.querySelector('.unified-anatomy-class-name').textContent));
   assert.ok(box, 'a box for DemoHub');
   assert.equal(box.querySelector('.unified-anatomy-class-name').textContent, 'class DemoHub');
-  assert.match(box.querySelector('.unified-anatomy-class-count').textContent, /^9 public · \d+ internal$/);
+  assert.match(box.querySelector('.unified-anatomy-class-count').textContent, /^8 public · \d+ internal$/);
   const row = insideRow(box, CONNECT);
   assert.ok(row);
   assert.equal(row.querySelector('.unified-anatomy-name').textContent, 'connect()');
   // Callers on the left, reached files on the right, one orthogonal edge for each.
   const callers = anatomy.querySelectorAll('.unified-anatomy-caller').map(el => el.dataset.file).sort();
-  assert.deepEqual(callers, ['src/light.py', 'src/demo_motor.py']);
+  assert.deepEqual(callers, ['src/demo_motor.py', 'src/light.py']);
   const reached = anatomy.querySelectorAll('.unified-anatomy-reached').map(el => el.dataset.file);
   for (const file of ['src/demo_transport.py', 'src/errors.py', 'src/diagnostics.py', 'src/port_info.py']) assert.ok(reached.includes(file), file);
   assert.ok(!reached.includes('src/demohub.py'));
@@ -4391,17 +4391,17 @@ test('Inside a file: private methods stay out of the class rows and sit behind t
   const { web } = await samplelibPayload(t);
   const area = await openInside(web);
   assert.ok(insideRow(area, CONNECT));
-  assert.ok(insideRow(area, 'sampleId0019'), '__init__ stays public');
-  assert.equal(insideRow(area, 'sampleId0012'), undefined, 'a private method is not a row');
+  assert.ok(insideRow(area, '0Tfx02aH7O8w'), '__init__ stays public');
+  assert.equal(insideRow(area, 'chy14Xz1_7U8'), undefined, 'a private method is not a row');
   const pill = () => web.container.querySelector('.unified-anatomy-helpers');
   assert.match(pill().querySelector('.unified-anatomy-helpers-text').textContent, /^\+ \d+ internal helpers ▸$/);
   pill().dispatch('click');
   await web.settled();
   assert.match(pill().querySelector('.unified-anatomy-helpers-text').textContent, /^\+ \d+ internal helpers ▾$/);
-  assert.ok(insideRow(web.container.querySelector('.unified-flow'), 'sampleId0012'), 'the list shows the private method');
+  assert.ok(insideRow(web.container.querySelector('.unified-flow'), 'chy14Xz1_7U8'), 'the list shows the private method');
   pill().dispatch('click');
   await web.settled();
-  assert.equal(insideRow(web.container.querySelector('.unified-flow'), 'sampleId0012'), undefined);
+  assert.equal(insideRow(web.container.querySelector('.unified-flow'), 'chy14Xz1_7U8'), undefined);
 });
 
 test('Inside a file: clicking a method keeps only its edges and shows the passport with Step through and Open code', async t => {
@@ -4433,7 +4433,7 @@ test('Inside a file: clicking a method keeps only its edges and shows the passpo
   open.dispatch('click');
   const opened = web.messages.filter(m => m.type === 'unified-open-code').at(-1);
   assert.equal(opened.file, 'src/demohub.py');
-  assert.equal(opened.line, 605);
+  assert.equal(opened.line, 58);
   panel.find('button').find(control => control.textContent === 'Step through connect()').dispatch('click');
   await web.settled();
   assert.ok(web.container.querySelector('.unified-sequence-header'), 'Step through opens the call sequence');

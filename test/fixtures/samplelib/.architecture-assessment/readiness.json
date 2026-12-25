@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "layers": [
+    {
+      "id": "code",
+      "label": "Code + docstrings",
+      "status": "ok",
+      "evidence": {
+        "sourceFiles": 11,
+        "documentedFiles": 10,
+        "ratio": 0.9091,
+        "examples": [
+          "src/__init__.py",
+          "src/demo_motor.py",
+          "src/demo_transport.py",
+          "src/demohub.py",
+          "src/diagnostics.py"
+        ]
+      },
+      "hint": "Add docstrings to public functions; the map uses them as intent."
+    },
+    {
+      "id": "docs",
+      "label": "Docs + git",
+      "status": "missing",
+      "evidence": {
+        "intentDocs": 0,
+        "harness": [],
+        "commits": 1,
+        "examples": []
+      },
+      "hint": "Write down what the code is for: a README section per module, or a spec-first workflow such as SpecKit."
+    },
+    {
+      "id": "tests",
+      "label": "Tests",
+      "status": "thin",
+      "evidence": {
+        "testFiles": 1,
+        "sourceFiles": 11,
+        "ratio": 0.0909,
+        "examples": [
+          "tests/test_hub.py"
+        ]
+      },
+      "hint": "Add tests; the map uses them as proof that a box does what its docs claim."
+    }
+  ],
+  "outcome": "poor",
+  "readingOrder": []
+}

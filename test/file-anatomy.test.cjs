@@ -24,22 +24,22 @@ test('buildFileAnatomy on SampleLib exposes DemoHub, module functions, uses and 
 
   const demoHub = anatomy.classes.find(item => item.name === 'DemoHub');
   assert.ok(demoHub);
-  assert.equal(demoHub.line, 286);
+  assert.equal(demoHub.line, 26);
   assert.deepEqual(demoHub.bases, []);
   assert.ok(demoHub.methods.length >= 20);
   assert.deepEqual(demoHub.methods.find(method => method.name === 'DemoHub.connect'), {
-    id: 'sampleId0015', name: 'DemoHub.connect', line: 605, end: 700
+    id: 'jJk0uzcRP7aX', name: 'DemoHub.connect', line: 58, end: 71
   });
   assert.ok(!demoHub.methods.some(method => method.name.includes('write_latest')));
-  assert.ok(anatomy.functions.some(fn => fn.name === '_validate_timeout' && fn.line === 1180));
+  assert.ok(anatomy.functions.some(fn => fn.name === '_validate_timeout' && fn.line === 165));
   assert.ok(!anatomy.functions.some(fn => fn.name.startsWith('DemoHub.')));
 
   assert.ok(anatomy.innerCalls.some(call =>
-    call.from === 'sampleId0001' && call.to === 'sampleId0013' && call.line === 997));
+    call.from === '6CZKhYcaFNvv' && call.to === 'chy14Xz1_7U8' && call.line === 113));
   assert.deepEqual(anatomy.callers, [
-    { file: 'src/light.py', count: 1 }, { file: 'src/demo_motor.py', count: 2 }
+    { file: 'src/demo_motor.py', count: 1 }, { file: 'src/light.py', count: 1 }
   ]);
-  assert.deepEqual(anatomy.callees.find(item => item.file === 'src/errors.py'), { file: 'src/errors.py', count: 23 });
+  assert.deepEqual(anatomy.callees.find(item => item.file === 'src/errors.py'), { file: 'src/errors.py', count: 11 });
 });
 
 test('buildFileAnatomy uses the nearest class, reads bases and de-duplicates call pairs', () => {

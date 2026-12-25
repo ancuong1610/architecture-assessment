@@ -57,7 +57,7 @@ test('buildStructuralModel on SampleLib produces one src container with 10 peer 
   assert.equal(errors.fanOut, 0);
 
   // Symbols omit MODULE pseudo-symbol and keep classes/functions/methods with line numbers.
-  assert.ok(demohub.symbols.some(s => s.name === 'DemoHub' && s.line === 286));
+  assert.ok(demohub.symbols.some(s => s.name === 'DemoHub' && s.line === 26));
   assert.ok(!demohub.symbols.some(s => s.kind === 'MODULE'));
 });
 
@@ -256,7 +256,7 @@ test('structural edges carry the most-called target and a ×count label; mutual 
   const structural = buildStructuralModel(samplelibAnalysis, samplelibFlows);
   const edge = (from, to) => structural.edges.find(e => e.from === 'file:' + from && e.to === 'file:' + to);
   const toErrors = edge('src/demohub.py', 'src/errors.py');
-  assert.match(toErrors.label, /^[A-Za-z_]\w*(\(\))? ×23$/);
+  assert.match(toErrors.label, /^[A-Za-z_]\w*(\(\))? ×11$/);
   assert.equal(toErrors.top, toErrors.label.replace(/ ×\d+$/, ''));
   const graph = visibleStructuralGraph(structural, { expanded: new Set(['dir:src']) });
   const between = (a, b) => graph.edges.filter(e => [e.from, e.to].sort().join() === ['file:' + a, 'file:' + b].sort().join());
@@ -264,9 +264,9 @@ test('structural edges carry the most-called target and a ×count label; mutual 
   assert.equal(mutual.length, 1, 'one edge for both directions');
   assert.equal(mutual[0].bidirectional, true);
   assert.match(mutual[0].label, / ⇄ /);
-  assert.equal(mutual[0].count, 3);
+  assert.equal(mutual[0].count, 2);
   assert.equal(between('src/demohub.py', 'src/errors.py')[0].bidirectional, undefined);
-  assert.match(between('src/demohub.py', 'src/errors.py')[0].label, / ×23$/);
+  assert.match(between('src/demohub.py', 'src/errors.py')[0].label, / ×11$/);
 });
 
 // The real engine output of SampleLib (shape of .codeboarding/analysis.json + flows.json), with the per-file bases and imports
@@ -308,10 +308,10 @@ test('a file full of exception classes is errors, but a worker file that merely 
 test('real SampleLib edges name the callees that cross them: top two by count, raises for exceptions, one edge per pair', () => {
   const structural = realModel();
   const edge = (from, to) => structural.edges.find(e => e.from === 'file:' + from && e.to === 'file:' + to);
-  assert.equal(edge('src/demohub.py', 'src/errors.py').label, 'raises ×23');
+  assert.equal(edge('src/demohub.py', 'src/errors.py').label, 'raises ×11');
   assert.equal(edge('src/demohub.py', 'src/hub_info.py').label, 'HubInfo ×1');
   const toBleak = edge('src/demohub.py', 'src/demo_transport.py');
-  assert.match(toBleak.label, /^\w+ · \w+ ×6$/, 'two callee names and the count');
+  assert.match(toBleak.label, /^\w+ · \w+ ×4$/, 'two callee names and the count');
   assert.deepEqual(toBleak.names.length, 2);
   for (const e of structural.edges) {
     assert.doesNotMatch(e.label, /imports/, `${e.from} -> ${e.to} must name something real`);

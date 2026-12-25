@@ -1,5 +1,9 @@
 # Test fixtures
 
-Two fixtures built from the evaluated project (`samplelib/`, `samplelib-real/`) are not published: this
-repository is public and they hold data from that project. History was rewritten to drop them and to
-rename its identifiers. Tests that need them fail here until a synthetic fixture replaces them.
+`sample-source/` is a small Python library written for these tests. It talks to no real product.
+`samplelib/` and `samplelib-real/` are the engine's output for it. To rebuild them, copy `sample-source/`
+into an empty Git repository, commit, run `node bin/assessment.cjs structure <folder> --full`, and copy
+`.codeboarding/analysis.json` and `.architecture-assessment/` back (`samplelib-real/` holds only
+`analysis.json` and `flows.json`). Tests pin line numbers and symbol ids from this output.
+
+Data of evaluated projects is not published in this repository.
