@@ -1609,6 +1609,9 @@ text.unified-anatomy-class-name[role="button"] { cursor: pointer; }
 .unified-legend-swatch { display: inline-block; width: 10px; height: 10px; border: 2px solid; border-radius: 3px; background: var(--unified-card, #fff); }
 .unified-flow-note { font: 11px var(--mono, monospace); fill: var(--quiet); }
 
+/* Names the file or box a scoped health score belongs to. */
+.unified-glance-badge-scope { font-size: 11px; color: var(--quiet); }
+
 /* The side panels can leave the canvas narrow in a wide window: the steps become a short strip above the diagram and the legend sits above the search bar. */
 @container canvas (max-width: 760px) {
   .unified-step-split { flex-direction: column; align-items: stretch; gap: 8px; }

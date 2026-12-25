@@ -852,7 +852,7 @@
     return '';
   }
 
-  function paintGlanceBadge(badge, { levelHealth, delta, readiness }) {
+  function paintGlanceBadge(badge, { levelHealth, delta, readiness, scope }) {
     const showHealth = Boolean(delta || hasScore(levelHealth));
     const showReadiness = Boolean(readiness && Array.isArray(readiness.layers) && readiness.layers.length);
     if (!showHealth && !showReadiness) {
@@ -869,6 +869,7 @@
       items.push(healthRing(score, 16, { showNumber: false }));
       const text = delta ? `${delta.base}\u2192${delta.head}` : (Number.isFinite(score) ? String(score) : '\u2013');
       items.push(element('span', 'unified-glance-badge-score', text));
+      if (scope && !delta) items.push(element('span', 'unified-glance-badge-scope', scope));
       titleParts.push(delta ? compareLine(delta) : (Number.isFinite(score) ? healthMeaning(score, levelHealth.counts) : 'Health not available'));
     }
     if (showReadiness) {
@@ -2193,7 +2194,7 @@
       viewCounts.arrows.textContent = String(level.edges.length);
       paintHealthToggle();
       const levelHealth = health && healthOn ? (flowAt.file ? flowFileHealth(flowAt.file) : healthBox(health, box.id)) : undefined;
-      paintGlanceBadge(glanceBadge, { levelHealth, delta: undefined, readiness });
+      paintGlanceBadge(glanceBadge, { levelHealth, delta: undefined, readiness, scope: flowAt.file ? flowAt.file.split('/').pop() : box.title });
 
       const pick = id => { flowPick = id; drawFlow(true); };
       const stage = element('div', 'unified-flow-stage');
@@ -2395,7 +2396,7 @@
       viewCounts.arrows.textContent = String(level.edges.length);
       paintHealthToggle();
       const levelHealth = health && healthOn ? flowFileHealth(traceAt.file) : undefined;
-      paintGlanceBadge(glanceBadge, { levelHealth, delta: undefined, readiness });
+      paintGlanceBadge(glanceBadge, { levelHealth, delta: undefined, readiness, scope: traceAt.file.split('/').pop() });
 
       const key = `${traceAt.symbolId}|${sequenceStory}`;
       if (sequenceKey !== key) { sequenceKey = key; sequenceStep = 0; stopSequence(); }

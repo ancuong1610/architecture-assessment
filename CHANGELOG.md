@@ -4,6 +4,7 @@ Downloads are on the [releases page](https://github.com/ancuong1610/architecture
 
 ## Unreleased
 
+- A health score that belongs to one file or box now names it, so it is not read as the project score.
 - On a narrow canvas the step-through no longer covers its diagram, and the legend no longer covers the search bar.
 - A call path no longer stops at a local callback: `self` inside it resolves, and handing the callback on counts as using it.
 - A library that imports a Bluetooth, serial or USB package now shows that device as an outside box, with the import line as proof.

@@ -4862,3 +4862,18 @@ test('A small map is never blown up: fitting the whole map stops at zoom 1.0', (
   const src = require('node:fs').readFileSync(require.resolve('../media/unified-view.js'), 'utf8');
   assert.match(src, /if \(!frame && viewport\.zoom > 1\) \{\n\s*placeAt\(1\);\n\s*return;\n\s*\}/);
 });
+
+test('a health score for one file says which file, so it cannot be read as the project score', async t => {
+  const web = webview({ t });
+  const health = healthReport({}, { files: { 'svc/core.py': { score: 60,
+    findings: [{ check: 'H1', file: 'svc/core.py', line: 5, text: 'Engine.run has 160 lines' }] } } });
+  web.view.receive({ type: 'unified', model: flowModel(), flows: flowEntries, callGraph: flowGraph, health });
+  await web.settled();
+  const scope = () => web.container.querySelector('.unified-glance-badge-scope')?.textContent;
+  assert.equal(scope(), undefined, 'the overview score is the project score and needs no name');
+  currentCard(web.container, 'cb:app').querySelector('.unified-expand').dispatch('click');
+  await web.settled();
+  byLabel(web.container, 'Open the files of Service').dispatch('click');
+  byLabel(web.container, 'Open the symbols of core.py').dispatch('click');
+  assert.equal(scope(), 'core.py');
+});
