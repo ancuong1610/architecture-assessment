@@ -26,10 +26,21 @@
   }
 
   // Boxes with no arrows between them are packed into a block that fits the pane instead of one long row.
-  function layoutMaps(elk, rows, arrows) {
-    const graph = unionGraph(rows, arrows)
+  async function layoutMaps(elk, rows, arrows) {
     const sizes = new Map(rows.map(row => [row.id, CARD]))
-    return layout.arrangeGraph(elk, graph, sizes, rows.length >= 5 && !arrows.length ? 1.6 : undefined)
+    const graph = unionGraph(rows, arrows)
+    const linked = new Set(graph.edges.flatMap(edge => [edge.from, edge.to]))
+    const lone = graph.nodes.filter(node => !linked.has(node.id))
+    if (lone.length < 5) return layout.arrangeGraph(elk, graph, sizes)
+    if (!linked.size) return layout.arrangeGraph(elk, graph, sizes, 1.6)
+    // Boxes without arrows would sit in one long row and shrink the whole map, so they wrap under the linked ones.
+    const placed = await layout.arrangeGraph(elk, { ...graph, nodes: graph.nodes.filter(node => linked.has(node.id)) }, sizes)
+    const above = [...placed.positions.values()]
+    const left = Math.min(...above.map(box => box.x))
+    const top = Math.max(...above.map(box => box.y + box.height)) + 56
+    lone.forEach((node, index) => placed.positions.set(node.id, { x: left + (index % 4) * (CARD.width + 28),
+      y: top + Math.floor(index / 4) * (CARD.height + 28), width: CARD.width, height: CARD.height }))
+    return placed
   }
 
   function mapStyle(node) {

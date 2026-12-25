@@ -12,9 +12,15 @@
   function paneRows({ baseNodes, nodes, overlayBoxes = {}, scope = null }) {
     const base = new Map(baseNodes.map(node => [node.id, node]))
     const head = new Map(nodes.map(node => [node.id, node]))
-    const idsAt = (list, byId) => scope === null
-      ? list.filter(node => node.level === 0).map(node => node.id)
-      : (byId.get(scope)?.children ?? []).filter(id => byId.has(id))
+    const inside = (byId, id) => (byId.get(id)?.children ?? []).filter(child => byId.has(child))
+    // A repository without recognised apps or services has one wrapper box, "Project". One box is not a map, so the
+    // top level shows what is inside it.
+    const top = (list, byId) => {
+      let ids = list.filter(node => node.level === 0).map(node => node.id)
+      while (ids.length === 1 && inside(byId, ids[0]).length) ids = inside(byId, ids[0])
+      return ids
+    }
+    const idsAt = (list, byId) => scope === null ? top(list, byId) : inside(byId, scope)
     const left = idsAt(baseNodes, base)
     const right = idsAt(nodes, head)
     const order = [...left]

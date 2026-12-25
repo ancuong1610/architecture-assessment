@@ -4,6 +4,8 @@ Downloads are on the [releases page](https://github.com/ancuong1610/architecture
 
 ## Unreleased
 
+- Git tab: a repository without recognised apps or services now compares its folders, not one "Project" box, and
+  boxes without arrows wrap instead of sitting in one long row.
 - A dark look on every tab when VS Code uses a dark theme.
 - Architecture map, Meaning view: each top-level box has its own colour, and its arrows take that colour.
 - Pointing at an arrow lights it, runs its dashes towards the arrowhead and says that an arrow shows which side calls

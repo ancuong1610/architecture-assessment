@@ -49,3 +49,19 @@ test('the graph above the maps fits its content: at least 120px, at most 35% of 
   assert.match(rule, /max-height: 35vh/);
   assert.doesNotMatch(rule, /\bheight: clamp/);
 });
+
+test('boxes without arrows wrap into a grid under the connected ones instead of one long row', async () => {
+  const rows = ['app', 'lib', 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map(id => row(id, 'changed'));
+  const arrows = [arrow('app', 'lib', 'calls', 'unchanged', 'unchanged')];
+  const { positions, routes } = await layoutMaps(new ELK(), rows, arrows);
+  const boxes = [...positions.values()];
+  const width = Math.max(...boxes.map(box => box.x + CARD.width)) - Math.min(...boxes.map(box => box.x));
+  assert.equal(positions.size, 10);
+  assert.ok(width <= CARD.width * 5, `too wide: ${width}`);
+  const below = Math.max(positions.get('app').y, positions.get('lib').y) + CARD.height;
+  for (const id of 'abcdefgh') assert.ok(positions.get(id).y >= below, id + ' sits under the connected boxes');
+  for (const [index, a] of boxes.entries()) for (const b of boxes.slice(index + 1)) {
+    assert.ok(Math.abs(a.x - b.x) >= CARD.width || Math.abs(a.y - b.y) >= CARD.height, 'boxes do not overlap');
+  }
+  assert.equal(routes.size, 1);
+});

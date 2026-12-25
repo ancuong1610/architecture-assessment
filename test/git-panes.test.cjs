@@ -132,3 +132,18 @@ test('forecastRows puts new level-1 boxes at the top level and inside a level-0 
   assert.ok(!ids('a1').includes('forecast:ledger'));
   assert.deepEqual(forecastRows({ baseNodes, forecast: undefined, scope: null }).rows.map(row => row.forecast), [undefined, undefined, undefined]);
 });
+
+test('a lone wrapper box is not a map: the top level shows what is inside it', () => {
+  const { paneRows, forecastRows } = require('../media/git-panes.js');
+  const node = (id, level, children = []) => ({ id, title: id, level, children });
+  const base = [node('root', 0, ['src', 'docs']), node('src', 1, ['api']), node('docs', 1), node('api', 2)];
+  const head = [node('root', 0, ['src', 'tests']), node('src', 1, ['api']), node('tests', 1), node('api', 2)];
+  const rows = paneRows({ baseNodes: base, nodes: head, overlayBoxes: { src: { status: 'changed', text: 'Changed: 2 files' } } });
+  assert.deepEqual(rows.map(row => [row.id, row.status]),
+    [['src', 'changed'], ['tests', 'added'], ['docs', 'removed']]);
+  assert.deepEqual(paneRows({ baseNodes: base, nodes: head, scope: 'src' }).map(row => row.id), ['api']);
+  // A single box with nothing inside stays, so the map is never empty.
+  assert.deepEqual(paneRows({ baseNodes: [node('root', 0)], nodes: [node('root', 0)] }).map(row => row.id), ['root']);
+  const forecast = { boxes: [{ status: 'added', newName: 'worker', level: 1 }, { id: 'docs', status: 'changed', reason: 'plan' }], arrows: [] };
+  assert.deepEqual(forecastRows({ baseNodes: base, forecast }).rows.map(row => row.id), ['src', 'docs', 'forecast:worker']);
+});
