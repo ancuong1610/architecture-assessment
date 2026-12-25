@@ -201,7 +201,7 @@
 
   function countLabel(node) {
     const change = node.change && changeLabels[node.change.status];
-    if (node.source === 'runtime' && kindOnly.has(node.kind)) return change ?? '';
+    if (node.source === 'library' || node.source === 'runtime' && kindOnly.has(node.kind)) return change ?? '';
     const children = node.children.length;
     const files = node.files.length;
     return (change ? change + ' · ' : '') + (children ? `${children} component${children === 1 ? '' : 's'} · ` : '') +

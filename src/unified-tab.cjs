@@ -12,6 +12,7 @@ const { CLAIMS, STATE } = require('./turns.cjs');
 const { composeUnified } = require('./unified-model.cjs');
 const { rstToMarkdown } = require('./rst.cjs');
 const { prepareUnifiedSide, attachTestFiles, attachUnanalysedFiles, unifiedOverview, sourceHash, evidenceSourcePath } = require('./unified-evidence.cjs');
+const { attachDeviceNodes } = require('./device-nodes.cjs');
 const { composeComparison, branchComparison, reverseComparisonLines } = require('./unified-compare.cjs');
 const { comparisonCommits, listBranches } = require('./branch-overview.cjs');
 const { readBaselineText } = require('./git-evidence.cjs');
@@ -555,7 +556,10 @@ function createUnifiedTab({ vscode, root, post, onAnalyze, onTourSeen, engineOpt
       const side = await prepareSide(nextSource);
       model = composeUnified({ ...side, model: side.runtimeModel ?? stored });
       const testSourceHashes = await attachTestFiles(model, side.proof);
-      if (side.workspaceVerified !== false) await attachUnanalysedFiles(model, side);
+      if (side.workspaceVerified !== false) {
+        await attachUnanalysedFiles(model, side);
+        await attachDeviceNodes(model, side.root);
+      }
       nextSource = { ...nextSource, root: side.root, workspaceVerified: side.workspaceVerified,
         siteKinds: side.siteKinds, testSourceHashes };
       bytes = Buffer.byteLength(JSON.stringify(model));
